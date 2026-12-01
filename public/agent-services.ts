@@ -41,6 +41,19 @@ export function createServiceView<E extends FormElement<E> = HTMLElement>({ docu
     value.append(summary); return value;
   }
   function input(parent: E, title: string, schema: Partial<ValueSchema> & { title?: string | undefined } = {}): () => unknown {
+    if (Object.keys(schema).length === 0) {
+      const label = node("label", "connection-field", `${title}（JSON 值，文本需加双引号）`), field = node("textarea");
+      label.append(field); parent.append(label);
+      return () => {
+        try {
+          return JSON.parse(field.value ?? "", (_key, value: unknown) => {
+            if (typeof value === "number" && !Number.isFinite(value)) throw new RangeError();
+            return value;
+          }) as unknown;
+        }
+        catch { field.focus?.(); throw new Error(`请为${title}填写有效的 JSON 值`); }
+      };
+    }
     if (schema.type === "object") {
       const group = node("fieldset", "service-input-group"), fields = new Map<string, () => unknown>(); group.append(node("legend", "", title)); parent.append(group);
       for (const [key, definition] of Object.entries(schema.properties || {})) {
@@ -265,7 +278,7 @@ export function createServiceView<E extends FormElement<E> = HTMLElement>({ docu
             resolution = { ...(row!.task!.waiting.attemptId ? { attemptId: row!.task!.waiting.attemptId } : {}), stepId: row!.task!.waiting.stepId, index: row!.task!.waiting.index, outcome,
               ...(outcome === "completed" ? { output: row!.read?.() } : { explicitlyApproved: true }) };
           }
-          return api.resumeTask(item.id, row!.task!.id, resolution ? undefined : row!.read ? row!.read() : {}, row!.task!.version, `resume_${globalThis.crypto.randomUUID()}`, resolution);
+          return api.resumeTask(item.id, row!.task!.id, resolution ? undefined : row!.read?.(), row!.task!.version, `resume_${globalThis.crypto.randomUUID()}`, resolution);
         }); });
       }
       row.task = task; row.form.hidden = false; row.note.textContent = task.waiting?.prompt || statuses[task.status]!; row.submit.disabled = item.busy;
@@ -283,7 +296,7 @@ export function createServiceView<E extends FormElement<E> = HTMLElement>({ docu
           const result = node("div"); result.hidden = true; row.fields.append(result);
           row.read = input(result, "实际完成结果", task.waiting.outputSchema || { type: "string" });
           choice.addEventListener("change", () => { result.hidden = choice.value !== "completed"; });
-        } else row.read = task.waiting?.inputSchema ? input(row.fields, "补充内容", task.waiting.inputSchema) : () => ({});
+        } else row.read = task.waiting?.inputSchema ? input(row.fields, "补充内容", task.waiting.inputSchema) : undefined;
         row.schemaKey = schemaKey;
       }
     }

@@ -241,7 +241,10 @@ test("不确定外部结果的流程必须显式核实，重试发送独立resol
   ui.snapshot(snapshot); await ui.view.show("agent"); const form = all(ui.container).find((item) => item.tag === "form");
   await form!.dispatch("submit"); assert.equal(calls.length, 0);
   const choice = all(form!).find((item) => item.tag === "select"); choice!.value = "retry"; choice!.dispatch("change"); await form!.dispatch("submit");
-  assert.equal(calls[0]![2], undefined); assert.deepEqual(calls[0]![5], { stepId: "send", index: 2, outcome: "retry", explicitlyApproved: true }); ui.view.hide();
+  assert.equal(calls[0]![2], undefined); assert.deepEqual(calls[0]![5], { stepId: "send", index: 2, outcome: "retry", explicitlyApproved: true });
+  snapshot.workflowTasks = [{ id: "task", version: 9, status: "interrupted", waiting: { stepId: "send", prompt: "已保存上次提交的内容" } }];
+  ui.snapshot(snapshot); await ui.view.reload(); await form!.dispatch("submit");
+  assert.equal(calls[1]![2], undefined); assert.equal(calls[1]![5], undefined); assert.equal(calls[1]![3], 9); ui.view.hide();
 });
 
 test("服务API绑定交付版本，撤销和继续流程走约定入口", async () => {

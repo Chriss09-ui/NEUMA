@@ -56,7 +56,7 @@
 - 自有后端、前端、测试、安装和维护代码全部为严格编译的 TypeScript，关闭 `allowJs`，不使用 `noCheck`。Node 源码 `.mts`、浏览器 `.ts`、CLI `.cts` 分别发射为原 `.mjs`、`.js`、`.cjs` 路径；唯一自有 JS 源码例外是薄的 `scripts/build.mjs` 引导器。共享声明在 `src/contracts/*.d.mts`，不能用声明替代运行校验。
 - 编译目录为 `dist/ts-build/package/`，不要手改 dist。开发使用 `npm start`；`npm test` 及分层测试先构建，再运行产物测试。源码根不能直接打包，使用 `npm run package:pack`。
 - 历史 JSON 在对应读取边界验证消费字段；版本化检查点、授权、额度和业务状态仍由原验证器决定，不补写缺省版本或清零。`skipLibCheck` 仅限锁定 Pi 依赖的上游声明错误，不适用于自有共享声明。
-- 发布验证当前只覆盖 Mac ARM64，Linux/Windows 打包与既有原生工作流不在收口范围。迁移过程与证据已归档于 docs/history（`typescript-migration-completion-2026-10-25.md` 与 `typescript-m*-results-*.md`）。
+- 发布验证当前只覆盖 Mac ARM64。Linux/Windows 的手动工作流验证目标系统的原生辅助程序，构建及测试入口见 [npm 安装与构建](docs/npm-installation.md)。迁移过程与证据已归档于 docs/history（`typescript-migration-completion-2026-10-25.md` 与 `typescript-m*-results-*.md`）。
 
 ## 日常规则
 

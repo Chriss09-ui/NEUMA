@@ -5,7 +5,7 @@ import type { AgentDefinition, MaterialTool } from "../agents/prototype-port.mjs
 import type { DevelopmentDeliveryRecord } from "../development/development-controller-types.mjs";
 import { readDevelopmentDeliveryRecord } from "../development/development-record.mjs";
 import type { PrototypeAgents } from "../agents/agent-prototype.mjs";
-import type { ApplicationManifest, ApplicationAction, TaskSource } from "../contracts/application.mjs";
+import type { ApplicationManifest, ApplicationAction, TaskSource, WorkflowAnswer } from "../contracts/application.mjs";
 import type { ApplicationContextDescriptor, ApplicationContext } from "./application-context.mjs";
 import type { RegisteredTool, NeumaTool } from "../runtime/execution-port.mjs";
 import type { DevelopmentSnapshot } from "../development/development-workspace.mjs";
@@ -39,11 +39,11 @@ interface RunningTask {
   done?: Promise<void> | undefined; signal?: AbortSignal | undefined; terminalStatus?: string;
   onCapability?: NonNullable<ActionRunOptions["onCapability"]>; onProgress?: (progress: unknown) => Promise<void>;
   execution?: ExecutionDispatch;
-  resume?: { input: unknown; resolution: unknown };
+  resume?: WorkflowAnswer & { waitKey?: string | undefined };
 }
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { WorkflowController } from "../services/workflow-controller.mjs";
+import { WorkflowController, workflowWaitKey } from "../services/workflow-controller.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { ApplicationTaskStore, taskFinished } from "./task-store.mjs";
 import { ApplicationResources } from "./application-resources.mjs";
@@ -261,8 +261,7 @@ export class ApplicationService {
               error: workflow.reason ? "流程已暂停，检查已有结果后可继续" : null });
             return;
           }
-          const outputs = await Promise.all(Object.entries(workflow.resultRefs).map(async ([id, ref]) => [id, await this.workflows.readResult(workflow, ref)]));
-          run = { status: "passed", output: outputs.length === 1 ? outputs[0]![1] : Object.fromEntries(outputs) };
+          run = { status: "passed", output: await this.workflows.readOutput(workflow) };
         } else run = await this.runManaged(item, { actionId: task.actionId, input: task.input, signal });
       } else { await item.execution?.beforeDispatch(); run = await this.agents.development.executor.runAction!({ codeDir: descriptor.snapshot.path,
         entrypoint: descriptor.manifest.entrypoint, actionId: task.actionId, input: task.input, signal,
@@ -318,11 +317,20 @@ export class ApplicationService {
     const workflow = await this.workflows.get(task.workflowId);
     if (workflow.agentId !== id || workflow.deliveryVersion !== task.deliveryVersion || workflow.scopeId !== scope) throw new InputError("检查点身份不匹配");
     let connectionSnapshot!: RunningTask["connectionSnapshot"];
-    const resumed = await this.store.resume(id, taskId, { ...body, expectedVersion: body.expectedVersion, mutationId: body.mutationId }, async () => {
-      if (workflow.status === "waiting_input") validateActionValue(body.input, workflow.waiting!.inputSchema);
+    const prepare = async (answer: WorkflowAnswer) => {
+      if (workflow.status === "completed") {
+        const result = await this.workflows.readOutput(workflow);
+        validateActionOutput(action, result);
+        if ((await this.descriptor(id)).deliveryVersion !== task.deliveryVersion) throw new InputError("任务绑定的应用版本已失效");
+        this.assertOpen(submission.epoch);
+        return { status: "completed", result };
+      }
+      if (workflow.status === "waiting_input") validateActionValue(answer.input, workflow.waiting!.inputSchema);
       if (workflow.status === "needs_review") {
-        const resolution = objectFields(body.resolution);
-        if (!resolution || resolution.stepId !== workflow.waiting!.stepId || resolution.index !== workflow.waiting!.index || workflow.waiting!.attemptId !== undefined && resolution.attemptId !== workflow.waiting!.attemptId) throw new InputError("请先核实这个步骤是否已经完成");
+        const resolution = objectFields(answer.resolution);
+        const waiting = workflow.waiting!;
+        if (resolution.stepId !== waiting.stepId || resolution.index !== waiting.index
+          || waiting.attemptId !== undefined && resolution.attemptId !== waiting.attemptId) throw new InputError("请先核实这个步骤是否已经完成");
         if (resolution.outcome === "completed") validateActionValue(resolution.output, this.workflowWaiting(workflow, descriptor.manifest)!.outputSchema);
         else if (resolution.outcome !== "retry" || resolution.explicitlyApproved !== true) throw new InputError("重试外部操作需要明确确认");
       }
@@ -331,11 +339,14 @@ export class ApplicationService {
       this.assertOpen(submission.epoch);
       return { configVersion: connectionSnapshot.version, connectionProfile: connectionSnapshot.profile,
         connectionVersions: connectionSnapshot.connections, allowNetwork: task.allowNetwork !== false && allowNetwork };
-    });
+    };
+    const { expectedVersion, mutationId, input, resolution } = body;
+    const resumed = await this.store.resume(id, taskId, { expectedVersion, mutationId, input, resolution },
+      { waitKey: workflowWaitKey(workflow), completed: workflow.status === "completed", prepare });
     submission.task = resumed.task; this.assertOpen(submission.epoch);
-    if (resumed.created) {
+    if (resumed.resume) {
       const item: RunningTask = { task: resumed.task, descriptor, action, connectionSnapshot, workspaceRoot, materialTools, heldLease, onFileWritten,
-        controller: new AbortController(), resume: { input: body.input, resolution: body.resolution } };
+        controller: new AbortController(), resume: resumed.resume };
       const abort = () => item.controller.abort();
       if (heldLease) { signal?.addEventListener("abort", abort, { once: true }); if (signal?.aborted) abort(); }
       this.running.set(taskId, item);

@@ -1,10 +1,36 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { assertFreshBuild, buildProject, checkTypes, REQUIRED_ENTRIES } from "../../scripts/build.mjs";
+import { parse } from "yaml";
+import semver from "semver";
+
+test("原生 CI 从同一编译目录运行四个测试、doctor 和故障诊断", async () => {
+  const compiled = await realpath(fileURLToPath(new URL("../../", import.meta.url)));
+  const { sourceRoot } = JSON.parse(await readFile(join(compiled, ".neuma-build.json"), "utf8"));
+  const workflow = parse(await readFile(join(sourceRoot, ".github/workflows/native-check.yml"), "utf8"));
+  const steps: { run?: string; uses?: string; with?: { "node-version"?: string }; "working-directory"?: string }[] = workflow.jobs.native.steps;
+  const entries = new Set<string>();
+  const build = steps.findIndex(step => step.run === "npm run build");
+  for (const [index, step] of steps.entries()) {
+    const [command, ...args] = step.run?.trim().split(/\s+/) ?? [];
+    if (command !== "node") continue;
+    for (const entry of args.filter(arg => /\.(?:mjs|cjs)$/.test(arg))) {
+      const actual = await realpath(resolve(sourceRoot, step["working-directory"] ?? ".", entry));
+      entries.add(relative(compiled, actual).split(sep).join("/"));
+      assert.ok(build >= 0 && build < index, `先构建再执行 ${entry}`);
+    }
+  }
+  for (const entry of ["test/development-executor.test.mjs", "test/isolation-native.test.mjs", "test/project-platform.test.mjs",
+    "test/project-runtime.test.mjs", "bin/neuma.cjs", ".github/scripts/diagnose-isolation.mjs"])
+    assert.ok(entries.has(entry), `原生检查缺少编译入口 ${entry}`);
+  const version = steps.find(step => step.uses?.startsWith("actions/setup-node@"))?.with?.["node-version"];
+  const manifest = JSON.parse(await readFile(join(compiled, "package.json"), "utf8"));
+  assert.ok(version && semver.satisfies(version, manifest.engines.node), "原生检查使用 CLI 支持的 Node 版本");
+});
 
 async function fixture(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), "neuma-ts-build-"));

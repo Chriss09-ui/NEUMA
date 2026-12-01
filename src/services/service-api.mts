@@ -8,6 +8,7 @@ type ServiceAgents = ServerAgents;
 interface RouteOptions { request: HttpRequest; response: HttpResponse; address: URL; agents: ServiceAgents; readBody(): Promise<UnknownRecord>; sendJson(response: HttpResponse, status: number, value: unknown): void; signal?: AbortSignal | undefined }
 import { InputError } from "../requirements/core.mjs";
 import { serviceErrorMessage } from "./service-errors.mjs";
+import { workflowWaitKey } from "./workflow-controller.mjs";
 
 export async function serviceSummary(agents: ServiceAgents, id: string) {
   const descriptor = await agents.applications!.descriptor!(id, { optional: true, allowBuilding: true });
@@ -20,7 +21,9 @@ export async function serviceSummary(agents: ServiceAgents, id: string) {
     try {
       const record = await agents.applications!.workflows!.get(task.workflowId);
       if (descriptor?.manifest.runtime === "managed-service") waiting = agents.applications!.workflowWaiting!(record, descriptor.manifest);
-      if (record.status === "needs_review") task.status = "needs_review";
+      if (task.pendingResumeKey && task.pendingResumeKey === workflowWaitKey(record))
+        waiting = { stepId: record.waiting!.stepId, prompt: "已保存上次提交的内容，可从这一步继续。" };
+      else if (record.status === "needs_review") task.status = "needs_review";
     } catch { /* A failed first checkpoint remains an interrupted task. */ }
     workflows.push({ ...task, version: task.sequence, waiting });
   }

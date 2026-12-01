@@ -384,7 +384,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 > 收：任务请求 `ApplicationTaskInput` → 出：`ApplicationTask`（result + artifacts）。`light` 无页面/动作路径评估通过后直接生成定义进入本节点。
 
-### 输入（最全形态）`ApplicationTaskInput`（`src/contracts/application.d.mts:22`）
+### 输入（最全形态）`ApplicationTaskInput`（`src/contracts/application.d.mts:23`）
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
@@ -394,7 +394,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `deliveryVersion` | string | 绑定的交付版本 | `"dlv-9"` |
 | `source` | `{scope,kind?}` | 来源（私聊/群/API/MCP） | `{ scope:"conversation", kind:"chat" }` |
 
-### 输出（最全形态）`ApplicationTask`（`application.d.mts:27`）
+### 输出（最全形态）`ApplicationTask`（`src/contracts/application.d.mts:29`）
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
@@ -404,6 +404,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `progress` / `result` | 进度/结果 | 执行进度与动作结果 | `result:{ risks:[{clause:"…",level:"高"}] }` |
 | `artifacts[]` | 产物 | `{path,snapshotId,name,size,sha256}`（不可变快照） | `[{ path:"reports/CT-0001.html", snapshotId:"snap-3", name:"风险清单", size:20480, sha256:"9f86d081…0a08" }]` |
 | `events[]` | 事件 | `{type,seq,at,taskId}` | `[{ type:"completed", seq:5, at:"2026-10-25T09:30:00.000Z", taskId:"task-9f21" }]` |
+| `pendingResume?`（任务存档） | `{waitKey,mutationId,input?,resolution?}` | 排队时与回执一起保存。恢复时只向匹配的等待步骤或执行尝试提供已接受的内容 | `input:"已核对"` |
 | `allowNetwork?` / `workflowId?` / `resumeReceipts?` / `error?` / `finishedAt?` | 其他 | 联网授权 / 流程 / 恢复回执 / 错误 / 完成时间 | `finishedAt:"2026-10-25T09:30:12.000Z"` |
 
 运行配置结构（激活时随清单交付）：

@@ -24,5 +24,5 @@ export interface WorkflowRecord { schemaVersion: 1; id: string; agentId: string;
 export interface WorkflowContextOptions<Context> { signal?: AbortSignal | undefined; context?: Context | undefined }
 export interface WorkflowStartOptions<Context> extends WorkflowContextOptions<Context>, ServiceIdentity { id?: string; definition: unknown; input: unknown }
 export interface WorkflowResolution { stepId: string; index: number; outcome: string; output?: unknown; explicitlyApproved?: boolean; attemptId?: string }
-export interface WorkflowResumeOptions<Context> extends WorkflowContextOptions<Context> { id: string; input?: unknown; resolution?: unknown }
+export interface WorkflowResumeOptions<Context> extends WorkflowContextOptions<Context> { id: string; input?: unknown; resolution?: unknown; waitKey?: string | undefined }
 export interface WorkflowActionOptions<Context> extends WorkflowContextOptions<Context>, ServiceRunOptions { workflowId: string; stepId: string; itemIndex: number; execution?: ExecutionDispatch }

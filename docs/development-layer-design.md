@@ -168,7 +168,7 @@ Node 动作和 `node-check` 使用真实操作系统隔离，只读代码快照�
 
 服务按 Agent、交付版本和私聊/群范围隔离，沿用全局工作槽及同 Agent 串行规则。默认请求上限 **600,000 ms**、内存 **512 MiB**；主机监控和容器硬限制分别报告，不互相冒充。服务的临时范围和日志有界，关闭网页不停止后端服务；后台退出负责回收进程与受管容器。停止时台账保存失败仍执行全部匹配进程的终止；验收收尾分别尝试关闭流程控制器、停止各服务作用域和删除临时流程目录，最后报告清理错误。实际环境和依赖由 [服务管理器](../src/services/managed-service-manager.mts)、[服务契约](../src/services/service-contract.mts) 及 [依赖管理](../src/services/service-dependencies.mts) 处理。
 
-流程控制器保存冻结步骤、依赖、尝试次数、检查点和结果引用。等待用户输入不持续占用工作进程；继续时核对版本及幂等编号。非幂等步骤在失败或重启后无法确认副作用时进入 `needs_review`，需要核实完成结果或明确授权重试，不自动重放或扩大动作权限。新记录保存唯一尝试编号、分派阶段与结果引用；新核实请求须携带当前 attemptId。网络回执丢失后，同一次动作内再次分派也会被阻止。实现见 [workflow-controller.mts](../src/services/workflow-controller.mts)。
+流程控制器保存冻结步骤、依赖、尝试次数、检查点和结果引用。等待用户输入时释放工作进程。继续时核对版本及幂等编号，把答案或核实决定和等待步骤一起持久化。重启后显式继续可恢复排队中的输入，已完成流程可直接核验本地输出。非幂等步骤在失败或重启后无法确认副作用时进入 `needs_review`，需要核实完成结果或明确授权重试，不自动重放或扩大动作权限。新记录保存唯一尝试编号、分派阶段与结果引用；新核实请求须携带当前 attemptId。网络回执丢失后，同一次动作内再次分派也会被阻止。实现见 [workflow-controller.mts](../src/services/workflow-controller.mts)。
 
 页面由 application 清单列出入口与资源并绑定快照，可调用 `window.neuma.actions/tasks/state/materials/artifacts/settings`。页面需要 AI 助手时复用宿主助手桥，不另造模型凭据通道。`setContext` 的页面上下文信封最多 16 KiB；任务订阅需核对上下文 revision、交付版本和真实任务结果，迟到结果不能覆盖新选择。页面重开通过宿主 `state/tasks` 恢复，独立 origin 的 localStorage/sessionStorage 不作为跨次权威存储。前端协议源码见 [application-frame-bridge.ts](../public/application-frame-bridge.ts)。
 

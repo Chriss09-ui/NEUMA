@@ -1,6 +1,6 @@
 import { isExecutionAttempt, executionOutcome } from "../runtime/execution-attempt.mjs";
 import type { JsonValue, UnknownRecord } from "../contracts/json.mjs";
-import type { ApplicationTaskInput, ApplicationTask, TaskArtifact, TaskRecord, ApplicationState } from "../contracts/application.mjs";
+import type { ApplicationTaskInput, ApplicationTask, TaskArtifact, TaskRecord, ApplicationState, WorkflowAnswer } from "../contracts/application.mjs";
 import type { AgentStoragePort } from "../runtime/storage-port.mjs";
 import { readStoredObject } from "../runtime/storage-port.mjs";
 import { objectFields, isRecord, isArray, isInteger } from "../runtime/type-boundary.mjs";
@@ -32,6 +32,11 @@ function checkedTask(value: unknown, id: string): ApplicationTask {
       const receipt = objectFields(item); return typeof receipt.mutationId !== "string" || typeof receipt.requestHash !== "string";
     })))) throw new InputError("应用任务记录无效，请保留原文件");
   if (task.execution !== undefined && !isExecutionAttempt(task.execution)) throw new InputError("应用执行尝试记录无效");
+  if (task.pendingResume !== undefined && (!isRecord(task.pendingResume) || typeof task.pendingResume.waitKey !== "string"
+    || typeof task.pendingResume.mutationId !== "string" || !/^[\w-]{8,100}$/.test(task.pendingResume.mutationId)
+    || !/^[a-f0-9]{64}$/.test(task.pendingResume.waitKey) || !task.workflowId || !task.resumeReceipts?.length
+    || !Object.hasOwn(task.pendingResume, "input") && !Object.hasOwn(task.pendingResume, "resolution")))
+    throw new InputError("流程待处理的补充记录无效");
   // Only the storage envelope is trusted. Action inputs/results retain their independent schema gates.
   return task as ApplicationTask;
 }
@@ -54,6 +59,9 @@ function taskRequestHash(task: ApplicationTaskInput) {
   // Page bindings decide where results may appear, not whether an operation is a retry.
   delete source.applicationContext;
   return createHash("sha256").update(JSON.stringify([task.actionId, task.input, task.deliveryVersion, source])).digest("hex");
+}
+function resumeHash({ input, resolution }: WorkflowAnswer) {
+  return createHash("sha256").update(JSON.stringify([input ?? null, resolution ?? null])).digest("hex");
 }
 
 export class ApplicationTaskStore {
@@ -107,7 +115,11 @@ export class ApplicationTaskStore {
       if (interrupted) await this.save(id, interrupted);
     });
   }
-  view(task: ApplicationTask) { const { events, mutationId, requestHash, ...value } = task; return structuredClone({ ...value, taskId: task.id, ...(task.execution ? { executionOutcome: executionOutcome(task.execution) } : {}) }); }
+  view(task: ApplicationTask) {
+    const { events, mutationId, requestHash, pendingResume, ...value } = task;
+    return structuredClone({ ...value, taskId: task.id, ...(pendingResume ? { pendingResumeKey: pendingResume.waitKey } : {}),
+      ...(task.execution ? { executionOutcome: executionOutcome(task.execution) } : {}) });
+  }
   async create(id: string, input: ApplicationTaskInput, beforeCreate?: (tasks: readonly ApplicationTask[]) => void) {
     await this.ready;
     return this.serial(id, async () => {
@@ -146,29 +158,51 @@ export class ApplicationTaskStore {
       if (!task) throw new InputError("应用任务不存在");
       if (taskFinished(task)) return this.view(task);
       Object.assign(task, json(patch, 1024 * 1024));
+      if (patch.status && ["completed", "cancelled", "waiting_input", "needs_review"].includes(patch.status)) delete task.pendingResume;
       if (taskFinished(task)) task.finishedAt = now();
       this.event(task, type, patch); await this.save(id, record); return this.view(task);
     });
   }
-  async resume(id: string, taskId: string, { expectedVersion, mutationId, input, resolution }: { expectedVersion: unknown; mutationId: unknown; input?: unknown; resolution?: unknown }, prepare: () => Promise<Partial<ApplicationTask>>) {
+  async resume(id: string, taskId: string, { expectedVersion, mutationId, input, resolution }: WorkflowAnswer & { expectedVersion: unknown; mutationId: unknown },
+    { waitKey, completed, prepare }: { waitKey: string | undefined; completed: boolean; prepare(answer: WorkflowAnswer): Promise<Partial<ApplicationTask>> }) {
     await this.ready;
     if (typeof mutationId !== "string" || !/^[\w-]{8,100}$/.test(mutationId)) throw new InputError("继续任务需要稳定的请求编号");
-    const requestHash = createHash("sha256").update(JSON.stringify([input ?? null, resolution ?? null])).digest("hex");
+    const submitted = structuredClone({ input, resolution });
+    const requestHash = resumeHash(submitted);
     return this.serial(id, async () => {
       const record = await this.record(id), task = record.tasks.find((task) => task.id === taskId);
       if (!task?.workflowId) throw new InputError("这个任务没有可继续的流程检查点");
       const receipt = (task.resumeReceipts ?? []).find((item) => item.mutationId === mutationId);
+      const pending = task.pendingResume?.waitKey === waitKey ? task.pendingResume : undefined;
       if (receipt) {
         if (receipt.requestHash !== requestHash) throw applicationConflict("请求编号已用于不同的继续操作");
-        return { task: this.view(task), created: false };
-      }
-      if (expectedVersion !== task.sequence) throw applicationConflict("任务状态已变化，请刷新后继续");
+        const latest = receipt === task.resumeReceipts!.at(-1) || mutationId === pending?.mutationId;
+        if (!latest || task.status !== "interrupted" || (!pending && !completed))
+          return { task: this.view(task) };
+      } else if (expectedVersion !== task.sequence) throw applicationConflict("任务状态已变化，请刷新后继续");
       if (!["waiting_input", "interrupted", "needs_review", "failed"].includes(task.status)) throw applicationConflict("任务当前不能继续");
-      const patch = await prepare();
-      Object.assign(task, json(patch), { status: "queued", error: null, finishedAt: null });
-      task.resumeReceipts = [...(task.resumeReceipts ?? []), { mutationId, requestHash }].slice(-100);
-      this.event(task, "resuming"); await this.save(id, record);
-      return { task: this.view(task), created: true };
+      if (pending) {
+        const savedHash = resumeHash(pending);
+        const original = task.resumeReceipts!.find(item => item.mutationId === pending.mutationId);
+        if (original && original.requestHash !== savedHash) throw new InputError("已保存的流程答案与接受回执不一致");
+        if ((input !== undefined || resolution !== undefined) && savedHash !== requestHash)
+          throw applicationConflict("此步骤已有已接受的答案，请使用已保存的答案继续");
+      }
+      const answer = pending ? { input: pending.input, resolution: pending.resolution } : submitted;
+      const patch = await prepare(answer);
+      if (!receipt) task.resumeReceipts = [...(task.resumeReceipts ?? []), { mutationId, requestHash }].slice(-100);
+      if (completed) {
+        Object.assign(task, json(patch, 1024 * 1024), { finishedAt: now(), error: null, waiting: null });
+        delete task.pendingResume;
+        this.event(task, "completed", patch);
+      } else {
+        Object.assign(task, json(patch), { status: "queued", error: null, finishedAt: null });
+        if (waitKey) task.pendingResume = { waitKey, mutationId: pending?.mutationId ?? mutationId, ...answer };
+        else delete task.pendingResume;
+        this.event(task, "resuming");
+      }
+      await this.save(id, record);
+      return { task: this.view(task), resume: completed ? undefined : { ...answer, waitKey } };
     });
   }
   async appendArtifact(id: string, taskId: string, artifact: unknown) {

@@ -107,6 +107,8 @@ TypeScript M8 的本地验收已在 Mac ARM64 上用 Node 22.22.2、24.15.0、26
 
 最低 Node 分支的上述安装验证已经完成；最低 macOS 与完整系统认证仍待补齐。现有受管 Python 执行证据不代表任意 Python 依赖都通过；当前文档也不声称真实 Docker 引擎验收已完成。Linux/Windows 原生历史检查不扩展当前 Mac 安装包的支持范围。
 
+Linux 和 Windows 的手动原生检查使用 `.github/workflows/native-check.yml`。它在目标架构安装锁定的构建依赖，生成原生辅助程序后运行 `npm run build`，再从同一编译目录执行原生测试、`doctor` 和失败诊断。
+
 Mac CI 定义在 `.github/workflows/typescript-check.yml`：ARM64 使用同三组 Node，执行依赖安装、严格检查、hygiene、构建、同代次全量测试、preview 检查、实际打包、smoke 和独立安装。工作流定义存在不等于每次远端运行成功，需查看对应提交的实际结果。
 
 ## 7. 发布维护与源码定位

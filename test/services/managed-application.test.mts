@@ -10,6 +10,7 @@ import { AgentScheduler } from "../../src/runtime/agent-scheduler.mjs";
 import { ApplicationService } from "../../src/applications/application-service.mjs";
 import { ApplicationTaskStore } from "../../src/applications/task-store.mjs";
 import { ManagedServiceManager } from "../../src/services/managed-service-manager.mjs";
+import { serviceSummary } from "../../src/services/service-api.mjs";
 import { validateApplicationManifest } from "../../src/applications/application-contract.mjs";
 import type { PathLike } from "fs";
 
@@ -79,10 +80,35 @@ test("真实托管批次执行、等待输入、关闭重启后继续，不重�
   assert.deepEqual(f.calls, [2, 3]);
 });
 
-test("流程已提交结果而任务终态写入中断，重启继续补回结果", async t => {
+test("排队中的流程答案在重启后可用同一请求继续，重复请求只执行一次", async t => {
+  const f = await fixture(t); if (!f.service) return;
+  const { taskId } = await f.service.submit("one", { actionId: "process", input: { values: [3] }, mutationId: "queued-answer-task", deliveryVersion: "v1" });
+  const waiting = await f.service.wait("one", taskId);
+  const lease = await f.agents!.scheduler.acquire({ agentId: "one" });
+  const answer = { input: "周报", expectedVersion: waiting.sequence, mutationId: "queued-answer-accept" };
+  try {
+    assert.equal((await f.service.resume("one", taskId, answer)).task.status, "queued");
+    await f.service.close();
+  } finally { lease.release(); }
+  await f.manager!.close();
+  const { service, manager } = (await f.create())!;
+  const executions = t.mock.method(manager, "run");
+  await assert.rejects(service.resume("one", taskId, { ...answer, input: "另一份答案" }), /请求编号/);
+  await Promise.all([service.resume("one", taskId, answer), service.resume("one", taskId, answer)]);
+  const recovered = await service.wait("one", taskId);
+  assert.equal(recovered.status, "completed");
+  assert.deepEqual(recovered.result, { values: [6], suffix: "周报" });
+  assert.equal(executions.mock.calls.filter(call => call.arguments[0]?.actionId === "finish").length, 1);
+  assert.deepEqual(f.calls, [3]);
+});
+
+test("流程已提交结果而任务终态写入中断，重启后原连接已撤销仍补回结果", async t => {
   const f = await fixture(t); if (!f.service) return;
   const { taskId } = await f.service.submit("one", { actionId: "process", input: { values: [5] }, mutationId: "output-window", deliveryVersion: "v1" });
   const waiting = await f.service.wait("one", taskId), store = f.service.store, update = store.update.bind(store);
+  const revoked = t.mock.method(f.agents!.connections, "assertActive", async () => { throw new Error("连接已撤销"); });
+  await assert.rejects(f.service.resume("one", taskId, { input: "结果", expectedVersion: waiting.sequence, mutationId: "pending-offline" }), /连接已撤销/);
+  revoked.mock.restore();
   const fault = t.mock.method(store, "update", async (...args: Parameters<typeof update>) => {
     if (["completed", "failed"].includes(String(args[2].status))) throw new Error("任务终态写入中断");
     return update(...args);
@@ -92,7 +118,9 @@ test("流程已提交结果而任务终态写入中断，重启继续补回结�
   fault.mock.restore();
   assert.equal((await f.service.workflows.get(waiting.workflowId!)).status, "completed");
   await f.service.close(); await f.manager!.close();
-  const restarted = (await f.create())!.service;
+  const { service: restarted, agents } = (await f.create())!;
+  agents.connections.snapshot = async () => ({ agentId: "one", version: 2, connections: [] });
+  agents.connections.assertActive = async () => { throw new Error("连接已撤销"); };
   const interrupted = await restarted.store.get("one", taskId);
   assert.equal(interrupted.status, "interrupted");
   await restarted.resume("one", taskId, { expectedVersion: interrupted.sequence, mutationId: "recover-output" });
@@ -111,13 +139,29 @@ test("外部副作用结果不明时暂停，核实结果后继续且不重复�
     resolution: { attemptId: objectFields(task.waiting).attemptId, stepId: "batch", index: 0, outcome: "completed", output: "eight" } }));
   const resolution = { mutationId: "resolve-effect", expectedVersion: task.sequence,
     resolution: { attemptId: objectFields(task.waiting).attemptId, stepId: "batch", index: 0, outcome: "completed", output: 8 } };
-  await f.service.resume("one", taskId, resolution);
-  task = await f.service.wait("one", taskId); assert.equal(task.status, "waiting_input"); assert.deepEqual(f.calls, [4]);
-  const replay = await f.service.resume("one", taskId, resolution);
+  const listedTask = async (applications: ApplicationService, services: ManagedServiceManager) => {
+    const summary = await callFixture(serviceSummary, undefined, [{ applications, services,
+      deliveryHistory: async () => [], gateway: { config: async () => ({}) } }, "one"]);
+    return summary.workflowTasks.find(item => item.id === taskId)!;
+  };
+  const lease = await f.agents!.scheduler.acquire({ agentId: "one" });
+  try {
+    await f.service.resume("one", taskId, resolution);
+    assert.equal((await listedTask(f.service, f.manager!)).status, "queued");
+    await f.service.close();
+  } finally { lease.release(); }
+  await f.manager!.close();
+  const { service, manager } = (await f.create())!;
+  const saved = await listedTask(service, manager);
+  assert.equal(saved.status, "interrupted");
+  assert.ok(!objectFields(saved.waiting).inputSchema && !objectFields(saved.waiting).outputSchema);
+  await service.resume("one", taskId, { expectedVersion: saved.version, mutationId: "continue-saved-resolution" });
+  task = await service.wait("one", taskId); assert.equal(task.status, "waiting_input"); assert.deepEqual(f.calls, [4]);
+  const replay = await service.resume("one", taskId, resolution);
   assert.equal(replay.task.sequence, task.sequence);
-  await assert.rejects(f.service.resume("one", taskId, { ...resolution, resolution: { ...resolution.resolution, output: 9 } }), /请求编号/);
-  await f.service.resume("one", taskId, { mutationId: "resolve-final", expectedVersion: task.sequence, input: "checked" });
-  task = await f.service.wait("one", taskId); assert.equal(task.status, "completed"); assert.deepEqual(objectFields(task.result).values, [8]); assert.deepEqual(f.calls, [4]);
+  await assert.rejects(service.resume("one", taskId, { ...resolution, resolution: { ...resolution.resolution, output: 9 } }), /请求编号/);
+  await service.resume("one", taskId, { mutationId: "resolve-final", expectedVersion: task.sequence, input: "checked" });
+  task = await service.wait("one", taskId); assert.equal(task.status, "completed"); assert.deepEqual(objectFields(task.result).values, [8]); assert.deepEqual(f.calls, [4]);
 });
 
 test("应用与群操作使用不同常驻进程，内部流程动作不能直接提交", async (t) => {

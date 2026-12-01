@@ -27,6 +27,21 @@ function resolveInput(value: unknown, { input, outputs, item, response }: { inpu
   if (value.$response === true) return structuredClone(response);
   return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, resolveInput(child, { input, outputs, item, response })]));
 }
+
+export function workflowWaitKey(record: WorkflowRecord) {
+  if (!record.waiting || !["waiting_input", "needs_review"].includes(record.status)) return undefined;
+  return serviceHash([record.id, record.definitionHash, record.status, record.waiting]);
+}
+
+function completedOutputs(record: WorkflowRecord) {
+  const outputs = record.definition.outputs;
+  if (record.status !== "completed" || Object.keys(record.resultRefs).length !== outputs.length || outputs.some(id => {
+    const step = record.steps.find(entry => entry.id === id), ref = record.resultRefs[id];
+    return step?.status !== "completed" || !ref || !step.resultRef
+      || step.resultRef.sha256 !== ref.sha256 || step.resultRef.path !== ref.path;
+  })) throw new ServiceError("invalid_workflow_result_reference");
+  return outputs;
+}
 export class WorkflowController<Context = unknown> {
   declare rootDir: string; declare runAction: (options: WorkflowActionOptions<Context>) => Promise<ServiceResult>; declare onChange: (record: WorkflowRecord) => void | Promise<void>;
   running: Map<string, { controller: AbortController; run: Promise<WorkflowRecord> }>; starting: Map<string, Promise<WorkflowRecord>>; closed: boolean;
@@ -80,19 +95,19 @@ export class WorkflowController<Context = unknown> {
     await privateDirectory(this.directory(record.id)); record.inputRef = await this.resultFile(record, input); await this.save(record);
     return this.execute(record, { signal, context });
   }
-  async resume({ id, input, resolution: rawResolution, signal, context }: WorkflowResumeOptions<Context>) {
+  async readOutput(record: WorkflowRecord) {
+    const outputs = await Promise.all(completedOutputs(record).map(async id => [id, await this.readResult(record, record.resultRefs[id])] as const));
+    return outputs.length === 1 ? outputs[0]![1] : Object.fromEntries(outputs);
+  }
+  async resume({ id, input, resolution: rawResolution, waitKey, signal, context }: WorkflowResumeOptions<Context>) {
     if (this.running.has(id)) throw new ServiceError("workflow_busy");
     const record = await this.get(id), resolution = objectFields(rawResolution);
     // The parent task can still be interrupted after the workflow committed its outputs.
     if (record.status === "completed") {
-      const outputs = record.definition.outputs;
-      if (Object.keys(record.resultRefs).length !== outputs.length || outputs.some(id => {
-        const step = record.steps.find(entry => entry.id === id), ref = record.resultRefs[id];
-        return step?.status !== "completed" || !ref || !step.resultRef
-          || step.resultRef.sha256 !== ref.sha256 || step.resultRef.path !== ref.path;
-      })) throw new ServiceError("invalid_workflow_result_reference");
+      completedOutputs(record);
       return record;
     }
+    if (waitKey !== undefined && waitKey !== workflowWaitKey(record)) throw new ServiceError("workflow_checkpoint_changed");
     if (!["pending", "waiting_input", "interrupted", "needs_review", "failed"].includes(record.status)) throw new ServiceError("workflow_cannot_resume");
     if (record.status === "waiting_input") {
       const step = record.definition.steps.find((item) => item.id === record.waiting!.stepId), state = record.steps.find((item) => item.id === step!.id)!;

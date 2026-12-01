@@ -45,11 +45,26 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: 22.19.0
+          node-version: 22.22.2
           architecture: ${{ matrix.arch }}
           package-manager-cache: false
       - name: Confirm Node platform and architecture
         run: node -e "if (process.arch !== process.env.TASK_ARCH || process.platform !== process.env.TASK_PLATFORM) throw new Error('Runner/Node architecture mismatch')"
+      - name: Install locked dependencies for the native runner
+        shell: bash
+        run: |
+          mkdir .native-check-deps
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+          // The published root targets Mac ARM64. Keep each dependency's own platform constraints.
+          const { os, cpu, ...root } = lock.packages[""];
+          lock.packages[""] = root;
+          writeFileSync(".native-check-deps/package.json", JSON.stringify(root));
+          writeFileSync(".native-check-deps/package-lock.json", JSON.stringify(lock));
+          NODE
+          npm ci --prefix .native-check-deps --ignore-scripts --no-audit --no-fund
+          mv .native-check-deps/node_modules node_modules
       - name: Build Linux helpers with preinstalled tools
         if: runner.os == 'Linux'
         shell: bash
@@ -152,14 +167,18 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: tar.exe -czf $env:TASK_ARCHIVE "native/isolation/bin/win32-${env:TASK_ARCH}/neuma-isolation.exe" "native/projects/bin/win32-${env:TASK_ARCH}/neuma-projects.exe"
+      - name: Compile tests and stage the freshly built native helpers
+        id: compiled
+        run: npm run build
       - name: Test native execution and project adapters serially
+        working-directory: dist/ts-build/package
         run: node --test --test-concurrency=1 test/development-executor.test.mjs test/isolation-native.test.mjs test/project-platform.test.mjs test/project-runtime.test.mjs
       - name: Check installed helper capabilities
-        if: ${{ !cancelled() }}
-        run: node bin/neuma.cjs doctor
+        if: ${{ !cancelled() && steps.compiled.outcome == 'success' }}
+        run: node dist/ts-build/package/bin/neuma.cjs doctor
       - name: Diagnose failed isolation with bounded canary and DLL fields
-        if: ${{ failure() && !cancelled() }}
-        run: node .github/scripts/diagnose-isolation.mjs
+        if: ${{ failure() && !cancelled() && steps.compiled.outcome == 'success' }}
+        run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
       - name: Upload helper archive for inspection
         if: ${{ !cancelled() && hashFiles(env.TASK_ARCHIVE) != '' }}
         uses: actions/upload-artifact@v7

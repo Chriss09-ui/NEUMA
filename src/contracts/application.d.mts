@@ -25,11 +25,13 @@ export interface ApplicationTaskInput extends UnknownRecord {
 }
 export interface TaskArtifact extends UnknownRecord { path: string; snapshotId?: string; name?: unknown; size?: unknown; sha256?: unknown }
 export interface TaskEvent extends UnknownRecord { type: string; seq: number; at: string; taskId: string }
+export interface WorkflowAnswer { input?: unknown; resolution?: unknown }
 export interface ApplicationTask extends ApplicationTaskInput {
   id: string; agentId: string; status: string; sequence: number; requestHash: string; createdAt: string; updatedAt: string;
   execution?: ExecutionAttempt;
   progress: unknown; result: unknown; artifacts: TaskArtifact[]; events: TaskEvent[];
   allowNetwork?: boolean | undefined; waiting?: unknown; workflowId?: string; resumeReceipts?: { mutationId: string; requestHash: string }[];
+  pendingResume?: WorkflowAnswer & { waitKey: string; mutationId: string };
   error?: string | null; finishedAt?: string | null;
 }
 export interface TaskRecord { version: 1; agentId: string; tasks: ApplicationTask[]; [key: string]: unknown }
