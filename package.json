@@ -61,6 +61,7 @@
     "@modelcontextprotocol/node": "2.1.1",
     "@modelcontextprotocol/server": "2.3.1",
     "ajv": "8.20.0",
+    "google-auth-library": "10.6.2",
     "katex": "0.19.0",
     "marked": "18.1.1",
     "semver": "7.8.5",

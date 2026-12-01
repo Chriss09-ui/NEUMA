@@ -283,8 +283,9 @@ export class AgentConnectionStore {
   async modelConfig(snapshot: ConnectionSnapshot, platformConfig: ModelConfig) {
     const connection = await this.resolveKind(snapshot, "model");
     const { modelAuthType: _unused, ...platform } = platformConfig;
-    return connection ? { ...platform, chatUrl: connection.baseUrl, apiKey: connection.secret, model: connection.model,
-      modelAuthType: connection.authType, llmConfigured: true } : platform;
+    if (!connection) return platformConfig.modelAuthType === "vertex-adc" ? platformConfig : platform;
+    return { ...platform, chatUrl: connection.baseUrl, apiKey: connection.secret, model: connection.model,
+      modelAuthType: connection.authType, llmConfigured: true };
   }
   async recordResult(snapshot: ConnectionSnapshot, connectionId: string, success: boolean, reason?: unknown) {
     try {

@@ -683,6 +683,18 @@
                 <span id="settings-llm-status" class="status">检查中</span>
               </div>
               <label class="field">
+                <span class="field-name">模型接入方式</span>
+                <select id="settings-provider">
+                  <option value="api-key">兼容接口 · API Key</option>
+                  <option value="vertex">Google Cloud · Vertex AI</option>
+                </select>
+              </label>
+              <label id="settings-vertex-field" class="field" hidden>
+                <span class="field-name">Google Cloud 项目 ID</span>
+                <input id="settings-vertex-project" type="text" spellcheck="false" placeholder="例如 office-agent-123" pattern="[a-z][a-z0-9\-]{4,28}[a-z0-9]">
+                <span class="field-help">选择已关联额度并启用 Vertex AI API 的项目。首次使用时在终端运行 <code>gcloud auth application-default login</code>。</span>
+              </label>
+              <label id="settings-url-field" class="field">
                 <span class="field-name">接口地址</span>
                 <input id="settings-chat-url" type="url" required spellcheck="false" placeholder="https://api.xiaomimimo.com/v1/chat/completions">
                 <span class="field-help">以 /chat/completions 结尾。<button id="settings-use-mimo" class="inline-button" type="button">使用小米 MiMo 按量付费地址</button></span>
@@ -691,7 +703,7 @@
                 <span class="field-name">模型名</span>
                 <input id="settings-model" type="text" required spellcheck="false" placeholder="mimo-v2.6-pro">
               </label>
-              <div class="field">
+              <div id="settings-key-field" class="field">
                 <label class="field-name" for="settings-api-key">API Key</label>
                 <div class="secret-input">
                   <input id="settings-api-key" type="password" spellcheck="false" autocomplete="new-password">

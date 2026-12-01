@@ -21,6 +21,7 @@ import { piSessionManager, piSessionPolicy } from "./pi-session-state.mjs";
 import { modelIdleTimeoutMs, withModelIdleTimeout } from "./model-idle-timeout.mjs";
 import { boundModelResponse } from "./model-stream-bounds.mjs";
 import { admitModelRequest } from "./model-admission.mjs";
+import { vertexProjectAt, vertexReplayHooks, withVertexAuth } from "./vertex.mjs";
 import type { ExecutionSession } from "./execution-port.mjs";
 type Failure = ReturnType<typeof classifyModelFailure>;
 interface RetryState { attempt: number; failed: boolean; failure?: Failure | null }
@@ -283,6 +284,8 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
   });
   const transport = new EnvHttpProxyAgent({ headersTimeout: 0, bodyTimeout: 0, allowH2: false, proxyTunnel: true });
   const anonymousModel = config.modelAuthType === "none";
+  const vertex = config.modelAuthType === "vertex-adc";
+  const providerId = vertex ? "neuma-vertex-" + vertexProjectAt(config.chatUrl) : "neuma";
   let connectionFailed = false, session: AgentSession | undefined, runtimeError: unknown, lastRequestRejection: ModelRequestRejection | undefined, purpose = "agent", retryAttempt = 0;
   const secureHistory = () => {
     if (sessionStorage && session?.sessionFile && existsSync(session.sessionFile)) chmodSync(session.sessionFile, 0o600);
@@ -293,7 +296,7 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
     session?.setAutoCompactionEnabled(false);
     void session?.abort().catch(() => {});
   };
-  const fetchWithIdleTimeout = withModelIdleTimeout((input, options) => transportFetch(input, { ...options, dispatcher: transport }), {
+  const fetchWithIdleTimeout = withModelIdleTimeout(withVertexAuth(config, (input, options) => transportFetch(input, { ...options, dispatcher: transport })), {
     idleTimeoutMs,
     onDiagnostic: (diagnostic) => halt(new ProviderError("模型连续未返回响应数据，已停止等待；已有进度保留", {
       stage: "llm", reason: "api_idle_timeout", ...diagnostic,
@@ -326,7 +329,7 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
   }
   const extensionRuntime = sdk.createExtensionRuntime();
   const extension = await loadExtensionFromFactory(policy.factory, cwd, sdk.createEventBus(), extensionRuntime, "<inline:neuma-runtime>");
-  modelRuntime.registerProvider("neuma", {
+  modelRuntime.registerProvider(providerId, {
     baseUrl, api: "openai-completions", authHeader: true,
     streamSimple: (model, context, options) => lazyStream(model, async () => {
       if (runtimeError) {
@@ -352,7 +355,16 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
       }
       options?.signal?.throwIfAborted();
       policy.startRequest();
-      return streamSimple(model, requestContext, { ...options, maxTokens: maxOutputTokens, fetch: fetchModel, maxRetries: 0 });
+      const streamOptions = { ...options, maxTokens: maxOutputTokens, fetch: fetchModel, maxRetries: 0 };
+      if (!vertex) return streamSimple(model, requestContext, streamOptions);
+      const replay = vertexReplayHooks(config);
+      return streamSimple(model, requestContext, { ...streamOptions,
+        onPayload: async (payload, target) => replay.onPayload(await options?.onPayload?.(payload, target) ?? payload),
+        onProviderStreamEvent: async (chunk, target) => {
+          await options?.onProviderStreamEvent?.(chunk, target);
+          replay.onProviderStreamEvent(chunk);
+        },
+      });
     }),
     models: [{ id: config.model!, name: config.model!, reasoning: profile.reasoning, input: [...profile.input],
       // Pi requires cost metadata. These placeholders do not represent the provider's actual prices.
@@ -362,9 +374,9 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
       ...(profile.inputLimits ? { inputLimits: profile.inputLimits } : {}) }],
   });
   // Pi requires a nonempty key even for an anonymous endpoint; the transport strips the synthetic header.
-  await modelRuntime.setRuntimeApiKey("neuma", anonymousModel ? "neuma-anonymous-placeholder" : config.apiKey!);
+  await modelRuntime.setRuntimeApiKey(providerId, vertex ? "vertex-adc" : anonymousModel ? "neuma-anonymous-placeholder" : config.apiKey!);
   ({ session } = await sdk.createAgentSession({
-    cwd, agentDir: join(dataDir, "pi"), modelRuntime, model: modelRuntime.getModel("neuma", config.model!)!,
+    cwd, agentDir: join(dataDir, "pi"), modelRuntime, model: modelRuntime.getModel(providerId, config.model!)!,
     resourceLoader: controlledResources({ extensions: [extension], errors: [], runtime: extensionRuntime }, systemPrompt),
     tools: customTools.map((item) => item.name),
     // Pi accepts these registered JSON schemas at runtime; its TSchema declaration also asks

@@ -387,6 +387,11 @@ export interface PageElements {
   "settings-save": HTMLElementTagNameMap["button"];
   "settings-title": HTMLElementTagNameMap["h1"];
   "settings-use-mimo": HTMLElementTagNameMap["button"];
+  "settings-provider": HTMLSelectElement;
+  "settings-key-field": HTMLDivElement;
+  "settings-url-field": HTMLLabelElement;
+  "settings-vertex-field": HTMLLabelElement;
+  "settings-vertex-project": HTMLInputElement;
   "setup-banner": HTMLElementTagNameMap["div"];
   "sidebar-agent-list": HTMLElementTagNameMap["nav"];
   "sidebar-agent-rail": HTMLElementTagNameMap["div"];

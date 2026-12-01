@@ -355,11 +355,12 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   };
   const saveSettings = (updates: Record<string, string>) => {
     const result = settingsQueue.then(async () => {
+      const nextConfig = getProviderConfig({ ...configEnv(config), ...updates });
       try { await writeEnvFile(envPath, updates); }
       catch { throw new InputError("无法写入本机 .env 文件，请检查文件权限"); }
       await mainAgent?.close!({ permanent: false });
       await collaboration?.close!({ permanent: false });
-      Object.assign(config, getProviderConfig({ ...configEnv(config), ...updates }));
+      Object.assign(config, nextConfig);
       if (!injectedProviders) providers = requirementProviders();
       // Keep the file, active config and session reset in the same save order.
       await projectAgent.dispose?.();

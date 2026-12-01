@@ -59,7 +59,7 @@ neuma
 
 ### 2. 连接模型
 
-打开左下角「设置」，在「模型服务」中填写**接口地址、模型名和 API Key**。使用兼容 OpenAI Chat Completions 的接口，地址以 `/chat/completions` 结尾，模型需要支持流式回复和工具调用。可以先点「测试连接」，再点「保存设置」。需要模型处理的内容会发给所选服务商，费用按其规则计算。
+打开左下角「设置 → 模型服务」。选择「Google Cloud · Vertex AI」后，填写已启用 Vertex AI API 的 **Google Cloud 项目 ID**，默认模型为 Gemini 4 Hydrogen。首次在本机运行 `gcloud auth application-default login` 完成登录。其他兼容服务选择「兼容接口 · API Key」，填写以 `/chat/completions` 结尾的接口地址、模型名和 API Key。模型需支持流式回复和工具调用。点「测试连接」后可保存设置。模型请求由所选服务商计费。
 
 可在设置里另行连接 Jev，用于架构和研发的逐项评审。每条争议只发送与它有关的原文和反证。普通上下文超限会显示具体原因，并保留这条意见的进度。[模型连接与失败提示](docs/user-guide.md#源码版启动)
 

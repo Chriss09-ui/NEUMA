@@ -11,10 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExecutionSession as createPiSession, classifyModelFailure } from "./runtime/execution-runtime.mjs";
 import { withModelIdleTimeout } from "./runtime/model-idle-timeout.mjs";
+import { VertexLoginError, vertexProjectAt, withVertexAuth } from "./runtime/vertex.mjs";
 interface ProbeOptions { fetchImpl?: FetchPort; signal?: AbortSignal | undefined; timeoutMs?: number }
 interface ProbeRequest { url: string; model: string; apiKey: string; request: unknown; stage: string; validReply(payload: unknown): boolean; missingMessage: string }
 
-const OVERRIDE_FIELDS = new Set<PropertyKey>(["chatUrl", "model", "apiKey"]);
+const OVERRIDE_FIELDS = new Set<PropertyKey>(["chatUrl", "model", "apiKey", "vertexProject"]);
 const JEV_OVERRIDE_FIELDS = new Set<PropertyKey>(["jevModel", "jevApiKey", "clear"]);
 const MAX_RESPONSE_BYTES = 64 * 1_024;
 class ProbeError extends ProviderError {}
@@ -29,7 +30,7 @@ function probeConfig(config: ModelConfig, body: unknown) {
   }
   const input = objectFields(body);
   if (Reflect.ownKeys(body).some((field) => !OVERRIDE_FIELDS.has(field))) {
-    throw new InputError("模型测试只接受接口地址、模型名和 API Key");
+    throw new InputError("模型测试只接受模型名、接口地址和 API Key，或 Vertex 项目 ID");
   }
   const overrides: UnknownRecord = {};
   for (const field of OVERRIDE_FIELDS as Set<string>) {
@@ -43,7 +44,8 @@ function probeConfig(config: ModelConfig, body: unknown) {
   if (!effective.llmConfigured) {
     throw new InputError("请先填写接口地址、模型名和 API Key；已保存的 API Key 可以留空沿用");
   }
-  settingsUpdates({ chatUrl: effective.chatUrl, model: effective.model, apiKey: effective.apiKey });
+  if (effective.modelAuthType === "vertex-adc") settingsUpdates({ vertexProject: vertexProjectAt(effective.chatUrl), model: effective.model });
+  else settingsUpdates({ chatUrl: effective.chatUrl, model: effective.model, apiKey: effective.apiKey });
   return effective;
 }
 
@@ -101,6 +103,7 @@ function httpFailure(status: number, stage: string) {
 }
 
 function requestFailure(error: unknown, timedOut: boolean, stage: string) {
+  if (error instanceof VertexLoginError) return probeError(error.message, "authentication", {}, stage);
   const label = stage === "jev" ? "Jev " : "模型";
   const timeoutMessage = stage === "jev" ? "Jev 连通性测试超时，请稍后重试"
     : "模型连续未返回响应数据，已停止本次测试，请检查接口地址或稍后重试";
@@ -169,7 +172,7 @@ function hasReply(raw: unknown): boolean {
 export async function testModelConnection(config: ModelConfig = {}, body: unknown = {}, { fetchImpl = fetch, signal: externalSignal, timeoutMs = 15_000 }: ProbeOptions = {}) {
   const effective = probeConfig(config, body);
   const request: UnknownRecord = {
-    model: effective.model, stream: false, max_tokens: 32,
+    model: effective.model, stream: false, max_tokens: effective.modelAuthType === "vertex-adc" ? 256 : 32,
     messages: [{ role: "user", content: "Reply with OK only." }],
   };
   if (/(^|\.)xiaomimimo\.com$/.test(new URL(effective.chatUrl).hostname)) {
@@ -178,7 +181,7 @@ export async function testModelConnection(config: ModelConfig = {}, body: unknow
   return probeConnection({ url: effective.chatUrl, model: effective.model, apiKey: effective.apiKey,
     request, stage: "llm", validReply: hasReply,
     missingMessage: "模型接口未返回有效的模型回复，请检查模型名和接口配置" },
-  { fetchImpl, signal: externalSignal, timeoutMs });
+  { fetchImpl: withVertexAuth(effective, fetchImpl), signal: externalSignal, timeoutMs });
 }
 
 export async function testAgentModelConnection(config: ModelConfig = {}, body: unknown = {},
@@ -316,6 +319,11 @@ async function probeConnection({ url, model, apiKey, request, stage, validReply,
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
       const status = Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ? response.status : 0;
+      if (vertexProjectAt(url) && (status === 401 || status === 403)) {
+        throw probeError(status === 401 ? "Google Cloud 登录无效，请重新运行 gcloud auth application-default login"
+          : "Google Cloud 拒绝访问，请检查项目的结算、Vertex AI API、模型调用和服务使用权限",
+        "authentication", { httpStatus: status }, stage);
+      }
       throw httpFailure(status, stage);
     }
     const payload = await readResponse(response, signal, aborted, stage);

@@ -17,6 +17,8 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { InputError, ProviderError } from "../../src/requirements/core.mjs";
 import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createRequire } from "node:module";
+import { GoogleAuth } from "google-auth-library";
 
 const config = Object.freeze({
   chatUrl: "https://example.test/v1/chat/completions", model: "example-model", apiKey: "synthetic-test-key",
@@ -375,6 +377,55 @@ test("真实 Pi SDK 构建能力探针持续收到数据时超过旧总时限仍
   assert.ok(requests.every((request) => objectFields(request).stream === true && objectFields(request).max_tokens === 512));
   assert.deepEqual(recordArray(objectFields(requests[0]).tools).map((tool) => objectFields(tool.function).name), ["check_agent_connection"]);
   assert.equal(recordArray(objectFields(requests[1]).messages).findLast((message) => message.role === "tool")!.tool_call_id, "probe-call");
+});
+
+test("Vertex 在每轮请求取得有效凭据，真实 Pi 工具回执带回所属调用的 Google 签名", async (t) => {
+  const project = "office-demo-123", model = "google/gemini-4-hydrogen";
+  const draft = { vertexProject: project, model };
+  const requests: Record<string, unknown>[] = [], authorization: (string | null)[] = [];
+  let tokens = 0;
+  t.mock.method(GoogleAuth.prototype, "getAccessToken", async () => "synthetic-access-" + ++tokens);
+  const transport = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("undici") as { fetch: typeof fetch };
+  t.mock.method(transport, "fetch", async (url: Parameters<typeof fetch>[0], init: RequestInit) => {
+    assert.equal(String(url), "https://aiplatform.googleapis.com/v1/projects/office-demo-123/locations/global/endpoints/openapi/chat/completions");
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("x-goog-user-project"), project);
+    authorization.push(headers.get("authorization"));
+    const body = objectFields(JSON.parse(String(init.body))); requests.push(body);
+    const chunk = (delta: unknown, finish_reason: string | null = null) => "data: " +
+      JSON.stringify({ id: "vertex-response-" + requests.length, model, choices: [{ index: 0, delta, finish_reason }] }) + "\n\n";
+    let events: string;
+    if (requests.length === 1) {
+      events = chunk({ tool_calls: [{ index: 0, id: "first-call", type: "function",
+        function: { name: "check_agent_connection", arguments: '{"challenge":"neuma-agent-probe"}' } }] })
+        + chunk({ tool_calls: [{ index: 0, extra_content: { google: { thought_signature: "opaque-fixture-signature" } } }] })
+        + chunk({}, "tool_calls");
+    } else {
+      const tool = recordArray(body.messages).findLast(message => message.role === "tool")!;
+      events = chunk({ content: "OK " + JSON.parse(String(tool.content)).receipt }) + chunk({}, "stop");
+    }
+    return new Response(events + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  });
+  const result = await testAgentModelConnection({}, draft);
+  assert.equal(result.toolRoundTrip, true);
+  assert.deepEqual(authorization, ["Bearer synthetic-access-1", "Bearer synthetic-access-2"]);
+  const replay = recordArray(requests[1]!.messages).findLast(message => message.role === "assistant")!;
+  const [call] = recordArray(replay.tool_calls);
+  assert.equal(call!.id, "first-call");
+  assert.deepEqual(call!.extra_content, { google: { thought_signature: "opaque-fixture-signature" } });
+  assert.equal(replay.reasoning_details, undefined);
+  assert.ok(requests.every(request => request.reasoning_effort === "low"));
+});
+
+test("Vertex 项目和登录出错时短测不发送模型请求，也不暴露认证错误正文", async (t) => {
+  let tokens = 0;
+  t.mock.method(GoogleAuth.prototype, "getAccessToken", async () => { tokens++; throw new Error("synthetic-private-detail"); });
+  const offline = { fetchImpl: async () => assert.fail("无有效凭据时不得发送模型请求") };
+  await assert.rejects(testModelConnection(config, { vertexProject: "fake/other-host" }, offline), InputError);
+  assert.equal(tokens, 0);
+  await assert.rejects(testModelConnection(config, { vertexProject: "office-demo-123" }, offline), (error: Error) =>
+    /gcloud auth application-default login/.test(error.message) && !error.message.includes("synthetic-private-detail"));
+  assert.equal(tokens, 1);
 });
 
 test("真实 Pi SDK 构建能力探针连续无响应会停止，且不泄漏正文", async (t) => {

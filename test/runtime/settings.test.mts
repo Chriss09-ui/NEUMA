@@ -13,6 +13,32 @@ const profileTarget = { chatUrl: "https://gateway.example.test/v1/chat/completio
 const profile = { schemaVersion: 1, target: profileTarget, api: "openai-completions", contextWindow: 65536,
   maxOutputTokens: 12000, reasoning: true, input: ["text"], compat: { thinkingFormat: "zai", maxTokensField: "max_tokens" } };
 
+test("只填项目 ID 即可保存并重载 Vertex，认证目的地不合法时原配置保持可用", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "neuma-vertex-settings-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const envPath = join(dir, "fixture-config.txt");
+  const config = getProviderConfig({});
+  const handler = createRequestHandler({ config, envPath, projects: {}, projectAgent: { dispose: async () => {} },
+    prototypeAgents: { close: async () => {} } });
+  const saved = await invoke(handler, "POST", "/api/settings", { vertexProject: "office-demo-123" });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.vertexProject, "office-demo-123");
+  assert.equal(saved.body.llmConfigured, true);
+  assert.equal(saved.body.model, "google/gemini-4-hydrogen");
+  const file = await readFile(envPath, "utf8");
+  const reloaded = getProviderConfig(parseEnv(file));
+  assert.equal(reloaded.modelAuthType, "vertex-adc");
+  assert.equal(reloaded.apiKey, "");
+  assert.equal(reloaded.chatUrl, "https://aiplatform.googleapis.com/v1/projects/office-demo-123/locations/global/endpoints/openapi/chat/completions");
+  const rejected = await invoke(handler, "POST", "/api/settings", { chatUrl: profileTarget.chatUrl });
+  assert.equal(rejected.status, 400);
+  assert.equal(await readFile(envPath, "utf8"), file);
+  const switched = await invoke(handler, "POST", "/api/settings", { vertexProject: "", ...profileTarget });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.body.vertexProject, undefined);
+  assert.equal(switched.body.llmConfigured, false);
+});
+
 test("能力配置经设置接口保存重载，保留旧无响应时限且不暴露密钥", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "neuma-model-profile-settings-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -54,7 +80,7 @@ test("能力配置拒绝未经支持的协议、任意参数和秘密字段，�
   assert.throws(() => getProviderConfig({ NEUMA_LLM_MODEL_PROFILE: "not-json" }), /模型能力配置无效/);
 });
 
-async function invoke(handler: RequestHandler, method: string, url: string, body: { modelProfile?: { schemaVersion: number; target: { chatUrl: string; model: string; }; api: string; contextWindow: number; maxOutputTokens: number; reasoning: boolean; input: string[]; compat: { thinkingFormat: string; maxTokensField: string; }; }|{ api: string; schemaVersion: number; target: { chatUrl: string; model: string; }; contextWindow: number; maxOutputTokens: number; reasoning: boolean; input: string[]; compat: { thinkingFormat: string; maxTokensField: string; }; }|{ apiKey: string; schemaVersion: number; target: { chatUrl: string; model: string; }; api: string; contextWindow: number; maxOutputTokens: number; reasoning: boolean; input: string[]; compat: { thinkingFormat: string; maxTokensField: string; }; }|{ samplingParams: { model: string; }; schemaVersion: number; target: { chatUrl: string; model: string; }; api: string; contextWindow: number; maxOutputTokens: number; reasoning: boolean; input: string[]; compat: { thinkingFormat: string; maxTokensField: string; }; }|{ contextWindow: string; schemaVersion: number; target: { chatUrl: string; model: string; }; api: string; maxOutputTokens: number; reasoning: boolean; input: string[]; compat: { thinkingFormat: string; maxTokensField: string; }; }; jevModel?: string; model?: string; clear?: string[]; apiKey?: string; jevApiKey?: string; }|undefined = undefined) {
+async function invoke(handler: RequestHandler, method: string, url: string, body?: Record<string, unknown>) {
   const input = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
   const request = Object.assign(input, { method, url, headers: body === undefined ? {} : { "content-type": "application/json" } });
   const result: {status:number|null;text:string} = { status: null, text: "" };

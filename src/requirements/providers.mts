@@ -2,6 +2,7 @@ import type { ProviderConfig, Providers, TurnInput, JudgeInput, ReaskInput, Pref
 import type { RequirementDraft, RequirementIssue, EvidenceMessage, RequirementDerivation, SystemCheck, IssueDecision, Consultation, PreflightResponse, DeferredIssue } from "../contracts/requirements.mjs";
 import type { TaskSpecV1 } from "../contracts/versions.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
+import { vertexProjectAt, withVertexAuth, VertexLoginError } from "../runtime/vertex.mjs";
 import type { FetchPort, ModelResponseTransport } from "../runtime/model-idle-timeout.mjs";
 import { objectFields, isRecord, isArray, errorField } from "../runtime/type-boundary.mjs";
 interface ChatMessage { role: string; content: string }
@@ -10,7 +11,7 @@ interface SourceReference { referenceId: string; messageId: string; role: string
 type Fact = ReturnType<typeof projectRequirementFacts>[number];
 type ProofScope = ReturnType<typeof requirementProofScope>;
 type SystemBasis = ReturnType<typeof systemAssessmentBasis>;
-import { ProviderError } from "./core.mjs";
+import { InputError, ProviderError } from "./core.mjs";
 import { preflightRejection, safePreflightDiagnostic } from "./preflight-diagnostics.mjs";
 import timers from "node:timers/promises";
 import { readModelReply } from "./requirement-stream.mjs";
@@ -294,6 +295,8 @@ export function getProviderConfig(env: NodeJS.ProcessEnv = process.env): Provide
   const chatUrl = configValue(env, "NEUMA_LLM_CHAT_URL");
   const model = configValue(env, "NEUMA_LLM_MODEL");
   const apiKey = configValue(env, "NEUMA_LLM_API_KEY");
+  const vertex = configValue(env, "NEUMA_LLM_AUTH_TYPE") === "vertex-adc";
+  if (vertex && !vertexProjectAt(chatUrl)) throw new InputError("Vertex 认证需要所选 Google Cloud 项目的官方接口地址");
   const jevApiKey = configValue(env, "TYPESAFE_API_KEY");
   const jevModel = configValue(env, "TYPESAFE_MODEL") || "jev-1.14.0";
   const configuredTimeout = Number(configValue(env, "NEUMA_LLM_TIMEOUT_MS"));
@@ -304,7 +307,8 @@ export function getProviderConfig(env: NodeJS.ProcessEnv = process.env): Provide
   return {
     chatUrl, model, apiKey, jevApiKey, jevModel, llmTimeoutMs,
     modelProfile: readModelProfile(configValue(env, "NEUMA_LLM_MODEL_PROFILE")),
-    llmConfigured: Boolean(chatUrl && model && apiKey),
+    modelAuthType: vertex ? "vertex-adc" : undefined,
+    llmConfigured: Boolean(chatUrl && model && (vertex || apiKey)),
     jevConfigured: Boolean(jevApiKey),
   };
 }
@@ -320,6 +324,7 @@ function providerError(message: string, label: string, reason: string, details: 
 }
 
 function requestFailure(input: unknown, label: string, timeoutMs: number, signal: AbortSignal, attempt = 1, externalSignal?: AbortSignal) {
+  if (input instanceof VertexLoginError) return providerError(input.message, label, "authentication");
   const error = objectFields(input);
   if (externalSignal?.aborted) return new DOMException("操作已取消", "AbortError");
   const note = retryNote(attempt);
@@ -801,6 +806,7 @@ export function requirementMessageContext({ message, lastQuestion, userMessages,
 }
 
 export function makeProviders(config: Partial<ProviderConfig> = getProviderConfig(), fetchImpl: FetchPort<ModelResponseTransport> = fetch, integrations: ProviderIntegrations = {}): Providers {
+  const modelFetch = withVertexAuth(config, fetchImpl);
   const generateDraft = async ({ message, previousDraft, lastQuestion, userMessages = [], signal,
     evidenceMessages, consultation, platform, taskSpecVersion }: TurnInput) => {
     if (!config.llmConfigured) {
@@ -836,7 +842,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
       body.thinking = { type: "disabled" };
     } else body.max_tokens = modelOutputBudget(config, 8192);
     const requestDraft = async (requestBody = body) => parseModelContent(await postJson(config.chatUrl!, requestBody,
-      config.apiKey!, modelIdleTimeoutMs(config), fetchImpl, "兼容模型", true, signal));
+      config.apiKey!, modelIdleTimeoutMs(config), modelFetch, "兼容模型", true, signal));
     const initial = await requestDraft();
     if (!taskSpecVersion || objectFields(initial.draft).taskSpec === undefined) return initial;
     let initialSpec;
@@ -923,7 +929,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
       body.thinking = { type: "disabled" };
     } else body.max_tokens = modelOutputBudget(config, 1024);
     return parseModelContent(await postJson(config.chatUrl!, body, config.apiKey!, modelIdleTimeoutMs(config),
-      fetchImpl, "兼容模型", true, signal));
+      modelFetch, "兼容模型", true, signal));
   } : null;
 
   const streamReply = async ({ summary, signal: externalSignal, onDelta }: Parameters<NonNullable<Providers["streamReply"]>>[0]) => {
@@ -934,7 +940,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
     if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
     const timeoutMs = modelIdleTimeoutMs(config);
     const signal = externalSignal ?? new AbortController().signal;
-    const request = withModelIdleTimeout(fetchImpl, { idleTimeoutMs: timeoutMs });
+    const request = withModelIdleTimeout(modelFetch, { idleTimeoutMs: timeoutMs });
     const body: ChatBody = {
       model: config.model!,
       stream: true,
@@ -1060,7 +1066,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
         body.response_format = { type: "json_object" }; body.thinking = { type: "disabled" };
       } else body.max_tokens = modelOutputBudget(config, 8192);
       try { return parseModelContent(await postJson(config.chatUrl!, body, config.apiKey!, modelIdleTimeoutMs(config),
-        fetchImpl, "兼容模型", true, signal)); }
+        modelFetch, "兼容模型", true, signal)); }
       catch (error) { note(typeof context[0]?.content === "string" && context[0]!.content.startsWith(ISSUE_REVIEW_PROMPT) ? "issue_review" : "assessment",
         ["invalid_json", "invalid_model_json"].includes(String(objectFields(errorField(error, "diagnostic")).reason)) ? "model_invalid_json" : "model_api_failed"); throw attachDiagnostic(error); }
     };

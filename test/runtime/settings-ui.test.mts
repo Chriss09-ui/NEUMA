@@ -101,6 +101,18 @@ test("快捷地址属于未保存修改，返回设置时不会被服务端旧�
   assert.equal(ui.get("settings-chat-url").value, "https://api.xiaomimimo.com/v1/chat/completions");
 });
 
+test("Vertex 草稿只提交项目和模型，测试与保存均不会发送其他服务商的密钥", async () => {
+  const ui = await setup();
+  await ui.input("settings-api-key", "synthetic-other-provider");
+  await ui.input("settings-provider", "vertex");
+  await ui.input("settings-vertex-project", " office-demo-123 ");
+  assert.equal(ui.get("settings-model").value, "google/gemini-4-hydrogen");
+  await ui.click("settings-model-test");
+  assert.deepEqual(ui.requests.at(-1)!.body, { vertexProject: "office-demo-123", model: "google/gemini-4-hydrogen" });
+  await ui.submit();
+  assert.deepEqual(ui.requests.at(-1)!.body, { vertexProject: "office-demo-123", model: "google/gemini-4-hydrogen" });
+});
+
 test("保存后旧读取结果和旧读取失败都不能回写表单或错误", async () => {
   for (const failure of [false, true]) {
     const pending = deferred(); let loads = 0;

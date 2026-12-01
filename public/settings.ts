@@ -1,11 +1,14 @@
 import { errorInfo } from "./ui-types.js";
 type ModelKind = "model" | "jev";
 interface SecretView { set: boolean; hint?: string | undefined }
-interface SettingsView { chatUrl: string; model: string; jevModel: string; apiKey: SecretView; jevApiKey: SecretView; llmConfigured: boolean; jevConfigured: boolean }
+interface SettingsView { chatUrl: string; model: string; vertexProject?: string; jevModel: string; apiKey: SecretView; jevApiKey: SecretView; llmConfigured: boolean; jevConfigured: boolean }
 import { pageElement, type PageElements } from "./page-elements.js";
 const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id);
 const MIMO_URL = "https://api.xiaomimimo.com/v1/chat/completions";
 const form = byId("settings-form");
+const provider = byId("settings-provider"), project = byId("settings-vertex-project");
+const vertexSelected = () => provider.value === "vertex";
+let customModel = "", vertexModel = "google/gemini-4-hydrogen";
 const fields = { chatUrl: byId("settings-chat-url"), model: byId("settings-model"), apiKey: byId("settings-api-key"),
   jevApiKey: byId("settings-jev-key"), jevModel: byId("settings-jev-model") };
 let current: SettingsView | null = null, saving = false, clearJev = false;
@@ -29,9 +32,12 @@ function setStatus(id: keyof PageElements, configured: boolean, optional: boolea
 function fill(settings: SettingsView, preserveEdits = false) {
   current = settings;
   if (!preserveEdits) { editedFields.clear(); clearJev = false; }
+  if (!editedFields.has("provider")) provider.value = settings.vertexProject ? "vertex" : "api-key";
+  if (!editedFields.has("vertexProject")) project.value = settings.vertexProject ?? "";
   for (const [key, field] of Object.entries(fields)) {
     if (!editedFields.has(key)) field.value = ["apiKey", "jevApiKey"].includes(key) ? "" : settings[key as "chatUrl" | "model" | "jevModel"];
   }
+  if (settings.vertexProject && !editedFields.has("chatUrl")) fields.chatUrl.value = "";
   fields.apiKey.placeholder = settings.apiKey.set ? "••••••••••••" : "粘贴 API Key";
   fields.jevApiKey.placeholder = settings.jevApiKey.set ? "••••••••••••" : "粘贴 TypeSafe API Key";
   byId("settings-api-key-help").textContent = keyHelp(settings.apiKey, false);
@@ -67,6 +73,13 @@ for (const [key, field] of Object.entries(fields)) field.addEventListener("input
 
 function updateControls() {
   for (const el of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")) el.disabled = saving || !!modelTest;
+  const vertex = vertexSelected();
+  provider.disabled = saving || !!modelTest;
+  byId("settings-vertex-field").hidden = !vertex;
+  byId("settings-url-field").hidden = byId("settings-key-field").hidden = vertex;
+  fields.chatUrl.required = !vertex; project.required = vertex;
+  fields.chatUrl.disabled = fields.apiKey.disabled = provider.disabled || vertex;
+  project.disabled = provider.disabled || !vertex;
   byId("settings-save").textContent = saving ? "保存中…" : "保存设置";
   for (const kind of ["model", "jev"] as const) {
     const testing = modelTest?.kind === kind;
@@ -95,9 +108,10 @@ function invalidateTest(kind: ModelKind) {
 async function testConnection(kind: ModelKind = "model") {
   if (saving || modelTest || loading || !current) return;
   const body: Record<string, string | string[]> = kind === "jev" ? { jevModel: fields.jevModel.value.trim() }
-    : { chatUrl: fields.chatUrl.value.trim(), model: fields.model.value.trim() };
+    : vertexSelected() ? { vertexProject: project.value.trim(), model: fields.model.value.trim() }
+    : { chatUrl: fields.chatUrl.value.trim(), model: fields.model.value.trim(), ...(current.vertexProject && { vertexProject: "" }) };
   const key = (kind === "jev" ? fields.jevApiKey : fields.apiKey).value.trim();
-  if (key) body[kind === "jev" ? "jevApiKey" : "apiKey"] = key;
+  if (key && (kind === "jev" || !vertexSelected())) body[kind === "jev" ? "jevApiKey" : "apiKey"] = key;
   else if (kind === "jev" && clearJev) body.clear = ["jevApiKey"];
   const request = { kind, sequence: ++modelTestSequence, controller: new AbortController() };
   modelTest = request; updateControls(); showTestResult("正在测试连接…", "testing", kind);
@@ -124,9 +138,15 @@ form.addEventListener("submit", async (event) => {
   if (saving || modelTest) return;
   const body: Record<string, string | string[]> = {};
   for (const [key, el] of Object.entries(fields)) {
+    if (vertexSelected() && (key === "apiKey" || key === "chatUrl")) continue;
     const value = el.value.trim();
     if (key === "apiKey" || key === "jevApiKey") { if (value) body[key] = value; }
     else if (value !== (current?.[key as "chatUrl" | "model" | "jevModel"] ?? "")) body[key] = value;
+  }
+  if (vertexSelected() && project.value.trim() !== current?.vertexProject) {
+    body.vertexProject = project.value.trim(); body.model = fields.model.value.trim();
+  } else if (!vertexSelected() && current?.vertexProject) {
+    body.vertexProject = ""; body.chatUrl = fields.chatUrl.value.trim();
   }
   if (clearJev && !body.jevApiKey) body.clear = ["jevApiKey"];
   if (!Object.keys(body).length) { byId("settings-note").textContent = "没有需要保存的修改。"; return; }
@@ -145,6 +165,14 @@ form.addEventListener("submit", async (event) => {
 });
 
 byId("settings-model-test").addEventListener("click", () => { void testConnection(); });
+provider.addEventListener("input", () => {
+  if (vertexSelected()) { customModel = fields.model.value; fields.model.value = vertexModel; }
+  else { vertexModel = fields.model.value; fields.model.value = customModel; }
+  editedFields.add("provider"); editedFields.add("model");
+  invalidateTest("model"); updateControls();
+  (vertexSelected() ? project : fields.chatUrl).focus();
+});
+project.addEventListener("input", () => { editedFields.add("vertexProject"); invalidateTest("model"); });
 byId("settings-model-test-cancel").addEventListener("click", () => cancelModelTest("测试已取消。", "model"));
 byId("settings-jev-test").addEventListener("click", () => { void testConnection("jev"); });
 byId("settings-jev-test-cancel").addEventListener("click", () => cancelModelTest("测试已取消。", "jev"));

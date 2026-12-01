@@ -51,6 +51,8 @@ npm start
 
 安装目录只读取程序和静态资源。安装版默认数据根是用户主目录下的 `.neuma/`，其中模型设置保存在 `.env`，启动端口保存在 `installation.json`；环境变量优先于文件配置。源码版使用源码根的 `.neuma/` 和 `.env`。`npm start -- --open` 在编译并启动服务后打开实际就绪的本机地址。无模型配置也能打开网页设置页。
 
+选用 Vertex AI 的本机用户可安装 Google Cloud CLI，运行 `gcloud auth application-default login` 登录，并在「设置 → 模型服务」填写 Google Cloud 项目 ID。Google 认证库随 NEUMA 安装。使用其他模型服务可直接在设置中填写服务商的 API Key。
+
 当前交付按已评审方案选择运行方式：
 
 - **内置 Node 操作**：`node-action` 仅使用 Node 内置模块，单次最多 120 秒；旧 `node-json` 交付保留兼容。

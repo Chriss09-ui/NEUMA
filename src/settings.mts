@@ -7,6 +7,7 @@ import { dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { InputError } from "./requirements/core.mjs";
 import { checkedModelProfile, resolvedModelProfile, modelProfileHash } from "./runtime/model-profile.mjs";
+import { vertexChatUrl, vertexProjectAt } from "./runtime/vertex.mjs";
 
 const FIELDS = {
   chatUrl: "NEUMA_LLM_CHAT_URL",
@@ -26,6 +27,7 @@ function secretHint(value: string | undefined) {
 
 export function settingsView(config: SettingsConfig) {
   return {
+    ...(config.modelAuthType === "vertex-adc" && { vertexProject: vertexProjectAt(config.chatUrl) }),
     chatUrl: config.chatUrl || "",
     model: config.model || "",
     jevModel: config.jevModel || "",
@@ -41,6 +43,7 @@ export function settingsView(config: SettingsConfig) {
 
 export function configEnv(config: SettingsConfig) {
   return {
+    NEUMA_LLM_AUTH_TYPE: config.modelAuthType === "vertex-adc" ? "vertex-adc" : "",
     NEUMA_LLM_CHAT_URL: config.chatUrl || "",
     NEUMA_LLM_MODEL: config.model || "",
     NEUMA_LLM_API_KEY: config.apiKey || "",
@@ -64,6 +67,17 @@ function checkChatUrl(value: string) {
 // Values are written unquoted into .env, so anything that changes dotenv parsing is rejected.
 export function settingsUpdates(body: Record<string, unknown>) {
   const updates: Record<string, string> = {};
+  if (body.vertexProject !== undefined) {
+    if (body.vertexProject === "" && typeof body.chatUrl === "string") {
+      updates.NEUMA_LLM_AUTH_TYPE = "";
+    } else {
+      if (body.chatUrl !== undefined || body.apiKey !== undefined)
+        throw new InputError("Vertex 使用项目 ID 和 Google 本机登录，请勿同时提供接口地址或 API Key");
+      updates.NEUMA_LLM_CHAT_URL = vertexChatUrl(body.vertexProject);
+      updates.NEUMA_LLM_MODEL = "google/gemini-4-hydrogen";
+      updates.NEUMA_LLM_AUTH_TYPE = "vertex-adc";
+    }
+  }
   if (body.modelProfile !== undefined) updates.NEUMA_LLM_MODEL_PROFILE = body.modelProfile === null ? "" : JSON.stringify(checkedModelProfile(body.modelProfile));
   for (const [field, name] of Object.entries(FIELDS)) {
     if (body[field] === undefined || body[field] === null) continue;

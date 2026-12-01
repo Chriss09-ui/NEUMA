@@ -66,6 +66,8 @@
 
 `model-admission` 固定取消检查、领域持久记账、再次取消/绑定检查和分派的顺序；每个 HTTP 尝试的检查与逻辑轮次记账分开，各领域额度政策不变。`execution-lifecycle` 仅释放本次拥有的监听器、会话及工作槽，幂等关闭，某项失败仍清理其余资源。长期私聊的成功会话继续复用。
 
+平台模型可使用静态 API Key，或在设置中选用 Google Cloud 项目。Vertex 模式通过 `src/runtime/vertex.mts` 在每次模型请求发送前从 ADC 获取有效令牌，将身份和计费项目绑定到该项目的官方全球端点。需求请求、连接测试及 Pi 会话共用该传输，取消与响应超时仍由原调用方管理。Pi 将 Google 工具签名随原模型会话持久保存，回传时按项目、模型与调用匹配。使用独立连接的 Agent 采用其连接自身的认证配置。Jev 独立认证。
+
 ## 3. 需求层
 
 实现：`src/requirements/`（含共享限制 `requirement-limits.mts`）、`src/main/`。测试：`task-spec-schema.test.mts`、`requirement-*.test.mts`、`main-requirements.test.mts`、`conversation-verification.test.mts`、`requirement-limits.test.mts`。
