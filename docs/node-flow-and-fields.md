@@ -227,7 +227,9 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 > 宿主绑定完整候选、正式需求、证据和平台快照。主评审及分组评审收到任务、当前进度和只读资料目录 `materialFiles`，用 `read_architecture_file` 按文件名和路径读取所需原文。报告可用 `{file:"candidate.json",path:"/components"}` 指明依据。宿主校验位置与版本后，在 `architecture.json` 保存评审结果和尝试记录。[评审输入](../src/architecture/architecture-model-context.mts) · [资料文件](../src/architecture/architecture-material-files.mts)
 
-评审的 `modelBudget` 使用 `policy:"task_rejections"`、`limit:null` 和累计请求数 `used`。子组只提交自己负责的分项。已配置 JEV 时，子组的负评逐条判定，再汇总通过或打回的结果。格式、类型、字段和数量错误连续三轮时暂停，即使每轮错在不同字段也累计。其他可诊断的正式提交退回按同因三次处理。读取工具另记纠正机会。中断恢复沿用原分项、会话和已用次数。[分组评审](../src/architecture/architecture-review-dispatch.mts) · [JEV 判定](../src/architecture/architecture-review-judgment.mts)
+子组按 `assignment.ids` 提交自己负责的结果行。若某组对同一主题同时提交通过和阻塞意见，程序退回该组。当其他组的 `issues[].checkId` 指向主责组已通过的主题且 `blocking:true` 时，分派汇总将副本中对应的 `checks[].passed` 置为 `false`，`evidence` 列出来源组。逐组 JEV 从 `groups[*].parts` 的原稿取意见。主责组原判通过时，相关阻塞全部撤销则该项通过，保留任一条则未通过。[分组评审](../src/architecture/architecture-review-dispatch.mts) · [JEV 判定](../src/architecture/architecture-review-judgment.mts)
+
+评审的 `modelBudget` 使用 `policy:"task_rejections"`、`limit:null` 和累计请求数 `used`。格式、类型、字段和数量错误连续三轮时暂停，即使每轮错在不同字段也累计。其他可诊断的正式提交退回按同因三次处理。读取工具另记纠正机会。中断恢复沿用原分项、会话和已用次数。
 
 架构 JEV v5 的 `state.materials` 提供本条引用的来源、路径和原值，并补充相关组件、步骤、失败响应与验收。已提供正文的验收从 `acceptanceIndex` 去重，确认引文和待验证义务按需附带。研发 JEV v3 同样选取需求、架构与计划行、相关报告结果及代码摘录。两层的 `previousPolicy` 保存升级来源，已用请求次数和格式失败计数继续累计。[架构逐条取材](../src/architecture/architecture-judgment-materials.mts) · [研发逐条取材](../src/development/development-judgment-materials.mts)
 

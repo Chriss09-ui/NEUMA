@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { ReviewParts } from "../../src/contracts/architecture.mjs";
 import type { JudgmentGroup, ReviewJudgmentCheckpoint } from "../../src/architecture/architecture-review-judgment.mjs";
 import { judgeArchitectureReviewGroups } from "../../src/architecture/architecture-review-judgment.mjs";
+import { runArchitectureReviewDispatch } from "../../src/architecture/architecture-review-dispatch.mjs";
 import { canonicalArchitectureReviewParts } from "../../src/architecture/architecture-review-parts.mjs";
 import { designHash, reviewSubmissionSchema } from "../../src/architecture/architecture-contract.mjs";
 import { architectureReviewEvidenceContext } from "../../src/architecture/architecture-review-evidence.mjs";
@@ -83,6 +84,63 @@ test("每组独立判定：评审通过不请求JEV；过严意见可撤销，�
   assert.equal(result.parts.checks.find(row => row.id === "failure_handling")!.passed, false);
   assert.deepEqual(groups, original, "原报告不改写");
   await run(f.saved()); assert.equal(calls.length, 3, "恢复复用已完成评分，不重领调用");
+});
+
+test("跨组阻塞意见进入汇总，JEV 从各组原稿恢复通过或保留打回", async () => {
+  const { options } = fixture(), { candidateHash, context } = options;
+  const checkId = "acceptance_quality", scopeId = context.candidate.acceptance[0]!.id;
+  const priorFindings = { current: { candidateHash, contextManifestHash: designHash(context.contextManifest),
+    guideHash: context.contextManifest.acceptanceAdapterGuide!.sha256 }, sameReviewObject: false,
+    findings: [{ findingId: "previous_scope", issue: { checkId } }] };
+  const validation = { candidateHash, schemaVersion: 3, evidenceContext: context };
+  const report = validateReview(passingReview(candidateHash, context.candidate, priorFindings), validation);
+  const issue = { id: "scope_gap", checkId, kind: "design", blocking: true, description: "验收未能证明完整预期。",
+    remedy: "核对本项验收的验证范围。", candidatePaths: ["/acceptance/0"], references: [{ source: "candidate", path: "/acceptance/0/expected" }] };
+  const dispatched = await runArchitectureReviewDispatch({ record: {}, candidateHash, platformHash: "a".repeat(64), context, priorFindings,
+    schema: reviewSubmissionSchema({ evidenceRequired: true, priorFindingsRequired: true }), save: async () => {},
+    runRole: async ({ assignment: { id, field, ids }, worker, validate }) => {
+      await worker.onSession(`${id}.jsonl`);
+      await worker.onCall();
+      const rows = field === "checks" ? report.checks.filter(row => ids.includes(row.id))
+        : field === "acceptanceScopeChecks" ? report.acceptanceScopeChecks!.filter(row => ids.includes(row.acceptanceId))
+          .map(row => row.acceptanceId === scopeId ? { ...row, sufficient: false, reason: issue.description } : row)
+        : report.priorFindingDecisions!.filter(row => ids.includes(row.findingId));
+      const input = { summary: "已核对本组分项", [field]: rows, issues: field === "checks" ? [] : [issue] };
+      if (ids.includes(checkId)) assert.throws(() => validate({ ...input, issues: [issue] }),
+        error => failureFields(error).validationIssue?.reason === "contradictory_review");
+      const slice = validate(input);
+      await worker.submit({ baseHash: worker.baseHash, issueIds: worker.group.issueIds, summary: slice.summary,
+        updates: [{ path: worker.group.paths[0]!, value: slice }] });
+    } });
+  const scopeGroup = dispatched.groups.find(group => group.assignment.field === "acceptanceScopeChecks")!;
+  const priorGroup = dispatched.groups.find(group => group.assignment.field === "priorFindingDecisions")!;
+  const owner = dispatched.groups.find(group => group.assignment.ids.includes(checkId))!;
+  assert.deepEqual(owner.parts.checks.find(row => row.id === checkId), report.checks.find(row => row.id === checkId));
+  assert.deepEqual(dispatched.summary.failedChecks.map(row => row.id), [checkId]);
+  const aggregate = dispatched.parts.checks.find(row => row.id === checkId)!;
+  assert.equal(aggregate.passed, false);
+  for (const group of [scopeGroup, priorGroup]) assert.ok(aggregate.evidence.includes(group.id));
+  assert.deepEqual(dispatched.parts.priorFindingDecisions, report.priorFindingDecisions);
+  assert.equal(dispatched.parts.acceptanceScopeChecks.find(row => row.acceptanceId === scopeId)!.sufficient, false);
+
+  const originals = structuredClone(dispatched.groups);
+  for (const keepScopeIssue of [false, true]) {
+    const requests: string[] = [];
+    const judged = await judgeArchitectureReviewGroups({ ...options, priorFindings, groups: dispatched.groups,
+      validate: (group, parts, derived) => dispatched.validateGroup(group.id, parts, derived),
+      request: async args => {
+        const id = String(objectFields(args.state).groupId);
+        requests.push(id); await args.onAttempt(1);
+        return keepScopeIssue && id === scopeGroup.id ? response(3, 1) : response(1, 4);
+      } });
+    assert.deepEqual(requests.sort(), [scopeGroup.id, priorGroup.id].sort(), "每条原始阻塞意见只判一次");
+    assert.deepEqual(judged.parts.issues.filter(row => row.blocking).map(row => row.id), keepScopeIssue ? [scopeGroup.parts.issues[0]!.id] : []);
+    assert.equal(judged.parts.checks.find(row => row.id === checkId)!.passed, !keepScopeIssue);
+    const review = validateReview(judged.review, validation);
+    assert.equal(review.verdict, keepScopeIssue ? "revise" : "pass");
+    validateArchitecturePriorFindings(review, priorFindings, context.candidate, { evidenceContext: context });
+    assert.deepEqual(dispatched.groups, originals);
+  }
 });
 
 test("合法评分只有通过或打回：灰区、分歧、低置信和依据不确定不再产生暂停", async () => {

@@ -254,22 +254,32 @@ export async function runArchitectureReviewDispatch(options: DispatchInputs & Pa
   }
   const result = await runReviewTaskSchedule({ checkpoint: checkpoint.dispatch, base, binding, signal, save, validateCandidate: ledger,
     run: worker => options.runRole({ ...roleFor(worker), worker }) });
-  const slices = ledger(result), parts: ReviewParts = { candidateHash, checks: [], issues: [], acceptanceScopeChecks: [], priorFindingDecisions: [] };
-  for (const assignment of plan) {
-    const slice = checked(slices[assignment.id], assignment);
-    parts.checks.push(...slice.parts.checks); parts.issues.push(...slice.parts.issues);
-    parts.acceptanceScopeChecks.push(...slice.parts.acceptanceScopeChecks); parts.priorFindingDecisions.push(...slice.parts.priorFindingDecisions);
-  }
+  const slices = ledger(result);
+  const reports = plan.map(assignment => ({ assignment, ...checked(slices[assignment.id], assignment) }));
+  const parts: ReviewParts = {
+    candidateHash,
+    checks: reports.flatMap(report => report.parts.checks),
+    issues: reports.flatMap(report => report.parts.issues),
+    acceptanceScopeChecks: reports.flatMap(report => report.parts.acceptanceScopeChecks),
+    priorFindingDecisions: reports.flatMap(report => report.parts.priorFindingDecisions),
+  };
+  // checked() rejects contradictions within a group. Reflect other groups' objections only in the aggregate.
+  parts.checks = parts.checks.map(check => {
+    if (!check.passed) return check;
+    const sources = reports.filter(report => report.parts.issues.some(issue => issue.blocking && issue.checkId === check.id));
+    if (!sources.length) return check;
+    return { ...check, passed: false, evidence: `评审小组 ${sources.map(report => report.assignment.id).join("、")} 对本项提交了阻塞意见。` };
+  });
   const verified = canonicalArchitectureReviewParts(parts, { schema, candidateHash, context, priorFindings, signal });
   return { parts: verified,
-    groups: plan.map(assignment => ({ id: assignment.id, assignment, parts: checked(slices[assignment.id], assignment).parts })),
+    groups: reports.map(({ assignment, parts }) => ({ id: assignment.id, assignment, parts })),
     validateGroup: (id: string, parts: ReviewParts, derived = false) => {
       const assignment = plan.find(row => row.id === id);
       if (!assignment) fail("判定对应的小组不存在。");
       return checked({ summary: "本组判定复核", parts }, assignment, derived).parts;
     },
     summary: { modelCalls: checkpoint.dispatch.calls, modelCallLimit: checkpoint.dispatch.callLimit,
-    groups: plan.map(assignment => ({ assignment, summary: checked(slices[assignment.id], assignment).summary })),
+    groups: reports.map(({ assignment, summary }) => ({ assignment, summary })),
     issues: verified.issues, failedChecks: verified.checks.filter(item => !item.passed),
     insufficientAcceptance: verified.acceptanceScopeChecks.filter(item => !item.sufficient),
     instruction: "分组结果已按同一候选和证据校验并保存在reviewParts；只核对组间业务职责、输入输出的矛盾和需求遗漏，不重新要求各组补充开发细节；必要时读取原文或修正分项，再提交总评。完整校验和独立需求范围复核仍执行。" } };
