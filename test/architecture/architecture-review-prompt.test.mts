@@ -12,8 +12,9 @@ test("实际开场与详细规程统一限定架构深度，研发细节不能�
     ...["blueprint", "module", "integration", "review_revision"].map(pipelineStage =>
       architectureNodePrompt({ role: "designer", pipelineStage, submitName: "submit" }))];
   for (const prompt of design) {
-    assert.match(prompt, /完整回归条件、测试脚本和模拟故障数据，由研发阶段设计/);
-    assert.match(prompt, /功能可以由一个模块完成时，不强行拆分/);
+    assert.match(prompt, /具体算法.*研发探针.*留给研发/);
+    assert.match(prompt, /内部打包、接收或透传并入所属步骤/);
+    assert.match(prompt, /同一业务场景由主责模块写一次验收/);
     assert.doesNotMatch(prompt, /至少给出 success、missing_input、boundary 三类具体输入与预期|必答：为何选/);
   }
   const review = [REVIEW_PROMPT, renderArchitectureReviewPrompt({ batchMode: true }),

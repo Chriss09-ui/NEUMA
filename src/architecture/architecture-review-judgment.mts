@@ -3,8 +3,10 @@ import type { ModelConfig } from "../contracts/model.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ReviewDiagnostic } from "../contracts/architecture.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { requestJevDecision } from "../requirements/providers.mjs";
+import { jevHttpDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
+import { containsPath, jevMaterialOverflow, stringIds } from "../runtime/jev-material.mjs";
+import { judgmentMaterials, judgmentRequirementContext, relatedJudgmentDesign, type JudgmentReference } from "./architecture-judgment-materials.mjs";
 import { modelContextValue } from "../runtime/model-context.mjs";
 import { repairHash } from "../runtime/repair-scheduler.mjs";
 import { ARCHITECTURE_JEV_SCOPE } from "./architecture-prompts.mjs";
@@ -15,10 +17,11 @@ export interface JudgmentGroup { id: string; assignment: { field: string; ids: s
 interface Score { score: number; probabilities: Record<string, number>; confidence: number }
 interface Assessment { necessity: Score; strictness: Score; basis: string; route: "revise" | "pass" | "waive" | "suggestion" | "recheck" }
 interface Objection { key: string; field: keyof Omit<ReviewParts, "candidateHash">; index: number; value: unknown }
-interface Receipt { stateHash: string; attempts: number; response: unknown; responses: unknown[]; assessment: Assessment | null; formatFailures: number }
+interface Receipt { stateHash: string; attempts: number; longContextRetry?: true; response: unknown; responses: unknown[]; assessment: Assessment | null; formatFailures: number }
 interface JudgmentRound { parts: ReviewParts; receipts: Record<string, Receipt> }
 interface GroupCheckpoint { sourceHash: string; rounds: JudgmentRound[]; recheckCalls: number; recheckRejection?: ReviewDiagnostic["repeatedFailure"]; recheckSession?: string }
-type PolicyVersion = 1 | 2 | 3 | 4;
+type HistoricalVersion = 1 | 2 | 3 | 4;
+type PolicyVersion = HistoricalVersion | 5;
 export interface ReviewJudgmentCheckpoint { version: PolicyVersion; bindingHash: string; candidateHash: string; completedReviewHash: string | null;
   groups: Record<string, GroupCheckpoint>; previousPolicy?: ReviewJudgmentCheckpoint; hash: string }
 
@@ -54,7 +57,7 @@ const rubric = { ...stageRubric, version: "group-jev-v3", routing,
   questions: { ...stageRubric.questions, basis: { ...stageRubric.questions.basis,
     instructions: stageRubric.questions.basis.instructions + " 此项只记录依据状态，不单独触发补查或暂停；影响当前总体方案的真实缺口计入必要性评分。" } } };
 const currentRubric = { ...rubric, version: "group-jev-v4", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE };
-const rubrics = { 1: legacyRubric, 2: stageRubric, 3: rubric, 4: currentRubric };
+const rubrics = { 1: legacyRubric, 2: stageRubric, 3: rubric, 4: currentRubric, 5: { ...currentRubric, version: "group-jev-v5" } };
 const rows = (value: unknown): UnknownRecord[] => Array.isArray(value) ? value.map(objectFields) : [];
 const seal = (value: Omit<ReviewJudgmentCheckpoint, "hash">): ReviewJudgmentCheckpoint => ({ ...value, hash: repairHash(value) });
 function stop(reason: string, message: string, details: UnknownRecord = {}): never {
@@ -67,7 +70,7 @@ export function architectureGroupJevEnabled(config: ModelConfig) {
 
 export function judgmentApprovesReview(record: unknown, review: unknown): boolean {
   const source = objectFields(record), value = objectFields(source.reviewJudgmentCheckpoint), { hash, ...body } = value;
-  return (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4) && value.candidateHash === source.candidateHash && hash === repairHash(body)
+  return (value.version === 1 || value.version === 2 || value.version === 3 || value.version === 4 || value.version === 5) && value.candidateHash === source.candidateHash && hash === repairHash(body)
     && value.completedReviewHash === repairHash(review) && objectFields(review).verdict === "pass";
 }
 
@@ -136,9 +139,9 @@ function objections(parts: ReviewParts, context: unknown): Objection[] {
   });
 }
 
-function arithmeticFacts(candidate: unknown) {
+function arithmeticFacts(candidate: unknown, positions?: ReadonlySet<number>) {
   return rows(objectFields(candidate).acceptance).flatMap((test, index) => {
-    if (typeof test.input !== "string") return [];
+    if (positions && !positions.has(index) || typeof test.input !== "string") return [];
     let input: unknown;
     try { input = JSON.parse(test.input); } catch { return []; }
     return Object.entries(objectFields(input)).flatMap(([key, value]) => {
@@ -147,12 +150,12 @@ function arithmeticFacts(candidate: unknown) {
       if (exactSum < BigInt(Number.MIN_SAFE_INTEGER) || exactSum > BigInt(Number.MAX_SAFE_INTEGER)) return [];
       const sum = Number(exactSum);
       return [{ source: "candidate", path: `/acceptance/${index}/input`, field: key, count: values.length, sum,
-        min: Math.min(...values), max: Math.max(...values), instruction: "仅陈述此输入数组的计算事实，不替代业务需求或证明整个用例通过。" }];
+        min: values.reduce((a, b) => Math.min(a, b)), max: values.reduce((a, b) => Math.max(a, b)), instruction: "仅陈述此输入数组的计算事实，不替代业务需求或证明整个用例通过。" }];
     });
   });
 }
 
-function judgmentState(group: JudgmentGroup, objection: Objection, context: unknown, priorFindings: unknown, version: PolicyVersion) {
+function historicalJudgmentState(group: JudgmentGroup, objection: Objection, context: unknown, priorFindings: unknown, version: HistoricalVersion) {
   const source = objectFields(context), candidate = objectFields(source.candidate), value = objectFields(objection.value);
   const paths = new Map<string, { source: string; path: string }>();
   const add = (source: string, path: string) => paths.set(`${source}:${path}`, { source, path });
@@ -208,6 +211,65 @@ function judgmentState(group: JudgmentGroup, objection: Objection, context: unkn
   return state;
 }
 
+function judgmentState(group: JudgmentGroup, objection: Objection, context: unknown, priorFindings: unknown, version: PolicyVersion) {
+  if (version < 5) return historicalJudgmentState(group, objection, context, priorFindings, version as HistoricalVersion);
+  const source = objectFields(context), candidate = objectFields(source.candidate), value = objectFields(objection.value);
+  const direct: JudgmentReference[] = stringIds(value.candidatePaths).map(path => ({ source: "candidate", path }));
+  for (const ref of [...rows(value.references), ...rows(value.factClaims)]) direct.push({ source: String(ref.source), path: String(ref.path) });
+  const acceptanceIds = new Set<string>(), requirementIds = new Set<string>();
+  if (objection.field === "acceptanceScopeChecks") {
+    acceptanceIds.add(String(value.acceptanceId));
+    const index = rows(candidate.acceptance).findIndex(row => row.id === value.acceptanceId);
+    if (index >= 0) direct.push({ source: "candidate", path: `/acceptance/${index}` });
+    if (typeof value.adapterRulePath === "string") direct.push({ source: "acceptanceAdapterGuide", path: value.adapterRulePath });
+  }
+  const requirements = rows(source.requirements), confirmed = objectFields(source.confirmedRequirementContext);
+  for (const ref of direct) {
+    const [field, index] = ref.path.slice(1).split("/");
+    let related: UnknownRecord | undefined;
+    if (ref.source === "requirements" && field && requirements[Number(field)]) requirementIds.add(String(requirements[Number(field)]!.id));
+    if (ref.source === "deferredVerifications" && field === "issues") related = rows(objectFields(source.deferredVerifications).issues)[Number(index)];
+    if (ref.source === "confirmedRequirementContext" && field) {
+      related = rows(confirmed[field])[Number(index)];
+      if (field === "sourceQuotes" && related) {
+        const quoteId = String(related.id);
+        for (const row of [...rows(confirmed.taskSources), ...rows(confirmed.resolvedChoices)].filter(row => stringIds(row.quoteIds).includes(quoteId))) {
+          if (typeof row.requirementId === "string") requirementIds.add(row.requirementId);
+          stringIds(row.requirementIds).forEach(id => requirementIds.add(id));
+        }
+      }
+    }
+    if (typeof related?.requirementId === "string") requirementIds.add(related.requirementId);
+    stringIds(related?.requirementIds).forEach(id => requirementIds.add(id));
+  }
+  const finding = objection.field === "priorFindingDecisions" ? rows(objectFields(priorFindings).findings).find(row => row.findingId === value.findingId) : null;
+  const theme = String(value.checkId ?? (objection.field === "checks" ? value.id : stringIds(value.checkIds)[0] ?? "acceptance_quality"));
+  const text = [value.description, value.remedy, value.reason, value.evidence, objectFields(finding?.issue).description,
+    ...rows(value.references).map(ref => ref.quote)].filter(Boolean).join(" ");
+  const selected = relatedJudgmentDesign(candidate, requirements, { paths: direct.filter(ref => ref.source === "candidate").map(ref => ref.path),
+    text, theme, requirementIds, acceptanceIds });
+  const supplement = selected.relatedPaths.map(path => ({ source: "candidate", path }));
+  const remainingRequirements = selected.requirements.filter(row => {
+    const path = `/${requirements.indexOf(row)}`;
+    if (!direct.some(ref => ref.source === "requirements" && (containsPath(ref.path, path) || containsPath(path, ref.path)))) return true;
+    supplement.push({ source: "requirements", path });
+    return false;
+  });
+  const confirmation = judgmentRequirementContext(source.confirmedRequirementContext, source.deferredVerifications, requirementIds, direct, supplement);
+  const state = { stage: "架构独立评审", groupId: group.id, assignment: { field: group.assignment.field }, objection: objection.value,
+    materials: judgmentMaterials(source, direct, supplement), requirements: remainingRequirements,
+    ...confirmation,
+    priorFindings: finding ?? null, acceptanceIndex: selected.acceptanceIndex, omittedRelatedRows: selected.omitted,
+    programFacts: arithmeticFacts(candidate, selected.acceptancePositions), architectureScope: ARCHITECTURE_JEV_SCOPE, routing,
+    failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE, failureDependencies: architectureFailureDependencies(
+      rows(candidate.capabilities).map(row => ({ id: String(row.id), status: String(row.status) })),
+      { connections: rows(candidate.connections).map(row => ({ id: String(row.id), purpose: String(row.purpose) })), runtimeCapabilities: source.runtimeCapabilities }),
+    instruction: "只判本条争议。材料是冻结原文的选段，未列条目不能作为缺失或通过的证据；核对关联设计中支持与反驳意见的事实。" };
+  const overflow = jevMaterialOverflow(state, rubrics[5].questions);
+  if (overflow) stop("review_judgment_material_capacity", "本条架构争议材料超过普通 JEV 输入预算，请缩小引用范围。", { groupId: group.id, objection: objection.key, ...overflow });
+  return state;
+}
+
 export async function judgeArchitectureReviewGroups(options: { config: ModelConfig; candidateHash: string; context: unknown; priorFindings?: unknown;
   groups: JudgmentGroup[]; checkpoint?: unknown; signal?: AbortSignal | undefined; save(value: ReviewJudgmentCheckpoint): Promise<void>;
   validate(group: JudgmentGroup, parts: ReviewParts, derived?: boolean): ReviewParts;
@@ -218,16 +280,20 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
   const read = (input: unknown): ReviewJudgmentCheckpoint => {
     const saved = objectFields(input), { hash, ...body } = saved;
     const keys = ["bindingHash", "candidateHash", "completedReviewHash", "groups", "hash", "version",
-      ...((saved.version === 2 || saved.version === 3 || saved.version === 4) && saved.previousPolicy !== undefined ? ["previousPolicy"] : [])].sort().join();
-    if ((saved.version !== 1 && saved.version !== 2 && saved.version !== 3 && saved.version !== 4) || saved.bindingHash !== binding(saved.version as PolicyVersion)
+      ...((saved.version === 2 || saved.version === 3 || saved.version === 4 || saved.version === 5) && saved.previousPolicy !== undefined ? ["previousPolicy"] : [])].sort().join();
+    if ((saved.version !== 1 && saved.version !== 2 && saved.version !== 3 && saved.version !== 4 && saved.version !== 5) || saved.bindingHash !== binding(saved.version as PolicyVersion)
       || saved.candidateHash !== options.candidateHash || hash !== repairHash(body) || Object.keys(saved).sort().join() !== keys
       || !saved.groups || typeof saved.groups !== "object" || Array.isArray(saved.groups))
       stop("review_judgment_binding", "JEV 原判定与候选、分组、模型或评分规则不符；不能清零后重跑。");
     return structuredClone(saved) as unknown as ReviewJudgmentCheckpoint;
   };
-  const roundVersion = (value: ReviewJudgmentCheckpoint, id: string, index: number): PolicyVersion =>
-    value.previousPolicy && index < (value.previousPolicy.groups[id]?.rounds.length ?? 1) - 1
-      ? roundVersion(value.previousPolicy, id, index) : value.version;
+  // A settled binary score stays bound to its original wire state. Only open receipts change material policy.
+  const receiptVersion = (value: ReviewJudgmentCheckpoint, id: string, index: number, key: string): PolicyVersion => {
+    const old = value.previousPolicy, rounds = old?.groups[id]?.rounds;
+    if (old && rounds && (index < rounds.length - 1 || value.version === 5 && old.version >= 3 && rounds[index]?.receipts[key]?.assessment))
+      return receiptVersion(old, id, index, key);
+    return value.version;
+  };
   const verifyGroups = (value: ReviewJudgmentCheckpoint) => {
     for (const [id, saved] of Object.entries(value.groups)) {
       const group = groups.find(group => group.id === id);
@@ -239,11 +305,12 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
         options.validate(group, round.parts);
         const pending = objections(round.parts, options.context);
         if (!round.receipts || Array.isArray(round.receipts)) stop("review_judgment_binding", "JEV 判定回执缺失。");
-        const version = roundVersion(value, id, index);
         for (const [key, receipt] of Object.entries(round.receipts)) {
+          const version = receiptVersion(value, id, index, key);
           const item = pending.find(item => item.key === key);
           if (!item || receipt.stateHash !== repairHash(judgmentState({ ...group, parts: round.parts }, item, options.context, options.priorFindings, version))
             || !Number.isSafeInteger(receipt.attempts) || receipt.attempts < 0 || !Array.isArray(receipt.responses)
+            || receipt.longContextRetry !== undefined && (receipt.longContextRetry !== true || receipt.attempts < 2)
             || receipt.responses.length > receipt.attempts || !Number.isSafeInteger(receipt.formatFailures)
             || receipt.formatFailures < 0 || receipt.formatFailures > 3
             || repairHash(receipt.response) !== repairHash(receipt.responses.at(-1) ?? null))
@@ -269,7 +336,9 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
       verifyHistory(previous);
       for (const [id, old] of Object.entries(previous.groups)) {
         const current = checkpoint.groups[id];
-        if (!current || current.recheckCalls < old.recheckCalls || current.recheckSession !== old.recheckSession && old.recheckSession
+        if (!current || checkpoint.version === 5 && (current.recheckCalls !== old.recheckCalls || current.recheckSession !== old.recheckSession
+          || repairHash(current.recheckRejection ?? null) !== repairHash(old.recheckRejection ?? null))
+          || current.recheckCalls < old.recheckCalls || current.recheckSession !== old.recheckSession && old.recheckSession
           || current.rounds.length < old.rounds.length) stop("review_judgment_binding", "评分规则升级丢失原补查或会话。");
         for (const [index, round] of old.rounds.entries()) {
           const next = current.rounds[index]!;
@@ -278,9 +347,12 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
             stop("review_judgment_binding", "评分规则升级改写了原报告或历史评分。");
           for (const [key, receipt] of Object.entries(round.receipts)) {
             const updated = next.receipts[key];
-            if (!updated || updated.attempts < receipt.attempts || updated.formatFailures < receipt.formatFailures
+            const retained = checkpoint.version === 5 && previous.version >= 3 && receipt.assessment;
+            if (!updated || retained && repairHash(updated) !== repairHash(receipt)
+              || checkpoint.version === 5 && receipt.longContextRetry && !updated.longContextRetry
+              || updated.attempts < receipt.attempts || updated.formatFailures < receipt.formatFailures
               || repairHash(updated.responses.slice(0, receipt.responses.length)) !== repairHash(receipt.responses)
-              || index === old.rounds.length - 1 && updated.assessment && updated.responses.length === receipt.responses.length)
+              || !retained && index === old.rounds.length - 1 && updated.assessment && updated.responses.length === receipt.responses.length)
               stop("review_judgment_binding", "评分规则升级丢失原用量或复用了旧规则评分。");
           }
         }
@@ -289,10 +361,10 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
     verifyGroups(checkpoint);
   };
   let checkpoint = options.checkpoint === undefined
-    ? seal({ version: 4, bindingHash: binding(4), candidateHash: options.candidateHash, completedReviewHash: null, groups: {} })
+    ? seal({ version: 5, bindingHash: binding(5), candidateHash: options.candidateHash, completedReviewHash: null, groups: {} })
     : read(options.checkpoint);
   verifyHistory(checkpoint);
-  const migrated = checkpoint.version < 3 && checkpoint.completedReviewHash === null;
+  const migrated = checkpoint.version < 5 && checkpoint.completedReviewHash === null;
   if (migrated) {
     const previousPolicy = structuredClone(checkpoint);
     // Preserve all reports, sessions and cumulative counters; only the latest report needs the new judgment.
@@ -301,12 +373,12 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
       if (!round) continue;
       for (const item of objections(round.parts, options.context)) {
         const receipt = round.receipts[item.key];
-        if (!receipt) continue;
-        receipt.stateHash = repairHash(judgmentState({ ...group, parts: round.parts }, item, options.context, options.priorFindings, 3));
+        if (!receipt || checkpoint.version >= 3 && receipt.assessment) continue;
+        receipt.stateHash = repairHash(judgmentState({ ...group, parts: round.parts }, item, options.context, options.priorFindings, 5));
         receipt.assessment = null;
       }
     }
-    checkpoint = seal({ version: 3, bindingHash: binding(3), candidateHash: options.candidateHash,
+    checkpoint = seal({ version: 5, bindingHash: binding(5), candidateHash: options.candidateHash,
       completedReviewHash: null, groups: checkpoint.groups, previousPolicy });
   }
   const persist = async () => {
@@ -331,26 +403,32 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
     options.validate(group, round.parts);
     const pending = objections(round.parts, options.context), keys = new Set(pending.map(item => item.key));
     if (Object.keys(round.receipts).some(key => !keys.has(key))) stop("review_judgment_binding", "JEV 判定没有对应的原始意见。");
+    const policyFor = (item: Objection) => receiptVersion(checkpoint, group.id, saved.rounds.length - 1, item.key);
     for (const item of pending) {
-      const state = judgmentState({ ...group, parts: round.parts }, item, options.context, options.priorFindings, checkpoint.version), stateHash = repairHash(state);
-      const receipt = round.receipts[item.key] ??= { stateHash, attempts: 0, response: null, responses: [], assessment: null, formatFailures: 0 };
+      const version = policyFor(item);
+      const state = judgmentState({ ...group, parts: round.parts }, item, options.context, options.priorFindings, version), stateHash = repairHash(state);
+      const receipt: Receipt = round.receipts[item.key] ??= { stateHash, attempts: 0, response: null, responses: [], assessment: null, formatFailures: 0 };
       if (receipt.stateHash !== stateHash || !Number.isSafeInteger(receipt.attempts) || receipt.attempts < 0
         || !Array.isArray(receipt.responses) || receipt.responses.length > receipt.attempts
         || !Number.isSafeInteger(receipt.formatFailures) || receipt.formatFailures < 0 || receipt.formatFailures > 3)
         stop("review_judgment_binding", "JEV 原始材料或请求计数无法核验。");
       if (receipt.assessment) {
-        if (repairHash(assess(receipt.response, checkpoint.version)) !== repairHash(receipt.assessment)) stop("review_judgment_binding", "JEV 判定与保存的响应不一致。");
+        if (repairHash(assess(receipt.response, version)) !== repairHash(receipt.assessment)) stop("review_judgment_binding", "JEV 判定与保存的响应不一致。");
         continue;
       }
       while (!receipt.assessment && receipt.formatFailures < 3) {
         let response: unknown;
         try {
           response = await (options.request ?? requestJevDecision)({ config: options.config, state, questions: rubrics[checkpoint.version].questions, signal,
-            onAttempt: async () => { receipt.attempts++; await persist(); } });
+            onAttempt: async () => {
+              receipt.attempts++;
+              await persist();
+            } });
         } catch (error) {
           const diagnostic = objectFields(objectFields(error).diagnostic);
           if (diagnostic.reason !== "invalid_json") stop("review_judgment_request", error instanceof Error ? error.message : "JEV 请求未完成。",
-            { groupId: group.id, objection: item.key, providerReason: diagnostic.reason ?? "request_failed", attempts: receipt.attempts });
+            { groupId: group.id, objection: item.key, providerReason: diagnostic.reason ?? "request_failed", attempts: receipt.attempts,
+              ...jevHttpDiagnostic(diagnostic, state) });
           response = { error: "invalid_json" };
         }
         receipt.responses.push(response);
@@ -378,7 +456,8 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
         const check = effective.checks[item.index]!; check.passed = approved;
         if (approved) { check.evidence = note; continue; }
         checkId = check.id; description = check.evidence; id = `jev_${repairHash([group.id, item.key]).slice(0, 24)}`;
-        candidatePaths = judgmentState(group, item, options.context, options.priorFindings, checkpoint.version).materials
+        const version = policyFor(item);
+        candidatePaths = judgmentState(version === 5 ? { ...group, parts: round.parts } : group, item, options.context, options.priorFindings, version).materials
           .filter(ref => ref.source === "candidate").map(ref => ref.path).slice(0, 12);
       } else if (item.field === "acceptanceScopeChecks") {
         const check = effective.acceptanceScopeChecks[item.index]!; check.sufficient = approved;
@@ -422,6 +501,6 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
   const review = assembleArchitectureGroupReview(result);
   if (checkpoint.completedReviewHash !== null && checkpoint.completedReviewHash !== repairHash(review))
     stop("review_judgment_binding", "保存的汇总结论与本组判定不一致。");
-  checkpoint.completedReviewHash = repairHash(review); await persist();
+  if (checkpoint.completedReviewHash === null) { checkpoint.completedReviewHash = repairHash(review); await persist(); }
   return { parts: result, review, approvals, checkpoint };
 }

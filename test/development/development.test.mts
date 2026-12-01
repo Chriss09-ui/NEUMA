@@ -11,9 +11,10 @@ import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { fixtureDeferred, fixtureTools, type FixtureTool } from "../helpers/m7-test-boundaries.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chmod, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { judgeDevelopmentReview, readDevelopmentJudgment, type DevelopmentJudgmentCheckpoint } from "../../src/development/development-review-judgment.mjs";
 import { DevelopmentController } from "../../src/development/development.mjs";
 import { createAcceptanceLedger } from "../../src/verification/acceptance-contract.mjs";
 import { readDevelopmentRunRecord } from "../../src/development/development-record.mjs";
@@ -1016,6 +1017,96 @@ test("评审误把未来任务未写的文件当缺陷时，JEV得到真实缺�
   f.controller.config.jevApiKey = "local-jev-fixture";
   const result = await f.controller.run(f.architecture);
   assert.equal(result.status, "completed", result.summary); assert.ok(observed); assert.deepEqual(result.retryPolicy!.content, {});
+});
+
+test("大型研发架构只投递本条的任务、用例、实测与相关代码，大文件保留被指出的中段", async t => {
+  const f = await fixture(t), { architecture } = f;
+  const plan = developmentPlan(architecture), planHash = hashValue(plan);
+  architecture.design.decisions[0]!.reason = "无关的大型架构决策".repeat(8000);
+  architecture.runtimeCapabilities = { unrelated: "无关的平台全文".repeat(4000) };
+  architecture.requirements.push({ id: "R_archive", text: "无关的归档需求" });
+  const agentId = architecture.agentId, root = await f.workspace.create(agentId, "jev-large");
+  const filler = "// independent generated line\n".repeat(950);
+  await writeFile(join(root, "guard.mjs"), filler + "const guardBoundary = 7;\n" + filler);
+  await writeFile(join(root, "other.mjs"), "无关代码哨兵");
+  const snapshot = await f.workspace.snapshot(agentId, "jev-large");
+  const record = { id: "jev-large", agentId, architecture, architectureRef: { version: architecture.version, candidateHash: architecture.candidateHash }, tasks: [] };
+  const ctx = { record, signal: new AbortController().signal };
+  const controller = { config: { jevApiKey: "fixture-only" }, guard() {}, async save() {}, workspace: f.workspace };
+  const issue = { ...developmentIssue(), taskIds: ["guard"], files: ["guard.mjs"], description: "case_boundary 的 guardBoundary 判断错误" };
+  const review = developmentReview(planHash, { verdict: "revise", issues: [issue] });
+  const report = { id: "exec", status: "failed", codeHash: snapshot.hash, results: [
+    { caseId: "case_boundary", status: "failed", reason: "实际边界不符" }, { caseId: "case_valid", status: "passed", reason: "无关的报告结果" }] };
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const { state } = JSON.parse(String(init.body)), json = JSON.stringify(state);
+    requests++; t.diagnostic(`合成研发争议 state = ${Buffer.byteLength(json)} UTF-8 字节`);
+    assert.ok(Buffer.byteLength(json) <= 22 * 1024);
+    assert.match(json, /实际边界不符/); assert.doesNotMatch(json, /无关的|无关代码哨兵/);
+    assert.deepEqual(state.report.results.map((row: { caseId: string }) => row.caseId), ["case_boundary"]);
+    assert.deepEqual(state.code.map((row: { path: string }) => row.path), ["guard.mjs"]);
+    assert.equal(state.code[0].excerpted, true); assert.equal(state.code[0].size, Buffer.byteLength(filler) * 2 + Buffer.byteLength("const guardBoundary = 7;\n"));
+    assert.ok(state.code[0].excerpts.some((part: { content: string }) => part.content.includes("const guardBoundary = 7;")));
+    const paths = state.materials.filter((row: { source: string }) => row.source === "plan").map((row: { path: string }) => row.path);
+    assert.ok(paths.includes("/tasks/1") && paths.includes("/cases/2"));
+    assert.ok(!paths.includes("/tasks/0") && !paths.includes("/cases/0"));
+    return Response.json(developmentJevResponse(3, 1));
+  });
+  const effective = await callFixture(judgeDevelopmentReview, undefined, [controller, ctx, "file-group", "task", review,
+    { plan, planHash, report }, snapshot, { kind: "files", ids: ["guard.mjs", "other.mjs"] }]);
+  assert.equal(effective.verdict, "revise"); assert.equal(requests, 1);
+});
+
+test("研发 v1/v2 只承接仍待评分的意见，校验旧材料、来源与计数", async t => {
+  const architecture = developmentArchitecture(), plan = developmentPlan(architecture), planHash = hashValue(plan);
+  const architectureRef = { version: architecture.version, candidateHash: architecture.candidateHash };
+  // Both incomplete checkpoints came from the old controllers (ec49063 and 5945217) after a format error and an interrupted send.
+  const samples: DevelopmentJudgmentCheckpoint[] = JSON.parse(await readFile(new URL("../fixtures/development-jev-migration.json", import.meta.url), "utf8"));
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; return Response.json(developmentJevResponse(3, 1)); });
+  for (const sample of samples) {
+    const key = hashValue({ subjectHash: sample.original.subjectHash, original: sample.original });
+    const record = { id: "jev-history", architecture, architectureRef, phase: "planning", tasks: [], reviewJudgments: { [key]: structuredClone(sample) } };
+    const controller = { config: { jevApiKey: "fixture-only" }, guard() {}, async save() {} };
+    const run = () => callFixture(judgeDevelopmentReview, undefined, [controller, { record, signal: new AbortController().signal },
+      "single", "plan", sample.original, { plan, planHash }]);
+    const before = calls;
+    await run(); const checkpoint = record.reviewJudgments[key]!;
+    if (sample.effective) { assert.deepEqual(checkpoint, sample); assert.equal(calls, before); continue; }
+    assert.equal(checkpoint.version, 3); assert.deepEqual(checkpoint.previousPolicy, sample);
+    assert.deepEqual(checkpoint.receipts.first, sample.receipts.first);
+    assert.equal(checkpoint.receipts.second!.attempts, sample.receipts.second!.attempts + 1);
+    assert.equal(checkpoint.receipts.second!.formatFailures, 1);
+    await run(); assert.equal(calls, before + 1);
+    const damaged = structuredClone(checkpoint);
+    damaged.receipts.second!.formatFailures = 0;
+    const { hash: _hash, ...body } = damaged; damaged.hash = hashValue(body);
+    assert.throws(() => readDevelopmentJudgment(damaged), /旧评分、用量或响应/);
+    record.reviewJudgments[key] = structuredClone(sample);
+    record.architecture = { ...architecture, requirements: [] };
+    await assert.rejects(run(), /材料版本不一致/);
+    assert.deepEqual(record.reviewJudgments[key], sample); assert.equal(calls, before + 1);
+  }
+});
+
+test("研发 JEV 的 HTTP 错误摘要进入结算诊断，保留原评分次数", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++; return Response.json({ error_type: "max_tokens_exceeded" }, { status: 400 });
+  });
+  const f = await fixture(t, { onPrompt: async ({ record, payload, submit, respond }) => {
+    if (record.role === "reviewer") return submit(developmentReview(payload.subjectHash!, { verdict: "revise", issues: [developmentIssue("plan")] }));
+    return respond();
+  } });
+  f.controller.config.jevApiKey = "local-jev-fixture";
+  const stopped = await f.controller.run(f.architecture);
+  assert.equal(stopped.status, "failed"); assert.equal(stopped.diagnostic!.reason, "review_judgment_request");
+  assert.equal(stopped.diagnostic!.httpStatus, 400); assert.equal(stopped.diagnostic!.providerReason, "max_tokens_exceeded");
+  assert.equal(stopped.diagnostic!.issueId, "missing_behavior"); assert.match(stopped.summary, /max_tokens_exceeded/);
+  assert.equal(stopped.diagnostic!.longContextRetry, undefined); assert.equal(calls, 1);
+  const receipt = Object.values(stopped.reviewJudgments!)[0]!.receipts.missing_behavior!;
+  assert.equal(receipt.attempts, 1); assert.equal(receipt.formatFailures, 0);
+  assert.equal(receipt.longContextRetry, undefined);
 });
 
 test("JEV连续三次格式错误独立停止，恢复不清空评分计数或占用内容退回", async t => {

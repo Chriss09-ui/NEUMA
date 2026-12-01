@@ -535,7 +535,9 @@ test("格式恢复接受凭据落盘失败时不发布成功，重启仍从原�
     }
     return save(record);
   });
-  await assert.rejects(controller.run(f.architecture, { resume: true }), /controlled replay persistence failure/);
+  const interrupted = await controller.run(f.architecture, { resume: true });
+  assert.equal(interrupted.status, "failed"); assert.equal(interrupted.phase, "planning");
+  assert.equal(interrupted.diagnostic?.reason, "execution_failed");
   assert.ok(failed);
   const persisted = await controller.store.get(f.architecture.agentId);
   assert.deepEqual(persisted!.workDispatches, f.stopped.workDispatches);

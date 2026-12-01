@@ -21,7 +21,7 @@ export interface ReviewRevisionRole { parameters: ToolSchema; validate(value: un
   baseHash: string; allowedRoots: string[]; modelCalls: number; modelCallLimit: number; formatSubmissionLimit: number;
   resumeSubmissionIssue?: { path: string; reason: string } | undefined; sessionStorage: SessionStorage;
   onSessionRef(reference: unknown): Promise<void>; onModelCall(event?: unknown): Promise<void>; onResult(value: unknown): Promise<void> }
-interface RevisionOptions { record: UnknownRecord; source: unknown; candidateSchema: ToolSchema; validate(value: unknown): ArchitectureDesign;
+interface RevisionOptions { record: UnknownRecord; source: unknown; candidateSchema: ToolSchema; validate(value: unknown, origin?: "submission" | "stored"): ArchitectureDesign;
   runWorker?: ((worker: RepairWorker) => Promise<unknown>) | undefined;
   runRole(node: ReviewRevisionRole): Promise<unknown>; onSave(checkpoint: ReviewRevisionCheckpoint): Promise<void>; sessionDirectory: string;
   signal?: AbortSignal | undefined; formatSubmissionIssue?: ReviewDiagnosticIssue | undefined }
@@ -389,7 +389,7 @@ export async function runArchitectureReviewRevision({ record, source: sourceInpu
     record.reviewRevisionSource = designHash(checkpoint.source);
     await save(() => {});
   }
-  const base = validate(copy(source.design));
+  const base = validate(copy(source.design), "stored");
   const validateCandidate = (value: unknown, requireChange = true) => {
     const candidate = validate(copy(value));
     if (requireChange && designHash(candidate) === expected.candidateHash) throw contentError("修订必须实际解决评审问题；原候选不能换取新的评审额度。");

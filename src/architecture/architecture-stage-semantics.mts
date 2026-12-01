@@ -68,6 +68,12 @@ export function architectureGlobalIssues(value: Pick<ArchitectureGlobal, "profil
   return issues;
 }
 
+export function pageResourceAcceptanceIssues(acceptance: readonly ArchitectureAcceptance[], page: boolean | undefined, root: string): StageSemanticIssue[] {
+  return page === false ? acceptance.flatMap((item, i) => item.verification?.adapterId === "page-resources"
+    ? [{ path: `${root}.acceptance[${i}].verification.adapterId`, reason: "invalid_contract",
+      message: "interaction.page=false，page-resources 需要实际托管页面。请按该场景选择能验证预期的适配器，并保留已确认的页面选择。" }] : []) : [];
+}
+
 export function architectureCapabilityIssues(declared: readonly { id: string; status: string }[], catalog: readonly Capability[], root = "design"): StageSemanticIssue[] {
   const allowedReferences = catalog.filter(item => item.status === "available").map(item => item.id);
   const known = new Set(allowedReferences);

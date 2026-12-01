@@ -16,7 +16,7 @@ import { hostDeliveryCapabilityCatalog, runtimeCapabilityContract } from "../run
 import { PLATFORM_CLAIMS_SCHEMA, validateArchitecturePlatformClaims } from "./architecture-platform-claims.mjs";
 import { REQUIREMENT_LIMITS } from "../requirements/requirement-limits.mjs";
 import { SCHEMA_PATTERN_MAX_CHARS, schemaPatternMatches, textLength } from "../runtime/text-length.mjs";
-import { architectureGlobalIssues, architectureCapabilityIssues, requiredArchitectureAcceptanceKinds } from "./architecture-stage-semantics.mjs";
+import { architectureGlobalIssues, architectureCapabilityIssues, pageResourceAcceptanceIssues, requiredArchitectureAcceptanceKinds } from "./architecture-stage-semantics.mjs";
 import type { StageSemanticIssue } from "./architecture-stage-semantics.mjs";
 
 export const ARCHITECTURE_VERSION = 1;
@@ -358,7 +358,7 @@ export function validateArchitectureDecisionReferences<T extends { decisions: Ar
 }
 
 export function validateDesign(input: unknown, { requirements, capabilities = CAPABILITIES, evidence = [], draft, deferredVerifications, confirmedRequirementContext, requireAcceptanceVerification = false,
-  runtimeCapabilities = runtimeCapabilityContract(), acceptanceAdapterGuide = ACCEPTANCE_ADAPTER_GUIDE, contextManifest }: ArchitectureContext = {}): ArchitectureDesign {
+  runtimeCapabilities = runtimeCapabilityContract(), acceptanceAdapterGuide = ACCEPTANCE_ADAPTER_GUIDE, contextManifest }: ArchitectureContext = {}, origin: "submission" | "stored" = "submission"): ArchitectureDesign {
   const version = objectFields(input).schemaVersion;
   if (draft?.taskSpec && version !== 3) fail("包含任务规格的新需求必须使用 v3 架构，不能绕过规模与验收依据");
   validateSchema(input, version === 3 ? DESIGN_V3_SCHEMA : version === 2 ? DESIGN_V2_SCHEMA : LEGACY_DESIGN_SCHEMA);
@@ -449,14 +449,17 @@ export function validateDesign(input: unknown, { requirements, capabilities = CA
   const missingAcceptance = [...requirementIds].filter((id) => !tested.has(id));
   if (missingAcceptance.length) fail(`以下正式需求缺少验收场景：${missingAcceptance.join("、")}`,
     { path: "design.acceptance", reason: "missing_coverage", allowedReferences: [...requirementIds], missingReferences: missingAcceptance });
+  if (origin === "submission") assertStageSemantics(pageResourceAcceptanceIssues(value.acceptance, value.interaction?.page, "design"));
   validateAcceptanceCoverage({ design: value, requirements, ...(draft === undefined ? {} : { draft }), ...(deferredVerifications === undefined ? {} : { deferredVerifications }) });
   validateArchitecturePlatformClaims(value, { runtimeCapabilities, acceptanceAdapterGuide, ...(contextManifest ? { contextManifest } : {}) });
   return structuredClone(value);
 }
 
-export function checkDesign(value: unknown, context: ArchitectureContext = {}) {
-  const design = validateDesign(value, context);
-  const issues: ArchitectureIssue[] = [];
+export function checkDesign(value: unknown, context: ArchitectureContext = {}, origin: "current" | "historical" = "current") {
+  const design = validateDesign(value, context, "stored");
+  const pageIssues = origin === "current" ? pageResourceAcceptanceIssues(design.acceptance, design.interaction?.page, "design") : [];
+  const issues: ArchitectureIssue[] = pageIssues.length ? [{ id: "page_resources_without_page", blocking: true, source: "program",
+    candidateFields: ["acceptance"], description: "无托管页面的候选使用了页面资源验收。", remedy: pageIssues.map(item => item.path).join("、") + "：" + pageIssues[0]!.message }] : [];
   const confirmed = context?.draft?.interaction;
   const requiresPage = confirmed?.page === true;
   const requiresOperations = Array.isArray(confirmed?.operations) && confirmed.operations.length > 0;

@@ -4,7 +4,7 @@ import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { InputError } from "../../src/requirements/core.mjs";
-import { CAPABILITIES, designSubmissionSchema, designHash, validateDesign } from "../../src/architecture/architecture-contract.mjs";
+import { CAPABILITIES, designSubmissionSchema, designHash, validateDesign, checkDesign } from "../../src/architecture/architecture-contract.mjs";
 import { diagnoseArchitectureReferences } from "../../src/architecture/architecture-tool-diagnostics.mjs";
 import { createArchitectureStageSchemas, architectureBlueprintWriter, readArchitectureBlueprintStructure, validateArchitectureBlueprint, validateArchitectureModule,
   assembleArchitectureCandidate, applyArchitectureIntegration, prepareArchitectureIntegration, readArchitectureIntegrationStructure, diagnoseBlueprintAssignments } from "../../src/architecture/architecture-design-stages.mjs";
@@ -228,6 +228,21 @@ test("蓝图在派模块前同时拒绝交互与运行组合矛盾，模块在�
     return true;
   });
   assert.equal(designHash(createArchitectureStageSchemas(f)), schemaHash, "语义校验不改变历史阶段schema摘要");
+});
+
+test("无托管页面的 page-resources 在负责模块及完整候选提交时指出验收位置", () => {
+  const f = boundaryFixture(), module = structuredClone(f.modules[0]!);
+  const verification = { stage: "development", owner: "generated-code", adapterId: "page-resources" } as const;
+  module.acceptance[0]!.verification = verification;
+  rejected(() => validateArchitectureModule(module, f.moduleOptions(0)), "module.acceptance[0].verification.adapterId");
+  const { candidate } = assembleArchitectureCandidate(f);
+  candidate.acceptance[0]!.verification = verification;
+  rejected(() => validateDesign(candidate, { requirements: f.requirements }), "design.acceptance[0].verification.adapterId");
+  assert.deepEqual(validateDesign(candidate, { requirements: f.requirements }, "stored"), candidate);
+  assert.ok(checkDesign(candidate, { requirements: f.requirements }).issues.some(row => row.blocking && row.id === "page_resources_without_page"));
+  assert.ok(!checkDesign(candidate, { requirements: f.requirements }, "historical").issues.some(row => row.id === "page_resources_without_page"));
+  const hosted = changed(candidate, row => { row.interaction!.page = true; row.profile = "custom"; row.execution!.language = "javascript"; });
+  assert.equal(validateDesign(hosted, { requirements: f.requirements }).acceptance[0]!.verification!.adapterId, "page-resources");
 });
 
 test("蓝图保持已确认入口与助手选择，专属代码动作可以使用custom和builtin", () => {

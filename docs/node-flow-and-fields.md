@@ -137,6 +137,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 ### 2.2 子节点：模块设计（module）
 
+模块按业务职责提交组件和步骤，一份场景可承担多条主责需求。模块和完整候选提交时都会校验 `interaction.page`，无托管页面却使用 `page-resources` 时，反馈包含该行的 `verification.adapterId` 路径。
+
 **输入**由 `architecture-design-pipeline.mts` 按模块分工生成。
 
 | 字段 | 类型 | 含义 | 示例 |
@@ -226,6 +228,19 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 > 宿主绑定完整候选、正式需求、证据和平台快照。主评审及分组评审收到任务、当前进度和只读资料目录 `materialFiles`，用 `read_architecture_file` 按文件名和路径读取所需原文。报告可用 `{file:"candidate.json",path:"/components"}` 指明依据。宿主校验位置与版本后，在 `architecture.json` 保存评审结果和尝试记录。[评审输入](../src/architecture/architecture-model-context.mts) · [资料文件](../src/architecture/architecture-material-files.mts)
 
 评审的 `modelBudget` 使用 `policy:"task_rejections"`、`limit:null` 和累计请求数 `used`。子组只提交自己负责的分项。已配置 JEV 时，子组的负评逐条判定，再汇总通过或打回的结果。格式、类型、字段和数量错误连续三轮时暂停，即使每轮错在不同字段也累计。其他可诊断的正式提交退回按同因三次处理。读取工具另记纠正机会。中断恢复沿用原分项、会话和已用次数。[分组评审](../src/architecture/architecture-review-dispatch.mts) · [JEV 判定](../src/architecture/architecture-review-judgment.mts)
+
+架构 JEV v5 的 `state.materials` 提供本条引用的来源、路径和原值，并补充相关组件、步骤、失败响应与验收。已提供正文的验收从 `acceptanceIndex` 去重，确认引文和待验证义务按需附带。研发 JEV v3 同样选取需求、架构与计划行、相关报告结果及代码摘录。两层的 `previousPolicy` 保存升级来源，已用请求次数和格式失败计数继续累计。[架构逐条取材](../src/architecture/architecture-judgment-materials.mts) · [研发逐条取材](../src/development/development-judgment-materials.mts)
+
+普通 JEV 的 `state` 加任一单题超过估算 28,000 tokens 或 64 KiB 时，在发送前返回 `review_judgment_material_capacity`。服务商的超限 HTTP 400 直接返回 `review_judgment_request`，其中 `providerReason=max_tokens_exceeded`。HTTP 回执保留 `httpStatus`、脱敏摘要或跳过原因，400 另附 `judgmentStateBytes` 与 `judgmentStateShape`。架构用 `groupId,objection` 定位，分组外层 `causeReason` 保留实际原因。研发用 `groupId,issueId` 定位。
+
+2026-12-01 用同一份合成输入对照旧版与新版组包，统计紧凑 JSON 的 `state` UTF-8 字节数。逐题预算检查另计问题本身。
+
+| 合成争议 | 旧版字节数 | 新版字节数 |
+| --- | ---: | ---: |
+| 架构接口争议，含 24 组无关归档材料和一条 1,600 个整数的相关验收 | v4 · 95,902 | v5 · 19,303 |
+| 研发代码争议，含大型无关架构决策、平台资料及位于文件中段的争议符号 | v2 · 366,832，触发原 128 KiB 本地上限 | v3 · 7,520 |
+
+架构样本核对了未被意见引用的流程、异常反证和确认引文。研发样本核对了真实测试快照的代码位置、关联用例和对应的模拟执行报告。[架构样本](../test/architecture/architecture-review-judgment.test.mts) · [研发样本](../test/development/development.test.mts)
 
 ### 宿主绑定的评审材料
 

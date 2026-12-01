@@ -1990,7 +1990,7 @@ export class ArchitectureDesigner {
           parameters: { ...delegateTool.parameters, properties: { ...delegateTool.parameters.properties,
             modules: { ...delegateTool.parameters.properties!.modules, maxItems: remainingModules } } } } : null;
         const previousDesign = record.design ?? revisionSeed?.design ?? null;
-        const editableDesign = previousDesign ? validateDesign(previousDesign, context()) : undefined;
+        const editableDesign = previousDesign ? validateDesign(previousDesign, context(), "stored") : undefined;
         const useStages = !reviewRevision && Boolean(definition.draft.taskSpec && (!editableDesign || record.designProgressCheckpoint));
         const stageResult = !resumeReview && useStages ? await this.stagedDesign({ record, context: context(), binding: stageBinding,
             tools: [...(record.developmentRevision ? [developmentRevisionReadTool(record.developmentRevision)] : []),
@@ -2004,8 +2004,8 @@ export class ArchitectureDesigner {
               ...(objectFields(record.revisionSource?.fidelityRouting).replacesRevisionHash
                 ? { replacesRevisionHash: objectFields(record.revisionSource?.fidelityRouting).replacesRevisionHash } : {}) } } : {}) }) : null;
         const revisedCandidate = !resumeReview && reviewRevision ? revisionAssessment?.review.verdict === "pass"
-          ? validateDesign(reviewRevisionSource!.design, context()) : await runArchitectureReviewRevision({ record, source: reviewRevisionSource,
-          candidateSchema, validate: value => validateDesign(value, context()), signal,
+          ? validateDesign(reviewRevisionSource!.design, context(), "stored") : await runArchitectureReviewRevision({ record, source: reviewRevisionSource,
+          candidateSchema, validate: (value, origin) => validateDesign(value, context(), origin), signal,
           runWorker: async worker => runRepairAgent({ worker: revisionAssessment ? { ...worker, issues: worker.issues.map(item => {
             const original = reviewRevisionSource!.issues.filter(issue => issue.blocking)[Number(item.id.replace("issue_", "")) - 1];
             const decision = original && revisionAssessment.review.issues.find(issue => issue.id === original.id);
@@ -2049,7 +2049,7 @@ export class ArchitectureDesigner {
             onStageModelCall: node.onModelCall, onStageResult: node.onResult,
             sessionStorage: node.sessionStorage, onSessionRef: node.onSessionRef, resumeStage: Boolean(node.sessionStorage.file),
             stageReasoningMode: "off", maxOutputTokens: architectureModelOutputBudget(this.config, "reviewer"), signal, onProgress }) }) : null;
-        const candidate = resumeReview ? validateDesign(revisionSeed!.design, context()) : reviewRevision ? revisedCandidate : useStages
+        const candidate = resumeReview ? validateDesign(revisionSeed!.design, context(), "stored") : reviewRevision ? revisedCandidate : useStages
           ? stageResult && "needsInput" in stageResult ? stageResult : validateDesign(stageResult, context())
           : await this.role({ role: "designer", agentId: definition.id, systemPrompt: `${DESIGN_PROMPT}\n${researchRules}\n${platformRules}`,
           payload: { requirement: { name: definition.name, draft: definition.draft }, ...context(),
@@ -2062,9 +2062,12 @@ export class ArchitectureDesigner {
           signal, onProgress, allowHandoff: true, editableDesign });
         const handoff = checkedHandoff(candidate);
         if (handoff) return this.returnRequirements(record, handoff.needsInput);
-        const design = validateDesign(candidate, context());
+        const design = validateDesign(candidate, context(), "stored");
         const checks = checkDesign(design, context());
-        if (reviewRetry) checks.issues = structuredClone(previous!.issues);
+        if (reviewRetry) {
+          const original = structuredClone(previous!.issues);
+          checks.issues = [...original, ...checks.issues.filter(item => item.id === "page_resources_without_page" && !original.some(prior => prior.id === item.id))];
+        }
         if (!requiresDevelopment(design) && (["scheduled", "event"].includes(definition.draft.usage?.mode)
           || definition.draft.externalAction?.mode === "requested")) {
           checks.issues.push(issue("unsupported_execution", "需求包含后台触发或对外动作，当前轻量执行器没有这些能力。",

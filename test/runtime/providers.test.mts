@@ -5,7 +5,7 @@ import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getProviderConfig, makeProviders } from "../../src/requirements/providers.mjs";
+import { getProviderConfig, makeProviders, requestJevDecision } from "../../src/requirements/providers.mjs";
 import { ProviderError } from "../../src/requirements/core.mjs";
 
 interface ProviderBody { state?: Record<string, unknown>; messages?: { role: string; content: string }[]; response_format?: { type: string }; thinking?: { type: string }; [key: string]: unknown }
@@ -760,6 +760,117 @@ test("普通接口的鉴权和输入 HTTP 错误不重试", async () => {
       assert.equal(calls, 1);
     }
   }
+});
+
+test("HTTP 错误摘要提取供应商字段，先脱敏再截断", async () => {
+  const marker = "fixture-private", long = "界".repeat(350);
+  const message = `state\u0000 too large\nBearer ${marker} sk-${marker} key="${marker}" token=${marker} https://user:${marker}@example.test/?sig=${marker} ${config.apiKey} ${long}`;
+  for (const [payload, expected] of [
+    [{ error: { message, code: "unused-code" }, message: "unused-message" }, "state too large"],
+    [{ error: { code: "invalid_state" }, detail: "unused-detail" }, "invalid_state"],
+    [{ detail: "invalid model", input: marker }, "invalid model"],
+    [{ detail: [{ msg: "state too long", input: marker }] }, "state too long"],
+    [{ detail: { error: { reason: { message }, input: marker }, credentials: marker } }, "state too large"],
+    [{ detail: { code: "invalid_question", input: marker } }, "invalid_question"],
+    [{ message: "bad request" }, "bad request"],
+    [{ error_type: "unsupported_model" }, "unsupported_model"],
+    [{ detail: { title: "bad question", description: "extra" } }, "bad question"],
+    [{ description: "invalid choice" }, "invalid choice"],
+    [{ error: { type: "invalid_schema" } }, "invalid_schema"],
+    [{ error: "input_tokens=8000 is too large" }, "input_tokens=8000 is too large"],
+  ] as const) {
+    const provider = makeProviders(config, async () => Response.json(payload, { status: 400 }));
+    await assert.rejects(callFixture(provider.generateDraft!, undefined, [turnInput]), error => {
+      assert.ok(error instanceof ProviderError);
+      const detail = error.diagnostic.httpErrorDetail;
+      assert.ok(typeof detail === "string" && detail.startsWith(expected));
+      assert.ok([...detail].length <= 300);
+      if (expected === "state too large") assert.match(detail, /界{20}/);
+      assert.ok(error.message.includes(detail));
+      for (const hidden of [marker, config.apiKey, "unused-", "\u0000", "\n"]) assert.ok(!error.message.includes(hidden));
+      return true;
+    });
+  }
+});
+
+test("HTTP 错误摘要区分空 JSON、不安全正文和超限的流，重试前不读取正文", async () => {
+  const omitted = "fixture-omitted";
+  let pulls = 0, skippedReads = 0, cancelled = false;
+  const large = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls++;
+      if (pulls > 2) throw new Error("不应继续读取超限的流");
+      controller.enqueue(new TextEncoder().encode(pulls === 1 ? omitted + "界".repeat(900) : "界".repeat(900)));
+    },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  for (const [response, reason] of [
+    [new Response(omitted, { status: 400, headers: { "content-type": "text/html" } }), "unsupported_media_type"],
+    [new Response(`<html>${omitted}</html>`, { status: 400 }), "unsafe_content"],
+    [Response.json({ message: `<body>${omitted}</body>` }, { status: 400 }), "unsafe_content"],
+    [Response.json({}, { status: 400 }), "empty_json"],
+    [new Response("{" + omitted, { status: 400 }), "invalid_json"],
+    [new Response(new ReadableStream({ pull() { skippedReads++; throw new Error("已声明超限"); } }, { highWaterMark: 0 }),
+      { status: 400, headers: { "content-type": "application/json", "content-length": "4097" } }), "body_too_large"],
+    [new Response(large, { status: 400, headers: { "content-type": "text/plain" } }), "body_too_large"],
+  ] as const) {
+    const provider = makeProviders(config, async () => response);
+    await assert.rejects(callFixture(provider.generateDraft!, undefined, [turnInput]), error => error instanceof ProviderError
+      && error.diagnostic.httpStatus === 400 && error.diagnostic.httpErrorDetail === undefined
+      && error.diagnostic.httpErrorDetailSkipReason === reason && !JSON.stringify([error.message, error.diagnostic]).includes(omitted));
+  }
+  assert.equal(pulls, 2); assert.equal(cancelled, true); assert.equal(skippedReads, 0);
+
+  let calls = 0, retryReads = 0;
+  const provider = makeProviders(config, async () => ++calls === 1
+    ? new Response(new ReadableStream({ pull() { retryReads++; } }, { highWaterMark: 0 }), { status: 503 })
+    : new Response("slow down", { status: 429, headers: { "retry-after": "31" } }));
+  await assert.rejects(callFixture(provider.generateDraft!, undefined, [turnInput]), error => error instanceof ProviderError
+    && error.diagnostic.httpErrorDetail === "slow down" && error.diagnostic.attempts === 2);
+  assert.equal(retryReads, 0);
+});
+
+test("HTTP 错误摘要遇到停滞正文仍保留原状态，丢弃未读完的前缀", { timeout: 5000 }, async () => {
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode("unfinished")); },
+    cancel() { cancelled = true; },
+  });
+  const provider = makeProviders(config, async () => new Response(body, { status: 400 }));
+  await assert.rejects(callFixture(provider.generateDraft!, undefined, [turnInput]), error => error instanceof ProviderError
+    && error.diagnostic.httpStatus === 400 && error.diagnostic.httpErrorDetailSkipReason === "body_timeout"
+    && error.diagnostic.httpErrorDetail === undefined && !error.message.includes("unfinished"));
+  assert.equal(cancelled, true);
+});
+
+test("普通 JEV 超限只发送并记账一次，机器码优先于通用文案", async () => {
+  for (const detail of [
+    { error_type: "max_tokens_exceeded" }, { failure: { classification: "max_tokens_exceeded" } }, { error: { message: "bad request", code: "max_tokens_exceeded" } },
+    { detail: [{ type: "max_tokens_exceeded", msg: "invalid input" }] }, { title: "per_question_context limit exceeded" },
+  ]) {
+    const events: string[] = [];
+    await assert.rejects(requestJevDecision({ config, state: {}, questions: {},
+      onAttempt: async attempt => { events.push(`account ${attempt}`); }, fetchImpl: async (_url, init) => {
+        events.push(`send ${new Headers(init?.headers).get("TypeSafe-Danger-Zone-Long-Context")}`);
+        return Response.json(detail, { status: 400 });
+      } }), error => error instanceof ProviderError && error.diagnostic.reason === "max_tokens_exceeded" && /max_tokens_exceeded/.test(error.message));
+    assert.deepEqual(events, ["account 1", "send null"]);
+  }
+});
+
+test("未知 JSON 错误只返回有界脱敏摘要，回显的输入不能变成超限原因", async () => {
+  const marker = "private-fixture";
+  const providers = makeProviders(config, async () => Response.json({ fault: { category: "bad_schema",
+    block: { type: "thinking", text: marker }, nested: { api_key: marker, thinking: marker, authorization: marker, input: "max_tokens_exceeded", url: "https://example.test/" + marker } },
+    extra: "x".repeat(500) }, { status: 400 }));
+  await assert.rejects(callFixture(providers.generateDraft!, undefined, [turnInput]), error => {
+    assert.ok(error instanceof ProviderError);
+    const detail = String(error.diagnostic.httpErrorDetail);
+    assert.match(detail, /bad_schema/); assert.match(detail, /已隐藏/); assert.ok([...detail].length <= 300);
+    assert.doesNotMatch(detail, /private-fixture|max_tokens_exceeded/);
+    assert.equal(error.diagnostic.reason, "http_error");
+    return true;
+  });
 });
 
 test("短流仅在尚未输出文字时恢复传输中断和暂时 HTTP 错误，每次独立计时", async (t) => {

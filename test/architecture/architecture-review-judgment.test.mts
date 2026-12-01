@@ -67,7 +67,7 @@ test("每组独立判定：评审通过不请求JEV；过严意见可撤销，�
     request: async args => {
       const state = objectFields(args.state), id = String(state.groupId); calls.push(id);
       await args.onAttempt(1);
-      assert.equal(f.saved().version, 4);
+      assert.equal(f.saved().version, 5);
       assert.match(String(state.failureAcceptanceGuide), /用户明确要求的异常处理/);
       assert.deepEqual(state.failureDependencies, { toolIds: [], connectionIds: [] });
       assert.equal(f.saved().groups[id]!.rounds[0]!.receipts["issues/0"]!.attempts, 1, "发送前持久记录实际调用");
@@ -111,21 +111,72 @@ test("合法评分只有通过或打回：灰区、分歧、低置信和依据�
   }
 });
 
-test("具体意见也取得完整相关业务职责；非本条负评片段不再混入判定", async () => {
-  const f = fixture(), group = f.options.groups[0]!;
-  group.parts.issues.push({ ...group.parts.issues[0]!, id: "separate", candidatePaths: ["/instructions"],
-    references: [{ source: "candidate", path: "/instructions" }] });
-  let requests = 0;
-  await judgeArchitectureReviewGroups({ ...f.options, request: async args => {
-    await args.onAttempt(1); requests++;
-    const state = objectFields(args.state), materials = state.materials as { source: string; path: string; value: unknown }[];
-    assert.deepEqual(materials.find(row => row.source === "candidate" && row.path === "/components")!.value, f.options.context.candidate.components);
-    assert.deepEqual(materials.find(row => row.source === "candidate" && row.path === "/steps")!.value, f.options.context.candidate.steps);
-    if (requests === 1) assert.equal(materials.some(row => row.path === "/instructions"), false);
-    assert.equal(materials.some(row => row.path === "/components/0"), false, "已提供整段时不再重复负评片段");
-    return response(1, 4);
-  } });
-  assert.equal(requests, 2);
+test("大型候选逐条保留直接引用及未被评审提到的反证，验收和确认依据按需取材", async t => {
+  const f = fixture(), candidate = f.options.context.candidate, requirements = f.options.context.requirements;
+  const component = candidate.components[0]!, step = candidate.steps[0]!;
+  component.inputs = "原始数组和空数组标记"; step.input = "原始数组和空数组标记";
+  candidate.failureHandling.push({ scenario: "原始数组和空数组标记不一致", response: "返回输入冲突及原始数组" });
+  const batch = Array.from({ length: 1600 }, (_, i) => (1_000_000 + i) * (i % 2 ? -1 : 1));
+  const other = "归档文件的页码与历史目录须可核对。".repeat(7);
+  for (let i = 0; i < 24; i++) {
+    const id = `archive_${i}`, rid = `RArchive_${i}`;
+    requirements.push({ id: rid, text: "归档要求" + i });
+    candidate.components.push({ ...component, id, purpose: other, inputs: "归档编号", outputs: "旧目录", necessity: other });
+    candidate.steps.push({ ...step, id: "save_" + i, componentId: id, input: "旧目录", output: other, completion: other });
+    candidate.coverage.push({ requirementId: rid, componentIds: [id], verification: "归档核对" });
+    candidate.failureHandling.push({ scenario: "归档页码异常" + i, response: other });
+    candidate.acceptance.push({ ...candidate.acceptance[0]!, id: "catalog_" + i, requirementIds: [rid], input: "核对页码", expected: other });
+  }
+  candidate.acceptance[0]!.input = JSON.stringify({ numbers: batch });
+  const ids = requirements.map(row => row.id);
+  const context = architectureReviewEvidenceContext({ design: candidate, requirements, runtimeCapabilities: {},
+    confirmedRequirementContext: { taskSources: ids.map(id => ({ requirementId: id, kind: "user", quoteIds: ["q_" + id] })),
+      sourceQuotes: ids.map(id => ({ id: "q_" + id, quote: id === "R1" ? "有效确认引文" : other })) },
+    deferredVerifications: { issues: ids.map(id => ({ id: "later_" + id, requirementId: id, question: "验收责任", stageDecision: {
+      stage: "development", reason: "保留原始约束", checks: ["原验证明细"] }, verification: ["原验证明细"] })) } });
+  const candidateHash = designHash(candidate), group = f.options.groups[0]!;
+  group.parts.candidateHash = candidateHash;
+  const issue = group.parts.issues[0]!;
+  issue.candidatePaths = ["/components/0/inputs"]; issue.references = [{ source: "candidate", path: "/components/0/inputs" },
+    { source: "confirmedRequirementContext", path: "/sourceQuotes/0/quote" }];
+  issue.description = "评审认为原始数组和空数组标记未交给后续步骤";
+  group.parts.issues.push({ ...issue, id: "independent", candidatePaths: ["/instructions"], references: [{ source: "candidate", path: "/instructions" }] });
+  await judgeArchitectureReviewGroups({ ...f.options, context, candidateHash,
+    validate: (_group, parts) => canonicalArchitectureReviewParts(parts, { schema: reviewSubmissionSchema({ evidenceRequired: true }), candidateHash, context }),
+    request: async args => {
+      await args.onAttempt(1);
+      if (objectFields(objectFields(args.state).objection).id === issue.id) {
+        const state = objectFields(args.state), json = JSON.stringify(state), bytes = Buffer.byteLength(json);
+        t.diagnostic(`合成大型架构争议 state = ${bytes} UTF-8 字节`);
+        assert.ok(bytes <= 22 * 1024, String(bytes));
+        const materials = state.materials as { path: string; value: unknown }[];
+        assert.equal(materials.filter(row => row.path === "/components/0/inputs").length, 1);
+        assert.ok(materials.some(row => row.path === "/steps/0" && objectFields(row.value).input === step.input));
+        assert.ok(materials.some(row => objectFields(row.value).response === "返回输入冲突及原始数组"));
+        assert.doesNotMatch(json, /归档|原验证明细|\/instructions/);
+        assert.equal(json.split("有效确认引文").length - 1, 1); assert.match(json, /保留原始约束/);
+        assert.ok((state.acceptanceIndex as { path: string }[]).every(row => !materials.some(material => material.path === row.path)));
+        assert.deepEqual(state.requirements, [requirements[0]]);
+      }
+      return response(1, 4);
+    } });
+});
+
+test("普通 JEV 的单题估算和字节上限在发送前独立拦截过大的直接引用", async () => {
+  for (const content of ["界".repeat(9200), "a".repeat(66_000)]) {
+    const f = fixture(), group = f.options.groups[0]!;
+    group.parts.issues[0]!.candidatePaths = ["/instructions"]; group.parts.issues[0]!.references = [{ source: "candidate", path: "/instructions" }];
+    f.options.context.candidate.instructions = content;
+    await assert.rejects(judgeArchitectureReviewGroups({ ...f.options, request: async () => assert.fail("超限不发送") }),
+      error => {
+        const diagnostic = failureFields(error).diagnostic!;
+        assert.equal(diagnostic.reason, "review_judgment_material_capacity");
+        assert.equal(Number(diagnostic.estimatedTokens) > 28_000, content.startsWith("界"));
+        assert.equal(Number(diagnostic.bytes) > 64 * 1024, content.startsWith("a"));
+        return true;
+      });
+    assert.deepEqual(f.saved().groups.interfaces!.rounds[0]!.receipts, {});
+  }
 });
 
 test("主题、验收和历史分项的合法评分都能组成通过或打回报告，不以缺少另写意见要求补查", async () => {
@@ -203,7 +254,7 @@ test("旧评分规则停点保留报告、原会话和全部用量，按新阶�
     } });
     assert.equal(result.review.verdict, "pass");
     assert.equal(calls, 3, "只对最新报告两条意见重判，额外保留失败请求");
-    assert.equal(result.checkpoint.version, 3);
+    assert.equal(result.checkpoint.version, 5);
     assert.deepEqual(result.checkpoint.previousPolicy, source);
     assert.deepEqual(source, original, "输入检查点未被改写");
     const current = result.checkpoint.groups.interfaces!, previous = source.groups.interfaces!;
@@ -225,6 +276,51 @@ test("旧评分规则停点保留报告、原会话和全部用量，按新阶�
   await assert.rejects(judgeArchitectureReviewGroups({ ...options, checkpoint: old.formatCheckpoint,
     request: async () => assert.fail("旧三次格式错误不因规则升级清零") }), /连续三次/);
   assert.equal(f.saved().groups.interfaces!.rounds[0]!.receipts["issues/0"]!.formatFailures, 3);
+});
+
+test("架构 v3/v4 已结算分项沿用原回执，未完成项续用次数，整组已完成时保持原版本", async () => {
+  const f = fixture();
+  const { candidateHash, context, groups } = JSON.parse(await readFile(new URL("../fixtures/architecture-group-jev-v1.json", import.meta.url), "utf8"));
+  // Captured with the v3 and v4 controllers (fe3e40c and 5945217) on the same frozen synthetic reports.
+  const samples: ReviewJudgmentCheckpoint[] = JSON.parse(await readFile(new URL("../fixtures/architecture-jev-migration.json", import.meta.url), "utf8"));
+  for (const sample of samples) {
+    let calls = 0;
+    const run = (checkpoint: ReviewJudgmentCheckpoint) => judgeArchitectureReviewGroups({ ...f.options, candidateHash, context, groups, checkpoint,
+      validate: (_g, parts) => canonicalArchitectureReviewParts(parts, { schema: reviewSubmissionSchema({ evidenceRequired: true }), candidateHash, context }),
+      request: async args => { await args.onAttempt(1); calls++; return response(3, 1); } });
+    const { checkpoint } = await run(sample);
+    if (sample.completedReviewHash) { assert.deepEqual(checkpoint, sample); assert.equal(calls, 0); continue; }
+    assert.equal(checkpoint.version, 5); assert.deepEqual(checkpoint.previousPolicy, sample);
+    const receipts = checkpoint.groups.interfaces!.rounds[0]!.receipts, old = sample.groups.interfaces!.rounds[0]!.receipts;
+    assert.deepEqual(receipts["issues/0"], old["issues/0"]);
+    assert.equal(receipts["issues/1"]!.attempts, old["issues/1"]!.attempts + 1);
+    assert.equal(receipts["issues/1"]!.formatFailures, 1);
+    await run(checkpoint); assert.equal(calls, 1);
+  }
+});
+
+test("架构 JEV 的 HTTP 错误摘要与实际发送的状态对应", async () => {
+  const f = fixture();
+  let bytes = 0;
+  await assert.rejects(judgeArchitectureReviewGroups({ ...f.options, request: args => requestJevDecision({
+    ...args, fetchImpl: async (_url, init) => {
+      const { state } = JSON.parse(String(init?.body));
+      bytes = Buffer.byteLength(JSON.stringify(state));
+      return Response.json({ detail: { message: "invalid state", code: "max_tokens_exceeded" } }, { status: 400 });
+    },
+  }) }), error => {
+    const diagnostic = failureFields(error).diagnostic!;
+    assert.equal(diagnostic.reason, "review_judgment_request");
+    assert.equal(diagnostic.httpStatus, 400); assert.equal(diagnostic.httpErrorDetail, "max_tokens_exceeded");
+    assert.equal(diagnostic.providerReason, "max_tokens_exceeded"); assert.equal(diagnostic.attempts, 1);
+    assert.equal(diagnostic.groupId, "interfaces"); assert.equal(diagnostic.objection, "issues/0");
+    assert.ok(bytes > 0); assert.equal(diagnostic.judgmentStateBytes, bytes);
+    assert.equal(objectFields(diagnostic.judgmentStateShape).requirements, "array[1]");
+    return true;
+  });
+  const receipt = f.saved().groups.interfaces!.rounds[0]!.receipts["issues/0"]!;
+  assert.equal(receipt.attempts, 1); assert.equal(receipt.formatFailures, 0);
+  assert.equal(receipt.longContextRetry, undefined);
 });
 
 test("JEV连接失败使用既有传输重试，每次真实请求先记账；凭据不进入业务状态", async () => {

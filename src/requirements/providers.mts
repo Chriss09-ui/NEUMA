@@ -28,7 +28,7 @@ import { checkedSystemProgress, systemAssessmentBasis, systemProgressSchema } fr
 import { checkedFactProgress, projectRequirementFacts, requirementProofScope, trustedFactProgressSchema } from "./requirement-facts.mjs";
 import { CAPACITY_PROOF_GUIDANCE, REQUIREMENT_STAGE_GUIDANCE } from "./requirement-capacity-guidance.mjs";
 import { networkAllowed } from "../runtime/web-capabilities.mjs";
-import { textWithinLimit } from "../runtime/text-length.mjs";
+import { textWithinLimit, truncateText } from "../runtime/text-length.mjs";
 import { REQUIREMENT_NAME_MAX_CHARACTERS } from "./requirement-limits.mjs";
 
 const OWNER_STAGE_RULES = `owner、stage、blocking必须同时符合以下矩阵：
@@ -369,25 +369,153 @@ function retryableStatus(status: number) {
   return [408, 429].includes(status) || (status >= 500 && status <= 599);
 }
 
-function httpFailure(status: number, label: string, attempt: number) {
-  if (status === 401 || status === 403) {
-    return providerError(`${label}鉴权失败（HTTP ${status}），请检查 API Key`,
-      label, "authentication", { attempts: attempt, httpStatus: status });
-  }
-  if (status === 429) {
-    return providerError(`${label}请求过于频繁（HTTP 429）${retryNote(attempt)}，请稍后重试`,
-      label, "rate_limit", { attempts: attempt, httpStatus: status });
-  }
-  return providerError(`${label}返回 HTTP ${status}${retryNote(attempt)}，请重试本轮`,
-    label, "http_error", { attempts: attempt, httpStatus: status });
+const HTTP_ERROR_BODY_BYTES = 4 * 1024;
+
+function discardErrorBody(body?: { cancel(): Promise<unknown> } | null) {
+  try { void body?.cancel().catch(() => {}); } catch { /* Best-effort disposal must not replace the HTTP error. */ }
 }
 
-async function pauseBeforeRetry(attempt: number, signal: AbortSignal, response?: ModelResponseTransport) {
+interface HttpErrorDetail {
+  httpErrorDetail?: string;
+  httpErrorDetailSkipReason?: "empty_body" | "empty_json" | "unsafe_content" | "invalid_json"
+    | "unsupported_media_type" | "body_unavailable" | "body_too_large" | "body_timeout" | "body_unreadable";
+  contextLimitExceeded?: boolean;
+}
+
+const privateErrorBlock = (value: UnknownRecord) => typeof value.type === "string"
+  && /^(?:redacted_)?(?:reasoning|thinking|analysis)(?:_.*)?$/i.test(value.type);
+const errorFields = ["error", "error_type", "message", "msg", "code", "detail", "reason", "title", "description", "type"];
+function errorFieldTexts(value: unknown, depth = 0): string[] {
+  if (depth >= 8) return [];
+  if (typeof value === "number" || typeof value === "string" && value.trim()) return [String(value)];
+  if (Array.isArray(value)) return value.flatMap(row => errorFieldTexts(row, depth + 1));
+  if (!isRecord(value) || privateErrorBlock(value)) return [];
+  return errorFields.flatMap(key => errorFieldTexts(value[key], depth + 1));
+}
+
+function safeErrorText(message: string, apiKey: string) {
+  message = message.replace(/[\r\n\t]+/g, " ").replace(/[\p{Cc}\p{Cf}]/gu, "");
+  if (/<[!/?a-z][^>]*>|-----BEGIN [^-]*PRIVATE KEY-----|\b(?:reasoning_content|thinking_content)\b|"(?:reasoning|thinking)"\s*:/i.test(message)) return;
+  const hidden = "[已隐藏]";
+  if (apiKey) message = message.replaceAll(apiKey, hidden);
+  message = message.replace(/(?:[a-z][a-z\d+.-]*:)?\/\/[^\s"'<>]+/gi, hidden)
+    .replace(/\b(?:Bearer|Basic)\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;"'<>]+)/gi, hidden)
+    .replace(/\bsk-[\w.-]+/gi, hidden)
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, hidden)
+    .replace(/(\b[\w-]*(?:key|token|secret|password|passwd|authorization|credentials?)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}"'<>]+)/gi, "$1" + hidden)
+    .replace(/\s+/g, " ").trim();
+  return message || undefined;
+}
+
+const contextSubject = "(?:(?:per (?:question|request) )?context(?: length| window| size)?(?: limit)?|"
+  + "(?:max(?:imum)?|input|output) tokens?|tokens? (?:count|limit|budget))";
+const contextLimitSignals = [
+  /^(?:context length|per (?:question|request) context|token limit)[.!]?$/,
+  new RegExp(String.raw`\b${contextSubject}(?: of)?(?: \d[\d,]*)? (?:is |was |has been )?(?:exceed(?:ed|s)?|too (?:long|large|many)|over (?:the )?limit)\b`),
+  new RegExp(String.raw`\b(?:exceed(?:ed|s|ing)?|over) (?:the |its |your )?(?:maximum |allowed )?${contextSubject}\b`),
+  /\bmaximum (?:context (?:length|size|window)|number of tokens)\s*(?:is|of|:|=)?\s*\d+\b/,
+  /\btoo many (?:input |output )?tokens\b/,
+];
+
+function isContextLimitError(message: string) {
+  const text = message.toLowerCase().replace(/[_-]+/g, " ").trim();
+  if (/\b(?:rate limit|per (?:second|minute|hour|day)|tpm)\b/.test(text)) return false;
+  return contextLimitSignals.some(pattern => pattern.test(text))
+    || /(?:上下文(?:长度)?|token\s*(?:数量|数|长度)?)\s*(?:超限|过长|过多|超出(?:上限|限制)|超过(?:上限|限制))/i.test(text);
+}
+
+// Unknown provider schemas can echo the entire request. Mask those fields before visiting their values.
+function compactErrorJson(value: unknown, apiKey: string, depth = 0): unknown {
+  if (depth >= 5) return "…";
+  if (Array.isArray(value)) return value.slice(0, 8).map(item => compactErrorJson(item, apiKey, depth + 1));
+  if (isRecord(value) && privateErrorBlock(value)) return "[已隐藏]";
+  if (isRecord(value)) return Object.fromEntries(Object.keys(value).slice(0, 12).map(key => {
+    const name = safeErrorText(key, apiKey);
+    const privateField = /key|token(?!s?_(?:exceeded|limit|count))|secret|passw|credential|auth|cookie|signature|passwd|pwd|thinking|reasoning|analysis|thought|prompt|request|input|output|state|headers|messages|content|trace|stack|payload/i.test(key);
+    return [name?.slice(0, 64) ?? "…", privateField ? "[已隐藏]" : compactErrorJson(value[key], apiKey, depth + 1)];
+  }));
+  return typeof value === "string" ? safeErrorText(value, apiKey)?.slice(0, 180) ?? "[已隐藏]" : value;
+}
+
+function httpErrorSummary(text: string, mediaType: string, apiKey: string): HttpErrorDetail {
+  const message = text.trim();
+  if (!message) return { httpErrorDetailSkipReason: "empty_body" };
+  let candidates = [message];
+  if (mediaType.endsWith("json") || /^[\[{"]/.test(message)) {
+    let payload: unknown;
+    try { payload = JSON.parse(message); }
+    catch { return { httpErrorDetailSkipReason: "invalid_json" }; }
+    if (payload === null || typeof payload === "object" && !Object.keys(payload).length)
+      return { httpErrorDetailSkipReason: "empty_json" };
+    candidates = errorFieldTexts(payload);
+    if (!candidates.length) {
+      const summary = JSON.stringify(compactErrorJson(payload, apiKey));
+      return { httpErrorDetail: truncateText(summary, 300), contextLimitExceeded: /"max_tokens_exceeded"(?=[,}\]])/i.test(summary) };
+    }
+  }
+  const safe = candidates.map(value => safeErrorText(value, apiKey)).filter((value): value is string => !!value);
+  if (!safe[0]) return { httpErrorDetailSkipReason: "unsafe_content" };
+  // The provider may pair a generic display message with a specific machine code.
+  const limit = safe.find(isContextLimitError);
+  return { httpErrorDetail: truncateText(limit ?? safe[0], 300), contextLimitExceeded: !!limit };
+}
+
+async function readHttpErrorDetail(response: ModelResponseTransport, apiKey: string): Promise<HttpErrorDetail> {
+  const body = response.body, mediaType = response.headers?.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!body?.getReader) { discardErrorBody(body); return { httpErrorDetailSkipReason: "body_unavailable" }; }
+  if (Number(response.headers?.get("content-length")) > HTTP_ERROR_BODY_BYTES) {
+    discardErrorBody(body); return { httpErrorDetailSkipReason: "body_too_large" };
+  }
+  if (mediaType && mediaType !== "text/plain" && !mediaType.endsWith("/json") && !mediaType.endsWith("+json")) {
+    discardErrorBody(body); return { httpErrorDetailSkipReason: "unsupported_media_type" };
+  }
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const deadline = AbortSignal.timeout(1000);
+  const cancel = () => discardErrorBody(reader ?? body);
+  try {
+    reader = body.getReader();
+    deadline.addEventListener("abort", cancel, { once: true });
+    const bytes = new Uint8Array(HTTP_ERROR_BODY_BYTES);
+    let used = 0;
+    while (!deadline.aborted) {
+      const { done, value } = await reader.read();
+      if (done) {
+        if (!deadline.aborted) return httpErrorSummary(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, used)), mediaType, apiKey);
+        break;
+      }
+      if (!value.byteLength) return { httpErrorDetailSkipReason: "body_unreadable" };
+      if (value.byteLength > bytes.length - used) return { httpErrorDetailSkipReason: "body_too_large" };
+      bytes.set(value, used); used += value.byteLength;
+    }
+    return { httpErrorDetailSkipReason: "body_timeout" };
+  } catch { return { httpErrorDetailSkipReason: deadline.aborted ? "body_timeout" : "body_unreadable" }; }
+  finally { deadline.removeEventListener("abort", cancel); cancel(); reader?.releaseLock(); }
+}
+
+function httpFailure(status: number, label: string, attempt: number, { httpErrorDetail, httpErrorDetailSkipReason, contextLimitExceeded }: HttpErrorDetail = {}) {
+  const details = { attempts: attempt, httpStatus: status, ...(httpErrorDetail && { httpErrorDetail }),
+    ...(httpErrorDetailSkipReason && { httpErrorDetailSkipReason }) };
+  const suffix = httpErrorDetail ? `（${httpErrorDetail}）` : "";
+  if (status === 400 && contextLimitExceeded) {
+    const detail = httpErrorDetail === "max_tokens_exceeded" ? "" : suffix;
+    return providerError(`${label}返回 HTTP 400，本次输入超过上下文上限 max_tokens_exceeded${detail}`, label, "max_tokens_exceeded", details);
+  }
+  if (status === 401 || status === 403) {
+    return providerError(`${label}鉴权失败（HTTP ${status}），请检查 API Key${suffix}`, label, "authentication", details);
+  }
+  if (status === 429) {
+    return providerError(`${label}请求过于频繁（HTTP 429）${retryNote(attempt)}，请稍后重试${suffix}`, label, "rate_limit", details);
+  }
+  return providerError(`${label}返回 HTTP ${status}${retryNote(attempt)}，请重试本轮${suffix}`, label, "http_error", details);
+}
+
+async function pauseBeforeRetry(attempt: number, signal: AbortSignal, response?: ModelResponseTransport, beforeWait?: () => void) {
   try {
     signal.throwIfAborted();
     const waitMs = Math.max(300 * 3 ** (attempt - 1), retryAfterMs(response) ?? 0);
     // A longer server wait is deferred to the user instead of retrying before Retry-After.
     if (waitMs > 30_000) return false;
+    beforeWait?.();
     await timers.setTimeout(waitMs, undefined, { signal });
     return true;
   } catch (error) {
@@ -396,7 +524,9 @@ async function pauseBeforeRetry(attempt: number, signal: AbortSignal, response?:
   }
 }
 
-async function postJson(url: string, body: unknown, apiKey: string, timeoutMs: number, fetchImpl: FetchPort<ModelResponseTransport>, label: string, retryTransient = false, externalSignal?: AbortSignal, onAttempt?: (attempt: number) => Promise<void>): Promise<unknown> {
+interface JevDecisionAttempts { onAttempt(attempt: number): Promise<void> }
+
+async function postJson(url: string, body: unknown, apiKey: string, timeoutMs: number, fetchImpl: FetchPort<ModelResponseTransport>, label: string, retryTransient = false, externalSignal?: AbortSignal, decision?: JevDecisionAttempts): Promise<unknown> {
   const signal = externalSignal ?? new AbortController().signal;
   const request = withModelIdleTimeout(fetchImpl, { idleTimeoutMs: timeoutMs });
   if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
@@ -404,7 +534,7 @@ async function postJson(url: string, body: unknown, apiKey: string, timeoutMs: n
   const requestBody = JSON.stringify(body);
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     signal.throwIfAborted();
-    await onAttempt?.(attempt);
+    await decision?.onAttempt(attempt);
     let response;
     try {
       response = await request(url, {
@@ -422,12 +552,11 @@ async function postJson(url: string, body: unknown, apiKey: string, timeoutMs: n
     }
     if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
     if (!response.ok) {
-      try { void response.body?.cancel().catch(() => {}); } catch { /* Disposal must not block a later attempt. */ }
       if (attempt < maxAttempts && retryableStatus(response.status!)
-        && !signal.aborted) {
-        if (await pauseBeforeRetry(attempt, signal, response)) continue;
-      }
-      throw httpFailure(response.status!, label, attempt);
+        && await pauseBeforeRetry(attempt, signal, response, () => discardErrorBody(response.body))) continue;
+      const detail = await readHttpErrorDetail(response, apiKey);
+      if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
+      throw httpFailure(response.status!, label, attempt, detail);
     }
     let content;
     try {
@@ -443,19 +572,28 @@ async function postJson(url: string, body: unknown, apiKey: string, timeoutMs: n
     try {
       return JSON.parse(content);
     } catch {
-      throw providerError(`${label}返回了无法读取的 JSON`, label, "invalid_json",
-        { attempts: attempt });
+      throw providerError(`${label}返回了无法读取的 JSON`, label, "invalid_json", { attempts: attempt });
     }
   }
 }
 
+/** Describe the rejected wire state without persisting its contents in the error. */
+export function jevHttpDiagnostic(diagnostic: UnknownRecord, state: UnknownRecord) {
+  return { ...(typeof diagnostic.httpStatus === "number" && { httpStatus: diagnostic.httpStatus }),
+    ...(typeof diagnostic.httpErrorDetail === "string" && { httpErrorDetail: diagnostic.httpErrorDetail }),
+    ...(typeof diagnostic.httpErrorDetailSkipReason === "string" && { httpErrorDetailSkipReason: diagnostic.httpErrorDetailSkipReason }),
+    ...(diagnostic.httpStatus === 400 && { judgmentStateBytes: Buffer.byteLength(JSON.stringify(state)),
+      judgmentStateShape: Object.fromEntries(Object.entries(state).filter(([, value]) => value !== undefined)
+        .map(([key, value]) => [key, Array.isArray(value) ? `array[${value.length}]` : value === null ? "null" : typeof value])) }) };
+}
+
 /** Typed decisions share the existing transport; each actual request is recorded before sending. */
-export async function requestJevDecision(options: { config: { jevApiKey?: unknown; jevModel?: unknown }; state: unknown; questions: unknown;
-  signal?: AbortSignal | undefined; onAttempt: (attempt: number) => Promise<void>; fetchImpl?: FetchPort<ModelResponseTransport> }) {
+export async function requestJevDecision(options: JevDecisionAttempts & { config: { jevApiKey?: unknown; jevModel?: unknown }; state: unknown; questions: unknown;
+  signal?: AbortSignal | undefined; fetchImpl?: FetchPort<ModelResponseTransport> }) {
   const key = typeof options.config.jevApiKey === "string" ? options.config.jevApiKey.trim() : "";
   if (!key) throw providerError("架构小组的 JEV 尚未连接，请配置 TypeSafe API Key 后继续原任务。", "Jev", "not_configured");
   return postJson("https://api.typesafe.ai/v1/systemone", { model: options.config.jevModel || "jev-1.14.0", state: options.state,
-    questions: options.questions }, key, 45_000, options.fetchImpl ?? globalThis.fetch, "Jev", true, options.signal, options.onAttempt);
+    questions: options.questions }, key, 45_000, options.fetchImpl ?? globalThis.fetch, "Jev", true, options.signal, options);
 }
 
 function parseModelContent(payload: unknown): UnknownRecord {

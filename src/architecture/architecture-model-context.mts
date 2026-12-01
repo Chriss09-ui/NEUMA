@@ -233,9 +233,9 @@ ${pipelineStage === "blueprint" ? "需求分工还决定系统验收责任：tas
 ${pipelineStage === "blueprint" ? "interaction.assistant仅指托管页面的浮窗助手，不是普通对话入口；未确认启用则不得添加，启用必须page=true且保留用途。profile=workflow表示需要持久检查点的流程，不能配builtin；单次专属代码动作按实际需求选择custom。Python不能配builtin；无代码必须none/builtin。保持已确认的默认入口、页面和操作交付。" : ""}
 ${pipelineStage === "module" ? "capabilities中status=available的id必须逐字来自本轮能力目录，不能为已有能力另起别名；平台交付机制不等于新工具编号。专属待开发代码单独标needs_development，不把目录已可用的运行器改标为待开发。" : ""}
 ${pipelineStage === "module" ? "moduleId和blueprintHash由宿主在正式提交时绑定本次assignment，无需复制历史摘要。遵守moduleCapacity的本模块条数额度，保留完整业务义务，合并重复表达而不截断内容。" : ""}
-${pipelineStage === "module" && flatHandoffs ? "用handoffText向下游交接；在components填负责的requirementIds，直接上游引用填dependencyCoverage，并为每条主责需求保留业务验收场景和结果，不要求当前已有可执行用例。宿主生成coverage，优先省略该字段。" : ""}
+${pipelineStage === "module" && flatHandoffs ? "用handoffText向下游交接；在components填负责的requirementIds，直接上游引用填dependencyCoverage，主责验收可用同一业务场景覆盖多条需求。宿主生成coverage，优先省略该字段。" : ""}
 ${role === "reviewer" ? "完整评审通过可省略issues；一项问题使用issue，多项使用issues。仍须逐项检查验收和证据。" : ""}
-${pipelineStage === "module" && !flatHandoffs ? "requirementScope明确本模块主责与其他模块的参考要求。coverage和acceptance[*].requirementIds仅使用ownedRequirementIds；参考内容可用于接口配合和本模块测试，但不能认领其中其他模块负责的正式编号。后续义务的单独requirementId决定主责，其requirementIds仅表示关联原始要求。" : ""}
+${pipelineStage === "module" && !flatHandoffs ? "requirementScope明确本模块主责与其他模块的参考要求。coverage和acceptance[*].requirementIds仅使用ownedRequirementIds；其他模块的场景只用于核对接口。后续义务的单独requirementId决定主责，其requirementIds仅表示关联原始要求。" : ""}
 ${pipelineStage === "module" ? MODULE_OBLIGATION_RULE : ""}
 ${role === "reviewer" || pipelineStage === "review_slice" ? REVIEW_EVIDENCE_READ_RULE + "\n" + REVIEW_SCOPE_LOCATION_RULE + "\n" + REVIEW_FACT_CLAIM_RULE + "\n" + REVIEW_FORMAT_RULE : ""}
 ${pipelineStage ? "repairPreparation.ready=true时必要平台事实已完整内联，可直接核对；只有modelBudget.limit为数字的旧额度模式，最后一次请求才仅用于正式提交；task_rejections模式允许继续读取，正式退回单独计数。" : ""}

@@ -1,0 +1,434 @@
+[
+  {
+    "version": 3,
+    "bindingHash": "7d455c7a64d6344345b740d2349cb97c5e364aaab28cdf74b014c2defc927726",
+    "candidateHash": "7250b3fa616a07781a65c56569ecb70bd62cd61c7988a7ccec604fb4f1ddc22a",
+    "completedReviewHash": null,
+    "groups": {
+      "interfaces": {
+        "sourceHash": "9cd22b3d01737bb2793dce514eea9cc958142f437abc357ba358927310a336b0",
+        "rounds": [
+          {
+            "parts": {
+              "candidateHash": "7250b3fa616a07781a65c56569ecb70bd62cd61c7988a7ccec604fb4f1ddc22a",
+              "checks": [
+                {"id":"interfaces","passed":false,"evidence":"要求补充研发细节"}
+              ],
+              "issues": [
+                {
+                  "id": "internal_name",
+                  "checkId": "interfaces",
+                  "kind": "design",
+                  "blocking": true,
+                  "description": "未确定内部函数名称",
+                  "remedy": "指定函数名称",
+                  "candidatePaths": ["/components/0"],
+                  "references": [
+                    {"source":"candidate","path":"/components/0"}
+                  ]
+                },
+                {
+                  "id": "test_fixture",
+                  "checkId": "interfaces",
+                  "kind": "design",
+                  "blocking": true,
+                  "description": "尚未提供可执行的模拟故障测试数据",
+                  "remedy": "编写可执行测试数据",
+                  "candidatePaths": ["/acceptance/0"],
+                  "references": [
+                    {"source":"candidate","path":"/acceptance/0"}
+                  ]
+                }
+              ],
+              "acceptanceScopeChecks": [],
+              "priorFindingDecisions": []
+            },
+            "receipts": {
+              "issues/0": {
+                "stateHash": "7a7e6d63934c36c7f73cc1d2e7405d5f94aaa705fc32170ccfbe088b22877ff5",
+                "attempts": 1,
+                "response": {
+                  "answers": {
+                    "necessity": {
+                      "type": "score",
+                      "score": 1,
+                      "confidence": 0.1,
+                      "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+                    },
+                    "strictness": {
+                      "type": "score",
+                      "score": 4,
+                      "confidence": 0.1,
+                      "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1}
+                    },
+                    "basis": {
+                      "type": "choice",
+                      "choice": "unproven",
+                      "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+                    }
+                  }
+                },
+                "responses": [
+                  {
+                    "answers": {
+                      "necessity": {
+                        "type": "score",
+                        "score": 1,
+                        "confidence": 0.1,
+                        "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+                      },
+                      "strictness": {
+                        "type": "score",
+                        "score": 4,
+                        "confidence": 0.1,
+                        "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1}
+                      },
+                      "basis": {
+                        "type": "choice",
+                        "choice": "unproven",
+                        "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+                      }
+                    }
+                  }
+                ],
+                "assessment": {
+                  "necessity": {
+                    "score": 25,
+                    "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0},
+                    "confidence": 0.1
+                  },
+                  "strictness": {
+                    "score": 100,
+                    "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1},
+                    "confidence": 0.1
+                  },
+                  "basis": "unproven",
+                  "route": "pass"
+                },
+                "formatFailures": 0
+              },
+              "issues/1": {
+                "stateHash": "f98cbf141f88e6b5ea60b3ca353c720d2507e52566b6895f7eb8949ad66b21ac",
+                "attempts": 2,
+                "response": {},
+                "responses": [
+                  {}
+                ],
+                "assessment": null,
+                "formatFailures": 1
+              }
+            }
+          }
+        ],
+        "recheckCalls": 0
+      }
+    },
+    "hash": "fc1cffd2a8e3dcf76349ab0e6927aaa715a5c5d50b7a2153415ab72dba51c4d3"
+  },
+  {
+    "version": 4,
+    "bindingHash": "5069cc44be6bdc19376ebeca8edfa760f597a6937c18ad45f43260fb1ce590d6",
+    "candidateHash": "7250b3fa616a07781a65c56569ecb70bd62cd61c7988a7ccec604fb4f1ddc22a",
+    "completedReviewHash": null,
+    "groups": {
+      "interfaces": {
+        "sourceHash": "9cd22b3d01737bb2793dce514eea9cc958142f437abc357ba358927310a336b0",
+        "rounds": [
+          {
+            "parts": {
+              "candidateHash": "7250b3fa616a07781a65c56569ecb70bd62cd61c7988a7ccec604fb4f1ddc22a",
+              "checks": [
+                {"id":"interfaces","passed":false,"evidence":"要求补充研发细节"}
+              ],
+              "issues": [
+                {
+                  "id": "internal_name",
+                  "checkId": "interfaces",
+                  "kind": "design",
+                  "blocking": true,
+                  "description": "未确定内部函数名称",
+                  "remedy": "指定函数名称",
+                  "candidatePaths": ["/components/0"],
+                  "references": [
+                    {"source":"candidate","path":"/components/0"}
+                  ]
+                },
+                {
+                  "id": "test_fixture",
+                  "checkId": "interfaces",
+                  "kind": "design",
+                  "blocking": true,
+                  "description": "尚未提供可执行的模拟故障测试数据",
+                  "remedy": "编写可执行测试数据",
+                  "candidatePaths": ["/acceptance/0"],
+                  "references": [
+                    {"source":"candidate","path":"/acceptance/0"}
+                  ]
+                }
+              ],
+              "acceptanceScopeChecks": [],
+              "priorFindingDecisions": []
+            },
+            "receipts": {
+              "issues/0": {
+                "stateHash": "369e5ad7373bf76bfed40b3f275b7cb695912ccd467f2ed5e8e78ef7e548cd68",
+                "attempts": 1,
+                "response": {
+                  "answers": {
+                    "necessity": {
+                      "type": "score",
+                      "score": 1,
+                      "confidence": 0.1,
+                      "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+                    },
+                    "strictness": {
+                      "type": "score",
+                      "score": 4,
+                      "confidence": 0.1,
+                      "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1}
+                    },
+                    "basis": {
+                      "type": "choice",
+                      "choice": "unproven",
+                      "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+                    }
+                  }
+                },
+                "responses": [
+                  {
+                    "answers": {
+                      "necessity": {
+                        "type": "score",
+                        "score": 1,
+                        "confidence": 0.1,
+                        "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+                      },
+                      "strictness": {
+                        "type": "score",
+                        "score": 4,
+                        "confidence": 0.1,
+                        "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1}
+                      },
+                      "basis": {
+                        "type": "choice",
+                        "choice": "unproven",
+                        "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+                      }
+                    }
+                  }
+                ],
+                "assessment": {
+                  "necessity": {
+                    "score": 25,
+                    "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0},
+                    "confidence": 0.1
+                  },
+                  "strictness": {
+                    "score": 100,
+                    "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1},
+                    "confidence": 0.1
+                  },
+                  "basis": "unproven",
+                  "route": "pass"
+                },
+                "formatFailures": 0
+              },
+              "issues/1": {
+                "stateHash": "3ccc216712b8b65511cc3ecc3c85f0d7c2b413b551cfd918f1d006eccbccfa5d",
+                "attempts": 2,
+                "response": {},
+                "responses": [
+                  {}
+                ],
+                "assessment": null,
+                "formatFailures": 1
+              }
+            }
+          }
+        ],
+        "recheckCalls": 0
+      }
+    },
+    "hash": "81af5c221aa29e24357acd977ef0d11b16e106a7a5b2dacb09704442442522ea"
+  },
+  {
+    "version": 4,
+    "bindingHash": "5069cc44be6bdc19376ebeca8edfa760f597a6937c18ad45f43260fb1ce590d6",
+    "candidateHash": "7250b3fa616a07781a65c56569ecb70bd62cd61c7988a7ccec604fb4f1ddc22a",
+    "completedReviewHash": "65ca86bea68f27cdfb0e593cbbff073edab90952e8d8a17bbb239a98d14c9668",
+    "groups": {
+      "interfaces": {
+        "sourceHash": "9cd22b3d01737bb2793dce514eea9cc958142f437abc357ba358927310a336b0",
+        "rounds": [
+          {
+            "parts": {
+              "candidateHash": "7250b3fa616a07781a65c56569ecb70bd62cd61c7988a7ccec604fb4f1ddc22a",
+              "checks": [
+                {"id":"interfaces","passed":false,"evidence":"要求补充研发细节"}
+              ],
+              "issues": [
+                {
+                  "id": "internal_name",
+                  "checkId": "interfaces",
+                  "kind": "design",
+                  "blocking": true,
+                  "description": "未确定内部函数名称",
+                  "remedy": "指定函数名称",
+                  "candidatePaths": ["/components/0"],
+                  "references": [
+                    {"source":"candidate","path":"/components/0"}
+                  ]
+                },
+                {
+                  "id": "test_fixture",
+                  "checkId": "interfaces",
+                  "kind": "design",
+                  "blocking": true,
+                  "description": "尚未提供可执行的模拟故障测试数据",
+                  "remedy": "编写可执行测试数据",
+                  "candidatePaths": ["/acceptance/0"],
+                  "references": [
+                    {"source":"candidate","path":"/acceptance/0"}
+                  ]
+                }
+              ],
+              "acceptanceScopeChecks": [],
+              "priorFindingDecisions": []
+            },
+            "receipts": {
+              "issues/0": {
+                "stateHash": "369e5ad7373bf76bfed40b3f275b7cb695912ccd467f2ed5e8e78ef7e548cd68",
+                "attempts": 1,
+                "response": {
+                  "answers": {
+                    "necessity": {
+                      "type": "score",
+                      "score": 1,
+                      "confidence": 0.1,
+                      "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+                    },
+                    "strictness": {
+                      "type": "score",
+                      "score": 4,
+                      "confidence": 0.1,
+                      "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1}
+                    },
+                    "basis": {
+                      "type": "choice",
+                      "choice": "unproven",
+                      "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+                    }
+                  }
+                },
+                "responses": [
+                  {
+                    "answers": {
+                      "necessity": {
+                        "type": "score",
+                        "score": 1,
+                        "confidence": 0.1,
+                        "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+                      },
+                      "strictness": {
+                        "type": "score",
+                        "score": 4,
+                        "confidence": 0.1,
+                        "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1}
+                      },
+                      "basis": {
+                        "type": "choice",
+                        "choice": "unproven",
+                        "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+                      }
+                    }
+                  }
+                ],
+                "assessment": {
+                  "necessity": {
+                    "score": 25,
+                    "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0},
+                    "confidence": 0.1
+                  },
+                  "strictness": {
+                    "score": 100,
+                    "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1},
+                    "confidence": 0.1
+                  },
+                  "basis": "unproven",
+                  "route": "pass"
+                },
+                "formatFailures": 0
+              },
+              "issues/1": {
+                "stateHash": "3ccc216712b8b65511cc3ecc3c85f0d7c2b413b551cfd918f1d006eccbccfa5d",
+                "attempts": 3,
+                "response": {
+                  "answers": {
+                    "necessity": {
+                      "type": "score",
+                      "score": 3,
+                      "confidence": 0.1,
+                      "probabilities": {"0":0,"1":0,"2":0,"3":1,"4":0}
+                    },
+                    "strictness": {
+                      "type": "score",
+                      "score": 1,
+                      "confidence": 0.1,
+                      "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+                    },
+                    "basis": {
+                      "type": "choice",
+                      "choice": "unproven",
+                      "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+                    }
+                  }
+                },
+                "responses": [
+                  {},
+                  {
+                    "answers": {
+                      "necessity": {
+                        "type": "score",
+                        "score": 3,
+                        "confidence": 0.1,
+                        "probabilities": {"0":0,"1":0,"2":0,"3":1,"4":0}
+                      },
+                      "strictness": {
+                        "type": "score",
+                        "score": 1,
+                        "confidence": 0.1,
+                        "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+                      },
+                      "basis": {
+                        "type": "choice",
+                        "choice": "unproven",
+                        "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+                      }
+                    }
+                  }
+                ],
+                "assessment": {
+                  "necessity": {
+                    "score": 75,
+                    "probabilities": {"0":0,"1":0,"2":0,"3":1,"4":0},
+                    "confidence": 0.1
+                  },
+                  "strictness": {
+                    "score": 25,
+                    "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0},
+                    "confidence": 0.1
+                  },
+                  "basis": "unproven",
+                  "route": "revise"
+                },
+                "formatFailures": 1
+              }
+            }
+          }
+        ],
+        "recheckCalls": 0
+      }
+    },
+    "hash": "9e464de38d343899f102aa4b656817ebd0f53b78b72efed780d7803b475be4b1"
+  }
+]

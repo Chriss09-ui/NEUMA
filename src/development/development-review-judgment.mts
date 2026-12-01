@@ -1,19 +1,21 @@
 import { InputError } from "../requirements/core.mjs";
-import { requestJevDecision } from "../requirements/providers.mjs";
+import { jevHttpDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { hashValue, validateReview } from "./development-contract.mjs";
 import { inspectDevelopmentCode } from "./development-workspace.mjs";
-import type { DevelopmentReview, DevelopmentPlan } from "../contracts/development.mjs";
+import type { DevelopmentReview } from "../contracts/development.mjs";
 import type { DevelopmentController } from "./development.mjs";
-import type { DevelopmentContext, DevelopmentEvidence, TaskProgress } from "./development-controller-types.mjs";
+import type { DevelopmentContext } from "./development-controller-types.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
 import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mjs";
+import { jevMaterialOverflow } from "../runtime/jev-material.mjs";
+import { developmentJudgmentState, type JudgmentPayload, type JudgmentScope, type JudgmentCode } from "./development-judgment-materials.mjs";
 import { developmentTestCapabilities } from "./development-test-capabilities.mjs";
 
 interface Assessment { necessity: number; strictness: number; basis: string; route: "pass" | "revise" }
-interface Receipt { stateHash: string; attempts: number; formatFailures: number; responses: unknown[]; assessment: Assessment | null }
+interface Receipt { stateHash: string; attempts: number; longContextRetry?: true; formatFailures: number; responses: unknown[]; assessment: Assessment | null }
 export interface DevelopmentJudgmentCheckpoint {
-  version: 1 | 2; bindingHash: string; original: DevelopmentReview; receipts: Record<string, Receipt>;
+  version: 1 | 2 | 3; previousPolicy?: DevelopmentJudgmentCheckpoint; bindingHash: string; original: DevelopmentReview; receipts: Record<string, Receipt>;
   effective: DevelopmentReview | null; hash: string;
 }
 const rubric = { version: "development-group-jev-v1", necessityAtLeast: 75, strictnessBelow: 50, questions: {
@@ -24,7 +26,8 @@ const rubric = { version: "development-group-jev-v1", necessityAtLeast: 75, stri
   basis: { type: "choice", instructions: "记录材料是否支持本条意见。只记录依据，不另设补查、置信度或暂停出口；合法评分仅产生通过或打回修改。程序实际测试结果保持原状。",
     criteria: { supported: "材料支持意见所述事实。", contradicted: "材料反证全部阻断主张。", unproven: "现有材料不足以确认意见。" } },
 } };
-const rubrics = { 1: rubric, 2: { ...rubric, version: "development-group-jev-v2", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE } };
+const rubrics = { 1: rubric, 2: { ...rubric, version: "development-group-jev-v2", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE },
+  3: { ...rubric, version: "development-group-jev-v3", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE } };
 
 function assess(response: unknown): Assessment {
   const answers = objectFields(objectFields(response).answers);
@@ -49,81 +52,138 @@ function assess(response: unknown): Assessment {
 }
 const seal = (value: DevelopmentJudgmentCheckpoint) => {
   const { hash: _hash, ...body } = value;
-  value.hash = hashValue(body); return value;
+  return { ...body, hash: hashValue(body) };
 };
 export function readDevelopmentJudgment(value: DevelopmentJudgmentCheckpoint) {
   const { hash, ...body } = value;
-  if ((value.version !== 1 && value.version !== 2) || hash !== hashValue(body) || !/^[a-f0-9]{64}$/u.test(value.bindingHash)
+  if ((value.version !== 1 && value.version !== 2 && value.version !== 3) || hash !== hashValue(body) || !/^[a-f0-9]{64}$/u.test(value.bindingHash)
     || !value.receipts || !value.original || !Array.isArray(value.original.issues)) throw new InputError("研发 JEV 判定记录无效。");
   for (const [id, receipt] of Object.entries(value.receipts)) {
     if (!value.original.issues.some(issue => issue.id === id && issue.blocking)
       || !Number.isSafeInteger(receipt.attempts) || receipt.attempts < 0 || !Array.isArray(receipt.responses)
+      || receipt.longContextRetry !== undefined && (receipt.longContextRetry !== true || receipt.attempts < 2)
       || receipt.responses.length > receipt.attempts || !Number.isSafeInteger(receipt.formatFailures) || receipt.formatFailures < 0 || receipt.formatFailures > 3
       || !/^[a-f0-9]{64}$/u.test(receipt.stateHash)
       || receipt.assessment && hashValue(receipt.assessment) !== hashValue(assess(receipt.responses.at(-1))))
       throw new InputError("研发 JEV 的原意见、响应或累计用量无法核验。");
   }
+  if (value.previousPolicy !== undefined) {
+    const previous = value.previousPolicy;
+    if (value.version !== 3 || previous.version !== 1 && previous.version !== 2 || previous.effective !== null
+      || hashValue(previous.original) !== hashValue(value.original)) throw new InputError("研发 JEV 策略升级来源无效。");
+    readDevelopmentJudgment(previous);
+    for (const [id, old] of Object.entries(previous.receipts)) {
+      const next = value.receipts[id];
+      if (!next || next.attempts < old.attempts || next.formatFailures < old.formatFailures || old.longContextRetry && !next.longContextRetry
+        || hashValue(next.responses.slice(0, old.responses.length)) !== hashValue(old.responses)
+        || (old.assessment ? hashValue(next) !== hashValue(old) : next.assessment && next.responses.length === old.responses.length))
+        throw new InputError("研发 JEV 策略升级丢失旧评分、用量或响应。");
+    }
+  }
+  if (value.effective && value.original.issues.some(issue => issue.blocking && !value.receipts[issue.id]?.assessment))
+    throw new InputError("已完成研发 JEV 判定缺少原始评分。");
   return value;
 }
 
+function historicalState(version: 1 | 2, ctx: DevelopmentContext, groupId: string, mode: string, issue: DevelopmentReview["issues"][number],
+  payload: JudgmentPayload, code: JudgmentCode, scope?: JudgmentScope) {
+  const taskIds = new Set([...(issue.taskIds ?? []), ...(payload.task ? [payload.task.id] : [])]);
+  if (!taskIds.size && scope?.kind === "cases") for (const row of payload.plan.cases)
+    if (scope.ids.includes(row.id)) taskIds.add(row.taskId);
+  const tasks = payload.plan.tasks.filter(task => taskIds.has(task.id));
+  const files = new Set([...(issue.files ?? []), ...tasks.flatMap(task => task.files), ...(scope?.kind === "files" ? scope.ids : [])]);
+  if (code && !files.size) for (const file of code.files) files.add(file.path);
+  const caseIds = new Set(payload.plan.cases.filter(row => scope?.kind === "cases" ? scope.ids.includes(row.id)
+    : !taskIds.size || taskIds.has(row.taskId)).map(row => row.id));
+  const report = payload.report ? { ...payload.report, results: payload.report.results.filter(row => caseIds.has(row.caseId)),
+    reportHash: hashValue(payload.report), totalResults: payload.report.results.length,
+    resultIndex: payload.report.results.map(row => ({ caseId: row.caseId, status: row.status, reason: row.reason ?? null })) } : null;
+  const facts = objectFields(payload.caseFacts);
+  const state = { stage: `研发独立评审：${mode}`, groupId, scope: scope ?? { kind: "whole-object", ids: [] }, objection: issue,
+    requirements: ctx.record.architecture.requirements, design: ctx.record.architecture.design,
+    plan: { ...payload.plan, cases: payload.plan.cases.filter(row => caseIds.has(row.id)) },
+    code: code ? [...files].map(path => {
+      const content = code.contents.get(path);
+      return content ? { path, exists: true, content: content.toString("utf8") }
+        : { path, exists: false, notice: "当前快照没有此文件；结合任务阶段判断是否应已实现，缺失事实本身不等于当前任务有错。" };
+    }) : [],
+    currentTaskId: payload.task?.id ?? null, completedTaskIds: ctx.record.tasks.filter(task => task.status === "verified").map(task => task.id),
+    report, runtimeCapabilities: ctx.record.architecture.runtimeCapabilities ?? null,
+    ...(version === 2 ? { failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE, testCapabilities: developmentTestCapabilities() } : {}),
+    programFacts: { admissionFacts: payload.admissionFacts ?? null, caseFacts: payload.caseFacts ? { ...facts,
+      cases: Array.isArray(facts.cases) ? facts.cases.filter(row => caseIds.has(String(objectFields(row).caseId))) : [] } : null },
+    routing: { necessityAtLeast: 75, strictnessBelow: 50, otherwise: "pass" },
+    instruction: "仅判定本组这一条阻断意见，保留其他组职责。以实际材料判断，不能把评语当需求或把未执行当成功。合法评分只有通过和打回修改；程序测试失败仍由程序拦住。" };
+  if (Buffer.byteLength(JSON.stringify(state)) > 128 * 1024)
+    throw new InputError("本条研发 JEV 判定所需资料超过容量，原资料未截断；需要缩小具体问题范围。");
+  return state;
+}
+
 export async function judgeDevelopmentReview(controller: DevelopmentController, ctx: DevelopmentContext, groupId: string,
-  mode: string, original: DevelopmentReview, payload: { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; task?: TaskProgress | null;
-    admissionFacts?: unknown; caseFacts?: unknown },
-  snapshot?: DevelopmentSnapshot, scope?: { kind: string; ids: string[] }): Promise<DevelopmentReview> {
+  mode: string, original: DevelopmentReview, payload: JudgmentPayload, snapshot?: DevelopmentSnapshot, scope?: JudgmentScope): Promise<DevelopmentReview> {
   const key = hashValue({ subjectHash: original.subjectHash, original }), saved = ctx.record.reviewJudgments?.[key];
   if (!controller.config?.jevApiKey && !saved) return original;
-  const version = saved ? readDevelopmentJudgment(saved).version : 2;
-  const selectedRubric = rubrics[version];
-  const bindingHash = hashValue({ runId: ctx.record.id, architectureRef: ctx.record.architectureRef, groupId, mode, rubric: selectedRubric,
+  const binding = (version: DevelopmentJudgmentCheckpoint["version"]) => hashValue({ runId: ctx.record.id, architectureRef: ctx.record.architectureRef, groupId, mode, rubric: rubrics[version],
     subjectHash: original.subjectHash, planHash: payload.planHash, codeHash: snapshot?.hash ?? null, reportId: payload.report?.id ?? null,
+    ...(version === 3 ? { scope: scope ?? null, reportHash: payload.report ? hashValue(payload.report) : null } : {}),
     model: controller.config.jevModel || "jev-1.14.0", original });
-  const checkpoint = saved ? readDevelopmentJudgment(saved) : seal({ version, bindingHash, original: structuredClone(original), receipts: {}, effective: null, hash: "" });
-  if (checkpoint.bindingHash !== bindingHash) throw new InputError("研发 JEV 判定与当前计划、代码或报告不一致，原用量保留。");
+  let checkpoint = saved ? structuredClone(readDevelopmentJudgment(saved))
+    : seal({ version: 3, bindingHash: binding(3), original: structuredClone(original), receipts: {}, effective: null, hash: "" });
   const persist = async () => {
-    controller.guard(ctx); (ctx.record.reviewJudgments ??= {})[key] = seal(checkpoint); await controller.save(ctx);
+    controller.guard(ctx); (ctx.record.reviewJudgments ??= {})[key] = seal(structuredClone(checkpoint)); await controller.save(ctx);
   };
-  await persist();
-  const code = snapshot && original.issues.some(row => row.blocking)
-    ? await inspectDevelopmentCode((await controller.workspace.validateSnapshot(snapshot, ctx.record.agentId)).path) : null;
-  for (const issue of original.issues.filter(row => row.blocking)) {
-    const taskIds = new Set([...(issue.taskIds ?? []), ...(payload.task ? [payload.task.id] : [])]);
-    if (!taskIds.size && scope?.kind === "cases") for (const row of payload.plan.cases)
-      if (scope.ids.includes(row.id)) taskIds.add(row.taskId);
-    const tasks = payload.plan.tasks.filter(task => taskIds.has(task.id));
-    const files = new Set([...(issue.files ?? []), ...tasks.flatMap(task => task.files), ...(scope?.kind === "files" ? scope.ids : [])]);
-    if (code && !files.size) for (const file of snapshot!.files) files.add(file.path);
-    const caseIds = new Set(payload.plan.cases.filter(row => scope?.kind === "cases" ? scope.ids.includes(row.id)
-      : !taskIds.size || taskIds.has(row.taskId)).map(row => row.id));
-    const report = payload.report ? { ...payload.report, results: payload.report.results.filter(row => caseIds.has(row.caseId)),
-      reportHash: hashValue(payload.report), totalResults: payload.report.results.length,
-      resultIndex: payload.report.results.map(row => ({ caseId: row.caseId, status: row.status, reason: row.reason ?? null })) } : null;
-    const facts = objectFields(payload.caseFacts);
-    const state = { stage: `研发独立评审：${mode}`, groupId, scope: scope ?? { kind: "whole-object", ids: [] }, objection: issue,
-      requirements: ctx.record.architecture.requirements, design: ctx.record.architecture.design,
-      plan: { ...payload.plan, cases: payload.plan.cases.filter(row => caseIds.has(row.id)) },
-      code: code ? [...files].map(path => {
-        const content = code.contents.get(path);
-        return content ? { path, exists: true, content: content.toString("utf8") }
-          : { path, exists: false, notice: "当前快照没有此文件；结合任务阶段判断是否应已实现，缺失事实本身不等于当前任务有错。" };
-      }) : [],
-      currentTaskId: payload.task?.id ?? null, completedTaskIds: ctx.record.tasks.filter(task => task.status === "verified").map(task => task.id),
-      report, runtimeCapabilities: ctx.record.architecture.runtimeCapabilities ?? null,
-      ...(version === 2 ? { failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE, testCapabilities: developmentTestCapabilities() } : {}),
-      programFacts: { admissionFacts: payload.admissionFacts ?? null, caseFacts: payload.caseFacts ? { ...facts,
-        cases: Array.isArray(facts.cases) ? facts.cases.filter(row => caseIds.has(String(objectFields(row).caseId))) : [] } : null },
-      routing: { necessityAtLeast: 75, strictnessBelow: 50, otherwise: "pass" },
-      instruction: "仅判定本组这一条阻断意见，保留其他组职责。以实际材料判断，不能把评语当需求或把未执行当成功。合法评分只有通过和打回修改；程序测试失败仍由程序拦住。" };
-    if (Buffer.byteLength(JSON.stringify(state)) > 128 * 1024)
-      throw new InputError("本条研发 JEV 判定所需资料超过容量，原资料未截断；需要缩小具体问题范围。");
-    const stateHash = hashValue(state), receipt = checkpoint.receipts[issue.id] ??= { stateHash, attempts: 0, formatFailures: 0, responses: [], assessment: null };
+  if (!saved) await persist();
+  const issues = original.issues.filter(row => row.blocking);
+  const code = snapshot && issues.length ? await inspectDevelopmentCode((await controller.workspace.validateSnapshot(snapshot, ctx.record.agentId)).path) : null;
+  if (snapshot && code && code.hash !== snapshot.hash) throw new InputError("研发 JEV 读取的代码与冻结快照不一致。");
+  const stateFor = (version: DevelopmentJudgmentCheckpoint["version"], issue: DevelopmentReview["issues"][number]) => {
+    if (version !== 3) return historicalState(version, ctx, groupId, mode, issue, payload, code, scope);
+    const state = developmentJudgmentState(ctx, groupId, mode, issue, payload, code, scope);
+    const overflow = jevMaterialOverflow(state, rubrics[3].questions);
+    if (overflow) throw Object.assign(new InputError("本条研发争议材料超过普通 JEV 输入预算，请缩小引用范围。"), {
+      diagnostic: { stage: "development", phase: ctx.record.phase, role: "jev", reason: "review_judgment_material_capacity",
+        groupId, issueId: issue.id, ...overflow } });
+    return state;
+  };
+  const verifySource = (source: DevelopmentJudgmentCheckpoint) => {
+    if (source.bindingHash !== binding(source.version) || hashValue(source.original) !== hashValue(original))
+      throw new InputError("研发 JEV 判定与当前计划、代码或报告不一致，原用量保留。");
+    for (const issue of issues) {
+      const receipt = source.receipts[issue.id];
+      if (receipt && !source.previousPolicy?.receipts[issue.id]?.assessment && receipt.stateHash !== hashValue(stateFor(source.version, issue)))
+        throw new InputError("研发 JEV 评分材料版本不一致。");
+    }
+  };
+  if (checkpoint.previousPolicy) verifySource(checkpoint.previousPolicy);
+  verifySource(checkpoint);
+  if (checkpoint.version !== 3 && checkpoint.effective === null) {
+    const previousPolicy = structuredClone(checkpoint);
+    for (const issue of issues) {
+      const receipt = checkpoint.receipts[issue.id];
+      if (receipt && !receipt.assessment) receipt.stateHash = hashValue(stateFor(3, issue));
+    }
+    checkpoint = seal({ ...checkpoint, version: 3, bindingHash: binding(3), previousPolicy });
+    await persist();
+  }
+  for (const issue of issues) {
+    if (checkpoint.receipts[issue.id]?.assessment) continue;
+    const state = stateFor(checkpoint.version, issue);
+    const stateHash = hashValue(state), receipt: Receipt = checkpoint.receipts[issue.id] ??= { stateHash, attempts: 0, formatFailures: 0, responses: [], assessment: null };
     if (receipt.stateHash !== stateHash) throw new InputError("研发 JEV 评分材料版本不一致。");
     while (!receipt.assessment && receipt.formatFailures < 3) {
       let response: unknown;
       try {
-        response = await requestJevDecision({ config: controller.config, state, questions: selectedRubric.questions, signal: ctx.signal,
-          onAttempt: async () => { receipt.attempts++; await persist(); } });
+        response = await requestJevDecision({ config: controller.config, state, questions: rubrics[checkpoint.version].questions, signal: ctx.signal,
+          onAttempt: async () => {
+            receipt.attempts++;
+            await persist();
+          } });
       } catch (error) {
-        if (objectFields(objectFields(error).diagnostic).reason !== "invalid_json") throw error;
+        const diagnostic = objectFields(objectFields(error).diagnostic);
+        if (typeof diagnostic.httpStatus === "number") throw Object.assign(new InputError(error instanceof Error ? error.message : "研发 JEV 请求未完成。"),
+          { diagnostic: { stage: "development", phase: ctx.record.phase, role: "jev", reason: "review_judgment_request",
+            groupId, issueId: issue.id, providerReason: diagnostic.reason, attempts: receipt.attempts, ...jevHttpDiagnostic(diagnostic, state) } });
+        if (diagnostic.reason !== "invalid_json") throw error;
         response = { error: "invalid_json" };
       }
       receipt.responses.push(response);
@@ -146,5 +206,6 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
   effective.summary = `本组${effective.verdict === "pass" ? "通过" : "需要修改"}；保留 ${effective.issues.filter(row => row.blocking).length} 项必要修改，JEV 原始评分已保存。`;
   validateReview(effective, { subjectHash: original.subjectHash, plan: payload.plan });
   if (checkpoint.effective && hashValue(checkpoint.effective) !== hashValue(effective)) throw new InputError("研发 JEV 保存结论与评分不符。");
-  checkpoint.effective = effective; await persist(); return effective;
+  if (!checkpoint.effective) { checkpoint.effective = effective; await persist(); }
+  return effective;
 }

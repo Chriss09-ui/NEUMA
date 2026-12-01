@@ -138,7 +138,7 @@ function architectureMaterialSeed(previous: StoredArchitectureRecord | null | un
       capabilities: platformCapabilityCatalog(platformSnapshot, { runtimeCapabilities }), evidence,
       confirmedRequirementContext: context.confirmedRequirementContext,
       deferredVerifications: context.deferred.context, requireAcceptanceVerification: Boolean(definition.draft.taskSpec),
-      ...platformContext, platformSnapshot: objectFields(platformSnapshot) });
+      ...platformContext, platformSnapshot: objectFields(platformSnapshot) }, "stored");
     const candidateHash = designHash(design);
     if (candidateHash !== previous.candidateHash) return null;
     const evidenceContext = (design.schemaVersion ?? 1) >= 3 ? historicalArchitectureReviewEvidence(previous, { design, requirements, runtimeCapabilities,
@@ -433,7 +433,7 @@ export function interruptedArchitectureReviewSeed(previous: StoredArchitectureRe
     const checks = checkDesign(materials.design, { draft: definition.draft, requirements: context.requirements,
       capabilities: platformCapabilityCatalog(context.platformContext.platformSnapshot, { runtimeCapabilities: context.runtimeCapabilities }),
       evidence: materials.evidence, ...context.platformContext, platformSnapshot: objectFields(context.platformContext.platformSnapshot), deferredVerifications: context.deferred.context,
-      requireAcceptanceVerification: Boolean(definition.draft.taskSpec) });
+      requireAcceptanceVerification: Boolean(definition.draft.taskSpec) }, "historical");
     if (checks.issues.some((issue) => issue.blocking) || previous.issues?.some((issue) => issue.blocking)) return null;
     const { evidenceContext, ...seed } = materials;
     const mainReviewCheckpoint = readMainReviewCheckpoint(previous);

@@ -1,0 +1,208 @@
+[
+  {
+    "version": 1,
+    "bindingHash": "bad0a9ab508a87d12202a01e7d25362d72a4eb64bf2789893d34bb727573c750",
+    "original": {
+      "subjectHash": "befd4361ec832f371b94e77f99139106ae23c66cb8009e9d1627b3c0ca493143",
+      "verdict": "revise",
+      "summary": "模拟评审通过",
+      "issues": [
+        {"id":"first","blocking":true,"kind":"plan","description":"需补齐当前场景的处理","remedy":"按失败用例修复并重新验证","taskIds":["core"],"candidatePaths":["/summary"]},
+        {"id":"second","blocking":true,"kind":"plan","description":"需补齐当前场景的处理","remedy":"按失败用例修复并重新验证","taskIds":["core"],"candidatePaths":["/summary"]}
+      ]
+    },
+    "receipts": {
+      "first": {
+        "stateHash": "9e28051cfb90732f2c3b5ab4e6abf2ab7b7b9c0b88060858a8f9801c40502406",
+        "attempts": 1,
+        "formatFailures": 0,
+        "responses": [
+          {
+            "answers": {
+              "necessity": {
+                "type": "score",
+                "score": 1,
+                "confidence": 0.1,
+                "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+              },
+              "strictness": {
+                "type": "score",
+                "score": 4,
+                "confidence": 0.1,
+                "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1}
+              },
+              "basis": {
+                "type": "choice",
+                "choice": "unproven",
+                "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+              }
+            }
+          }
+        ],
+        "assessment": {"necessity":25,"strictness":100,"basis":"unproven","route":"pass"}
+      },
+      "second": {
+        "stateHash": "9af4e13ab9828b8ae734dd5e88f2dc71a8b5cdd1647a0b4102d7452cff727aa9",
+        "attempts": 2,
+        "formatFailures": 1,
+        "responses": [
+          {}
+        ],
+        "assessment": null
+      }
+    },
+    "effective": null,
+    "hash": "8b4add71dbb8ee92ed7d516416fbae3b76b5a7f9707bb8866078cecf0ecdcc98"
+  },
+  {
+    "version": 2,
+    "bindingHash": "509a1c38a7ed98b58cdac98d04547dd20c0dd75616e7131446844b8f8d48f64f",
+    "original": {
+      "subjectHash": "befd4361ec832f371b94e77f99139106ae23c66cb8009e9d1627b3c0ca493143",
+      "verdict": "revise",
+      "summary": "模拟评审通过",
+      "issues": [
+        {"id":"first","blocking":true,"kind":"plan","description":"需补齐当前场景的处理","remedy":"按失败用例修复并重新验证","taskIds":["core"],"candidatePaths":["/summary"]},
+        {"id":"second","blocking":true,"kind":"plan","description":"需补齐当前场景的处理","remedy":"按失败用例修复并重新验证","taskIds":["core"],"candidatePaths":["/summary"]}
+      ]
+    },
+    "receipts": {
+      "first": {
+        "stateHash": "631d03e77cc4b70a26982e5b6676ec5fc7dc20baf0c123905ac141617d71b854",
+        "attempts": 1,
+        "formatFailures": 0,
+        "responses": [
+          {
+            "answers": {
+              "necessity": {
+                "type": "score",
+                "score": 1,
+                "confidence": 0.1,
+                "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+              },
+              "strictness": {
+                "type": "score",
+                "score": 4,
+                "confidence": 0.1,
+                "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1}
+              },
+              "basis": {
+                "type": "choice",
+                "choice": "unproven",
+                "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+              }
+            }
+          }
+        ],
+        "assessment": {"necessity":25,"strictness":100,"basis":"unproven","route":"pass"}
+      },
+      "second": {
+        "stateHash": "80d8803c532b30595ca3e259aeca66bfec7f8345c2512c1d92fb70d79dbca1d9",
+        "attempts": 2,
+        "formatFailures": 1,
+        "responses": [
+          {}
+        ],
+        "assessment": null
+      }
+    },
+    "effective": null,
+    "hash": "fedae545a14490b9087095333a2cf6abcb192c649d887702c188b0637a0ef085"
+  },
+  {
+    "version": 2,
+    "bindingHash": "509a1c38a7ed98b58cdac98d04547dd20c0dd75616e7131446844b8f8d48f64f",
+    "original": {
+      "subjectHash": "befd4361ec832f371b94e77f99139106ae23c66cb8009e9d1627b3c0ca493143",
+      "verdict": "revise",
+      "summary": "模拟评审通过",
+      "issues": [
+        {"id":"first","blocking":true,"kind":"plan","description":"需补齐当前场景的处理","remedy":"按失败用例修复并重新验证","taskIds":["core"],"candidatePaths":["/summary"]},
+        {"id":"second","blocking":true,"kind":"plan","description":"需补齐当前场景的处理","remedy":"按失败用例修复并重新验证","taskIds":["core"],"candidatePaths":["/summary"]}
+      ]
+    },
+    "receipts": {
+      "first": {
+        "stateHash": "631d03e77cc4b70a26982e5b6676ec5fc7dc20baf0c123905ac141617d71b854",
+        "attempts": 1,
+        "formatFailures": 0,
+        "responses": [
+          {
+            "answers": {
+              "necessity": {
+                "type": "score",
+                "score": 1,
+                "confidence": 0.1,
+                "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+              },
+              "strictness": {
+                "type": "score",
+                "score": 4,
+                "confidence": 0.1,
+                "probabilities": {"0":0,"1":0,"2":0,"3":0,"4":1}
+              },
+              "basis": {
+                "type": "choice",
+                "choice": "unproven",
+                "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+              }
+            }
+          }
+        ],
+        "assessment": {"necessity":25,"strictness":100,"basis":"unproven","route":"pass"}
+      },
+      "second": {
+        "stateHash": "80d8803c532b30595ca3e259aeca66bfec7f8345c2512c1d92fb70d79dbca1d9",
+        "attempts": 3,
+        "formatFailures": 1,
+        "responses": [
+          {},
+          {
+            "answers": {
+              "necessity": {
+                "type": "score",
+                "score": 3,
+                "confidence": 0.1,
+                "probabilities": {"0":0,"1":0,"2":0,"3":1,"4":0}
+              },
+              "strictness": {
+                "type": "score",
+                "score": 1,
+                "confidence": 0.1,
+                "probabilities": {"0":0,"1":1,"2":0,"3":0,"4":0}
+              },
+              "basis": {
+                "type": "choice",
+                "choice": "unproven",
+                "probabilities": {"supported":0,"contradicted":0,"unproven":1}
+              }
+            }
+          }
+        ],
+        "assessment": {"necessity":75,"strictness":25,"basis":"unproven","route":"revise"}
+      }
+    },
+    "effective": {
+      "subjectHash": "befd4361ec832f371b94e77f99139106ae23c66cb8009e9d1627b3c0ca493143",
+      "verdict": "revise",
+      "summary": "本组需要修改；保留 1 项必要修改，JEV 原始评分已保存。",
+      "issues": [
+        {
+          "id": "first",
+          "blocking": false,
+          "kind": "plan",
+          "description": "需补齐当前场景的处理",
+          "remedy": "本组 JEV 撤销强制修改，作为建议保留（必要分 25，过严分 100）。原报告与评分留档；不表示代码已修改。",
+          "taskIds": [
+            "core"
+          ],
+          "candidatePaths": [
+            "/summary"
+          ]
+        },
+        {"id":"second","blocking":true,"kind":"plan","description":"需补齐当前场景的处理","remedy":"按失败用例修复并重新验证","taskIds":["core"],"candidatePaths":["/summary"]}
+      ]
+    },
+    "hash": "917e4e243d90314b795c454ff6e6d4bae59f1b8a9ee20fd88983676caf9d67e9"
+  }
+]
