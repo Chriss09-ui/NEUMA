@@ -8,6 +8,7 @@ import { canonicalArchitectureReviewParts } from "../../src/architecture/archite
 import { designHash, reviewSubmissionSchema } from "../../src/architecture/architecture-contract.mjs";
 import { architectureReviewEvidenceContext } from "../../src/architecture/architecture-review-evidence.mjs";
 import { requestJevDecision } from "../../src/requirements/providers.mjs";
+import { jevMaterialOverflow } from "../../src/runtime/jev-material.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
@@ -220,8 +221,20 @@ test("大型候选逐条保留直接引用及未被评审提到的反证，验�
     } });
 });
 
+test("普通 JEV 放行约 36 KB 的中文和 JSON 单题材料", () => {
+  const state = { materials: Array.from({ length: 334 }, (_, i) => ({
+    id: `R${i + 1}`, path: `/requirements/${i}`, text: "核对输入来源和验收条件，保留原始记录。",
+  })) };
+  const questions = { necessity: { type: "score", instructions: "这条意见是否需要修改？" } };
+  const bytes = Buffer.byteLength(JSON.stringify({ state, questions }));
+  assert.ok(bytes >= 35_000 && bytes <= 37_000, `${bytes} B`);
+  assert.equal(jevMaterialOverflow(state, questions), null);
+});
+
 test("普通 JEV 的单题估算和字节上限在发送前独立拦截过大的直接引用", async () => {
-  for (const content of ["界".repeat(9200), "a".repeat(66_000)]) {
+  for (const [content, limit] of [
+    ["界".repeat(19_500), "tokens"], ["龘".repeat(11_000), "tokens"], ["a".repeat(66_000), "bytes"],
+  ] as const) {
     const f = fixture(), group = f.options.groups[0]!;
     group.parts.issues[0]!.candidatePaths = ["/instructions"]; group.parts.issues[0]!.references = [{ source: "candidate", path: "/instructions" }];
     f.options.context.candidate.instructions = content;
@@ -229,8 +242,8 @@ test("普通 JEV 的单题估算和字节上限在发送前独立拦截过大的
       error => {
         const diagnostic = failureFields(error).diagnostic!;
         assert.equal(diagnostic.reason, "review_judgment_material_capacity");
-        assert.equal(Number(diagnostic.estimatedTokens) > 28_000, content.startsWith("界"));
-        assert.equal(Number(diagnostic.bytes) > 64 * 1024, content.startsWith("a"));
+        assert.equal(Number(diagnostic.estimatedTokens) > 28_000, limit === "tokens");
+        assert.equal(Number(diagnostic.bytes) > 64 * 1024, limit === "bytes");
         return true;
       });
     assert.deepEqual(f.saved().groups.interfaces!.rounds[0]!.receipts, {});
