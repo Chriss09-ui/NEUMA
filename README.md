@@ -61,6 +61,8 @@ neuma
 
 打开左下角「设置 → 模型服务」。选择「Google Cloud · Vertex AI」后，填写已启用 Vertex AI API 的 **Google Cloud 项目 ID**，默认模型为 Gemini 4 Hydrogen。首次在本机运行 `gcloud auth application-default login` 完成登录。其他兼容服务选择「兼容接口 · API Key」，填写以 `/chat/completions` 结尾的接口地址、模型名和 API Key。模型需支持流式回复和工具调用。点「测试连接」后可保存设置。模型请求由所选服务商计费。
 
+通过本机 Google 登录连接项目的官方全球端点时，默认 Hydrogen 支持文本和图片，内置上下文为 1,048,576 tokens，单次输出上限为 65,536 tokens。[模型设置与输出额度](docs/user-guide.md#源码版启动)
+
 可在设置里另行连接 Jev，用于架构和研发的逐项评审。每条争议只发送与它有关的原文和反证。普通上下文超限会显示具体原因，并保留这条意见的进度。[模型连接与失败提示](docs/user-guide.md#源码版启动)
 
 ### 3. 创建第一个智能体

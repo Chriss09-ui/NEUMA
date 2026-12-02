@@ -1,6 +1,7 @@
 import type { JsonValue, UnknownRecord } from "../contracts/json.mjs";
 import type { ModelConfig, ModelCompat, ExplicitModelProfile, ResolvedModelProfile, ModelCapabilities } from "../contracts/model.mjs";
 import { objectFields, isRecord, isInteger, isArray } from "./type-boundary.mjs";
+import { vertexProjectAt, VERTEX_HYDROGEN_MODEL, VERTEX_HYDROGEN_THINKING_LEVELS } from "./vertex.mjs";
 import { createHash } from "node:crypto";
 import { findPackageJSON } from "node:module";
 import { readFile } from "node:fs/promises";
@@ -103,9 +104,10 @@ export function readModelProfile(value: unknown): ExplicitModelProfile | null {
 export function resolvedModelProfile(config: ModelConfig = {}): ResolvedModelProfile {
   const baseUrl = endpoint(config.chatUrl, true), model = typeof config.model === "string" ? config.model : null;
   const explicit = config.modelProfile === undefined || config.modelProfile === null ? null : checkedModelProfile(config.modelProfile);
-  const key = JSON.stringify([baseUrl, model, explicit]);
+  const vertexHydrogen = config.modelAuthType === "vertex-adc" && model === VERTEX_HYDROGEN_MODEL && Boolean(vertexProjectAt(config.chatUrl));
+  const key = JSON.stringify([baseUrl, model, vertexHydrogen, explicit]);
   if (cache.has(key)) return cache.get(key)!;
-  const matches = baseUrl ? models.filter((entry) => entry.api === "openai-completions" && entry.id === model && endpoint(entry.baseUrl) === baseUrl) : [];
+  const matches = baseUrl && !vertexHydrogen ? models.filter((entry) => entry.api === "openai-completions" && entry.id === model && endpoint(entry.baseUrl) === baseUrl) : [];
   let profile: Omit<ResolvedModelProfile, "target" | "platformRequirements">;
   if (matches.length === 1) {
     const entry = matches[0]!;
@@ -117,6 +119,12 @@ export function resolvedModelProfile(config: ModelConfig = {}): ResolvedModelPro
   } else if (explicit && endpoint(explicit.target.chatUrl, true) === baseUrl && explicit.target.model === model) {
     const { target, ...capabilities } = explicit;
     profile = { ...capabilities, source: { kind: "explicit" } };
+  } else if (vertexHydrogen) {
+    profile = { schemaVersion: 1, source: { kind: "neuma-builtin" }, api: "openai-completions",
+      contextWindow: 1_048_576, maxOutputTokens: 65_536, reasoning: true, input: ["text", "image"],
+      compat: { maxTokensField: "max_tokens", thinkingFormat: "openai", supportsReasoningEffort: true,
+        supportsDeveloperRole: false, supportsStore: false, supportsUsageInStreaming: true },
+      thinkingLevelMap: VERTEX_HYDROGEN_THINKING_LEVELS };
   } else {
     profile = { schemaVersion: 1, source: { kind: "fallback", reason: explicit ? "explicit_target_mismatch" : matches.length ? "catalog_ambiguous" : "catalog_not_found" },
       api: "openai-completions", contextWindow: 32_768, maxOutputTokens: 16_384, reasoning: false, input: ["text"],

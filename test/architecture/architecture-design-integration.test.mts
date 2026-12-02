@@ -9,6 +9,9 @@ import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { GoogleAuth } from "google-auth-library";
+import type { ModelConfig } from "../../src/contracts/model.mjs";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,7 +62,7 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
   consultBeforeBlueprint = false, failConsultation = false, omitBlueprintRequirement = false, stallModule = false,
   acceptanceCount = 0, failReviewSlice = false, malformedReviewSlice = false, autoCorrectSlice = false, mixedFormatSlice = false,
   readReviewPages = false, rejectSlice = false, reviewSliceJson = false, legacyModuleContext = false, compactHandoffs = false, malformedCoverage = false,
-  interruptIntegration = false, encodedIntegrationValue = false, mixedScopeReferences = false } = {}) {
+  interruptIntegration = false, truncateBlueprint = false, encodedIntegrationValue = false, mixedScopeReferences = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-design-native-")), requests: { kind: string; body: FixtureChatRequest }[] = [], errors: ((unknown))[] = [], sessions: ({ "session": (NeumaPiSession); "options": (PiSessionOptions); })[] = [], researchCalls: ((unknown))[] = [];
   const state = { sampleDropsEvidence: false, invalidSample: false, failModule, rejectReview, researchBeforeBlueprint, rejectModuleCalls, formatModuleCalls, rejectIntegrationCalls, failRevisionCalls, failRevisedReview,
     programBlocker, researchIssued: false, consultationIssued: false, reviewRejected: false, malformedSliceSubmitted: false, malformedSliceInterrupted: false, formatSliceCalls: 0,
@@ -136,11 +139,14 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
         response.end(`data: ${JSON.stringify({ id: "revision-length", choices: [{ index: 0, delta: { role: "assistant", content: "固定修订阶段截断" }, finish_reason: "length" }] })}\n\ndata: [DONE]\n\n`);
         return;
       }
-      if (stage === "module" && state.failModule) {
-        state.failModule = false;
+      if (stage === "blueprint" && truncateBlueprint || stage === "module" && state.failModule) {
+        if (stage === "blueprint") truncateBlueprint = false;
+        else state.failModule = false;
         response.writeHead(200, { "content-type": "text/event-stream" });
-        response.end(`data: ${JSON.stringify({ id: "native-length", choices: [{ index: 0, delta: { role: "assistant", content: "固定未完整模块结果" }, finish_reason: "length" }],
-          usage: { prompt_tokens: 100, completion_tokens: body.max_tokens, total_tokens: 100 + fixtureNumber(body.max_tokens) } })}\n\ndata: [DONE]\n\n`);
+        const completion = stage === "blueprint" ? 3999 : fixtureNumber(body.max_tokens);
+        response.write(`data: ${JSON.stringify({ id: "native-length", choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: "length" }] })}\n\n`);
+        response.end(`data: ${JSON.stringify({ id: "native-length", choices: [], usage: { prompt_tokens: 100, completion_tokens: completion,
+          total_tokens: 100 + completion, ...(stage === "blueprint" ? { completion_tokens_details: { reasoning_tokens: 3800 } } : {}) } })}\n\ndata: [DONE]\n\n`);
         return;
       }
       if (stage) {
@@ -805,6 +811,9 @@ test("蓝图专项分析使用独立原生会话，截断恢复保留子会话�
   const after = objectFields(result.designProgressCheckpoint);
   assert.equal(recordArray(after.consultations)[0]!.modelCalls, 2);
   assert.equal(after.modelCalls, 6);
+  for (const [stage, budget] of Object.entries({ blueprint: 8192, consultation: 4096, module: 4096, integration: 4096 })) {
+    assert.deepEqual(new Set(f.requests.filter(row => row.kind === stage).map(row => row.body.max_tokens)), new Set([budget]), stage);
+  }
   const children = f.sessions.filter(row => objectFields(row.options.sessionStorage?.binding).stage === "consultation");
   assert.equal(children.length, 2);
   assert.equal(children[1]!.options.sessionStorage!.file, savedSession);
@@ -821,6 +830,54 @@ test("蓝图专项分析使用独立原生会话，截断恢复保留子会话�
   assert.deepEqual(Object.keys(assignment).sort(), ["dependsOn", "handoffText", "id", "requirementIds"]);
   assert.ok(typeof assignment.handoffText === "string" && assignment.handoffText.includes("完整摘要"));
   assert.equal(JSON.stringify(modulePacket).split(assignment.handoffText).length, 2, "本节点正文只内联一次");
+  assert.deepEqual(f.errors, []);
+});
+
+test("Vertex 蓝图截断后升级能力，原检查点与原生会话续用新额度", { timeout: 30000 }, async t => {
+  const f = await fixture(t, { truncateBlueprint: true });
+  const config: ModelConfig = f.config, localUrl = f.config.chatUrl;
+  const target = { model: "google/gemini-4-hydrogen",
+    chatUrl: "https://aiplatform.googleapis.com/v1/projects/office-demo-123/locations/global/endpoints/openapi/chat/completions" };
+  t.mock.method(GoogleAuth.prototype, "getAccessToken", async () => "fixture");
+  const transport = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("undici") as { fetch: typeof fetch };
+  t.mock.method(transport, "fetch", async (url: Parameters<typeof fetch>[0], init: RequestInit) => {
+    assert.equal(String(url), target.chatUrl);
+    return fetch(localUrl, { method: "POST", headers: { "content-type": "application/json" }, body: init.body! });
+  });
+  // Reproduce the old blueprint request on the same ADC endpoint through a matching explicit profile.
+  Object.assign(config, target, { modelAuthType: "vertex-adc", modelProfile: { schemaVersion: 1, target, api: "openai-completions",
+    contextWindow: 32768, maxOutputTokens: 4096, reasoning: false, input: ["text"], compat: { maxTokensField: "max_tokens" } } });
+  await assert.rejects(f.run(), (error: TestFailure) => error.diagnostic?.reason === "output_limit");
+  const failed = (await f.designer.get(f.definition.id))!;
+  const before = failed.designProgressCheckpoint!, previous = f.sessions[0]!.session;
+  const originalBlueprint = nativeCheckpoint(before).blueprint;
+  assert.equal(originalBlueprint.result, null);
+  assert.equal(originalBlueprint.modelCalls, 1);
+  assert.equal(f.requests[0]!.body.max_tokens, 4096);
+  assert.equal(failed.diagnostic!.requestedMaxOutputTokens, 4096);
+  assert.equal(failed.diagnostic!.providerOutputTokens, 3999);
+  assert.equal(failed.diagnostic!.reasoningTokens, 3800);
+  assert.equal(failed.diagnostic!.modelStopReason, "length");
+
+  delete config.modelProfile;
+  await f.reload();
+  const passed = await f.run(), after = passed.designProgressCheckpoint!;
+  assert.equal(passed.status, "passed");
+  assert.equal(users(f.requests[1]!.body).at(-1)!.type, "resume_architecture_stage");
+  assert.equal(f.requests[1]!.body.max_tokens, 65_536);
+  assert.equal(f.requests[1]!.body.reasoning_effort, "medium");
+  assert.equal(f.requests.find(row => row.kind === "integration")!.body.reasoning_effort, "low");
+  assert.equal(after.pipelineId, before.pipelineId);
+  assert.equal(after.bindingHash, before.bindingHash);
+  assert.equal(after.schemaHash, before.schemaHash);
+  const resumedBlueprint = nativeCheckpoint(after).blueprint;
+  assert.deepEqual(resumedBlueprint.sessionRef, originalBlueprint.sessionRef);
+  assert.equal(resumedBlueprint.modelCalls, 2);
+  const resumed = f.sessions[1]!.session;
+  assert.ok(previous.sessionBindingHash);
+  assert.equal(resumed.sessionBindingHash, previous.sessionBindingHash);
+  assert.notEqual(resumed.modelProfileHash, previous.modelProfileHash);
+  assert.deepEqual((await f.designer.getVersion(f.definition.id, failed.version))!.designProgressCheckpoint, before);
   assert.deepEqual(f.errors, []);
 });
 
@@ -957,6 +1014,8 @@ test("真实原生节点length后重建控制器，仅恢复模块与整合并�
   const failed = await f.designer.get(f.definition.id), checkpoint = nativeCheckpoint(failed!.designProgressCheckpoint);
   assert.equal(failed!.status!, "failed"); assert.equal(failed!.delivery!, "blocked");
   assert.equal(failed!.design!, null); assert.equal(failed!.review!, null);
+  assert.equal(failed!.diagnostic!.providerOutputTokens, 4096);
+  assert.equal(Object.hasOwn(failed!.diagnostic!, "reasoningTokens"), false, "服务端未分列思考用量");
   assert.ok(checkpoint.blueprint!.result); assert.equal(checkpoint.modules![0]!.result, null);
   assert.equal(checkpoint.modelCalls!, 2); assert.equal(checkpoint.modules![0]!.modelCalls, 1);
   const moduleFile = checkpoint.modules![0]!.sessionRef.file, start = f.requests.length;

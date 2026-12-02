@@ -105,6 +105,10 @@
 
 ### 2.1 子节点：蓝图（blueprint）
 
+蓝图按设计者额度发请求，未知模型为 8192 tokens。模块和专项咨询按模块额度、整合按评审额度，三者均回退至 4096。精确绑定官方 Vertex Hydrogen 时，四个阶段都使用画像的 65,536 tokens 上限，匹配的显式画像可覆盖此值。这些额度属于模型请求参数，投递给节点的 `designModelBudget` 记录轮次和退回计数。[架构角色与预算](../ARCHITECTURE.md#41-角色与预算)
+
+截断时，架构失败记录保存 `requestedMaxOutputTokens` 和 `modelStopReason="length"`。可选的 `providerOutputTokens` 是该条回复的服务端输出总数，`reasoningTokens` 是其中的思考用量。模型画像摘要独立于检查点和原生会话绑定。一次跨版本回归用 `0404b9d9c081` 的编译代码和模拟 Vertex 回复生成蓝图停点。升级后，同一原生 Pi 会话的申请额度从 4096 变为 65,536，蓝图累计请求从一次增至两次，原检查点和会话的绑定哈希一致。[阶段派发与恢复测试](../test/architecture/architecture-design-integration.test.mts)
+
 **输入（最全形态）**：
 
 | 字段 | 类型 | 含义 | 示例 |

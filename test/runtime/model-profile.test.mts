@@ -49,6 +49,30 @@ test("未知网关别名可显式配置，声明精确绑定且不覆盖可信�
   assert.equal(resolvedModelProfile({ ...official, modelProfile: explicit({ target: official }) }).source.kind, "pi-local-catalog");
 });
 
+test("Vertex Hydrogen 画像精确绑定 ADC、官方项目端点和型号，匹配的显式声明优先", () => {
+  const target = { chatUrl: "https://aiplatform.googleapis.com/v1/projects/office-demo-123/locations/global/endpoints/openapi/chat/completions",
+    model: "google/gemini-4-hydrogen" };
+  const vertex = { ...target, modelAuthType: "vertex-adc" };
+  assert.equal(resolvedModelProfile(target).source.kind, "fallback");
+  const profile = resolvedModelProfile(vertex);
+  assert.equal(profile.source.kind, "neuma-builtin");
+  assert.equal(profile.contextWindow, 1_048_576);
+  assert.equal(profile.maxOutputTokens, 65_536);
+  assert.equal(profile.reasoning, true);
+  assert.deepEqual(profile.input, ["text", "image"]);
+  assert.equal(profile.compat.maxTokensField, "max_tokens");
+  assert.equal(profile.compat.supportsReasoningEffort, true);
+  assert.deepEqual(profile.thinkingLevelMap, { off: "low", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" });
+  for (const config of [target, { ...vertex, model: "gemini-4-hydrogen" },
+    { ...vertex, chatUrl: target.chatUrl.replace("aiplatform.googleapis.com", "gateway.example.test") },
+    { ...vertex, chatUrl: target.chatUrl.replace(".com/", ".com:443/") }])
+    assert.equal(resolvedModelProfile(config).source.kind, "fallback");
+  const declared = resolvedModelProfile({ ...vertex, modelProfile: explicit({ target }) });
+  assert.equal(declared.source.kind, "explicit");
+  assert.equal(declared.maxOutputTokens, 12000);
+  assert.equal(resolvedModelProfile({ ...vertex, modelProfile: explicit() }).source.kind, "neuma-builtin");
+});
+
 test("能力配置严格类型、有界、无秘密及任意请求覆盖入口", () => {
   const bad = [explicit({ api: "anthropic-messages" }), explicit({ contextWindow: "65536" }), explicit({ maxOutputTokens: 1000000 }),
     explicit({ contextWindow: 4096, maxOutputTokens: 512 }), explicit({ contextWindow: 8191, maxOutputTokens: 512 }),

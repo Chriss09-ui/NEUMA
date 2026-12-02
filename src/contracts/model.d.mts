@@ -20,6 +20,6 @@ export interface ModelCapabilities {
 }
 export interface ExplicitModelProfile extends ModelCapabilities, UnknownRecord { target: { chatUrl: string; model: string } }
 export interface ResolvedModelProfile extends ModelCapabilities {
-  source: { kind: "explicit" } | { kind: "fallback"; reason: string } | { kind: "pi-local-catalog"; provider: string; packageVersion: string; generatedAt: string | null };
+  source: { kind: "explicit" } | { kind: "neuma-builtin" } | { kind: "fallback"; reason: string } | { kind: "pi-local-catalog"; provider: string; packageVersion: string; generatedAt: string | null };
   platformRequirements: { completeResponseFinishReason: true }; target: { baseUrl: string | null; model: string | null };
 }

@@ -7,6 +7,7 @@ import type { ToolSchema, DiagnosticHint } from "../contracts/tools.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
 import type { RequirementItem } from "../contracts/architecture.mjs";
 import type { AssistantSessionMessage, SessionMessage, PiSessionPort, PiSessionOptions, VerificationSessionFactory, VerificationSessionPort, SessionStorage, NeumaTool } from "../runtime/execution-port.mjs";
+import { modelOutputLimitReceipt, type ModelOutputLimitReceipt } from "../runtime/execution-port.mjs";
 import { objectFields, isArray, isInteger } from "../runtime/type-boundary.mjs";
 interface FidelityContext extends UnknownRecord { requirements: RequirementItem[]; candidate?: unknown }
 interface FidelityCheck { requirementId: string; admissionPreserved: boolean; deliveryPreserved: boolean; newUnconfirmedRestriction: boolean }
@@ -363,6 +364,7 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
     lastSubmission = progress?.diagnostic?.lastSubmission as FidelityFeedback | undefined, stopReason = "submission_missing", unsubscribe = () => {};
   let completedSubmissionAvailable = progress?.diagnostic?.resultAvailable === true;
   let truncated = false, modelFailed = false, responseAborted = false, retryPending = false, retryFailed = false, lastAssistantStop: string | undefined, currentPromptAssistant: AssistantSessionMessage | null | undefined;
+  let outputLimit: ModelOutputLimitReceipt | undefined;
   const attempts = new Set<string>(), rejections = new Set<string>();
   const modelContractHash = designHash({ model: config.model ?? null, schemaHash });
   const priorFailure = objectFields(progress?.diagnostic?.repeatedFailure);
@@ -389,6 +391,7 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
   };
   const diagnostic = (): FidelityDiagnostic => ({ schemaVersion: 1, contextHash, modelCalls: calls, submissionAttempts: priorAttempts + attempts.size,
     requestedMaxOutputTokens: maxOutputTokens,
+    ...(stopReason === "output_limit" ? outputLimit : {}),
     ...(contextVersion ? { contextVersion } : {}),
     schemaRejections, semanticRejections, stopReason, resultAvailable: Boolean(result) || completedSubmissionAvailable,
     ...(lastSubmission ? { lastSubmission: structuredClone(lastSubmission) } : {}),
@@ -470,6 +473,7 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
     } }));
     const tools = [tool, ...readTools];
     session = await sessionFactory({ config, cwd, dataDir, customTools: tools, onModelCall: account,
+      onOutputLimit: usage => { outputLimit = modelOutputLimitReceipt(usage); },
       transformContext: files.transformContext,
       preparePrompt: text => objectFields(JSON.parse(text)).requirements ? files.preparePrompt() : text,
       ...(nativeStorage ? { sessionStorage: nativeStorage } : {}), reasoningMode: "off", maxOutputTokens,
@@ -509,7 +513,10 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
       if (event.type === "message_end" && event.message?.role === "assistant") {
         currentPromptAssistant = event.message;
         lastAssistantStop = event.message.stopReason;
-        if (event.message.stopReason === "length") { truncated = true; stopReason = "output_limit"; }
+        if (event.message.stopReason === "length") {
+          truncated = true; stopReason = "output_limit";
+          outputLimit ??= modelOutputLimitReceipt(event.message.usage);
+        }
         if (["error", "aborted"].includes(event.message.stopReason!)) { modelFailed = true; stopReason = "model_error"; }
         if (event.message.stopReason === "aborted") responseAborted = true;
       }
@@ -559,7 +566,11 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
         ...(meterRequests ? {} : { remainingModelCalls: 2 - calls }), ...(lastSubmission ? { lastSubmission } : {}) }));
       signal?.throwIfAborted();
       const last = currentPromptAssistant ?? session.messages?.slice(messageCount).findLast((message) => message.role === "assistant");
-      if (truncated || last?.stopReason === "length") { stopReason = "output_limit"; throw new InputError("范围复核响应被截断"); }
+      if (truncated || last?.stopReason === "length") {
+        stopReason = "output_limit";
+        outputLimit ??= modelOutputLimitReceipt(last?.usage);
+        throw new InputError("范围复核响应被截断");
+      }
       if (modelFailed || ["error", "aborted"].includes(last?.role === "assistant" ? last.stopReason! : "")) { stopReason = "model_error"; throw new InputError("范围复核模型响应失败"); }
       const structured = !result && !incomplete ? readPiStructuredSubmission(last, { tools: [tool] }) : null;
       if (structured) {

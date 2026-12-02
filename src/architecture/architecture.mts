@@ -12,6 +12,7 @@ import type { ArchitectureDesign, ArchitectureReview, ArchitectureIssue, Require
 import type { RequirementDraft, Consultation, RequirementIssue, EvidenceMessage } from "../contracts/requirements.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
 import type { AssistantSessionMessage, SessionMessage, SessionFactory, VerificationSessionFactory, PiSessionPort, NeumaTool, SessionStorage, Progress, PiSessionOptions, RawToolInput } from "../runtime/execution-port.mjs";
+import { modelOutputLimitReceipt, type ModelOutputLimitReceipt } from "../runtime/execution-port.mjs";
 import type { AgentStoragePort } from "../runtime/storage-port.mjs";
 import { checkedStoredArchitectureRecord, checkedArchitectureDiagnostic } from "./architecture-storage-boundary.mjs";
 import { objectFields, isArray, isInteger } from "../runtime/type-boundary.mjs";
@@ -81,6 +82,7 @@ import { ARCHITECTURE_FORMAT_SUBMISSION_LIMIT, isArchitectureFormatSubmissionIss
 const object = <T extends Record<string, ToolSchema>>(properties: T, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const text = (maxLength = 2000) => ({ type: "string", minLength: 1, maxLength });
 const moduleSchema = object({ question: text(), boundary: text(), benefit: text() });
+const stageBudgetRole = { blueprint: "designer", integration: "reviewer", module: "module", consultation: "module" } as const;
 const toolResult = (result: unknown): ToolResult => ({ content: [{ type: "text", text: JSON.stringify(result) }], details: {} });
 const issue = (id: string, description: string, remedy: string) => ({ id, blocking: true, description, remedy });
 const designEvidenceHash = (record: StoredArchitectureRecord) => designHash({ evidence: record.evidence, researchGaps: record.researchGaps,
@@ -536,7 +538,7 @@ export class ArchitectureDesigner {
             sessionStorage: node.sessionStorage, onSessionRef: node.onSessionRef,
             resumeStage: Boolean(node.sessionStorage.file) && !node.payload.validationRepair, technicalRevision: Boolean(revision),
             stageReasoningMode: node.stage === "integration" || revision || node.payload.stageRepair || node.payload.validationRepair ? "off" : "auto",
-            maxOutputTokens: architectureModelOutputBudget(this.config, node.stage === "integration" ? "reviewer" : "module"),
+            maxOutputTokens: architectureModelOutputBudget(this.config, stageBudgetRole[node.stage]),
             allowHandoff: node.stage === "blueprint",
             signal, onProgress });
         } });
@@ -727,6 +729,7 @@ export class ArchitectureDesigner {
     };
     let handoffFailure: unknown, scopeFailure: UnknownRecord | undefined, delegatedFailure: ArchitectureError | undefined, lastHandoffDiagnostic: unknown, fidelityDecision: Awaited<ReturnType<typeof verifyRequirementFidelity>> | undefined, fallbackEnded = false;
     let modelStopReason: string | undefined, outputTokens = 0, outputUsageReceipts = 0;
+    let outputLimit: ModelOutputLimitReceipt | undefined;
     const requestedMaxOutputTokens = maxOutputTokens ?? architectureModelOutputBudget(this.config, role);
     const readProgress = { calls: 0, requests: 0, found: 0, missing: 0, empty: 0, more: 0, repeated: 0 };
     let localRevisions = 0, submissionContinuations = 0, stagedDrafts = 0, draftSubmissions = 0, structuredSubmissions = 0, currentPromptAssistant: AssistantSessionMessage | null = null, savedPartChanges = 0;
@@ -871,6 +874,8 @@ export class ArchitectureDesigner {
       ...(scopeFailure?.fidelityDiagnostic ? { fidelityDiagnostic: structuredClone(scopeFailure.fidelityDiagnostic) } : {}),
       ...(onMainReviewValidated ? { mainReviewCheckpointEligible: !truncated && !failed } : {}),
       ...(fidelityDecision ? { requirementFidelity: { contextHash: fidelityDecision.contextHash, verdict: fidelityDecision.verdict, modelCalls: fidelityDecision.modelCalls } } : {}) });
+    const outputLimitFailure = (usage?: SessionMessage["usage"]) =>
+      failure("output_limit", { ...details(), ...(outputLimit ?? modelOutputLimitReceipt(usage)) });
     const abort = () => { void session?.abort()!.catch(() => {}); };
     const charge = (event: { retryAttempt?: number; purpose?: string } = {}) => {
       signal?.throwIfAborted();
@@ -879,7 +884,7 @@ export class ArchitectureDesigner {
       reviewParts?.assertActive();
       if (delegatedFailure) throw failure(typeof objectFields(delegatedFailure.diagnostic).reason === "string" ? String(objectFields(delegatedFailure.diagnostic).reason) : "module_failed", details());
       if (fidelityDecision && fidelityDecision.verdict !== "preserved") throw failure("scope_not_preserved", details());
-      if (role === "reviewer" && truncated) throw failure("output_limit", details());
+      if (role === "reviewer" && truncated) throw outputLimitFailure();
       if (stalled()) throw failure(stalledReason(), details());
       if ((event.retryAttempt ?? 0) > 0) return;
       if (requestsSpent()) {
@@ -1389,6 +1394,7 @@ export class ArchitectureDesigner {
           return feedback ? { ...withBudget(toolResult({ submitted: false, ...feedback })), details: {} } : undefined;
         },
         onModelCall: chargeRequest,
+        onOutputLimit: usage => { outputLimit = modelOutputLimitReceipt(usage); },
         ...(sessionStorage ? { sessionStorage } : {}),
         maxOutputTokens: requestedMaxOutputTokens });
       session.setAutoCompactionEnabled?.(false);
@@ -1425,6 +1431,10 @@ export class ArchitectureDesigner {
         const thought = architectureThoughtProgress(event, role);
         if (thought) onProgress?.(thought);
         if (event.type === "message_end" && event.message?.role === "assistant") {
+          if (event.message.stopReason === "length") {
+            truncated = true;
+            outputLimit ??= modelOutputLimitReceipt(event.message.usage);
+          }
           if (["stop", "length", "toolUse", "error", "aborted"].includes(event.message.stopReason!)) modelStopReason = event.message.stopReason!;
           const output = event.message.usage?.output;
           if (Number.isSafeInteger(output) && output! > 0 && Number.isSafeInteger(outputTokens + output!)) {
@@ -1438,7 +1448,6 @@ export class ArchitectureDesigner {
             for (const content of event.result?.content ?? []) if (content.type === "text") rejected(content.text!, true);
           }
         }
-        if (event.type === "message_end" && event.message?.role === "assistant" && event.message.stopReason === "length") truncated = true;
         if (event.type === "auto_retry_end" && !event.success) { failed = true; retryError = event.finalError || retryError; }
         if (event.type === "auto_retry_start") {
           retries = Number.isInteger(event.attempt) && event.attempt! >= 0 && event.attempt! <= 5 ? event.attempt! : retries;
@@ -1493,7 +1502,7 @@ export class ArchitectureDesigner {
         if (handoffFailure) throw failure("handoff_evaluation_incomplete", details());
         if (scopeFailure) throw failure(objectFields(scopeFailure.fidelityDiagnostic).stopReason === "review_repair_stalled" ? "scope_review_stalled" : "scope_evaluation_incomplete", details());
         if (failed || ["error", "aborted"].includes(last?.stopReason ?? "")) throw modelFailure(last?.errorMessage || retryError, details());
-        if (last?.stopReason === "length" || truncated && result === undefined) throw failure("output_limit", details());
+        if (last?.stopReason === "length" || truncated && result === undefined) throw outputLimitFailure(last?.usage);
         if (result !== undefined) return result;
         const structured = readPiStructuredSubmission(last, { tools: roleTools.filter((tool) =>
           [submitName, "revise_architecture_submission", "submit_architecture_draft", "submit_architecture_review_parts",
@@ -1895,6 +1904,8 @@ export class ArchitectureDesigner {
               ? { requestedMaxOutputTokens: diagnostic.requestedMaxOutputTokens } : {}),
             ...(isInteger(diagnostic.outputTokens) && diagnostic.outputTokens > 0
               ? { outputTokens: diagnostic.outputTokens, outputUsageReceipts: diagnostic.outputUsageReceipts } : {}),
+            ...(isInteger(diagnostic.providerOutputTokens) && diagnostic.providerOutputTokens >= 0 ? { providerOutputTokens: diagnostic.providerOutputTokens } : {}),
+            ...(isInteger(diagnostic.reasoningTokens) && diagnostic.reasoningTokens >= 0 ? { reasoningTokens: diagnostic.reasoningTokens } : {}),
             ...(diagnostic.lastSubmissionIssue ? { submissionIssue: {
               path: objectFields(diagnostic.lastSubmissionIssue).path, reason: objectFields(diagnostic.lastSubmissionIssue).reason } } : {}),
             ...(diagnostic.requestAdmission ? { requestAdmission: structuredClone(diagnostic.requestAdmission) } : {}) }];

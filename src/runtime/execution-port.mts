@@ -1,6 +1,7 @@
 import type { ModelConfig } from "../contracts/model.mjs";
 import type { UnknownRecord, JsonValue } from "../contracts/json.mjs";
 import type { ToolSchema, ToolResult } from "../contracts/tools.mjs";
+import { isInteger } from "./type-boundary.mjs";
 export interface NeumaTool {
   name: string; label: string; description: string; parameters: ToolSchema; executionMode?: "sequential" | "parallel";
   prepareArguments?: (input: unknown) => unknown;
@@ -11,6 +12,14 @@ export interface SessionStorage { directory: string; binding: unknown; file?: st
 export interface RawToolInput { toolName: string; toolCallId: string; args: unknown }
 export interface RawDecision { valid: boolean; reason?: string }
 export interface ModelRequestRejection { reason: string; requestSent: boolean; source: string; causeReason: unknown; purpose: string; retryAttempt: number; used?: number; limit?: number }
+export interface ModelOutputUsage { output?: number | undefined; reasoning?: number | undefined }
+export interface ModelOutputLimitReceipt { modelStopReason: "length"; providerOutputTokens?: number; reasoningTokens?: number }
+export function modelOutputLimitReceipt(usage?: ModelOutputUsage): ModelOutputLimitReceipt {
+  const output = usage?.output, reasoning = usage?.reasoning;
+  return { modelStopReason: "length",
+    ...(isInteger(output) && output >= 0 ? { providerOutputTokens: output } : {}),
+    ...(isInteger(reasoning) && reasoning >= 0 ? { reasoningTokens: reasoning } : {}) };
+}
 export type Progress = (event: UnknownRecord) => void;
 export type SessionContentPart = { type: "text"; text: string }
   | { type: "toolCall"; id: string; name: string; arguments: unknown }
@@ -18,7 +27,7 @@ export type SessionContentPart = { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string };
 /** Only lifecycle/error/text/tool receipt fields consumed by the host cross the injection port. */
 export interface SessionMessage { role: string; content?: string | SessionContentPart[] | undefined; stopReason?: string | undefined; errorMessage?: string | undefined;
-  toolName?: string | undefined; toolCallId?: string | undefined; isError?: boolean | undefined; usage?: { output?: number | undefined } | undefined }
+  toolName?: string | undefined; toolCallId?: string | undefined; isError?: boolean | undefined; usage?: ModelOutputUsage | undefined }
 export type AssistantSessionMessage = Omit<SessionMessage, "role" | "content"> & { role: "assistant"; content?: SessionContentPart[] | undefined };
 /** Stable NEUMA event vocabulary. SDK-only events never reach business controllers. */
 interface SessionEventFields {
@@ -62,6 +71,7 @@ export interface ExecutionOptions {
   sessionStorage?: SessionStorage;
   beforeModelRequest?: (event: { signal?: AbortSignal | null | undefined }) => unknown | Promise<unknown>;
   onModelCall?: (event?: { signal?: AbortSignal | undefined; purpose?: string; retryAttempt?: number }) => unknown | Promise<unknown>;
+  onOutputLimit?: (reportedUsage: ModelOutputUsage) => void;
   stopAfterTurn?: () => boolean;
   toolAvailability?: (event: { purpose: string; retryAttempt: number }) => readonly string[];
   onToolDiagnostic?: (event: UnknownRecord) => unknown | Promise<unknown>;

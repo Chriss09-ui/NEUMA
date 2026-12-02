@@ -236,7 +236,7 @@ function controlledResources(extensions: LoadExtensionsResult, systemPrompt: str
 }
 
 export async function createPiSession({ config, manager, turn, cwd, dataDir, customTools = createProjectTools(manager!, turn!), systemPrompt = SYSTEM_PROMPT,
-  maxOutputTokens = modelOutputBudget(config), beforeModelRequest, onModelCall, stopAfterTurn, sessionStorage, onToolDiagnostic, toolErrorResult, rawInputValidators, transformContext, preparePrompt, toolAvailability, reasoningMode = "off" }: PiSessionOptions): Promise<NeumaPiSession> {
+  maxOutputTokens = modelOutputBudget(config), beforeModelRequest, onModelCall, onOutputLimit, stopAfterTurn, sessionStorage, onToolDiagnostic, toolErrorResult, rawInputValidators, transformContext, preparePrompt, toolAvailability, reasoningMode = "off" }: PiSessionOptions): Promise<NeumaPiSession> {
   if (!["off", "auto"].includes(reasoningMode)) throw new InputError("模型思考配置无效");
   if (transformContext !== undefined && typeof transformContext !== "function") throw new InputError("模型上下文投影配置无效");
   if (preparePrompt !== undefined && typeof preparePrompt !== "function") throw new InputError("模型首包投影配置无效");
@@ -303,6 +303,7 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
     })),
   });
   const policy = piSessionPolicy({ customTools, halt,
+    ...(onOutputLimit ? { onOutputLimit } : {}),
     ...(onToolDiagnostic !== undefined ? { onToolDiagnostic } : {}), ...(toolErrorResult !== undefined ? { toolErrorResult } : {}),
     ...(rawInputValidators !== undefined ? { rawInputValidators } : {}), ...(transformContext !== undefined ? { transformContext } : {}) });
   const fetchModel: FetchPort = async (input, options) => {

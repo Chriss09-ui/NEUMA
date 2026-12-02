@@ -8,6 +8,11 @@ const prefix = "https://aiplatform.googleapis.com/v1/projects/";
 const suffix = "/locations/global/endpoints/openapi/chat/completions";
 const projectId = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 const auth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/cloud-platform"] });
+export const VERTEX_HYDROGEN_MODEL = "google/gemini-4-hydrogen";
+export const VERTEX_HYDROGEN_THINKING_LEVELS = {
+  off: "low", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh",
+} as const;
+const hydrogenEfforts = new Set<string>(Object.values(VERTEX_HYDROGEN_THINKING_LEVELS));
 
 export function vertexChatUrl(project: unknown): string {
   if (typeof project !== "string" || !projectId.test(project.trim())) {
@@ -42,10 +47,10 @@ export function withVertexAuth<R>(config: ModelConfig, send: FetchPort<R>): Fetc
     headers.set("authorization", "Bearer " + token);
     headers.set("x-goog-user-project", project);
     let body = init.body;
-    if (config.model === "google/gemini-4-hydrogen" && typeof body === "string") {
+    if (config.model === VERTEX_HYDROGEN_MODEL && typeof body === "string") {
       const completion = objectFields(JSON.parse(body));
-      if (!["low", "medium", "high", "xhigh"].includes(String(completion.reasoning_effort))) {
-        completion.reasoning_effort = "low";
+      if (!hydrogenEfforts.has(String(completion.reasoning_effort))) {
+        completion.reasoning_effort = VERTEX_HYDROGEN_THINKING_LEVELS.off;
         body = JSON.stringify(completion);
       }
     }

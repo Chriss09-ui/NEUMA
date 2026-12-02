@@ -184,9 +184,11 @@ test("已核实模型的范围复核请求该模型最高输出，未知模型�
   await assert.rejects(verifyRequirementFidelity({ context, config, cwd: "/tmp", dataDir: "/tmp", sessionFactory: async (options) => {
     assert.equal(options.maxOutputTokens, 8192); let notify: ((event: AgentSessionEvent) => void)|((arg0: { type: string; message: { role: string; stopReason: string; content: never[]; }; }) => void);
     return { modelCallAccounting: true, dispose() {}, subscribe(listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { notify = listener; return () => {}; }, async prompt() {
-      await callFixture(options.onModelCall!, options, []); requested++; callFixture(notify, undefined, [{ type: "message_end", message: { role: "assistant", stopReason: "length", content: [] } }]);
+      await callFixture(options.onModelCall!, options, []); requested++; callFixture(notify, undefined, [{ type: "message_end",
+        message: { role: "assistant", stopReason: "length", content: [], usage: { output: 8132, reasoning: 7400 } } }]);
     } };
   } }), (error: TestFailure) => error.reason === "scope_evaluation_incomplete" && error.fidelityDiagnostic!.stopReason === "output_limit"
-    && error.fidelityDiagnostic!.requestedMaxOutputTokens === 8192 && error.modelCalls === 1);
+    && error.fidelityDiagnostic!.requestedMaxOutputTokens === 8192 && error.fidelityDiagnostic!.modelStopReason === "length"
+    && error.fidelityDiagnostic!.providerOutputTokens === 8132 && error.fidelityDiagnostic!.reasoningTokens === 7400 && error.modelCalls === 1);
   assert.equal(requested, 1, "供应商额度不足造成截断时停止，不伪造完整提交或盲目续试");
 });

@@ -2,7 +2,7 @@ import type { Stats } from "node:fs";
 import type { ExtensionFactory, ContextEvent, MessageEndEventResult, SessionManager, SessionEntry, FileEntry } from "@earendil-works/pi-coding-agent";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ToolSchema } from "../contracts/tools.mjs";
-import type { PiSessionOptions, SessionStorage, RawDecision, RawToolInput } from "./execution-port.mjs";
+import type { ModelOutputUsage, PiSessionOptions, SessionStorage, RawDecision, RawToolInput } from "./execution-port.mjs";
 import { objectFields, isArray, isInteger } from "./type-boundary.mjs";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
@@ -183,7 +183,7 @@ function argumentShape(value: unknown, schema: ToolSchema) {
 
 // Raw argument strings live only until normalization finishes. Diagnostics contain schema names,
 // types and bounded sizes, never submitted strings, unknown property names or provider payloads.
-export function piSessionPolicy({ customTools, onToolDiagnostic, toolErrorResult, rawInputValidators, transformContext, halt }: Pick<PiSessionOptions, "onToolDiagnostic" | "toolErrorResult" | "rawInputValidators" | "transformContext"> & { customTools: (Pick<NonNullable<PiSessionOptions["customTools"]>[number], "name"> & Partial<Pick<NonNullable<PiSessionOptions["customTools"]>[number], "parameters" | "prepareArguments">>)[]; halt(error: unknown): void }) {
+export function piSessionPolicy({ customTools, onOutputLimit, onToolDiagnostic, toolErrorResult, rawInputValidators, transformContext, halt }: Pick<PiSessionOptions, "onOutputLimit" | "onToolDiagnostic" | "toolErrorResult" | "rawInputValidators" | "transformContext"> & { customTools: (Pick<NonNullable<PiSessionOptions["customTools"]>[number], "name"> & Partial<Pick<NonNullable<PiSessionOptions["customTools"]>[number], "parameters" | "prepareArguments">>)[]; halt(error: unknown): void }) {
   const tools = new Map(customTools.map((tool) => [tool.name, tool]));
   const rawValidators = new Map(Object.entries(rawInputValidators ?? {}));
   if ([...rawValidators].some(([name, validate]) => !tools.has(name) || typeof validate !== "function"))
@@ -191,7 +191,8 @@ export function piSessionPolicy({ customTools, onToolDiagnostic, toolErrorResult
   const rawDecisions = new WeakMap<object, Map<string, RawDecision>>();
   const unavailable = { valid: false, reason: "无法唯一核对本轮原始工具参数，本次未执行。请按公开结构重新提交。" };
   let rawCalls = new Map<number, RawCall>(), rawStopReason: string | null = null, usage: Record<string, number> | null = null, retainedRawBytes = 0;
-  const startRequest = () => { rawCalls = new Map(); rawStopReason = null; usage = null; retainedRawBytes = 0; };
+  let reportedOutput: ModelOutputUsage = {};
+  const startRequest = () => { rawCalls = new Map(); rawStopReason = null; usage = null; reportedOutput = {}; retainedRawBytes = 0; };
   const safeCall = async <A extends unknown[], T,>(fn: ((...args: A) => T | Promise<T>) | undefined, ...args: A): Promise<T | undefined> => {
     try { return await fn?.(...args); }
     catch (error) { halt(error); return undefined; }
@@ -236,9 +237,17 @@ export function piSessionPolicy({ customTools, onToolDiagnostic, toolErrorResult
       if (!outcome.valid) return { block: true, reason: outcome.reason ?? unavailable.reason };
     });
     pi.on("provider_stream_event", (event) => {
-      if (!onToolDiagnostic) return;
+      if (!onToolDiagnostic && !onOutputLimit) return;
       const data = objectFields(event.data), choices = data.choices;
       const choice = objectFields(isArray(choices) ? choices[0] : undefined);
+      const rawUsage = data.usage ?? choice.usage;
+      if (onOutputLimit && rawUsage) {
+        const fields = objectFields(rawUsage);
+        const reasoning = objectFields(fields.completion_tokens_details).reasoning_tokens;
+        if (isInteger(fields.completion_tokens) && fields.completion_tokens >= 0) reportedOutput.output = fields.completion_tokens;
+        if (isInteger(reasoning) && reasoning >= 0) reportedOutput.reasoning = reasoning;
+      }
+      if (!onToolDiagnostic) return;
       if (typeof choice?.finish_reason === "string") rawStopReason = STOP_REASONS.has(choice.finish_reason) ? choice.finish_reason : "other";
       if (data.usage) {
         usage = {};
@@ -268,6 +277,9 @@ export function piSessionPolicy({ customTools, onToolDiagnostic, toolErrorResult
     });
     pi.on("message_end", async (event, context): Promise<MessageEndEventResult | undefined> => {
       const message = event.message;
+      // Pi fills missing completion and reasoning counts with zero. Use the wire receipt, including any trailing usage chunk.
+      if (onOutputLimit && message.role === "assistant" && message.rawStopReason === "length")
+        onOutputLimit(reportedOutput);
       if (message.role === "assistant" && rawValidators.size) {
         const calls = message.content?.filter((entry) => entry.type === "toolCall") ?? [], decisions = new Map();
         rawDecisions.set(message, decisions);

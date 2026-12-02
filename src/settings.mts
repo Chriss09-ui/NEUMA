@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { InputError } from "./requirements/core.mjs";
 import { checkedModelProfile, resolvedModelProfile, modelProfileHash } from "./runtime/model-profile.mjs";
-import { vertexChatUrl, vertexProjectAt } from "./runtime/vertex.mjs";
+import { VERTEX_HYDROGEN_MODEL, vertexChatUrl, vertexProjectAt } from "./runtime/vertex.mjs";
 
 const FIELDS = {
   chatUrl: "NEUMA_LLM_CHAT_URL",
@@ -74,7 +74,7 @@ export function settingsUpdates(body: Record<string, unknown>) {
       if (body.chatUrl !== undefined || body.apiKey !== undefined)
         throw new InputError("Vertex 使用项目 ID 和 Google 本机登录，请勿同时提供接口地址或 API Key");
       updates.NEUMA_LLM_CHAT_URL = vertexChatUrl(body.vertexProject);
-      updates.NEUMA_LLM_MODEL = "google/gemini-4-hydrogen";
+      updates.NEUMA_LLM_MODEL = VERTEX_HYDROGEN_MODEL;
       updates.NEUMA_LLM_AUTH_TYPE = "vertex-adc";
     }
   }

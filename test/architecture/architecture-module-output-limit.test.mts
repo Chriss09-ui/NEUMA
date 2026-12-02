@@ -62,7 +62,7 @@ async function fixture(t: test.TestContext, { parallel = false, cancel = false, 
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.end(`data: ${JSON.stringify({ id: "module-output-fixture", choices: [{ index: 0, delta, finish_reason: finish }],
         ...(usage && finish === "length" ? { usage: { prompt_tokens: 100, completion_tokens: body.max_completion_tokens,
-          total_tokens: 100 + body.max_completion_tokens } } : {}) })}\n\ndata: [DONE]\n\n`);
+          completion_tokens_details: { reasoning_tokens: 0 }, total_tokens: 100 + body.max_completion_tokens } } : {}) })}\n\ndata: [DONE]\n\n`);
     } catch (error) {
       response.writeHead(500, { "content-type": "application/json" }); response.end(JSON.stringify({ error: { message: objectFields(error).message } }));
     }
@@ -107,7 +107,7 @@ for (const parallel of [false, true]) test(`原生Pi子模块thinking-only达到
   assert.deepEqual(recordArray(objectFields(diagnostic!.delegation).failures).map(({ moduleId, ...entry }) => {
     assert.match(fixtureText(moduleId), /^module_[a-f0-9]{24}$/u); return entry;
   }), [{ role: "specialist", reason: "output_limit", validResult: false, stopReason: "length", modelCalls: 1,
-    requestedMaxOutputTokens: 32768, outputTokens: 32768, outputUsageReceipts: 1 }]);
+    requestedMaxOutputTokens: 32768, outputTokens: 32768, outputUsageReceipts: 1, providerOutputTokens: 32768, reasoningTokens: 0 }]);
   assert.equal(diagnostic!.delegation!.completedModuleIds.length, parallel ? 1 : 0);
   assert.equal(diagnostic!.delegation!.savedModuleCount, parallel ? 1 : 0);
   assert.equal(diagnostic!.requestAdmission!?.requestSent, false);
@@ -128,6 +128,8 @@ test("未收到正数usage不补造子模块消耗；显式取消优先于length
     await assert.rejects(f.run(), (error: TestFailure) => { diagnostic = error.diagnostic; return diagnostic!.reason === "module_output_limit"; });
     assert.equal(Object.hasOwn(diagnostic!.delegation!.failures[0], "outputTokens"), false);
     assert.equal(Object.hasOwn(diagnostic!.delegation!.failures[0], "outputUsageReceipts"), false);
+    assert.equal(Object.hasOwn(diagnostic!.delegation!.failures[0], "providerOutputTokens"), false);
+    assert.equal(Object.hasOwn(diagnostic!.delegation!.failures[0], "reasoningTokens"), false);
     assert.equal(f.requests.length, 2);
   });
   await t.test("显式取消", async t => {
