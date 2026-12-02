@@ -21,7 +21,7 @@ export type DesignCheckpoint = { schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7; modul
   revisionHash: string | null; assignmentHash: string | null; assemblyVersion?: 2; blueprint: DesignStageState; modules: DesignStageState[]; integration: DesignStageState; hash: string;
   consultations?: ConsultationState[];
   submissionPolicy?: DesignSubmissionPolicy;
-  validationRepair?: { version: 1; sourceVersion: number; source: DesignCheckpoint; targets: string[] };
+  validationRepair?: { version: 1 | 2; sourceVersion: number; source: DesignCheckpoint; targets: string[] };
   validationContinuation?: { version: 1; authorization: "explicit-user-test-retry"; sourceVersion: number; source: DesignCheckpoint;
     stage: "blueprint" | "module" | "integration"; key: string; additionalCalls: 1 };
   repair?: { stage: DesignStage; key: string; additionalCalls: number; sourceVersion: number; sourceHash: string } }
@@ -217,7 +217,7 @@ function checkpointState(input: unknown): asserts input is DesignCheckpoint {
   }
   if (checkpoint.validationRepair !== undefined) {
     const repair = checkpoint.validationRepair;
-    if (!exact(repair, ["version", "sourceVersion", "source", "targets"]) || repair.version !== 1
+    if (!exact(repair, ["version", "sourceVersion", "source", "targets"]) || repair.version !== 1 && repair.version !== 2
       || !isInteger(repair.sourceVersion) || repair.sourceVersion < 1 || !reviewCheckpointObject(repair.source)
       || Object.hasOwn(repair.source, "validationRepair") || !Array.isArray(repair.targets) || !repair.targets.length
       || repair.targets.some(key => typeof key !== "string") || new Set(repair.targets).size !== repair.targets.length) throw invalid();
@@ -471,7 +471,7 @@ export function readArchitectureDesignProgress(record: { designProgressCheckpoin
     if (checkpoint.bindingHash !== bindingHash || checkpoint.schemaHash !== schemaHash) throw invalid();
     if (checkpoint.validationRepair) {
       const source = readArchitectureDesignProgress({ designProgressCheckpoint: checkpoint.validationRepair.source }, { context, binding });
-      const plan = source && architectureStageRepairPlan(source, context);
+      const plan = source && architectureStageRepairPlan(source, context, checkpoint.validationRepair.version);
       if (!plan || designHash(plan.targets) !== designHash(checkpoint.validationRepair.targets)) throw invalid();
     }
     if (checkpoint.validationContinuation)
@@ -650,7 +650,7 @@ export async function runArchitectureDesignPipeline({ record, context, binding, 
     active();
     rejectionLimit(targets.map(({ entry }) => entry.key));
     await update(next => {
-      next.validationRepair = { version: 1, sourceVersion: Math.max(1, record.version - 1), source: repairSource, targets: validationPlan.targets };
+      next.validationRepair = { version: 2, sourceVersion: Math.max(1, record.version - 1), source: repairSource, targets: validationPlan.targets };
       for (const { entry } of stages(next)) if (validationPlan.targets.includes(entry.key)) {
         entry.result = null; entry.resultHash = null; entry.sessionRef = null; delete entry.completedBy; delete entry.submissionReplay;
         entry.sessionStartCalls = entry.modelCalls; entry.generation++;

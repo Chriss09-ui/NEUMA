@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { ReviewParts } from "../../src/contracts/architecture.mjs";
 import type { JudgmentGroup, ReviewJudgmentCheckpoint } from "../../src/architecture/architecture-review-judgment.mjs";
-import { judgeArchitectureReviewGroups } from "../../src/architecture/architecture-review-judgment.mjs";
+import { judgeArchitectureReviewGroups, judgeArchitectureRevisionSource } from "../../src/architecture/architecture-review-judgment.mjs";
 import { runArchitectureReviewDispatch } from "../../src/architecture/architecture-review-dispatch.mjs";
 import { canonicalArchitectureReviewParts } from "../../src/architecture/architecture-review-parts.mjs";
 import { designHash, reviewSubmissionSchema } from "../../src/architecture/architecture-contract.mjs";
@@ -85,6 +85,38 @@ test("每组独立判定：评审通过不请求JEV；过严意见可撤销，�
   assert.equal(result.parts.checks.find(row => row.id === "failure_handling")!.passed, false);
   assert.deepEqual(groups, original, "原报告不改写");
   await run(f.saved()); assert.equal(calls.length, 3, "恢复复用已完成评分，不重领调用");
+});
+
+test("修订只沿用同版同模型的完整分组判定，修订自己的进度优先", async () => {
+  const f = fixture(), writes: ReviewJudgmentCheckpoint[] = [];
+  let calls = 0;
+  const options = { ...f.options, save: async (checkpoint: ReviewJudgmentCheckpoint) => { writes.push(checkpoint); },
+    request: async ({ onAttempt }: Parameters<typeof requestJevDecision>[0]) => {
+      calls++; await onAttempt(1); return response(3, 1);
+    } };
+  const settled = await judgeArchitectureReviewGroups(options);
+  const source = { review: settled.review, reviewJudgmentCheckpoint: settled.checkpoint };
+  const pending = writes.find(cp => cp.groups.interfaces?.rounds[0]?.receipts["issues/0"]?.attempts === 1 && cp.completedReviewHash === null)!;
+  assert.equal(settled.review.verdict, "revise");
+  const original = structuredClone(source);
+  writes.length = 0;
+  assert.equal(await judgeArchitectureRevisionSource(options, source), undefined);
+  assert.equal(calls, 1); assert.deepEqual(writes, []); assert.deepEqual(source, original);
+
+  const corrupt = structuredClone(settled.checkpoint);
+  delete corrupt.groups.interfaces!.rounds[0]!.receipts["issues/0"];
+  const { hash: _hash, ...body } = corrupt; corrupt.hash = designHash(body);
+  await assert.rejects(judgeArchitectureRevisionSource(options, { ...source, reviewJudgmentCheckpoint: corrupt }), /缺少正式评分/);
+  await assert.rejects(judgeArchitectureRevisionSource(options, { ...source, review: { ...source.review, verdict: "pass" } }), /评审结论/);
+  assert.equal(calls, 1); assert.deepEqual(writes, []);
+
+  const changedModel = await judgeArchitectureRevisionSource({ ...options, config: { ...options.config, jevModel: "another-model" } }, source);
+  assert.notEqual(changedModel!.checkpoint.bindingHash, settled.checkpoint.bindingHash);
+  const fromPending = await judgeArchitectureRevisionSource(options, { ...source, reviewJudgmentCheckpoint: pending });
+  assert.equal(fromPending!.checkpoint.groups.interfaces!.rounds[0]!.receipts["issues/0"]!.attempts, 1);
+  const resumed = await judgeArchitectureRevisionSource({ ...options, checkpoint: pending }, source);
+  assert.equal(resumed!.checkpoint.groups.interfaces!.rounds[0]!.receipts["issues/0"]!.attempts, 2);
+  assert.equal(calls, 4);
 });
 
 test("跨组阻塞意见进入汇总，JEV 从各组原稿恢复通过或保留打回", async () => {
@@ -360,7 +392,14 @@ test("架构 v3/v4 已结算分项沿用原回执，未完成项续用次数，�
       validate: (_g, parts) => canonicalArchitectureReviewParts(parts, { schema: reviewSubmissionSchema({ evidenceRequired: true }), candidateHash, context }),
       request: async args => { await args.onAttempt(1); calls++; return response(3, 1); } });
     const { checkpoint } = await run(sample);
-    if (sample.completedReviewHash) { assert.deepEqual(checkpoint, sample); assert.equal(calls, 0); continue; }
+    if (sample.completedReviewHash) {
+      assert.deepEqual(checkpoint, sample); assert.equal(calls, 0);
+      const revision = await judgeArchitectureRevisionSource({ ...f.options, candidateHash, context, groups,
+        validate: (_g, parts) => canonicalArchitectureReviewParts(parts, { schema: reviewSubmissionSchema({ evidenceRequired: true }), candidateHash, context }),
+        request: async args => { await args.onAttempt(1); calls++; return response(3, 1); } }, { reviewJudgmentCheckpoint: sample, review: null });
+      assert.equal(revision!.checkpoint.version, 5); assert.ok(calls > 0);
+      continue;
+    }
     assert.equal(checkpoint.version, 5); assert.deepEqual(checkpoint.previousPolicy, sample);
     const receipts = checkpoint.groups.interfaces!.rounds[0]!.receipts, old = sample.groups.interfaces!.rounds[0]!.receipts;
     assert.deepEqual(receipts["issues/0"], old["issues/0"]);

@@ -2,7 +2,7 @@ import { checkInstructionRevisionSource, tryInstructionRevision } from "./archit
 import { ExecutionLifecycle } from "../runtime/execution-lifecycle.mjs";
 import { runRepairAgent } from "../runtime/repair-agent.mjs";
 import { runArchitectureReviewDispatch, revalidateArchitectureReviewDispatch, shouldDistributeArchitectureReview, architectureReviewDispatchRecovery } from "./architecture-review-dispatch.mjs";
-import { architectureGroupJevEnabled, judgeArchitectureReviewGroups, judgmentApprovesReview } from "./architecture-review-judgment.mjs";
+import { architectureGroupJevEnabled, judgeArchitectureReviewGroups, judgeArchitectureRevisionSource, judgmentApprovesReview } from "./architecture-review-judgment.mjs";
 import type { WebCapabilityPort } from "../runtime/web-capabilities.mjs";
 import { feedbackLedger } from "./architecture-feedback-port.mjs";
 import type { ArchitectureOptions, ArchitectureRoleOptions, ArchitectureDesignOptions, StoredArchitectureRecord, Definition, ModuleConsultation, ArchitectureDiagnostic, ArchitectureRoleDiagnostic, HandoffResult } from "./architecture-controller-port.mjs";
@@ -541,14 +541,14 @@ export class ArchitectureDesigner {
     }
   }
 
-  async adjudicateReviewGroups(record: StoredArchitectureRecord, subject: StoredArchitectureRecord,
+  reviewJudgmentOptions(record: StoredArchitectureRecord, subject: StoredArchitectureRecord,
     dispatched: Awaited<ReturnType<typeof runArchitectureReviewDispatch>>, evidenceContext: unknown, priorFindings: unknown,
-    key: "reviewJudgmentCheckpoint" | "reviewRevisionJudgment", signal?: AbortSignal, onProgress?: Progress) {
-    return judgeArchitectureReviewGroups({ config: this.config, candidateHash: subject.candidateHash!, context: evidenceContext,
+    key: "reviewJudgmentCheckpoint" | "reviewRevisionJudgment", signal?: AbortSignal): Parameters<typeof judgeArchitectureReviewGroups>[0] {
+    return { config: this.config, candidateHash: subject.candidateHash!, context: evidenceContext,
       priorFindings, groups: dispatched.groups, checkpoint: record[key], signal,
       validate: (group, parts, derived) => dispatched.validateGroup(group.id, parts, derived),
       save: async checkpoint => { record[key] = checkpoint; await this.save(record); },
-    });
+    };
   }
 
   async role<T>(options: ArchitectureRoleOptions<T> & { role: "specialist"; allowHandoff?: false }): Promise<T>;
@@ -1910,7 +1910,7 @@ export class ArchitectureDesigner {
         revisionAssessmentContext = historicalArchitectureReviewEvidence(subject, { design: subject.design!, requirements: subject.requirements,
           runtimeCapabilities: subject.runtimeCapabilities, evidence: subject.evidence,
           confirmedRequirementContext: subject.confirmedRequirementContext, deferredVerifications: subject.deferredVerifications });
-        onProgress({ type: "status", phase: "evaluating", label: "先由各组 JEV 复核旧打回意见，再继续原修订…" });
+        onProgress({ type: "status", phase: "evaluating", label: "正在核对原候选的分组判定…" });
         const dispatched = await runArchitectureReviewDispatch({ record: subject, candidateHash: subject.candidateHash!, platformHash: subject.platformHash!,
           context: revisionAssessmentContext, priorFindings: subject.priorFindings,
           schema: reviewSubmissionSchema({ evidenceRequired: true, priorFindingsRequired: Boolean(subject.priorFindings) }), signal,
@@ -1918,9 +1918,9 @@ export class ArchitectureDesigner {
             if (designHash(checkpoint) !== designHash(reviewRevisionSource.reviewDispatchCheckpoint))
               throw new InputError("旧评审分派尚未完整保存，不能在修订阶段改写或重新分派。");
           }, runRole: async () => { throw new InputError("旧修订来源仍有未完成的评审小组，须先定位来源。"); } });
-        revisionAssessment = await this.adjudicateReviewGroups(record, subject, dispatched, revisionAssessmentContext,
-          subject.priorFindings, "reviewRevisionJudgment", signal, onProgress);
-        if (revisionAssessment.review.verdict === "pass") {
+        revisionAssessment = await judgeArchitectureRevisionSource(this.reviewJudgmentOptions(record, subject, dispatched,
+          revisionAssessmentContext, subject.priorFindings, "reviewRevisionJudgment", signal), subject);
+        if (revisionAssessment?.review.verdict === "pass") {
           if (subject.issues.some(issue => issue.blocking && issue.source !== "model"))
             throw new InputError("小组通过后仍有程序确认的缺陷，不能撤销原修订。");
           record.feedbackLedger = closeArchitectureFeedbackByJudgment(feedbackLedger(record.feedbackLedger), subject,
@@ -2012,6 +2012,7 @@ export class ArchitectureDesigner {
             return decision && !decision.blocking ? { ...item, description: `本组 JEV 已撤销原打回：${item.description}`,
               remedy: "保留原正确内容，不为该意见修改设计；在提交说明中记录撤销依据，仍须覆盖原任务编号。" } : item;
           }) } : worker, taskInstructions: ARCHITECTURE_DESIGN_SCOPE, context: { requirements, candidateSchema, platformRules,
+            ...(record.deferredVerifications ? { deferredVerifications: record.deferredVerifications } : {}),
             runtimeCapabilities: runtimeCapabilities ?? null, acceptanceAdapterGuide: ACCEPTANCE_ADAPTER_GUIDE },
             binding: { agentId: record.agentId, source: record.reviewRevisionSource }, config: this.config,
             cwd: this.cwd, dataDir: this.dataDir, sessionFactory: this.sessionFactory,
@@ -2066,7 +2067,8 @@ export class ArchitectureDesigner {
         const checks = checkDesign(design, context());
         if (reviewRetry) {
           const original = structuredClone(previous!.issues);
-          checks.issues = [...original, ...checks.issues.filter(item => item.id === "page_resources_without_page" && !original.some(prior => prior.id === item.id))];
+          checks.issues = [...original, ...checks.issues.filter(item => ["page_resources_without_page", "light_requires_development"].includes(item.id)
+            && !original.some(prior => prior.source === "program" && prior.blocking && prior.id === item.id))];
         }
         if (!requiresDevelopment(design) && (["scheduled", "event"].includes(definition.draft.usage?.mode)
           || definition.draft.externalAction?.mode === "requested")) {
@@ -2245,8 +2247,8 @@ export class ArchitectureDesigner {
               } });
             let acceptedParts = dispatched.parts;
             if (groupedJudgment) {
-              const judged = await this.adjudicateReviewGroups(record, record, dispatched, evidenceContext, priorFindings,
-                "reviewJudgmentCheckpoint", signal, onProgress);
+              const judged = await judgeArchitectureReviewGroups(this.reviewJudgmentOptions(record, record, dispatched, evidenceContext,
+                priorFindings, "reviewJudgmentCheckpoint", signal));
               acceptedParts = judged.parts; assembledReview = judged.review;
               distributedReview = { approvals: judged.approvals, instruction: "各组已有最终结论，程序只汇总，不重审或覆盖各组通过权。" };
             }

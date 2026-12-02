@@ -151,6 +151,29 @@ test("局部补丁必须解决真实反馈、保留编号且受原完整校验�
   assert.equal(f.record.reviewRevisionCheckpoint!.result, null);
 });
 
+test("局部修订可读取历史轻量稿，只有修复冻结研发义务的补丁才能保存", async () => {
+  const f = fixture(), { source } = f;
+  const deferredVerifications = { issues: [{ requirementId: "req_0", stage: "development" }] };
+  Object.assign(source, { deferredVerifications });
+  Object.assign(f.record, { deferredVerifications });
+  source.design.acceptance[0]!.verification = { stage: "development", owner: "generated-code", adapterId: "action" };
+  source.candidateHash = source.review.candidateHash = source.attempts[0]!.candidateHash = designHash(source.design);
+  source.issues[0]!.candidateFields = ["profile", "execution", "instructions"];
+  const original = structuredClone(source);
+  const result = await f.run({ validate: (value, origin) => validateDesign(value, { requirements: source.requirements, deferredVerifications }, origin),
+    runRole: async node => {
+      await node.onSessionRef({ file: "delivery-revision.jsonl" }); await node.onModelCall();
+      assert.throws(() => node.validate({ baseHash: node.baseHash, path: "/instructions", value: "只在对话中承诺将执行研发验收。" }),
+        error => failureFields(error).validationIssue?.path === "design.profile");
+      assert.equal(f.record.reviewRevisionCheckpoint!.result, null);
+      const fixed = node.validate({ baseHash: node.baseHash, updates: [{ path: "/profile", value: "custom" },
+        { path: "/execution", value: { language: "javascript", hosting: "builtin", reason: "通过研发验证统计逻辑" } }] });
+      await node.onResult(fixed); return fixed;
+    } });
+  assert.deepEqual(result.acceptance, original.design.acceptance);
+  assert.equal(result.profile, "custom"); assert.deepEqual(source, original);
+});
+
 test("来源、会话或检查点损坏不回退成新修订预算", async () => {
   for (const damage of [
     (f: ReturnType<typeof fixture>) => { f.source.review.verdict = "pass"; },

@@ -11,6 +11,7 @@ import { architectureDesignRecovery, runArchitectureDesignPipeline, readArchitec
 import { validDesign, validDraft } from "../helpers/architecture.mjs";
 import { assembleArchitectureCandidate, applyArchitectureIntegration, createArchitectureStageSchemas } from "../../src/architecture/architecture-design-stages.mjs";
 import { architectureModelContext } from "../../src/architecture/architecture-model-context.mjs";
+import { architectureStageRepairPlan } from "../../src/architecture/architecture-stage-recovery.mjs";
 import { architectureToolValidation } from "../../src/architecture/architecture-tool-diagnostics.mjs";
 import type { ArchitectureAcceptance,ArchitectureComponent,ArchitectureStep,ArchitectureDecision } from "../../src/contracts/architecture.mjs";
 import type { AcceptanceVerification } from "../../src/contracts/verification.mjs";
@@ -190,6 +191,20 @@ test("旧蓝图与模块语义问题按归属复核，五个原剩余调用完�
   assert.throws(() => readArchitectureDesignProgress({ designProgressCheckpoint: forged }, f), /进度/u);
 });
 
+test("旧版阶段修复只核验原授权目标，新规则能定位另一个模块的轻量验收冲突", async () => {
+  const f = fixture(2, 4); await f.run();
+  const checkpoint = f.record.designProgressCheckpoint!;
+  checkpoint.modules[0]!.result!.acceptance[0]!.verification = { stage: "development", owner: "generated-code", adapterId: "action" };
+  checkpoint.modules[1]!.result!.capabilities[0]!.id = "unknown_tool";
+  for (const entry of checkpoint.modules) entry.resultHash = designHash(entry.result);
+  checkpoint.integration.result = null; checkpoint.integration.resultHash = null;
+  const { hash: _hash, ...body } = checkpoint; checkpoint.hash = designHash(body);
+  const saved = readArchitectureDesignProgress(f.record, f)!;
+  assert.deepEqual(architectureStageRepairPlan(saved, f.context, 1)!.targets, ["module_1", "integration"]);
+  assert.deepEqual(architectureStageRepairPlan(saved, f.context)!.targets, ["module_0", "module_1", "integration"]);
+  assert.deepEqual(checkpoint, saved);
+});
+
 test("旧成果修复额度不足或原会话不可核验时零新增调用，成果与用量保留", async () => {
   for (const insufficient of [true, false]) {
     const f = await oldSemanticFailure(insufficient ? 4 : 3), before = f.calls.length;
@@ -291,6 +306,9 @@ test("蓝图、并行模块、整合逐项落盘，最终候选仍须完整校�
 
 test("跨模块后续义务标明主责，模块工具与最终校验只允许本模块编号，完整义务保留到整合", async () => {
   const f = fixture();
+  f.blueprint.global.profile = "custom";
+  f.blueprint.global.execution = { language: "javascript", hosting: "builtin", reason: "实现并验证统计动作" };
+  f.modules[1]!.acceptance[0]!.verification = { stage: "development", owner: "generated-code", adapterId: "action" };
   Object.assign(f.context, { deferredVerifications: { issues: [{ id: "development_validation", requirementId: "req_1", requirementIds: ["req_0"],
     owner: "system", stage: "development", question: "验证统计动作实际执行并覆盖全部输入拒绝分支" }] } });
   const candidate = candidateResult(await f.run({ runRole: f.mockRole(async ({ options, send, value }) => {

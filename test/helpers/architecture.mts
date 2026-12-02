@@ -18,6 +18,7 @@ interface ReviewCandidate { schemaVersion?: number; acceptance: { id: string; ex
 interface PriorFindingContext { sameReviewObject?: boolean; findings: { findingId: string; closureEvidenceRequired?: boolean; kind?: string;
   issue: { checkId?: string; candidatePaths?: string[] } }[] }
 import { emptyDraft } from "../../src/requirements/core.mjs";
+import { requiresDevelopment } from "../../src/architecture/architecture-contract.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE, validateAcceptanceVerification } from "../../src/verification/acceptance-contract.mjs";
 
 const reviewCandidates = new WeakMap<FixtureArchitectureReview, ReviewCandidate>();
@@ -36,7 +37,7 @@ export function validDesign<T extends Partial<Extract<ArchitectureDesign, { sche
 export function validDesign<T extends Partial<CandidateDraft>>(requirements: readonly RequirementItem[], overrides: T): Omit<ArchitectureBase, keyof T> & T;
 export function validDesign<T extends object>(requirements: readonly RequirementItem[], overrides: T): Omit<ArchitectureBase, keyof T> & T;
 export function validDesign(requirements: readonly RequirementItem[], overrides: object = {}) {
-  const design: ArchitectureBase & { schemaVersion?: number } = {
+  const design: ArchitectureBase & Pick<CandidateDraft, "schemaVersion" | "execution"> = {
     profile: "light", rationale: "输入和交付均为文本，现有执行器可完成。",
     instructions: "根据用户提供的材料整理周报。缺少信息时询问，不编造进展，不执行外部动作。",
     components: [{ id: "summarize", purpose: "整理工作记录", necessity: "提取进展并保留用户限制",
@@ -65,7 +66,9 @@ export function validDesign(requirements: readonly RequirementItem[], overrides:
     unknowns: [], ...overrides,
   };
   if (design.schemaVersion === 3) design.acceptance = design.acceptance.map((item) => ({
-    ...item, verification: item.verification ?? { stage: "development", owner: "generated-code", adapterId: "action" },
+    ...item, verification: item.verification ?? (design.execution && !requiresDevelopment(design)
+      ? { stage: "runtime", owner: "conversation", adapterId: "conversation" }
+      : { stage: "development", owner: "generated-code", adapterId: "action" }),
   }));
   return design;
 }

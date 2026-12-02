@@ -7,11 +7,13 @@ import { readArchitectureBlueprintStructure, readArchitectureModuleStructure, ar
 import { architectureModuleObligationIssues } from "./architecture-module-obligations.mjs";
 
 /** Audit readable old results before deciding who must repair them. Never edits their contents. */
-export function architectureStageRepairPlan(checkpoint: DesignCheckpoint, context: DesignPipelineContext) {
+export function architectureStageRepairPlan(checkpoint: DesignCheckpoint, context: DesignPipelineContext, version: 1 | 2 = 2) {
   if (checkpoint.blueprint.result === null) return null;
   const blueprint = readArchitectureBlueprintStructure(checkpoint.blueprint.result, context);
   const issues: Record<string, StageSemanticIssue[]> = {};
-  const global = architectureGlobalIssues(blueprint.global, context, "blueprint.global", true);
+  // A saved v1 repair authorized targets under the earlier delivery rules.
+  const applicable = (issue: StageSemanticIssue) => version === 2 || issue.reason !== "development_required";
+  const global = architectureGlobalIssues(blueprint.global, context, "blueprint.global", true).filter(applicable);
   if (global.length) issues.blueprint = global;
   const verified: ArchitectureModule[] = [];
   for (const layer of architectureModuleLayers(blueprint)) for (const assignment of layer) {
@@ -23,7 +25,7 @@ export function architectureStageRepairPlan(checkpoint: DesignCheckpoint, contex
     if (local.length) issues[assignment.id] = local;
   }
   for (const module of verified) {
-    const local = architectureModuleObligationIssues(module, blueprint, context, verified);
+    const local = architectureModuleObligationIssues(module, blueprint, context, verified).filter(applicable);
     if (local.length) (issues[module.moduleId] ??= []).push(...local);
   }
   const capacity = architectureModuleCapacities(blueprint, context.candidateSchema);

@@ -16,7 +16,7 @@ import { hostDeliveryCapabilityCatalog, runtimeCapabilityContract } from "../run
 import { PLATFORM_CLAIMS_SCHEMA, validateArchitecturePlatformClaims } from "./architecture-platform-claims.mjs";
 import { REQUIREMENT_LIMITS } from "../requirements/requirement-limits.mjs";
 import { SCHEMA_PATTERN_MAX_CHARS, schemaPatternMatches, textLength } from "../runtime/text-length.mjs";
-import { architectureGlobalIssues, architectureCapabilityIssues, pageResourceAcceptanceIssues, requiredArchitectureAcceptanceKinds } from "./architecture-stage-semantics.mjs";
+import { architectureGlobalIssues, architectureCapabilityIssues, architectureDeliveryIssues, requiredArchitectureAcceptanceKinds, requiresDevelopment } from "./architecture-stage-semantics.mjs";
 import type { StageSemanticIssue } from "./architecture-stage-semantics.mjs";
 
 export const ARCHITECTURE_VERSION = 1;
@@ -30,9 +30,7 @@ export const architectureTurnBudgetSpent = (calls: unknown) => isInteger(calls)
   && calls >= ARCHITECTURE_ROLE_TURN_LIMIT && calls <= ARCHITECTURE_STORED_TURN_LIMIT;
 export const supportedArchitectureVersion = (input: unknown) => { const record = objectFields(input); return [1, 2, 3].some(version => version === record.contractVersion)
   && record.contractVersion === (objectFields(record.design).schemaVersion ?? 1); };
-export const requiresDevelopment = (input: unknown) => { const design = objectFields(input), interaction = objectFields(design.interaction); return ["workflow", "custom"].some(profile => profile === design.profile)
-  || interaction.page === true || interaction.operations === true
-  || ["managed", "docker"].some(hosting => hosting === objectFields(design.execution).hosting); };
+export { requiresDevelopment };
 export const CAPABILITY_CATALOG_VERSION = 2;
 export const LEGACY_CAPABILITIES = Object.freeze([
   { id: "conversation", status: "available", scope: "基于用户提供的文本进行对话与生成；不包含联网检索、外部动作或定时运行。" },
@@ -449,7 +447,7 @@ export function validateDesign(input: unknown, { requirements, capabilities = CA
   const missingAcceptance = [...requirementIds].filter((id) => !tested.has(id));
   if (missingAcceptance.length) fail(`以下正式需求缺少验收场景：${missingAcceptance.join("、")}`,
     { path: "design.acceptance", reason: "missing_coverage", allowedReferences: [...requirementIds], missingReferences: missingAcceptance });
-  if (origin === "submission") assertStageSemantics(pageResourceAcceptanceIssues(value.acceptance, value.interaction?.page, "design"));
+  if (origin === "submission") assertStageSemantics(architectureDeliveryIssues(value, "design", { deferredVerifications, acceptance: value.acceptance }));
   validateAcceptanceCoverage({ design: value, requirements, ...(draft === undefined ? {} : { draft }), ...(deferredVerifications === undefined ? {} : { deferredVerifications }) });
   validateArchitecturePlatformClaims(value, { runtimeCapabilities, acceptanceAdapterGuide, ...(contextManifest ? { contextManifest } : {}) });
   return structuredClone(value);
@@ -457,9 +455,14 @@ export function validateDesign(input: unknown, { requirements, capabilities = CA
 
 export function checkDesign(value: unknown, context: ArchitectureContext = {}, origin: "current" | "historical" = "current") {
   const design = validateDesign(value, context, "stored");
-  const pageIssues = origin === "current" ? pageResourceAcceptanceIssues(design.acceptance, design.interaction?.page, "design") : [];
+  const deliveryIssues = origin === "current" ? architectureDeliveryIssues(design, "design", { deferredVerifications: context.deferredVerifications, acceptance: design.acceptance }) : [];
+  const pageIssues = deliveryIssues.filter(item => item.reason === "invalid_contract");
   const issues: ArchitectureIssue[] = pageIssues.length ? [{ id: "page_resources_without_page", blocking: true, source: "program",
     candidateFields: ["acceptance"], description: "无托管页面的候选使用了页面资源验收。", remedy: pageIssues.map(item => item.path).join("、") + "：" + pageIssues[0]!.message }] : [];
+  const developmentIssues = deliveryIssues.filter(item => item.reason === "development_required");
+  if (developmentIssues.length) issues.push({ id: "light_requires_development", blocking: true, source: "program",
+    candidateFields: ["profile", "execution", "interaction", "acceptance"], description: "无代码轻量路径无法履行方案中的验证义务。",
+    remedy: developmentIssues.map(item => item.path).join("、") + "：" + [...new Set(developmentIssues.map(item => item.message))].join(" ") });
   const confirmed = context?.draft?.interaction;
   const requiresPage = confirmed?.page === true;
   const requiresOperations = Array.isArray(confirmed?.operations) && confirmed.operations.length > 0;

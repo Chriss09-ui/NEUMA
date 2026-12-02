@@ -9,7 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { InputError, emptyDraft } from "../../src/requirements/core.mjs";
 import { ARCHITECTURE_VERSION, CAPABILITY_CATALOG_VERSION, CAPABILITIES, LEGACY_CAPABILITIES, PUBLIC_TOOL_IDS,
-  capabilitySnapshotCompatible, requirementItems, validateDesign, validateReview, checkDesign, designHash } from "../../src/architecture/architecture-contract.mjs";
+  capabilitySnapshotCompatible, requirementItems, validateDesign, validateReview, checkDesign, designHash, requiresDevelopment } from "../../src/architecture/architecture-contract.mjs";
 import { designSubmissionSchema, DESIGN_V3_SCHEMA } from "../../src/architecture/architecture-contract.mjs";
 import { Ajv } from "ajv";
 
@@ -53,7 +53,9 @@ function currentDesign(overrides: {profile?:string;execution?:{language:string;h
   selectionBasis: { capacity: "本轮固定的会议记录", process: "核对每条决定和待办", quality: "逐项匹配原记录",
     requirementIds: requirements.map((item) => item.id), assumptions: [] }, ...overrides };
   value.acceptance = value.acceptance.map((item) => ({ ...item,
-    verification: item.verification ?? { stage: "development", owner: "generated-code", adapterId: "action" } }));
+    verification: item.verification ?? (requiresDevelopment(value)
+      ? { stage: "development", owner: "generated-code", adapterId: "action" }
+      : { stage: "runtime", owner: "conversation", adapterId: "conversation" }) }));
   return value;
 }
 

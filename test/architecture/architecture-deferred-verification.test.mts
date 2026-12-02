@@ -196,6 +196,7 @@ test("同需求新出现验证义务不能复用旧架构缓存，失败候选�
       if (!payload.deferredVerifications) {
         value.profile = "light"; value.interaction!.operations = false;
         value.execution = { language: "none", hosting: "builtin", reason: "旧版本使用已有工具" };
+        for (const row of value.acceptance) row.verification = { stage: "runtime", owner: "conversation", adapterId: "conversation" };
       }
     },
     review(value, payload) {

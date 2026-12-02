@@ -18,7 +18,7 @@
  → ⑥ 运行交付              出：ApplicationTask（result + artifacts）+ activeRuntime
 ```
 
-分流：`light` 评审通过后直接生成执行定义（跳过④⑤研发部分）；`workflow`/`custom` 必须研发；旧 v1 定义按 `node-json` 兼容。
+无代码 `light` 使用已有能力，显式验收只选运行期对话，且没有冻结的研发义务时，可在评审通过后直接生成定义。`workflow`、`custom` 及含托管页面、代码操作或独立服务的 `light` 走研发。旧 v1 代码交付按 `node-json` 兼容。
 
 ---
 
@@ -107,6 +107,7 @@
 | --- | --- | --- | --- |
 | `requirements[]` | `{id,text}` | 已确认正式需求 | `[{ id:"req-001", text:"单次最多 20 份合同…" }]` |
 | `draft.taskSpec` | `TaskSpecV1` | 任务规格 | 见节点 1 |
+| `deferredObligations[]`（存在时） | 冻结义务摘要 | `stage="development"` 要求蓝图选择研发路径。冲突反馈指出 `blueprint.global.profile` 和原义务位置 | `{requirementId:"verification_…",stage:"development",…}` |
 | `platformSnapshot` | 平台快照 v4 | 公共工具、能力目录、验收适配器指南 | `platformHash:"9f86d081…0a08"` |
 | `designModelBudget` | 管线请求用量与本责任节点的退回计数 | 启用 `submissionPolicy` 时，`used` 记录模型请求，`rejections` 和 `formatRejections` 分别记录内容退回和连续格式退回 | `{policy:"task_rejections",limit:null,used:0,remaining:null,stageLimit:null,rejectionLimit:5,rejections:0,formatRejectionLimit:3,formatRejections:0}` |
 | `blueprintProtocol` / `pipelineStage` | 标识 | 协议与阶段标识 | `"module-handoff-v3"` / `"blueprint"` |
@@ -137,7 +138,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 ### 2.2 子节点：模块设计（module）
 
-模块按业务职责提交组件和步骤，一份场景可承担多条主责需求。模块和完整候选提交时都会校验 `interaction.page`，无托管页面却使用 `page-resources` 时，反馈包含该行的 `verification.adapterId` 路径。
+模块按业务职责提交组件和步骤，一份场景可承担多条主责需求。模块、完整候选及评审补丁按同一交付路径核对验收。无代码轻量方案只可显式填写 `{stage:"runtime",owner:"conversation",adapterId:"conversation"}`。研发或激活适配器冲突会指出该行的 `verification.adapterId`。选择 `page-resources` 还须有托管页面。
 
 **输入**由 `architecture-design-pipeline.mts` 按模块分工生成。
 
@@ -229,6 +230,10 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 子组按 `assignment.ids` 提交自己负责的结果行。若某组对同一主题同时提交通过和阻塞意见，程序退回该组。当其他组的 `issues[].checkId` 指向主责组已通过的主题且 `blocking:true` 时，分派汇总将副本中对应的 `checks[].passed` 置为 `false`，`evidence` 列出来源组。逐组 JEV 从 `groups[*].parts` 的原稿取意见。主责组原判通过时，相关阻塞全部撤销则该项通过，保留任一条则未通过。[分组评审](../src/architecture/architecture-review-dispatch.mts) · [JEV 判定](../src/architecture/architecture-review-judgment.mts)
 
+进入局部修订时，控制器核对原分组检查点的策略版本、候选、材料、分组、模型、逐条回执和完成摘要。与原评审一致的现行终判直接提供待改意见。原来源没有 JEV、未完成或使用旧策略时沿原修订复判流程，已有 `reviewRevisionJudgment` 时优先恢复它。分组修订可按需读取原 `deferredVerifications.json`，补丁合并后重新校验交付路径。[架构修订与恢复](../ARCHITECTURE.md#45-修订路径)
+
+本机模拟一条 JEV 打回意见时，首次评审发出 1 次评分请求，进入原候选局部修订后累计仍为 1 次。[控制器定向回归](../test/architecture/architecture-design-integration.test.mts)
+
 评审的 `modelBudget` 使用 `policy:"task_rejections"`、`limit:null` 和累计请求数 `used`。格式、类型、字段和数量错误连续三轮时暂停，即使每轮错在不同字段也累计。其他可诊断的正式提交退回按同因三次处理。读取工具另记纠正机会。中断恢复沿用原分项、会话和已用次数。
 
 架构 JEV v5 的 `state.materials` 提供本条引用的来源、路径和原值，并补充相关组件、步骤、失败响应与验收。已提供正文的验收从 `acceptanceIndex` 去重，确认引文和待验证义务按需附带。研发 JEV v3 同样选取需求、架构与计划行、相关报告结果及代码摘录。两层的 `previousPolicy` 保存升级来源，已用请求次数和格式失败计数继续累计。[架构逐条取材](../src/architecture/architecture-judgment-materials.mts) · [研发逐条取材](../src/development/development-judgment-materials.mts)
@@ -274,7 +279,9 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 证据工具的 `source="candidate"` 对应评审消息里的 `design`。选择这份来源后，`pointer` 可填目录中的名称或相对路径。只多写一次 `/design`、候选没有同名字段且目标存在时，工具读取目标原文，用实际路径签发引用回执。
 
-### 输出（最全形态）`ArchitectureReview`（schema `architecture-contract.mts:181-201`）
+### 输出（最全形态）`ArchitectureReview`
+
+字段结构由 `REVIEW_SCHEMA` 和 `reviewSubmissionSchema` 定义。[评审提交契约](../src/architecture/architecture-contract.mts)
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
@@ -416,7 +423,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 ## 七、节点 6：运行交付（`src/applications/`、`src/services/`）
 
-> 收：任务请求 `ApplicationTaskInput` → 出：`ApplicationTask`（result + artifacts）。`light` 无页面/动作路径评估通过后直接生成定义进入本节点。
+> 收：任务请求 `ApplicationTaskInput` → 出：`ApplicationTask`（result + artifacts）。符合上述无代码轻量条件的助手直接生成工作指令，随后进入工作对话。
 
 ### 输入（最全形态）`ApplicationTaskInput`（`src/contracts/application.d.mts:23`）
 
@@ -455,11 +462,11 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 节点 | 输入 | 输出 | 持久化 |
 | --- | --- | --- | --- |
 | 1 需求澄清与确认 | 用户消息 + 材料 + 评估 | `RequirementDraft` + `TaskSpecV1` + `RequirementReceipt` | `requirements.json` |
-| 2.1 蓝图 | requirements + taskSpec + 平台快照 + 预算 | `ArchitectureBlueprint` | `architecture.json`→checkpoint.blueprint |
+| 2.1 蓝图 | requirements + taskSpec + 冻结验证义务（如有） + 平台快照 + 预算 | `ArchitectureBlueprint` | `architecture.json`→checkpoint.blueprint |
 | 2.2 模块（最多同时 3 个） | assignment + blueprint + dependencyInterfaces + requirements | `ArchitectureModule` | →checkpoint.modules[] |
 | 2.3 程序组装 | blueprint + modules | 基底候选及冲突清单 | 交整合节点，以 baseHash 绑定 |
 | 2.4 整合 | baseCandidate + baseHash + conflicts + policy | 单处或批量补丁，通过校验后形成候选 | →checkpoint.integration |
-| 3 独立评审 | CandidateDraft + requirements + evidence + 平台 | `ArchitectureReview`（verdict） | →review/attempts |
+| 3 独立评审 | CandidateDraft + requirements + evidence + 平台 | `ArchitectureReview`，当前已完成分组判定可供同一候选修订 | →review/attempts，配置 JEV 时另存 reviewJudgmentCheckpoint |
 | 4.1 intake | PassedDevelopmentArchitecture | running/intake 记录 + 工作区 | development/records/ |
 | 4.2 planning | 冻结架构 + 需求 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.3 implementing | 任务 + 授权 + 交接 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |

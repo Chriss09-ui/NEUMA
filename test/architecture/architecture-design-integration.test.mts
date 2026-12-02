@@ -21,7 +21,8 @@ import { authorizeConfirmedRequirement, evaluateConsultation, issueConfirmation,
 import { sufficientPreflight } from "../helpers/consultation.mjs";
 import { readReviewTaskCheckpoint } from "../../src/runtime/repair-scheduler.mjs";
 import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
-import { designHash } from "../../src/architecture/architecture-contract.mjs";
+import { designHash, requirementItems } from "../../src/architecture/architecture-contract.mjs";
+import { tryInstructionRevision } from "../../src/architecture/architecture-instruction-revision.mjs";
 import { createReviewProgressCheckpoint } from "../../src/architecture/architecture-review-progress.mjs";
 import { createArchitectureReviewRetry, createArchitectureReviewTestRetry } from "../../src/architecture/architecture-review-revision.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
@@ -56,7 +57,7 @@ const stageNames = { blueprint: "submit_architecture_blueprint", module: "submit
 async function fixture(t: test.TestContext, { failModule = false, rejectReview = false, researchBeforeBlueprint = false, rejectModuleCalls = 0, formatModuleCalls = 0, rejectIntegrationCalls = 0,
   failRevisionCalls = 0, failRevisedReview = 0, failRepairCalls = 0, programBlocker = false, useFindingSelectors = false,
   consultBeforeBlueprint = false, failConsultation = false, omitBlueprintRequirement = false, stallModule = false,
-  acceptanceCount = 0, conversationAcceptance = false, failReviewSlice = false, malformedReviewSlice = false, autoCorrectSlice = false, mixedFormatSlice = false,
+  acceptanceCount = 0, failReviewSlice = false, malformedReviewSlice = false, autoCorrectSlice = false, mixedFormatSlice = false,
   readReviewPages = false, rejectSlice = false, reviewSliceJson = false, legacyModuleContext = false, compactHandoffs = false, malformedCoverage = false,
   interruptIntegration = false, encodedIntegrationValue = false, mixedScopeReferences = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-design-native-")), requests: { kind: string; body: FixtureChatRequest }[] = [], errors: ((unknown))[] = [], sessions: ({ "session": (NeumaPiSession); "options": (PiSessionOptions); })[] = [], researchCalls: ((unknown))[] = [];
@@ -158,8 +159,6 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
             selectionBasis: { capacity: "已确认记录集合", process: "逐项核对", quality: "保留原文事实", requirementIds: payload.requirements!.map((item) => item.id), assumptions: [] } });
           if (stage === "blueprint" && state.programBlocker) candidate.unknowns = [{ question: "固定尚未核实的业务效果",
             blocking: true, resolution: "保留独立程序阻断，用于检验评审恢复不能绕过未完成核实" }];
-          if (stage === "blueprint" && conversationAcceptance) candidate.acceptance = candidate.acceptance.map(row => ({ ...row,
-            verification: { stage: "runtime", owner: "conversation", adapterId: "conversation" } }));
           if (stage === "blueprint" && acceptanceCount) candidate.acceptance = Array.from({ length: acceptanceCount }, (_, i) => ({
             ...candidate.acceptance[i % candidate.acceptance.length]!, id: `case_${i}` }));
           if (stage === "module" && state.reviewRejected) candidate.components[0]!.purpose = "完整逐条归纳已确认工作记录并标记缺失项";
@@ -438,7 +437,7 @@ async function confirmReportChange(f: Awaited<ReturnType<typeof fixture>>, agent
 }
 
 test("正式修改周报表格在原入口发布新指令，两份独立样例核对业务并持久保留原架构绑定", { timeout: 30000 }, async t => {
-  const f = await fixture(t, { conversationAcceptance: true }), agents = await normalBuild(t, f);
+  const f = await fixture(t), agents = await normalBuild(t, f);
   const first = await agents.build(f.definition);
   const base = first.architecture!;
   const start = f.requests.length, next = await confirmReportChange(f, agents);
@@ -472,17 +471,30 @@ test("样例未达到新格式就回蓝图，新增能力从正式设计开始",
   for (const scenario of ["新增能力", "原验收需要运行代码", "样例不符合格式", "格式符合但缺材料时编造事实"]) await t.test(scenario, async t => {
     const addCapability = scenario === "新增能力";
     const requiresCode = scenario === "原验收需要运行代码";
-    const f = await fixture(t, { conversationAcceptance: !requiresCode }), agents = await normalBuild(t, f);
-    await agents.build(f.definition);
+    const f = await fixture(t), agents = await normalBuild(t, f);
+    const first = await agents.build(f.definition);
     const start = f.requests.length;
     f.state.invalidSample = scenario === "样例不符合格式";
     f.state.sampleDropsEvidence = scenario === "格式符合但缺材料时编造事实";
-    const next = await confirmReportChange(f, agents, addCapability), result = await agents.build(next);
+    const next = await confirmReportChange(f, agents, addCapability);
+    if (requiresCode) {
+      // An older published light design can contain an action acceptance that new submissions reject.
+      const previous = structuredClone(first.architecture!);
+      previous.design!.acceptance[0]!.verification = { stage: "development", owner: "generated-code", adapterId: "action" };
+      previous.review!.candidateHash = previous.candidateHash = designHash(previous.design);
+      const current = { ...previous, version: previous.version + 1, draft: next.draft, sourceFingerprint: "new-format", requirements: requirementItems(next.draft) };
+      const unexpected = () => assert.fail("原验收依赖代码，不能启动局部指令修改或样例");
+      assert.equal(await tryInstructionRevision(previous, current, { requirements: current.requirements },
+        { version: previous.version, candidateHash: previous.candidateHash }, unexpected, { config: f.config, cwd: f.root, dataDir: f.dataDir,
+          sessionFactory: unexpected, charge: unexpected, saveSample: unexpected }), null);
+      return;
+    }
+    const result = await agents.build(next);
     const requests = f.requests.slice(start).map(row => row.kind), record = result.architecture!;
     assert.equal(record.status, "passed", record.summary);
     assert.equal(record.instructionRevision, undefined);
     assert.ok(record.review?.verdict === "pass" && requests.includes("blueprint"));
-    if (addCapability || requiresCode) assert.equal(requests.includes("sample_scope"), false);
+    if (addCapability) assert.equal(requests.includes("sample_scope"), false);
     else {
       const expected = f.state.sampleDropsEvidence
         ? ["sample_scope", "sample_execution", "sample_execution", "sample_review", "blueprint"] : ["sample_scope", "sample_execution", "blueprint"];
@@ -1096,6 +1108,34 @@ test("原生评审以短历史编号和原文路径提交，落盘完整编号�
   assert.ok(passed.review!.priorFindingDecisions!.every((row) => row.findingId.startsWith("finding_") && !Object.hasOwn(row, "findingRef")));
   assert.ok(passed.review!.issues.every((row) => row.id && !Object.hasOwn(row, "findingRef") && row.references!.every(ref => ref.source && typeof ref.path === "string" && !Object.hasOwn(ref, "quote"))));
   assert.ok(passed.requirementFidelity);
+});
+
+test("已完结的本组 JEV 打回直接进入原候选局部修订，零重复评分", { timeout: 30000 }, async t => {
+  const f = await fixture(t, { rejectReview: true, failRevisionCalls: 1 });
+  f.designer.config.jevApiKey = "fixture-only";
+  const fetchLocal = globalThis.fetch;
+  let votes = 0;
+  t.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "127.0.0.1") return fetchLocal(input, init);
+    assert.equal(url.href, "https://api.typesafe.ai/v1/systemone"); votes++;
+    const score = (level: number) => ({ type: "score", score: level, confidence: 1,
+      probabilities: Object.fromEntries([0, 1, 2, 3, 4].map(n => [n, Number(n === level)])) });
+    return Promise.resolve(Response.json({ answers: { necessity: score(4), strictness: score(0),
+      basis: { type: "choice", choice: "supported", probabilities: { supported: 1, contradicted: 0, unproven: 0 } } } }));
+  });
+  await f.run();
+  const source = (await f.designer.get(f.definition.id))!;
+  assert.equal(source.status, "needs_changes");
+  assert.equal(objectFields(source.reviewJudgmentCheckpoint).completedReviewHash, designHash(source.review));
+  assert.equal(votes, 1);
+  const start = f.requests.length;
+  await assert.rejects(f.run({ architectureRepair: source.designRecovery!.request }));
+  assert.deepEqual(f.requests.slice(start).map(row => row.kind), ["review_revision"]);
+  const stopped = (await f.designer.get(f.definition.id))!;
+  assert.equal(stopped.reviewRevisionCheckpoint!.modelCalls, 1);
+  assert.equal(votes, 1); assert.equal(stopped.reviewRevisionJudgment, undefined);
+  assert.deepEqual((await f.designer.getVersion(f.definition.id, source.version))!.reviewJudgmentCheckpoint, source.reviewJudgmentCheckpoint);
 });
 
 test("普通制作汇总子组负评后自动局部修订，重新评审及范围复核通过才交付", { timeout: 30000 }, async t => {

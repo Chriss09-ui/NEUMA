@@ -21,7 +21,8 @@ interface Receipt { stateHash: string; attempts: number; longContextRetry?: true
 interface JudgmentRound { parts: ReviewParts; receipts: Record<string, Receipt> }
 interface GroupCheckpoint { sourceHash: string; rounds: JudgmentRound[]; recheckCalls: number; recheckRejection?: ReviewDiagnostic["repeatedFailure"]; recheckSession?: string }
 type HistoricalVersion = 1 | 2 | 3 | 4;
-type PolicyVersion = HistoricalVersion | 5;
+const CURRENT_POLICY = 5;
+type PolicyVersion = HistoricalVersion | typeof CURRENT_POLICY;
 export interface ReviewJudgmentCheckpoint { version: PolicyVersion; bindingHash: string; candidateHash: string; completedReviewHash: string | null;
   groups: Record<string, GroupCheckpoint>; previousPolicy?: ReviewJudgmentCheckpoint; hash: string }
 
@@ -270,18 +271,36 @@ function judgmentState(group: JudgmentGroup, objection: Objection, context: unkn
   return state;
 }
 
-export async function judgeArchitectureReviewGroups(options: { config: ModelConfig; candidateHash: string; context: unknown; priorFindings?: unknown;
+interface JudgmentOptions { config: ModelConfig; candidateHash: string; context: unknown; priorFindings?: unknown;
   groups: JudgmentGroup[]; checkpoint?: unknown; signal?: AbortSignal | undefined; save(value: ReviewJudgmentCheckpoint): Promise<void>;
   validate(group: JudgmentGroup, parts: ReviewParts, derived?: boolean): ReviewParts;
-  request?: typeof requestJevDecision }) {
-  const { groups, signal } = options, model = options.config.jevModel || "jev-1.14.0";
-  const binding = (version: PolicyVersion) => repairHash({ candidateHash: options.candidateHash, context: options.context,
-    priorFindings: options.priorFindings ?? null, groups, rubric: rubrics[version], model });
+  request?: typeof requestJevDecision }
+
+function judgmentBinding(options: JudgmentOptions, version: PolicyVersion) {
+  return repairHash({ candidateHash: options.candidateHash, context: options.context, priorFindings: options.priorFindings ?? null,
+    groups: options.groups, rubric: rubrics[version], model: options.config.jevModel || "jev-1.14.0" });
+}
+
+/** A settled source review already supplied the revision's issues, including any program blockers. */
+export async function judgeArchitectureRevisionSource(options: JudgmentOptions, source: { reviewJudgmentCheckpoint?: unknown; review: unknown }) {
+  const saved = objectFields(source.reviewJudgmentCheckpoint);
+  if (options.checkpoint !== undefined || saved.version !== CURRENT_POLICY || saved.completedReviewHash === null)
+    return judgeArchitectureReviewGroups(options);
+  const { hash, ...body } = saved;
+  if (hash !== repairHash(body) || saved.candidateHash !== options.candidateHash || saved.completedReviewHash !== repairHash(source.review))
+    stop("review_judgment_binding", "原分组判定与冻结候选或已保存的评审结论不符。");
+  if (saved.bindingHash !== judgmentBinding(options, CURRENT_POLICY)) return judgeArchitectureReviewGroups(options);
+  const readOnly = async () => stop("review_judgment_binding", "已完结的原分组判定缺少可核验的结果。");
+  await judgeArchitectureReviewGroups({ ...options, checkpoint: saved, request: readOnly, save: readOnly });
+}
+
+export async function judgeArchitectureReviewGroups(options: JudgmentOptions) {
+  const { groups, signal } = options;
   const read = (input: unknown): ReviewJudgmentCheckpoint => {
     const saved = objectFields(input), { hash, ...body } = saved;
     const keys = ["bindingHash", "candidateHash", "completedReviewHash", "groups", "hash", "version",
       ...((saved.version === 2 || saved.version === 3 || saved.version === 4 || saved.version === 5) && saved.previousPolicy !== undefined ? ["previousPolicy"] : [])].sort().join();
-    if ((saved.version !== 1 && saved.version !== 2 && saved.version !== 3 && saved.version !== 4 && saved.version !== 5) || saved.bindingHash !== binding(saved.version as PolicyVersion)
+    if ((saved.version !== 1 && saved.version !== 2 && saved.version !== 3 && saved.version !== 4 && saved.version !== CURRENT_POLICY) || saved.bindingHash !== judgmentBinding(options, saved.version)
       || saved.candidateHash !== options.candidateHash || hash !== repairHash(body) || Object.keys(saved).sort().join() !== keys
       || !saved.groups || typeof saved.groups !== "object" || Array.isArray(saved.groups))
       stop("review_judgment_binding", "JEV 原判定与候选、分组、模型或评分规则不符；不能清零后重跑。");
@@ -361,10 +380,10 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
     verifyGroups(checkpoint);
   };
   let checkpoint = options.checkpoint === undefined
-    ? seal({ version: 5, bindingHash: binding(5), candidateHash: options.candidateHash, completedReviewHash: null, groups: {} })
+    ? seal({ version: CURRENT_POLICY, bindingHash: judgmentBinding(options, CURRENT_POLICY), candidateHash: options.candidateHash, completedReviewHash: null, groups: {} })
     : read(options.checkpoint);
   verifyHistory(checkpoint);
-  const migrated = checkpoint.version < 5 && checkpoint.completedReviewHash === null;
+  const migrated = checkpoint.version < CURRENT_POLICY && checkpoint.completedReviewHash === null;
   if (migrated) {
     const previousPolicy = structuredClone(checkpoint);
     // Preserve all reports, sessions and cumulative counters; only the latest report needs the new judgment.
@@ -374,11 +393,11 @@ export async function judgeArchitectureReviewGroups(options: { config: ModelConf
       for (const item of objections(round.parts, options.context)) {
         const receipt = round.receipts[item.key];
         if (!receipt || checkpoint.version >= 3 && receipt.assessment) continue;
-        receipt.stateHash = repairHash(judgmentState({ ...group, parts: round.parts }, item, options.context, options.priorFindings, 5));
+        receipt.stateHash = repairHash(judgmentState({ ...group, parts: round.parts }, item, options.context, options.priorFindings, CURRENT_POLICY));
         receipt.assessment = null;
       }
     }
-    checkpoint = seal({ version: 5, bindingHash: binding(5), candidateHash: options.candidateHash,
+    checkpoint = seal({ version: CURRENT_POLICY, bindingHash: judgmentBinding(options, CURRENT_POLICY), candidateHash: options.candidateHash,
       completedReviewHash: null, groups: checkpoint.groups, previousPolicy });
   }
   const persist = async () => {

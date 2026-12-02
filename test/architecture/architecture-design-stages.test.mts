@@ -14,6 +14,7 @@ import { validateArchitecturePlatformClaims } from "../../src/architecture/archi
 import type { ArchitectureBlueprint,ArchitectureModule,CandidateDraft,ArchitectureConflict } from "../../src/contracts/architecture-stages.mjs";
 import type { ArchitectureAcceptance } from "../../src/contracts/architecture.mjs";
 import type { AcceptanceVerification } from "../../src/contracts/verification.mjs";
+import { ACCEPTANCE_ADAPTERS } from "../../src/verification/acceptance-contract.mjs";
 
 const fields = ["components", "steps", "capabilities", "failureHandling", "decisions", "coverage", "acceptance", "unknowns", "platformClaims"] as const;
 const changed = <T,>(value: T, update: (copy: NoInfer<T>) => void): T => { const copy = structuredClone(value); update(copy); return copy; };
@@ -230,18 +231,47 @@ test("蓝图在派模块前同时拒绝交互与运行组合矛盾，模块在�
   assert.equal(designHash(createArchitectureStageSchemas(f)), schemaHash, "语义校验不改变历史阶段schema摘要");
 });
 
-test("无托管页面的 page-resources 在负责模块及完整候选提交时指出验收位置", () => {
+test("冻结研发义务在蓝图分流和完整候选提交时阻止无代码路径，旧稿仍可读取", () => {
+  const f = boundaryFixture(), { candidate } = assembleArchitectureCandidate(f);
+  const runtime = { requirementId: "notes", stage: "runtime" }, development = { requirementId: "summary", stage: "development" };
+  const context = { requirements: f.requirements, deferredVerifications: { issues: [runtime, development] } };
+  candidate.acceptance.find(row => row.requirementIds.includes("summary"))!.verification = {
+    stage: "development", owner: "generated-code", adapterId: "action" };
+  for (const [path, submit] of [
+    ["blueprint.global.profile", () => validateArchitectureBlueprint(f.blueprint, { ...f, ...context })],
+    ["design.profile", () => validateDesign(candidate, context)],
+  ] as const) assert.throws(submit, error => error instanceof InputError && objectFields(error.validationIssue).path === path
+    && error.message.includes("deferredVerifications.issues[1].stage"));
+  assert.deepEqual(validateDesign(candidate, context, "stored"), candidate);
+  assert.equal(checkDesign(candidate, context, "historical").runnable, true);
+  assert.equal(checkDesign(candidate, context).runnable, false);
+  const runtimeOnly = { ...context, deferredVerifications: { issues: [runtime] } };
+  assert.doesNotThrow(() => validateArchitectureBlueprint(f.blueprint, { ...f, ...runtimeOnly }));
+  assert.equal(checkDesign(assembleArchitectureCandidate(f).candidate, runtimeOnly).runnable, true);
+});
+
+test("无代码模块及完整方案只接受运行期对话验收，页面资源另需实际托管页面", () => {
   const f = boundaryFixture(), module = structuredClone(f.modules[0]!);
-  const verification = { stage: "development", owner: "generated-code", adapterId: "page-resources" } as const;
-  module.acceptance[0]!.verification = verification;
-  rejected(() => validateArchitectureModule(module, f.moduleOptions(0)), "module.acceptance[0].verification.adapterId");
   const { candidate } = assembleArchitectureCandidate(f);
-  candidate.acceptance[0]!.verification = verification;
-  rejected(() => validateDesign(candidate, { requirements: f.requirements }), "design.acceptance[0].verification.adapterId");
-  assert.deepEqual(validateDesign(candidate, { requirements: f.requirements }, "stored"), candidate);
-  assert.ok(checkDesign(candidate, { requirements: f.requirements }).issues.some(row => row.blocking && row.id === "page_resources_without_page"));
-  assert.ok(!checkDesign(candidate, { requirements: f.requirements }, "historical").issues.some(row => row.id === "page_resources_without_page"));
-  const hosted = changed(candidate, row => { row.interaction!.page = true; row.profile = "custom"; row.execution!.language = "javascript"; });
+  const context = { requirements: f.requirements };
+  for (const adapterId of Object.keys(ACCEPTANCE_ADAPTERS) as AcceptanceVerification["adapterId"][]) {
+    const { stage, owner } = ACCEPTANCE_ADAPTERS[adapterId];
+    module.acceptance[0]!.verification = candidate.acceptance[0]!.verification = { adapterId, stage, owner };
+    if (adapterId === "conversation") {
+      assert.doesNotThrow(() => validateArchitectureModule(module, f.moduleOptions(0)));
+      assert.equal(checkDesign(validateDesign(candidate, context), context).runnable, true);
+    } else {
+      rejected(() => validateArchitectureModule(module, f.moduleOptions(0)), "module.acceptance[0].verification.adapterId");
+      rejected(() => validateDesign(candidate, context), "design.acceptance[0].verification.adapterId");
+      assert.deepEqual(validateDesign(candidate, context, "stored"), candidate);
+      assert.equal(checkDesign(candidate, context, "historical").runnable, true);
+      assert.equal(checkDesign(candidate, context).runnable, false, adapterId);
+    }
+  }
+  candidate.acceptance[0]!.verification = { stage: "development", owner: "generated-code", adapterId: "page-resources" };
+  const code = changed(candidate, row => { row.profile = "custom"; row.execution!.language = "javascript"; });
+  assert.ok(checkDesign(code, context).issues.some(row => row.id === "page_resources_without_page" && row.blocking));
+  const hosted = changed(candidate, row => { row.interaction!.page = true; row.execution!.language = "javascript"; });
   assert.equal(validateDesign(hosted, { requirements: f.requirements }).acceptance[0]!.verification!.adapterId, "page-resources");
 });
 

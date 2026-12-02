@@ -1,6 +1,6 @@
 import type { ArchitectureBlueprint, ArchitectureModule, ArchitectureModuleObligations, StageSchemaOptions } from "../contracts/architecture-stages.mjs";
 import type { DevelopmentArchitecture } from "../contracts/development.mjs";
-import { pageResourceAcceptanceIssues, requiredArchitectureAcceptanceKinds, type StageSemanticIssue } from "./architecture-stage-semantics.mjs";
+import { architectureDeliveryIssues, requiredArchitectureAcceptanceKinds, type StageSemanticIssue } from "./architecture-stage-semantics.mjs";
 import type { ArchitectureAcceptance } from "../contracts/architecture.mjs";
 import { requiredActionAcceptanceRequirementIds, requiredAcceptanceStages, validateAcceptanceVerification } from "../verification/acceptance-contract.mjs";
 
@@ -49,7 +49,7 @@ export function architectureModuleObligationIssues(module: ArchitectureModule, b
   const add = (issue: StageSemanticIssue) => issues.push({ ...issue, ownerModuleId: module.moduleId });
   for (const [field, minimum] of Object.entries(obligations.minimumItems)) if (module[field as keyof typeof obligations.minimumItems].length < minimum!)
     add({ path: `module.${field}`, reason: "missing_coverage", message: `本模块负责${field}的至少${minimum}项，当前缺项；请补齐实际内容。` });
-  pageResourceAcceptanceIssues(module.acceptance, blueprint.global.interaction?.page, "module").forEach(add);
+  architectureDeliveryIssues(blueprint.global, "module", module).forEach(add);
   const missingKinds = obligations.acceptanceKinds.filter(kind => !module.acceptance.some(item => item.kind === kind));
   if (missingKinds.length && module.acceptance.length) add({ path: "module.acceptance", reason: "missing_acceptance_kind", missingKinds: [...missingKinds],
     message: `本模块负责的验收类型缺少${missingKinds.join("、")}，需提供具体输入、预期与验证分工。` });

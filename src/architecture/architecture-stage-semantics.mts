@@ -5,6 +5,35 @@ import { validateConnectionDefinition } from "../connections/connection-contract
 
 export interface StageSemanticIssue { path: string; reason: string; message: string; allowedReferences?: string[]; missingReferences?: string[]; missingKinds?: string[]; ownerModuleId?: string }
 
+export const requiresDevelopment = (input: unknown) => { const design = objectFields(input), interaction = objectFields(design.interaction); return ["workflow", "custom"].some(profile => profile === design.profile)
+  || interaction.page === true || interaction.operations === true
+  || ["managed", "docker"].some(hosting => hosting === objectFields(design.execution).hosting); };
+
+type DeliveryDesign = Pick<ArchitectureGlobal, "profile" | "interaction" | "execution">;
+
+export function architectureDeliveryIssues(design: DeliveryDesign, root: string,
+  { deferredVerifications, acceptance = [] }: { deferredVerifications?: unknown; acceptance?: readonly ArchitectureAcceptance[] }): StageSemanticIssue[] {
+  const issues: StageSemanticIssue[] = [], developed = requiresDevelopment(design);
+  const deferred = objectFields(deferredVerifications).issues;
+  if (!developed && Array.isArray(deferred)) {
+    const index = deferred.findIndex(item => objectFields(item).stage === "development");
+    if (index >= 0) issues.push({ path: `${root}.profile`, reason: "development_required",
+      message: `deferredVerifications.issues[${index}].stage 为 development，冻结的研发验证义务需要进入研发层。请保留原阶段，选择能交给研发执行的方案及运行语言。` });
+  }
+  for (const [index, { verification }] of acceptance.entries()) {
+    if (!verification) continue;
+    const { adapterId } = verification, path = `${root}.acceptance[${index}].verification.adapterId`;
+    if (adapterId === "page-resources" && design.interaction?.page === false) {
+      issues.push({ path, reason: "invalid_contract",
+        message: "interaction.page=false，page-resources 需要实际托管页面。请按该场景选择能验证预期的适配器，并保留已确认的页面选择。" });
+    } else if (!developed && adapterId !== "conversation") {
+      const dependency = verification.stage === "development" ? "在研发阶段执行" : "需要研发交付包及其激活验收台账";
+      issues.push({ path, reason: "development_required", message: `${adapterId} ${dependency}。无代码轻量路径仅支持运行期 conversation 场景，请按原业务要求和验证阶段选择交付路径。` });
+    }
+  }
+  return issues;
+}
+
 export function architectureFailureDependencies(capabilities: readonly { id: string; status?: string }[],
   { connections = [], runtimeCapabilities, capabilities: catalog = [] }: { connections?: readonly { id?: string; purpose?: string }[]; runtimeCapabilities?: unknown; capabilities?: readonly Pick<Capability, "id">[] | undefined } = {}) {
   const hostCapabilities = objectFields(runtimeCapabilities).hostDeliveryCapabilities;
@@ -23,7 +52,7 @@ export function requiredArchitectureAcceptanceKinds(capabilities: readonly { id:
 }
 
 /** These checks need only global choices, so they can run before any module is designed. */
-export function architectureGlobalIssues(value: Pick<ArchitectureGlobal, "profile" | "schemaVersion" | "interaction" | "execution" | "selectionBasis"> & { connections?: readonly unknown[] }, context: { draft?: unknown; requirements?: RequirementItem[] } = {}, root = "design", confirmed = false): StageSemanticIssue[] {
+export function architectureGlobalIssues(value: Pick<ArchitectureGlobal, "profile" | "schemaVersion" | "interaction" | "execution" | "selectionBasis"> & { connections?: readonly unknown[] }, context: { draft?: unknown; requirements?: RequirementItem[]; deferredVerifications?: unknown } = {}, root = "design", confirmed = false): StageSemanticIssue[] {
   const issues: StageSemanticIssue[] = [];
   const add = (path: string, message: string) => issues.push({ path: `${root}.${path}`, reason: "invalid_contract", message });
   const interaction = value.interaction;
@@ -46,6 +75,7 @@ export function architectureGlobalIssues(value: Pick<ArchitectureGlobal, "profil
     if (value.profile === "workflow" && value.execution.hosting === "builtin") add("execution.hosting", "新流程必须使用支持持久检查点的受管运行方式；单次专属代码动作应按实际需要选择类型");
   }
   if (confirmed) {
+    issues.push(...architectureDeliveryIssues(value, root, { deferredVerifications: context.deferredVerifications }));
     const source = objectFields(objectFields(context.draft).interaction), assistant = objectFields(source.assistant);
     if (interaction && context.draft !== undefined) {
       if (typeof source.defaultEntry === "string" && source.defaultEntry !== interaction.defaultEntry)
@@ -57,21 +87,13 @@ export function architectureGlobalIssues(value: Pick<ArchitectureGlobal, "profil
         : interaction.assistant?.enabled) add("interaction.assistant", "必须保留已确认的页面助手选择与用途；需求未启用时不得自行添加");
     }
     if (value.schemaVersion === 3 && value.execution) {
-      const developed = value.profile === "workflow" || value.profile === "custom" || interaction?.page || interaction?.operations
-        || value.execution.hosting === "managed" || value.execution.hosting === "docker";
-      if (Boolean(developed) !== (value.execution.language !== "none")) add("execution.language", "代码运行语言必须与实际交付的页面、操作或流程一致");
+      if (requiresDevelopment(value) !== (value.execution.language !== "none")) add("execution.language", "代码运行语言必须与实际交付的页面、操作或流程一致");
       const known = new Set(context.requirements?.map(item => item.id));
       if (context.requirements && value.selectionBasis?.requirementIds.some(id => !known.has(id)))
         add("selectionBasis.requirementIds", "全局选型依据只能引用本轮正式需求编号");
     }
   }
   return issues;
-}
-
-export function pageResourceAcceptanceIssues(acceptance: readonly ArchitectureAcceptance[], page: boolean | undefined, root: string): StageSemanticIssue[] {
-  return page === false ? acceptance.flatMap((item, i) => item.verification?.adapterId === "page-resources"
-    ? [{ path: `${root}.acceptance[${i}].verification.adapterId`, reason: "invalid_contract",
-      message: "interaction.page=false，page-resources 需要实际托管页面。请按该场景选择能验证预期的适配器，并保留已确认的页面选择。" }] : []) : [];
 }
 
 export function architectureCapabilityIssues(declared: readonly { id: string; status: string }[], catalog: readonly Capability[], root = "design"): StageSemanticIssue[] {
