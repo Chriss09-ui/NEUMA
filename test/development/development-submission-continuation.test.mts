@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DevelopmentController } from "../../src/development/development.mjs";
 import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createWorkRoundProjection } from "../../src/runtime/work-round-context.mjs";
 import { developmentArchitecture, developmentPlan, developmentReview, developmentWork } from "../helpers/development.mjs";
 import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
 import type { PathLike } from "fs";
@@ -25,6 +26,37 @@ import type { PathLike } from "fs";
 const names: Record<string, string> = { planner: "submit_development_plan", developer: "submit_development_work", reviewer: "submit_development_review" };
 const textOf = (content: unknown) => typeof content === "string" ? content
   : recordArray((content ?? [])).filter((item) => item.type === "text").map((item) => item.text).join("\n");
+
+test("同轮重试以最近整批提交为界，保留签名消息、续交提醒与尚未配齐的工具批次", () => {
+  const call = (name: string, id: string) => ({ type: "toolCall" as const, name, id, arguments: {} });
+  const assistant = (...calls: ReturnType<typeof call>[]): SessionMessage => ({ role: "assistant", stopReason: "toolUse",
+    content: [Object.assign({ type: "thinking" as const, thinking: "" }, { thinkingSignature: "test-signature" }), ...calls] });
+  const receipt = (id: string): SessionMessage => ({ role: "toolResult", toolCallId: id, isError: true, content: "receipt" });
+  const opening = { role: "user", content: "本轮材料" }, prior = [assistant(call("submit_old", "archived")), receipt("archived")];
+  const project = createWorkRoundProjection(prior, ["submit_part", "submit_blocker"]);
+  const reads = [assistant(call("read", "r")), receipt("r"), assistant(call("edit", "e")), receipt("e")];
+  const first = [assistant(call("submit_part", "a"), call("read", "b")), receipt("a"), receipt("b")];
+  const second = [assistant(call("submit_blocker", "c")), receipt("c")];
+  const native = [...prior, opening, ...reads, ...first, ...second], original = structuredClone(native);
+  const view = (messages: SessionMessage[]) => project(messages, opening.content);
+  assert.deepEqual(view([...prior, opening, ...reads, ...first.slice(0, 2)]), [opening, ...reads, ...first.slice(0, 2)]);
+  assert.deepEqual(view(native.slice(0, -1)), [opening, ...first, second[0]]);
+  const latest = view(native);
+  assert.deepEqual(latest, [opening, ...second]);
+  assert.equal(latest[1], second[0], "保留最近一次原始签名消息对象");
+  assert.deepEqual(createWorkRoundProjection(prior)(native, opening.content), [opening, ...reads, ...first, ...second]);
+  const stop: SessionMessage = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "待续交" }] };
+  const reminder = { role: "user", content: JSON.stringify({ submissionContinuation: { requiredTool: "submit_part" } }) };
+  assert.deepEqual(view([...native, stop]), [opening, ...second, stop]);
+  assert.deepEqual(view([...native, stop, reminder, ...reads]), [opening, stop, reminder, ...reads]);
+  const opaque: SessionMessage = { role: "assistant", content: [{ type: "thinking", get thinking(): string { throw new Error("不应读取思考内容"); } }] };
+  const compacted = [{ role: "compactionSummary" }, opaque, ...prior, receipt("orphan"), ...reads, stop, reminder];
+  const recovered = createWorkRoundProjection([opaque, ...prior], ["submit_part"])(compacted, opening.content);
+  assert.deepEqual(recovered, [{ role: "user", content: [{ type: "text", text: opening.content }] }, stop, reminder]);
+  const archivedPacket = { role: "user", content: JSON.stringify({ requirements: ["前轮"] }) };
+  assert.deepEqual(view([archivedPacket, ...reads, reminder]).slice(1), [...reads, reminder]);
+  assert.deepEqual(native, original);
+});
 
 async function fixture(t: test.TestContext, { role = "planner", alwaysText = false, limits = {}, stopReason = "stop", cancel = false,
   changedArchitecture = false, accounted = true, rejectedFirst = false, draftBeforeText = false, lengthAfterReminder = false, structuredResults = false } = {}) {
@@ -57,7 +89,9 @@ async function fixture(t: test.TestContext, { role = "planner", alwaysText = fal
         });
         const writes = body.messages.slice(draftBeforeText ? 0 : latestUser + 1).flatMap((message: { tool_calls: unknown; }) => message.tool_calls ?? [])
           .filter((call: { function: { name: string; }; }) => call.function.name === "write_code_file").length;
-        const path = payload.task.files[writes];
+        const savedDraft = draftBeforeText && body.messages.some((message: { role: string; content: unknown }) =>
+          message.role === "assistant" && textOf(message.content) === "已保存 main.mjs，等待正式提交。");
+        const path = savedDraft ? undefined : payload.task.files[writes];
         calls.push(path ? { name: "write_code_file", arguments: JSON.stringify({ path,
           content: 'console.log(JSON.stringify({ok:true}));\n' }) }
           : { name: names.developer!, arguments: JSON.stringify(developmentWork(payload.task)) });
@@ -71,7 +105,7 @@ async function fixture(t: test.TestContext, { role = "planner", alwaysText = fal
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.end(`data: ${JSON.stringify({ id: "continuation-fixture", object: "chat.completion.chunk", created: 1, model: "fixture-model",
       choices: [{ index: 0, delta: { role: "assistant", ...(calls.length && !structured ? { tool_calls: calls.map((call, index) => ({ index,
-        id: `call-${requests.length}-${index}`, type: "function", function: call })) } : { content: structured ?? "已整理当前材料，稍后正式提交。" }) },
+        id: `call-${requests.length}-${index}`, type: "function", function: call })) } : { content: structured ?? (draftBeforeText ? "已保存 main.mjs，等待正式提交。" : "已整理当前材料，稍后正式提交。") }) },
       finish_reason: calls.length && !structured ? "tool_calls" : key === target && (stopReason === "length" || lengthAfterReminder && index > 0) ? "length" : "stop" }] })}\n\ndata: [DONE]\n\n`);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -158,6 +192,9 @@ test("开发先保存代码再文字结束，续接直接提交同一草稿，�
   const writes = messages.filter((message) => message.role === "assistant")
     .flatMap((message) => typeof message.content === "string" ? [] : message.content ?? []).filter((item) => item.type === "toolCall" && item.name === "write_code_file");
   assert.equal(writes.length, 1);
+  const resumed = f.requests.find(row => row.key === f.target() && row.continuation);
+  assert.ok(resumed);
+  assert.ok(!recordArray(resumed.body.messages).some(message => recordArray(message.tool_calls ?? []).some(call => objectFields(call.function).name === "write_code_file")));
   assert.equal(await readFile(join(result.package!.snapshot.path, "main.mjs"), "utf8"), 'console.log(JSON.stringify({ok:true}));\n');
 });
 

@@ -178,19 +178,27 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
           cases: { ...planSchema.properties.cases!, minItems: 0 } } }, { root: "plan", error, architecture });
       },
       validate: input => {
-        check(input, partSchema); const part = input as CasePart, rows = [...part.cases, ...part.activationCases];
-        if (Buffer.byteLength(JSON.stringify(part)) > materialBytes) throw new InputError("本组用例材料超过分配容量，请使用声明式夹具减少重复文本。");
-        for (const row of rows) if (!group.assignments.some(item => item.acceptanceId === row.acceptanceId && (group.activation || item.taskId === row.taskId)))
-          throw new InputError("用例超出本组任务/验收归属。");
-        for (const item of group.assignments) {
+        check(input, partSchema);
+        const part = input as CasePart, field = group.activation ? "activationCases" : "cases", rows = part[field];
+        if (Buffer.byteLength(JSON.stringify(part)) > materialBytes) throw new PlanningInputConflict([{
+          path: `plan.${field}`, reason: "group_material_limit", remedy: `本组材料最多 ${materialBytes} 字节。用声明式夹具表达重复文本，保留测试边界。` }]);
+        for (const [index, row] of rows.entries()) if (!group.assignments.some(item => item.acceptanceId === row.acceptanceId && (group.activation || item.taskId === row.taskId))) {
+          const key = group.assignments.some(item => item.acceptanceId === row.acceptanceId) ? "taskId" : "acceptanceId";
+          throw new PlanningInputConflict([{ path: `plan.${field}[${index}].${key}`, reason: "group_case_assignment",
+            remedy: "按 caseAssignments.rows 中同一行填写本组任务与验收归属。" }]);
+        }
+        for (const [index, item] of group.assignments.entries()) {
           const owned = rows.filter(row => row.acceptanceId === item.acceptanceId && (group.activation || row.taskId === item.taskId));
-          if (!owned.length || item.actionIds.some(id => !owned.some(row => row.actionId === id && (row.kind ?? "action") === "action")))
-            throw new InputError("本组缺少已分派的验收组合或动作实际执行用例。");
+          const missing = item.actionIds.findIndex(id => !owned.some(row => row.actionId === id && (row.kind ?? "action") === "action"));
+          if (!owned.length || missing >= 0) throw new PlanningInputConflict([{
+            path: `caseAssignments.rows[${index}]` + (missing >= 0 ? `.actionIds[${missing}]` : ""),
+            reason: "group_case_coverage", remedy: "为该分配补齐用例。指定动作须由本组 kind=action 的用例实际执行。" }]);
         }
         const budget: FixtureBudget = { bytes: 0 };
         const checked = validatePlanningFragment({ ...outline!.plan, cases: part.cases, ...(part.activationCases.length ? { activationCases: part.activationCases } : {}) }, { architecture, freshWorkspace: true }, budget);
         if ((budget.bytes ?? 0) > expandedBytes || (budget.textBytes ?? 0) > expandedBytes)
-          throw new InputError("本组夹具展开或文本工作量超过分配容量，请保留业务边界并减少重复样本。");
+          throw new PlanningInputConflict([{ path: `plan.${field}`, reason: "group_fixture_limit",
+            remedy: `本组夹具展开字节和合成、测量的文本工作量各限 ${expandedBytes} 字节。合并重复样本，保留业务边界。` }]);
         return { cases: checked.cases, activationCases: checked.activationCases ?? [] };
       } };
   });

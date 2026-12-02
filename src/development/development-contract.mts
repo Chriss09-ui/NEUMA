@@ -316,6 +316,14 @@ export function validatePlan(input: unknown, { architecture, previousPlan, fresh
   return validatePlanValue(input, { architecture, previousPlan, freshWorkspace });
 }
 
+function caseValidationError(error: unknown, index: number, source: "development" | "activation") {
+  if (error instanceof InputError && (error.reason?.startsWith("fixture_") || Array.isArray(error.materialIssues))) {
+    error.fixtureCaseIndex = index;
+    error.fixtureCaseGroup = source === "activation" ? "activationCases" : "cases";
+  }
+  return error;
+}
+
 /** A planning fragment is never a delivery authorization; the assembled plan still uses validatePlan. */
 export function validatePlanningFragment(input: unknown, options: Pick<PlanOptions, "architecture" | "freshWorkspace">, budget: FixtureBudget = { bytes: 0 }) {
   return validatePlanValue(input, options, budget);
@@ -340,8 +348,10 @@ function validatePlanValue(input: unknown, { architecture, previousPlan, freshWo
   for (const { test } of allCases) for (const assertion of test.assertions) assertion.path = normalizeAssertionPath(assertion.path);
   if (allCases.length > 200) fail("研发与激活专用用例合计不能超过200例", { path: "plan.activationCases", reason: "case_limit" });
   const fixtureBudget: FixtureBudget = fragmentBudget ?? { bytes: 0 };
-  for (const { test } of allCases) if (value.runtime === "node-json" || test.kind === "node-check")
-    assertCaseMaterials(test, { input: test.input, mocks: [] }, { budget: fixtureBudget });
+  for (const { test, index, source } of allCases) if (value.runtime === "node-json" || test.kind === "node-check") {
+    try { assertCaseMaterials(test, { input: test.input, mocks: [] }, { budget: fixtureBudget }); }
+    catch (error) { throw caseValidationError(error, index, source); }
+  }
   if (value.schemaVersion === 2 || value.schemaVersion === 3) {
     validateApplicationManifest(value.application, { allowUnverified: true });
     if (value.runtime !== value.application.runtime) fail("计划与应用运行协议不一致");
@@ -380,13 +390,7 @@ function validatePlanValue(input: unknown, { architecture, previousPlan, freshWo
       if (!action) fail("验收用例引用不存在的动作");
       let resolved;
       try { resolved = resolveCaseValues(test!, { maxInputBytes: value.runtime === "managed-service" ? 1024 * 1024 : 128 * 1024, fixtureBudget }); }
-      catch (error) {
-        if (error instanceof InputError && typeof error.reason === "string" && error.reason.startsWith("fixture_")) {
-          error.fixtureCaseIndex = caseIndex;
-          if (source === "activation") error.fixtureCaseGroup = "activationCases";
-        }
-        throw error;
-      }
+      catch (error) { throw caseValidationError(error, caseIndex, source); }
       if (test.kind === "input-rejection") {
         if (test.mocks!.length || test.workflowInputs?.length) fail("输入契约拒绝验收不能调用动作、能力或提供流程回复");
         if (!inputContractRejection(action!, resolved.input, { target: test!.inputTarget }).rejected) fail("输入契约拒绝用例必须实际违反动作输入契约");

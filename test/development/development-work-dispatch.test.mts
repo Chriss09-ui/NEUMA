@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import * as sdk from "@earendil-works/pi-coding-agent";
 import type { ValueSchema } from "../../src/contracts/application.mjs";
-import type { SessionFactory, SessionMessage } from "../../src/runtime/execution-port.mjs";
+import type { NeumaTool, SessionFactory, SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { DevelopmentController } from "../../src/development/development.mjs";
 import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
 import { designHash } from "../../src/architecture/architecture-contract.mjs";
@@ -34,7 +34,8 @@ function fixtureCases(id: string, payload: Record<string, unknown>) {
 }
 
 async function fixture(t: test.TestContext, interrupt = false, activation = false, objection = false, rejectOutline = false,
-  legacy?: { url: string; part: string; current?: boolean }, inputConflict = false) {
+  legacy?: { url: string; part: string; current?: boolean }, inputConflict = false,
+  checkCasePart?: (part: ReturnType<typeof fixtureCases>, submit: Pick<NeumaTool, "execute">) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "neuma-development-dispatch-")), executor = new DevelopmentExecutor();
   const availability = await executor.probe();
   if (!availability.available) { await rm(root, { recursive: true, force: true }); t.skip(availability.reason); return; }
@@ -113,6 +114,7 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
               if (inputConflict) assert.equal(calls.filter(row => row.id === "outline").length, 2, "确定的输入冲突须在分派用例前交回规划者");
               if (interrupt && !interrupted && id === "cases_1") { interrupted = true; throw new Error("controlled planning interruption"); }
               const part = fixtureCases(id, payload);
+              if (id === "cases_0") await checkCasePart?.(part, tools.submit_development_plan_part);
               if (inputConflict) for (const row of part.cases) if (row.acceptanceId === "acceptance_0") {
                 row.input = '{"n":"bad"}'; row.assertions = [{ path: "/error", expectedJson: '"invalid_integer"' }];
               }
@@ -147,6 +149,29 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
   return { controller: controllers[0]!, restart() { const controller = new DevelopmentController(options); controllers.push(controller); return controller; },
     architecture, outline, calls, failures, useCurrentAdapter() { legacyEnabled = false; }, maxActive: () => maxActive };
 }
+
+test("用例组正式工具对两种容量、归属与动作覆盖分别返回可定位的短反馈", async t => {
+  const f = await fixture(t, false, false, false, false, undefined, false, async (part, submit) => {
+    const sample = part.cases[0]!;
+    const reject = async (reason: string, path: string, replacement: unknown) => {
+      await assert.rejects(submit.execute(reason, { ...part, cases: [replacement, ...part.cases.slice(1)] }), (error: Error) => {
+        assert.ok(error.message.includes(path) && error.message.includes(reason), `缺少 ${path} / ${reason}`);
+        assert.ok(error.message.length < 240 && !error.message.includes("PRIVATE_SAMPLE"));
+        return true;
+      });
+    };
+    await reject("group_case_assignment", "plan.cases[0].acceptanceId", { ...sample, acceptanceId: "PRIVATE_SAMPLE" });
+    await reject("group_case_coverage", "caseAssignments.rows[0].actionIds[0]", { ...sample, kind: "input-rejection" });
+    await reject("group_material_limit", "plan.cases", { ...sample, assertions: Array.from({ length: 12 }, (_, index) => ({
+      path: `v${index}`, expectedJson: JSON.stringify("PRIVATE_SAMPLE".repeat(4000)) })) });
+    await reject("group_fixture_limit", "plan.cases", { ...sample, assertions: ["one", "two"].map(path => ({
+      path, expectedJson: { fixture: { op: "text", value: "x".repeat(60), count: 10000 } } })) });
+  });
+  if (!f) return;
+  const result = await f.controller.run(f.architecture);
+  assert.equal(result.status, "completed", result.summary);
+  assert.equal(result.retryPolicy!.content.plan!.count, 4);
+});
 
 async function rejectedNativeFixture(t: test.TestContext, { part = "outline", invalidContent = false } = {}) {
   let f: Awaited<ReturnType<typeof fixture>>, serverError: unknown;

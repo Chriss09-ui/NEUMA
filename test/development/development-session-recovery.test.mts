@@ -68,7 +68,8 @@ async function fixture(t: test.TestContext, { interruptDeveloper = false, interr
       });
       const writes = (compactBeforeResume || compactDuringResume ? body.messages : body.messages.slice(latestUser + 1))
         .flatMap((item) => item.tool_calls ?? []).filter((call: { function: { name: string; }; }) => call.function.name === "write_code_file");
-      const nextFile = payload.task!.files[writes.length];
+      const correctingFiles = body.messages.some(message => message.role === "tool" && textOf(message.content).includes("work_file_unauthorized"));
+      const nextFile = correctingFiles ? undefined : payload.task!.files[writes.length];
       const invalidFiles = rejectDeveloperFiles && !invalidWorkSubmitted && !nextFile;
       if (invalidFiles) invalidWorkSubmitted = true;
       tool = nextFile ? { name: "write_code_file", arguments: JSON.stringify({ path: nextFile, content: codeSource }) }
@@ -369,6 +370,7 @@ test("未授权的改动声明在保存阶段结果前拒绝，真实 Pi 原会�
   assert.equal(result.status, "completed", result.summary);
   const core = f.requests.filter((entry) => entry.role === "developer" && entry.payload.task!.id === "core");
   assert.equal(core.length, 3, "写入、被拒提交、修正提交使用同一开发会话的三个原模型回合");
+  assert.deepEqual(core.at(-1)!.body.messages.flatMap(message => message.tool_calls ?? []).map(call => call.function.name), [submitNames.developer]);
   const feedback = core.at(-1)!.body.messages.filter((message: { role: string; }) => message.role === "tool").map((message) => textOf(message.content)).join("\n");
   assert.match(feedback, /work\.changedFiles.*work_file_unauthorized/);
   assert.equal(f.sessions.filter((entry) => objectFields(entry.options.sessionStorage!.binding).role === "developer"

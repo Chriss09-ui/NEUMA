@@ -257,12 +257,19 @@ test("动态修复实际请求内联本组原文，批读使用同源游标且�
   assert.equal(checkpoint.calls, 3); assert.equal(f.requests.length, 3);
 });
 
-test("动态修复同轮读取后交稿也在原生批次结束，不再请求或误报阶段失败", async t => {
+test("研发修复重试只带最近补丁及同批回执，有效提交后结束原生批次", async t => {
   const binding = "repair-terminal-batch", base = { instructions: "原要求" };
   let checkpoint = createDevelopmentTaskCheckpoint(binding, base, [{ id: "boundary", owner: "instructions", paths: ["/instructions"], description: "补齐说明", remedy: "保留要求" }]);
   const f = await actualPi(t, (body, turn) => {
-    assert.equal(turn, 1);
-    const assignment = objectFields(requestPayload(body).repairAssignment);
+    if (turn === 1) return { name: "read_repair_context", args: { section: "base" } };
+    if (turn === 2) return [{ name: "read_repair_context", args: { section: "base", pointer: "/instructions" } },
+      { name: "submit_repair_patch", args: { summary: "缺少基底" } }];
+    assert.equal(turn, 3);
+    const batch = body.messages.flatMap(message => message.tool_calls ?? []);
+    assert.deepEqual(batch.map(call => call.function.name), ["read_repair_context", "submit_repair_patch"]);
+    assert.deepEqual(body.messages.filter(message => message.role === "tool").map(message => message.tool_call_id), batch.map(call => call.id));
+    const opening = body.messages.find(message => message.role === "user")!;
+    const assignment = objectFields(fixtureJsonObject(fixtureText(opening.content)).repairAssignment);
     return [{ name: "read_repair_context", args: { section: "base" } },
       { name: "submit_repair_patch", args: { baseHash: assignment.baseHash, issueIds: ["boundary"], summary: "补齐说明",
         updates: [{ path: "/instructions", value: "原要求与补充说明" }] } }];
@@ -270,7 +277,7 @@ test("动态修复同轮读取后交稿也在原生批次结束，不再请求�
   const result = await runDevelopmentTaskSchedule({ checkpoint, binding, base, save: async value => { checkpoint = value; },
     run: worker => runRepairAgent({ worker, binding, context: {}, config: f.designer.config, cwd: f.designer.cwd,
       dataDir: f.designer.dataDir, sessionDirectory: join(f.designer.cwd, "repair-sessions"), sessionFactory: f.designer.sessionFactory, maxOutputTokens: 4096 }) });
-  assert.deepEqual(result, { instructions: "原要求与补充说明" }); assert.equal(f.requests.length, 1); assert.equal(checkpoint.calls, 1);
+  assert.deepEqual(result, { instructions: "原要求与补充说明" }); assert.equal(f.requests.length, 3); assert.equal(checkpoint.calls, 3);
 });
 
 for (const remaining of [1, 2]) test(`真实修复剩${remaining}轮时预置事实与可编辑基底，末轮请求不再声明读取工具`, { timeout: 15000 }, async t => {

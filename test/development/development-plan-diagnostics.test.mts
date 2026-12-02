@@ -14,7 +14,6 @@ import { PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, hashValue, validatePlan } from "../../s
 import { DevelopmentArtifacts } from "../../src/development/development-artifacts.mjs";
 import { diagnosePlanningPlan, pagePlanDiagnostics, planDiagnosticLedger, PLAN_DIAGNOSTIC_LIMITS, planningAdmissionFacts } from "../../src/development/development-plan-diagnostics.mjs";
 import { rawPlanningToolIssues } from "../../src/development/development-diagnostics.mjs";
-import { TEST_FIXTURE_OPERATION_GUIDE } from "../../src/development/development-fixtures.mjs";
 import type { PathLike } from "fs";
 
 function fixture() {
@@ -177,7 +176,7 @@ test("配方超过count额度时反馈实际平台规则，不混作任务入口
   assert.deepEqual(plan, before); assert.throws(() => validatePlan(plan, { architecture }));
 });
 
-test("夹具结构、执行与未知操作诊断共享新纯操作指南，不虚构动态占位能力", () => {
+test("未知夹具操作和文本工作量超限分别给出简短修正指引", () => {
   const { plan, architecture, schema } = fixture();
   plan.cases![0]!.input = { fixture: { op: "object", fields: { value: { op: "measure", kind: "utf8-bytes",
     value: { op: "concat", items: [{ op: "value", value: "x" }] } } } } };
@@ -186,14 +185,14 @@ test("夹具结构、执行与未知操作诊断共享新纯操作指南，不�
   Reflect.set(plan.cases[0]!, "input", { fixture: { op: "compute_business_result", code: "not executed" } });
   const diagnostic = diagnosePlanningPlan(plan, schema, { architecture });
   const issue = diagnostic.issues.find((item) => item.fixtureReason === "fixture_unknown_operation");
-  assert.ok(issue); assert.equal(issue.remedy, TEST_FIXTURE_OPERATION_GUIDE);
+  assert.ok(issue); assert.ok(issue.remedy.length < 140); assert.doesNotMatch(JSON.stringify(issue), /compute_business_result|not executed/);
   assert.match(issue.remedy, /concat/); assert.match(issue.remedy, /join/); assert.match(issue.remedy, /measure/);
   assert.match(issue.remedy, /不支持动态占位符/);
   plan.cases![0]!.input = '{"value":1}';
   plan.cases![0]!.assertions[0]!.expectedJson = { fixture: { op: "repeat", count: 10000,
     value: { op: "measure", kind: "sha256", value: { op: "text", value: "x".repeat(100), count: 10000 } } } };
   const bounded = diagnosePlanningPlan(plan, schema, { architecture }).issues.find((item) => item.fixtureReason === "fixture_text_work_limit");
-  assert.ok(bounded); assert.equal(bounded.remedy, TEST_FIXTURE_OPERATION_GUIDE);
+  assert.ok(bounded); assert.match(bounded.remedy, /文本工作量.*planBytes/); assert.ok(bounded.remedy.length < 140);
 });
 
 test("独立评审入口事实实际展开当前配方，保留目标、字节与不执行动作的边界", () => {

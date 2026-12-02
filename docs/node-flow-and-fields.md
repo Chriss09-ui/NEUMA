@@ -317,7 +317,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 > 研发从已通过的架构生成交付包 `DevelopmentPackage`。记录、工作区、快照和会话分别保存在 `.neuma/agents/<id>/development/` 下的 `records/`、`workspaces/<runId>/`、`snapshots/`、`sessions/`。记录通过 `architectureRef` 绑定架构，通过 `planHash`、代码快照和验收台账绑定交付对象。
 
-当前 `retryPolicy` 按责任任务累计内容退回，默认第 5 次停止。格式错误先向原会话反馈，再给 3 次实际纠正机会。`planning.turns` 和任务的 `turns` 是累计用量。旧预算和退回回执保存在记录中，恢复沿用已用次数。每轮使用当前材料、最新稿和待解决问题，需要旧计划或会话时可调用 `read_development_history`。[研发计数](../src/development/development-policy.mts) · [会话恢复测试](../test/development/development-session-recovery.test.mts)
+当前 `retryPolicy` 按责任任务累计内容退回，默认第 5 次停止。格式错误先向原会话反馈，再给 3 次实际纠正机会。`planning.turns` 和任务的 `turns` 是累计用量。旧预算和退回回执保存在记录中，恢复沿用已用次数。首次提交前保留本轮读取和编辑。研发角色及研发 v4 修复组重试时，首包之后只投递最近一次已配齐工具结果的提交及后续消息。正常文本结束后收到续交提醒时，保留该回复及后续提醒。原会话保留签名消息和历次回执，旧计划和会话可按需查取。[研发计数](../src/development/development-policy.mts) · [会话恢复测试](../test/development/development-session-recovery.test.mts)
 
 研发角色遇到模型无响应超时时，控制器保存 `diagnostic.reason="api_idle_timeout"`。`diagnostic.phase` 标明研发阶段（如 `planning`），`diagnostic.modelTransport.phase` 标明超时发生在取凭据、等响应头或等正文。重连成功会清除临时连接错误，`diagnostic.retries` 保留实际重试次数。没有 `modelTransport` 的旧记录可按原样读取。[传输字段与计时口径](../ARCHITECTURE.md#41-角色与预算)
 
@@ -328,7 +328,9 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 ### 4.2 阶段节点：planning 规划
 
-**输入**：冻结架构 + 正式需求 +（可选）历史规划失败参考。
+**输入**包括冻结架构、正式需求和已有的历史规划失败参考。分组规划者收到 `caseAssignments`、本组任务与验收、当前接口及已有的 `testFixtureLimits`、`jsonValueSchemaGuide`、`testFixtureSchema`。`fullDesign`、`fullRequirements`、`acceptanceAdapterGuide` 通过 `read_development_context` 按需分页。
+
+`submit_development_plan_part` 返回的用例诊断最多 12 项。`path` 定位到 `plan.cases[i]`、`plan.activationCases[i]` 的字段或 `caseAssignments.rows[i]` 的缺项，`remedy` 给出修正方法。例如 `plan.cases[0].input.fixture.fields.html.items[1]` 可定位到 `concat` 收到了数组。
 **输出（最全形态）** `DevelopmentPlan`（`src/contracts/development.d.mts:33`）：
 
 | 字段 | 类型 | 含义 | 示例 |
@@ -343,11 +345,11 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `cases[].id` | string | 全局唯一用例编号（研发+激活共 ≤200） | `"case-cls-001"` |
 | `cases[].taskId/acceptanceId` | 引用 | 所属任务/验收项 | `"task-2"` / `"acc-01"` |
 | `cases[].kind` | 枚举 | `action`（真实动作）/ `node-check`（只读检查）/ `input-rejection`（输入拒绝） | `"action"` |
-| `cases[].input` | `TestJson` | JSON 字符串或 `{fixture:FixtureNode}` 声明式夹具 | `{ fixture:{ op:"object", fields:{ contractId:{op:"index",start:1,step:1,prefix:"CT-"}, clauses:{op:"array",items:[{op:"value",value:"乙方逾期每日千分之五违约金"}]} } } }` |
+| `cases[].input` | `TestJson` | JSON 字符串或 `{fixture:FixtureNode}` 声明式夹具 | `{"fixture":{"op":"object","fields":{"contractId":{"op":"value","value":"CT-0001"},"clauses":{"op":"array","items":[{"op":"value","value":"乙方逾期每日千分之五违约金"}]}}}}` |
 | `cases[].assertions[]` | `{path,expectedJson}` | 输出断言 | `[{ path:"/risks/0/level", expectedJson:"\"高\"" }]` |
 | `cases[].actionId` / `entrypoint` / `inputTarget` | 定位 | 动作 / node-check 入口 / 拒绝目标（`action-value`/`task-envelope`） | `"analyze_contract"` |
-| `cases[].mocks[]` | 能力替身 | `{capability,argsJson,resultJson}` | `[{ capability:"pdf-render", argsJson:"{}", resultJson:"\"文本已提取\"" }]` |
-| `cases[].materialChecks[]` | 材料度量 | `{source:"input",pointer,measure,expected}` | `[{ source:"input", pointer:"/files/0", measure:"utf8-bytes", expected:2048 }]` |
+| `cases[].mocks[]` | 能力替身 | `{capability,argsJson,resultJson}` | `[{"capability":"files.write","argsJson":"{\"file\":\"report.txt\",\"content\":\"OK\"}","resultJson":"{\"saved\":true,\"characters\":2}"}]` |
+| `cases[].materialChecks[]` | 材料度量 | `{source:"input",pointer,measure,encoding?,expected}` | `[{"source":"input","pointer":"/clauses/0","measure":"utf8-bytes","encoding":"text","expected":39}]` |
 | `activationChecks[]` | 启用前检查 | `{acceptanceId,executionScope:"isolated"\|"shared",caseIds[]}` | `[{ acceptanceId:"acc-host-01", executionScope:"isolated", caseIds:["case-act-001"] }]` |
 | `activationCases[]` | 启用前专用用例 | 绑定 host-business 验收，不计研发覆盖 | `[{ id:"case-act-001", acceptanceId:"acc-host-01", input:…, assertions:… }]` |
 | `application` | `DevelopmentApplication` | 应用清单（见节点 6） | `{ protocolVersion:3, runtime:"managed-service", entrypoint:"src/main.js", page:{…}, actions:[…], stateVersion:1, evidenceIds:["ev-01"], service:{…} }` |
@@ -483,7 +485,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 2.4 整合 | baseCandidate + baseHash + conflicts + policy | 单处或批量补丁，通过校验后形成候选 | →checkpoint.integration |
 | 3 独立评审 | CandidateDraft + requirements + evidence + 平台 | `ArchitectureReview`，当前已完成分组判定可供同一候选修订 | →review/attempts，配置 JEV 时另存 reviewJudgmentCheckpoint |
 | 4.1 intake | PassedDevelopmentArchitecture | running/intake 记录 + 工作区 | development/records/ |
-| 4.2 planning | 冻结架构 + 需求 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
+| 4.2 planning | 冻结架构、需求，分组另带本组分配和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.3 implementing | 任务 + 授权 + 交接 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
 | 4.4 verifying | 固定快照 + 冻结用例 | `DevelopmentEvidence` + `AcceptanceLedger` | 研发记录 |
 | 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |

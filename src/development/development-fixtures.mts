@@ -15,7 +15,10 @@ import { assertCaseMaterials } from "./development-test-material-audit.mjs";
 export const FIXTURE_LIMITS = Object.freeze({ recipeBytes: 12000, nodes: 256, depth: 12, expandedNodes: 100000, repeat: 10000,
   resultBytes: 1024 * 1024, rejectionInputBytes: 1024 * 1024 + 64 * 1024,
   caseBytes: 4 * 1024 * 1024, planBytes: 16 * 1024 * 1024 });
-function fail(reason: string): never { throw Object.assign(new InputError(`测试夹具无效：${reason}`), { reason: `fixture_${reason}` }); }
+function fail(reason: string, fixturePath?: string, op?: unknown): never {
+  throw Object.assign(new InputError(`测试夹具无效：${reason}`), { reason: `fixture_${reason}`, ...(fixturePath ? { fixturePath } : {}),
+    ...(isFixtureOperation(op) ? { fixtureOp: op } : {}) });
+}
 const plain = isPlainRecord;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const object = <P extends Record<string, ToolSchema>>(properties: P, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
@@ -33,6 +36,9 @@ export const TEST_FIXTURE_SCHEMA = { ...object({ fixture: node }), description: 
     object({ op: { const: "join" }, value: node, separator: { type: "string" } }),
     object({ op: { const: "measure" }, kind: { type: "string", enum: measurementKinds }, value: node })] },
 } };
+const fixtureOps = new Set(TEST_FIXTURE_SCHEMA.$defs.node.anyOf.map(node => node.properties.op.const));
+export function isFixtureOperation(value: unknown): value is FixtureNode["op"] { return typeof value === "string" && fixtureOps.has(value); }
+const fieldSegment = (key: string) => /^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(key) && !["__proto__", "constructor", "prototype"].includes(key) ? "." + key : "[*]";
 
 export const TEST_JSON_VALUE_GUIDE = "选择一种编码：实际业务值的JSON文本（字符串只解析一次），或原生{fixture:节点}对象。fixture配方外壳不能再次编码成字符串；节点内json操作只用于生成业务字段所需的JSON文本。";
 export const testJsonSchema = (maxLength: number) => ({ description: TEST_JSON_VALUE_GUIDE,
@@ -41,17 +47,17 @@ export const testJsonSchema = (maxLength: number) => ({ description: TEST_JSON_V
       description: "原生JSON对象形式的声明式配方，结构为{fixture:节点}；不要对这个外壳调用JSON.stringify。" }] });
 
 function jsonData(value: unknown, depth = 0): asserts value is JsonValue {
-  if (depth > 32) fail("depth_limit");
+  if (depth > 32) fail("depth_limit", "fixture");
   if (value === null || ["string", "boolean"].includes(typeof value) || typeof value === "number" && Number.isFinite(value)) return;
-  if (!plain(value) && !Array.isArray(value)) fail("json_required");
+  if (!plain(value) && !Array.isArray(value)) fail("json_required", "fixture");
   for (const key of Reflect.ownKeys(value)) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (typeof key !== "string" || key === "toJSON" || !descriptor || !Object.hasOwn(descriptor, "value")) fail("json_required");
+    if (typeof key !== "string" || key === "toJSON" || !descriptor || !Object.hasOwn(descriptor, "value")) fail("json_required", "fixture");
     jsonData(descriptor.value, depth + 1);
   }
 }
-function fields(value: unknown, required: string[], optional: string[] = []): asserts value is UnknownRecord {
-  if (!plain(value) || required.some((key) => !Object.hasOwn(value, key)) || Object.keys(value).some((key) => ![...required, ...optional].includes(key))) fail("node_shape");
+function hasFields(value: UnknownRecord, required: string[], optional: string[] = []) {
+  return required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => required.includes(key) || optional.includes(key));
 }
 
 export function resolveTestJson(input: unknown, options: FixtureOptions = {}) { return resolveFixtureJson(input, options); }
@@ -63,43 +69,44 @@ function resolveFixtureJson(input: unknown, { maxBytes = FIXTURE_LIMITS.resultBy
     if (Buffer.byteLength(input) > maxBytes) fail("output_limit");
     try { return { value: JSON.parse(input), text: input }; } catch { fail("json_required"); }
   }
-  jsonData(input); fields(input, ["fixture"]);
+  jsonData(input);
+  if (!plain(input) || !hasFields(input, ["fixture"])) fail("node_shape", "fixture");
   const recipe = JSON.stringify(input);
-  if (Buffer.byteLength(recipe) > FIXTURE_LIMITS.recipeBytes) fail("recipe_limit");
+  if (Buffer.byteLength(recipe) > FIXTURE_LIMITS.recipeBytes) fail("recipe_limit", "fixture", objectFields(input.fixture).op);
   let nodes = 0;
-  const inspect: (value: unknown, depth?: number) => asserts value is FixtureNode = (value, depth = 0) => {
+  const inspect: (value: unknown, path: string, depth?: number) => asserts value is FixtureNode = (value, path, depth = 0) => {
     signal?.throwIfAborted();
-    if (++nodes > FIXTURE_LIMITS.nodes || depth > FIXTURE_LIMITS.depth) fail("complexity_limit");
-    if (!plain(value)) fail("node_shape");
-    if (value.op === "value") fields(value, ["op", "value"]);
+    if (++nodes > FIXTURE_LIMITS.nodes || depth > FIXTURE_LIMITS.depth) fail("complexity_limit", path, objectFields(value).op);
+    if (!plain(value)) fail("node_shape", path);
+    const requireFields = (required: string[], optional?: string[]) => {
+      if (!hasFields(value, required, optional)) fail("node_shape", path, value.op);
+    };
+    if (value.op === "value") requireFields(["op", "value"]);
     else if (value.op === "object") {
-      fields(value, ["op", "fields"]); if (!plain(value.fields) || Object.keys(value.fields).length > 100) fail("node_shape");
-      Object.values(value.fields).forEach((child) => inspect(child, depth + 1));
-    } else if (value.op === "array") {
-      fields(value, ["op", "items"]); if (!Array.isArray(value.items)) fail("node_shape");
-      value.items.forEach((child) => inspect(child, depth + 1));
+      requireFields(["op", "fields"]); if (!plain(value.fields) || Object.keys(value.fields).length > 100) fail("node_shape", path + ".fields", value.op);
+      for (const [key, child] of Object.entries(value.fields)) inspect(child, path + ".fields" + fieldSegment(key), depth + 1);
+    } else if (value.op === "array" || value.op === "concat") {
+      requireFields(["op", "items"]); if (!Array.isArray(value.items)) fail("node_shape", path + ".items", value.op);
+      value.items.forEach((child, i) => inspect(child, `${path}.items[${i}]`, depth + 1));
     } else if ((value.op === "repeat" || value.op === "text")) {
-      fields(value, ["op", "value", "count"]);
-      if (!isInteger(value.count) || value.count < 0 || value.count > FIXTURE_LIMITS.repeat) fail("repeat_limit");
-      if (value.op === "repeat") inspect(value.value, depth + 1);
-      else if (typeof value.value !== "string") fail("node_shape");
+      requireFields(["op", "value", "count"]);
+      if (!isInteger(value.count) || value.count < 0 || value.count > FIXTURE_LIMITS.repeat) fail("repeat_limit", path + ".count", value.op);
+      if (value.op === "repeat") inspect(value.value, path + ".value", depth + 1);
+      else if (typeof value.value !== "string") fail("node_shape", path + ".value", value.op);
     } else if (value.op === "index") {
-      fields(value, ["op", "start", "step"], ["prefix", "suffix"]);
+      requireFields(["op", "start", "step"], ["prefix", "suffix"]);
       if (!isInteger(value.start) || !isInteger(value.step)
-        || ["prefix", "suffix"].some((key) => value[key] !== undefined && typeof value[key] !== "string")) fail("node_shape");
-    } else if (value.op === "concat") {
-      fields(value, ["op", "items"]); if (!Array.isArray(value.items)) fail("node_shape");
-      value.items.forEach((child) => inspect(child, depth + 1));
+        || ["prefix", "suffix"].some((key) => value[key] !== undefined && typeof value[key] !== "string")) fail("node_shape", path, value.op);
     } else if (value.op === "join") {
-      fields(value, ["op", "value", "separator"]); if (typeof value.separator !== "string") fail("node_shape");
-      inspect(value.value, depth + 1);
+      requireFields(["op", "value", "separator"]); if (typeof value.separator !== "string") fail("node_shape", path + ".separator", value.op);
+      inspect(value.value, path + ".value", depth + 1);
     } else if (value.op === "measure") {
-      fields(value, ["op", "kind", "value"]); if (typeof value.kind !== "string" || !measurementKinds.includes(value.kind)) fail("node_shape");
-      inspect(value.value, depth + 1);
-    } else if (value.op === "json") { fields(value, ["op", "value"]); inspect(value.value, depth + 1); }
-    else fail("unknown_operation");
+      requireFields(["op", "kind", "value"]); if (typeof value.kind !== "string" || !measurementKinds.includes(value.kind)) fail("node_shape", path + ".kind", value.op);
+      inspect(value.value, path + ".value", depth + 1);
+    } else if (value.op === "json") { requireFields(["op", "value"]); inspect(value.value, path + ".value", depth + 1); }
+    else fail("unknown_operation", path);
   };
-  inspect(input.fixture);
+  inspect(input.fixture, "fixture");
   let expanded = 0;
   const finish = (value: JsonValue) => {
     const text = JSON.stringify(value), bytes = Buffer.byteLength(text);
@@ -112,11 +119,10 @@ function resolveFixtureJson(input: unknown, { maxBytes = FIXTURE_LIMITS.resultBy
     if (!Number.isSafeInteger(spent) || spent < 0 || spent + bytes > FIXTURE_LIMITS.planBytes) fail("text_work_limit");
     textWorkBudget.textBytes = spent + bytes;
   };
-  const joinText = (parts: JsonValue[], separator: string) => {
+  const joinText = (parts: string[], separator: string) => {
     let units = Math.max(0, parts.length - 1) * separator.length;
     for (const part of parts) {
       signal?.throwIfAborted();
-      if (typeof part !== "string") fail("node_shape");
       units += part.length;
       // JSON string bytes cannot be fewer than its UTF-16 units plus two quotes.
       // Check before allocation, then use finish for exact UTF-8 and escaping costs.
@@ -125,7 +131,18 @@ function resolveFixtureJson(input: unknown, { maxBytes = FIXTURE_LIMITS.resultBy
     const result = parts.join(separator); chargeTextWork(result);
     return finish(result);
   };
-  const expand = (value: FixtureNode, index?: number): { value: JsonValue; text: string; bytes: number } => {
+  function expand(value: FixtureNode, path: string, index?: number): ReturnType<typeof finish> {
+    try { return evaluate(value, path, index); }
+    catch (error) {
+      // Preserve a child's more precise location when an outer operation propagates its failure.
+      if (error instanceof InputError && error.reason?.startsWith("fixture_") && !error.fixturePath) {
+        error.fixturePath = path;
+        error.fixtureOp = value.op;
+      }
+      throw error;
+    }
+  }
+  function evaluate(value: FixtureNode, path: string, index?: number): ReturnType<typeof finish> {
     signal?.throwIfAborted(); if (++expanded > FIXTURE_LIMITS.expandedNodes) fail("expansion_limit");
     if (value.op === "value") return finish(structuredClone(value.value));
     if (value.op === "text") {
@@ -139,25 +156,25 @@ function resolveFixtureJson(input: unknown, { maxBytes = FIXTURE_LIMITS.resultBy
       const result = Number(exact);
       return finish(value.prefix !== undefined || value.suffix !== undefined ? `${value.prefix ?? ""}${result}${value.suffix ?? ""}` : result);
     }
-    if (value.op === "json") return finish(expand(value.value, index).text);
+    if (value.op === "json") return finish(expand(value.value, path + ".value", index).text);
     if (value.op === "concat") {
       const parts = []; let units = 0;
-      for (const child of value.items) {
-        const part = expand(child, index).value;
-        if (typeof part !== "string") fail("node_shape");
+      for (const [i, child] of value.items.entries()) {
+        const itemPath = `${path}.items[${i}]`, part = expand(child, itemPath, index).value;
+        if (typeof part !== "string") fail("node_shape", itemPath, value.op);
         units += part.length; if (units + 2 > maxBytes) fail("output_limit");
         parts.push(part);
       }
       return joinText(parts, "");
     }
     if (value.op === "join") {
-      const parts = expand(value.value, index).value;
-      if (!Array.isArray(parts)) fail("node_shape");
+      const parts = expand(value.value, path + ".value", index).value;
+      if (!Array.isArray(parts) || !parts.every(part => typeof part === "string")) fail("node_shape", path + ".value", value.op);
       return joinText(parts, value.separator);
     }
     if (value.op === "measure") {
-      const text = expand(value.value, index).value;
-      if (typeof text !== "string") fail("node_shape");
+      const text = expand(value.value, path + ".value", index).value;
+      if (typeof text !== "string") fail("node_shape", path + ".value", value.op);
       chargeTextWork(text);
       return finish(value.kind === "sha256" ? hash(text) : value.kind === "utf8-bytes" ? Buffer.byteLength(text) : text.length);
     }
@@ -166,15 +183,17 @@ function resolveFixtureJson(input: unknown, { maxBytes = FIXTURE_LIMITS.resultBy
       : Array.from({ length: value.count }, (_, i) => [i, value.value]);
     let bytes = 2;
     for (const [key, child] of source) {
-      const result = expand(child, value.op === "repeat" ? Number(key) : index);
+      const childPath = value.op === "object" ? path + ".fields" + fieldSegment(String(key))
+        : value.op === "array" ? `${path}.items[${key}]` : path + ".value";
+      const result = expand(child, childPath, value.op === "repeat" ? Number(key) : index);
       bytes += result.bytes + (entries.length ? 1 : 0) + (array ? 0 : Buffer.byteLength(JSON.stringify(key)) + 1);
       if (bytes > maxBytes) fail("output_limit");
       entries.push(array ? result.value : [key, result.value]);
       if (!array) objectEntries.push([key, result.value]);
     }
     return finish(array ? entries : Object.fromEntries(objectEntries));
-  };
-  const result = expand(input.fixture);
+  }
+  const result = expand(input.fixture, "fixture");
   return { value: result.value, text: result.text, fixture: { recipeHash: hash(recipe), sha256: hash(result.text), bytes: result.bytes } };
 }
 
@@ -196,23 +215,24 @@ export function resolveCaseValues(rawItem: unknown, { maxInputBytes = 128 * 1024
   const textWorkBudget = fixtureBudget ?? {};
   let bytes = 0;
   const resolve = (value: unknown, field: string, maxBytes?: number) => {
-    let result;
-    try { result = field === "input" ? resolveCaseInput(item, { maxInputBytes, signal, textWorkBudget })
-      : resolveTestJson(value, { ...(maxBytes ? { maxBytes } : {}), signal, textWorkBudget }); }
-    catch (error) {
-      if (error instanceof InputError && typeof error.reason === "string" && error.reason.startsWith("fixture_")) error.fixtureField = field;
+    try {
+      const result = field === "input" ? resolveCaseInput(item, { maxInputBytes, signal, textWorkBudget })
+        : resolveTestJson(value, { ...(maxBytes ? { maxBytes } : {}), signal, textWorkBudget });
+      if (result.fixture) {
+        const op = objectFields(objectFields(value).fixture).op;
+        bytes += result.fixture.bytes;
+        if (bytes > FIXTURE_LIMITS.caseBytes) fail("case_output_limit", "fixture", op);
+        if (fixtureBudget) {
+          if (!isInteger(fixtureBudget.bytes) || fixtureBudget.bytes < 0 || fixtureBudget.bytes + result.fixture.bytes > FIXTURE_LIMITS.planBytes) fail("plan_output_limit", "fixture", op);
+          fixtureBudget.bytes += result.fixture.bytes;
+        }
+        fixtures.push({ field, ...result.fixture });
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof InputError && error.reason?.startsWith("fixture_")) error.fixtureField = error.reason === "fixture_input_target_invalid" ? "inputTarget" : field;
       throw error;
     }
-    if (result.fixture) {
-      bytes += result.fixture.bytes;
-      if (bytes > FIXTURE_LIMITS.caseBytes) fail("case_output_limit");
-      if (fixtureBudget) {
-        if (!isInteger(fixtureBudget.bytes) || fixtureBudget.bytes < 0 || fixtureBudget.bytes + result.fixture.bytes > FIXTURE_LIMITS.planBytes) fail("plan_output_limit");
-        fixtureBudget.bytes += result.fixture.bytes;
-      }
-      fixtures.push({ field, ...result.fixture });
-    }
-    return result;
   };
   const input = resolve(item.input, "input", maxInputBytes);
   const mockInputs = item.mocks ?? [];

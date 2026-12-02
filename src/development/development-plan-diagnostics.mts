@@ -11,10 +11,11 @@ interface PlanDiagnosticOptions { architecture?: DevelopmentArchitecture | undef
 import { createHash } from "node:crypto";
 import { Ajv } from "ajv";
 import { validateActionInput } from "../applications/application-contract.mjs";
-import { resolveTestJson, resolveCaseInput, FIXTURE_LIMITS, TEST_FIXTURE_SCHEMA, TEST_FIXTURE_OPERATION_GUIDE, inputContractRejection, inputContractMeasurement } from "./development-fixtures.mjs";
+import { resolveTestJson, resolveCaseInput, FIXTURE_LIMITS, TEST_FIXTURE_SCHEMA, inputContractRejection, inputContractMeasurement } from "./development-fixtures.mjs";
 import { testCapabilityIssue } from "./development-test-capabilities.mjs";
 import { activationCaseEntries, activationCheckIssues, actionExecutionIssues, hashValue, safeRelativePath, taskEntrypointIssues, validatePlan } from "./development-contract.mjs";
-import { submissionIssues } from "./development-diagnostics.mjs";
+import { planningFixtureFailure, submissionIssues } from "./development-diagnostics.mjs";
+export { planningFixtureFailure } from "./development-diagnostics.mjs";
 import { ASSERTION_PATH_GUIDE, isSafeAssertionPath, normalizeAssertionPath } from "./development-assertion-path.mjs";
 import { diagnoseApplicationManifest } from "./application-manifest-diagnostics.mjs";
 import { auditCaseMaterials } from "./development-test-material-audit.mjs";
@@ -93,24 +94,6 @@ export function planningInputRejectionFailure(test: { inputTarget?: unknown }, a
       : `当前动作值通过所声明的inputSchema；序列化为${measurement.bytes}字节，动作值上限${measurement.limit}字节。核对索引中该actionId的inputSchema是否表达了已批准的入口约束；业务校验应实际执行并断言业务拒绝。宿主不自动修改schema、用例类型或预期。` };
 }
 
-export function planningFixtureFailure(reason: unknown) {
-  const details: Record<string, string> = {
-    fixture_repeat_limit: `repeat和text节点的count都必须为0至${FIXTURE_LIMITS.repeat}的安全整数。需要更长文本时，可用多字符value配合合法count；重新核算展开字节，保留原要求的规模和断言，不能仅缩小负例。`,
-    fixture_recipe_limit: `配方原始JSON不得超过${FIXTURE_LIMITS.recipeBytes}字节；使用已有repeat/text/index节点表达重复数据，不逐条展开或删减必要边界。`,
-    fixture_complexity_limit: `配方最多${FIXTURE_LIMITS.nodes}节点、${FIXTURE_LIMITS.depth}层；合并冗余结构，保留业务覆盖与断言。`,
-    fixture_expansion_limit: `展开最多${FIXTURE_LIMITS.expandedNodes}节点；核对配方结构及数据规模，不把字节限制和节点限制混为一谈。`,
-    fixture_output_limit: "展开结果超过当前字段的实际字节额度；核对testFixtureLimits、动作输入与input-rejection的专属诊断额度，不改变原测试边界或预期。",
-    fixture_text_work_limit: TEST_FIXTURE_OPERATION_GUIDE,
-    fixture_node_shape: "节点字段须符合当前testFixtureSchema；text.value是字符串，repeat.value是节点，object使用fields，array使用items，不自动修复结构。",
-    fixture_index_scope: "index必须位于repeat作用域内，索引取最近一层repeat；核对节点位置，不以固定值替代所有不同记录。",
-    fixture_index_limit: "index的start、step及展开结果必须为安全整数，保留所需记录身份及边界。",
-    fixture_unknown_operation: TEST_FIXTURE_OPERATION_GUIDE,
-    fixture_json_required: "普通字符串须是可严格解析一次的完整JSON；声明式夹具直接使用原生{fixture:节点}对象，不将外壳再次编码成JSON字符串。",
-  };
-  return { reason: "invalid_json", fixtureReason: /^fixture_[a-z_]+$/u.test(typeof reason === "string" ? reason : "") ? reason : "fixture_json_required",
-    remedy: details[String(reason)] ?? "修正该字段的JSON或声明式夹具，核对testFixtureSchema与testFixtureLimits，保留原测试规模和预期。" };
-}
-
 function declaredPath(schema: ToolSchema, instancePath: string, required?: string) {
   let current: ToolSchema | undefined = schema, result = "plan";
   for (const part of instancePath.split("/").slice(1).map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"))) {
@@ -124,7 +107,7 @@ function declaredPath(schema: ToolSchema, instancePath: string, required?: strin
   return result;
 }
 
-function diagnosticCaseInput(test: UnknownRecord, { maxInputBytes, fixtureBudget, report, reportMaterial }: { maxInputBytes: number; fixtureBudget: FixtureBudget & { bytes: number }; report: (field: string, reason: string) => void; reportMaterial?: (issue: ReturnType<typeof auditCaseMaterials>["issues"][number]) => void }) {
+function diagnosticCaseInput(test: UnknownRecord, { maxInputBytes, fixtureBudget, report, reportMaterial }: { maxInputBytes: number; fixtureBudget: FixtureBudget & { bytes: number }; report: (field: string, error: unknown) => void; reportMaterial?: (issue: ReturnType<typeof auditCaseMaterials>["issues"][number]) => void }) {
   let caseBytes = 0, input: unknown, inputValid = false;
   const resolve = (value: unknown, field: string, maxBytes?: number) => {
     if (fixtureBudget.bytes > FIXTURE_LIMITS.planBytes) { report(field, "fixture_plan_output_limit"); return; }
@@ -134,11 +117,12 @@ function diagnosticCaseInput(test: UnknownRecord, { maxInputBytes, fixtureBudget
       if (result.fixture) {
         caseBytes += result.fixture.bytes; fixtureBudget.bytes += result.fixture.bytes;
         if (caseBytes > FIXTURE_LIMITS.caseBytes || fixtureBudget.bytes > FIXTURE_LIMITS.planBytes) {
-          report(field, caseBytes > FIXTURE_LIMITS.caseBytes ? "fixture_case_output_limit" : "fixture_plan_output_limit"); return;
+          report(field, { reason: caseBytes > FIXTURE_LIMITS.caseBytes ? "fixture_case_output_limit" : "fixture_plan_output_limit",
+            fixturePath: "fixture", fixtureOp: objectFields(objectFields(value).fixture).op }); return;
         }
       }
       return { value: result.value };
-    } catch (error) { report(field, /^fixture_[a-z_]+$/.test(String(objectFields(error).reason ?? "")) ? String(objectFields(error).reason) : "fixture_json_required"); }
+    } catch (error) { report(field, error); }
   };
   const resolved = resolve(test.input, "input", maxInputBytes);
   if (resolved) { input = resolved.value; inputValid = true; }
@@ -302,7 +286,10 @@ export function diagnosePlanningPlan(input: unknown, schema: ToolSchema, { archi
         if (issue) add(issue.path, issue.reason, { remedy: issue.remedy });
       }
       const resolved = diagnosticCaseInput(test, { maxInputBytes: value.runtime === "managed-service" ? 1024 * 1024 : 128 * 1024, fixtureBudget,
-        report: (field, fixtureReason) => { const { reason, ...detail } = planningFixtureFailure(fixtureReason); add(`${path}.${field}`, reason, detail); },
+        report: (field, error) => {
+          const { reason, fixturePath, ...detail } = planningFixtureFailure(error);
+          add(`${path}.${field}` + (fixturePath ? "." + fixturePath : ""), reason, detail);
+        },
         reportMaterial: (issue) => add(`${path}.${issue.path}`, issue.reason, { remedy: issue.remedy, ...(issue.measurement ? { measurement: issue.measurement } : {}) }) });
       if (resolved.inputValid) {
         let accepted = true;
@@ -332,7 +319,7 @@ export function diagnosePlanningPlan(input: unknown, schema: ToolSchema, { archi
   try { for (const entry of activationCheckIssues(value, { architecture, previousPlan })) ledger.add(entry); }
   catch { /* Invalid architecture verification descriptors are already recorded above. */ }
   try { validatePlan(value, { architecture, previousPlan, freshWorkspace }); }
-  catch (error) { for (const entry of submissionIssues(value, schema, { root: "plan", error, architecture })) ledger.add(entry); }
+  catch (error) { for (const { path, reason, ...detail } of submissionIssues(value, schema, { root: "plan", error, architecture })) add(path, reason, detail); }
   const allowed = [...acceptanceIds].filter(safeId);
   return { ...ledger.result(), verificationAssignments, ...(includeAcceptanceIds ? { allowedDevelopmentAcceptanceIds: allowed.slice(0, 80),
     allowedDevelopmentAcceptanceIdsTotal: allowed.length, allowedDevelopmentAcceptanceIdsTruncated: allowed.length > 80 } : {}) };

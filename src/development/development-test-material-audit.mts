@@ -19,7 +19,20 @@ export const MATERIAL_CHECKS_SCHEMA = { type: "array", minItems: 0, maxItems: MA
   } } };
 const own = (value: unknown, key: PropertyKey) => value !== null && typeof value === "object" && Object.hasOwn(value, key);
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
-const remedy = "核对当前展开材料与该显式声明，或模拟回执与原参数；主动修正尚未接受的草稿并重走校验，不自动改预期、不声称业务已经通过。";
+const materialRemedies = {
+  material_check_invalid: "按 materialChecks 契约填写来源、测量方式、编码和预期。",
+  material_source_missing: "用 pointer 指向已展开 input 中实际存在的字段。",
+  material_type_mismatch: "array-length 测数组，text 编码测字符串。核对 pointer 与测量方式。",
+  material_measurement_limit: "材料测量超出文本工作量额度。合并重复测量，保留测试边界。",
+  material_fact_mismatch: "核对展开材料、测量编码及声明的预期。",
+  mock_write_metadata_mismatch: "按 argsJson.content 的原字符串构造回执。可用 {fixture:{op:'measure',kind:'sha256'|'utf8-bytes'|'utf16-units',value:...}} 生成对应摘要或长度。",
+};
+export function materialIssueRemedy(path: string, reason: string) {
+  if (reason === "material_type_mismatch" && path.endsWith(".argsJson.content"))
+    return "files.write 成功替身的 argsJson 须展开为含字符串 content 的对象，填写实际模拟写入的文本。";
+  if (reason === "mock_write_metadata_mismatch" && path.endsWith(".file")) return "将回执 file 对齐同一替身的 argsJson.file。";
+  return Object.hasOwn(materialRemedies, reason) ? materialRemedies[reason as keyof typeof materialRemedies] : undefined;
+}
 
 function at(value: unknown, pointer: unknown): { found: boolean; value?: unknown } {
   if (typeof pointer !== "string" || pointer.length > 500 || pointer !== "" && (!pointer.startsWith("/") || /~(?![01])/.test(pointer))) return { found: false };
@@ -37,9 +50,9 @@ function at(value: unknown, pointer: unknown): { found: boolean; value?: unknown
 export function auditCaseMaterials(test: MaterialAuditInput, resolved: MaterialAuditResolved, { signal, budget = {}, maxWorkBytes = MATERIAL_AUDIT_LIMITS.workBytes }: MaterialAuditOptions = {}) {
   signal?.throwIfAborted();
   const issues: MaterialAuditIssue[] = []; let total = 0, checkedClaims = 0;
-  const add = (path: string, reason: string, measurement?: MaterialAuditIssue["measurement"]) => {
+  const add = (path: string, reason: keyof typeof materialRemedies, measurement?: MaterialAuditIssue["measurement"]) => {
     total++;
-    if (issues.length < MATERIAL_AUDIT_LIMITS.issues) issues.push({ path, reason, remedy, ...(measurement ? { measurement } : {}) });
+    if (issues.length < MATERIAL_AUDIT_LIMITS.issues) issues.push({ path, reason, remedy: materialIssueRemedy(path, reason)!, ...(measurement ? { measurement } : {}) });
   };
   const charge = (text: string, path: string) => {
     const bytes = Buffer.byteLength(text), spent = budget.textBytes ?? 0;

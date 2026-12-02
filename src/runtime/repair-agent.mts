@@ -6,7 +6,7 @@ import type { ModelConfig } from "../contracts/model.mjs";
 import type { ToolSchema } from "../contracts/tools.mjs";
 import type { SessionFactory, NeumaTool, ExecutionSession } from "./execution-port.mjs";
 import { objectFields } from "./type-boundary.mjs";
-import { projectWorkRound, createWorkRoundProjection } from "./work-round-context.mjs";
+import { createWorkRoundProjection } from "./work-round-context.mjs";
 import { readExecutionHistory } from "./execution-history.mjs";
 import { toolInputValidation } from "./tool-input-diagnostics.mjs";
 import { modelSubmissionTool, modelSubmissionArguments, modelUpdateBatch, singleUpdateSchema } from "./model-submission-arguments.mjs";
@@ -167,7 +167,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
       maxOutputTokens: options.maxOutputTokens, systemPrompt: (fileDelivery ? activePrompt.replace("preparedContext直接提供本组已有字段和必要材料，未内联材料才用read_repair_context读取", "materialFiles提供本组资料文件目录，先用read_architecture_file读取需要的原文；旧read_repair_context同样可用") : activePrompt) + (options.taskInstructions ? "\n" + options.taskInstructions : "") + "\n" + renderPiSubmissionContract({ role: "repair", submitName: submit.name, tools, structuredResponse: true }),
       ...(fileDelivery ? { preparePrompt: projectMessage, transformContext: fileDelivery.transformContext ?? projectHistory } : {}),
       ...(worker.callLimit === null ? { transformContext: (messages: ContextEvent["messages"]) => {
-        const projected = projectHistoryRound?.(messages, opening) ?? projectWorkRound(messages, opening), correction = feedback();
+        const projected = projectHistoryRound?.(messages, opening) ?? messages, correction = feedback();
         return correction ? [...projected, { role: "user" as const, content: [{ type: "text" as const, text: JSON.stringify({ formatCorrection: correction }) }] }] : projected;
       } } : {}),
       customTools: tools, stopAfterTurn: () => submitted, sessionStorage: { directory: options.sessionDirectory,
@@ -194,7 +194,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
         ...(worker.callLimit === null ? { accountingOnly: true } : {}) } },
       preparedContext, materialReady: ready, contextManifest: manifest });
     opening = message;
-    projectHistoryRound = createWorkRoundProjection(session.messages ?? []);
+    projectHistoryRound = createWorkRoundProjection(session.messages ?? [], [submit.name]);
     while (!submitted && (worker.callLimit === null || calls < worker.callLimit)) {
       active();
       const formatBefore = recovery ? formatFailureCount(recovery) : formatFailures;

@@ -10,7 +10,7 @@ import { repairableDevelopmentReport } from "./development-failures.mjs";
 import { planDevelopmentParts, shouldDistributeDevelopmentPlanning, planningResolverTools } from "./development-planning-dispatch.mjs";
 import { reviewDevelopmentParts, shouldDistributeDevelopmentReview } from "./development-review-dispatch.mjs";
 import { judgeDevelopmentReview } from "./development-review-judgment.mjs";
-import { projectWorkRound, createWorkRoundProjection } from "../runtime/work-round-context.mjs";
+import { createWorkRoundProjection } from "../runtime/work-round-context.mjs";
 import { createDevelopmentHistoryTool } from "./development-history.mjs";
 import { ensureDevelopmentPolicy, noteDevelopmentRejection, closeDevelopmentFindings, unresolvedDevelopmentIssues,
   developmentPolicyBudget, developmentContentLimit } from "./development-policy.mjs";
@@ -580,8 +580,8 @@ export class DevelopmentController {
         + "\n" + renderPiSubmissionContract({ role: kind, submitName: name, tools: sessionTools, alternativeTools: blockerTool ? [blockerTool.name] : [], structuredResponse: true }),
       customTools: sessionTools, sessionStorage: persistent.options, onModelCall: charge, stopAfterTurn: () => handle.submitted,
       transformContext: (messages) => {
-        const projected = handle.contextMessage ? restoreDevelopmentContext(handle.historyProjection?.(messages, handle.contextMessage.message)
-          ?? projectWorkRound(messages, handle.contextMessage.message), handle.payload, handle.contextMaxChars, handle.contextMessage) : messages;
+        const projected = handle.contextMessage && handle.historyProjection ? restoreDevelopmentContext(
+          handle.historyProjection(messages, handle.contextMessage.message), handle.payload, handle.contextMaxChars, handle.contextMessage) : messages;
         const feedback = handle.formatFeedback!();
         return feedback ? [...projected, { role: "user" as const, content: [{ type: "text" as const,
           text: JSON.stringify({ formatCorrection: feedback }) }] }] : projected;
@@ -699,7 +699,7 @@ export class DevelopmentController {
       const maxChars = Math.min(handle.kind === "developer" ? 24_000 : 64_000, Math.max(4096, Math.floor((handle.session.model?.contextWindow ?? 32768) / 2)));
       const prepared = developmentContextMessage(handle.payload, maxChars, { reference: handle.reference, messages: handle.session.messages, kind: handle.kind, latestOnly: true });
       handle.contextMessage = prepared;
-      handle.historyProjection = createWorkRoundProjection(handle.session.messages ?? []);
+      handle.historyProjection = createWorkRoundProjection(handle.session.messages ?? [], handle.structuredSubmissionTools.map(tool => tool.name));
       handle.contextMaxChars = maxChars;
       handle.reference.contextDelivery = prepared.delivery;
       await this.save(ctx);

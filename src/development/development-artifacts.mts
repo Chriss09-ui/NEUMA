@@ -553,8 +553,8 @@ function checkCaseDraft(source: PlanningSource, path: string, cases: Development
         continue;
       }
       const field = /^(?:input|mocks\[(?:0|[1-9][0-9]?)\]\.(?:argsJson|resultJson)|assertions\[(?:0|[1-9][0-9]?)\]\.expectedJson)$/.test(String(errorField(error, "fixtureField") ?? "")) ? `.${errorField(error, "fixtureField")}` : "";
-      const failure = planningFixtureFailure(errorField(error, "reason"));
-      issue(field, failure.reason, failure.remedy); continue;
+      const failure = planningFixtureFailure(error);
+      issue(field + (failure.fixturePath ? "." + failure.fixturePath : ""), failure.reason, failure.remedy); continue;
     }
     let accepted = true;
     if (entry.kind === "input-rejection") accepted = !inputContractRejection(action, resolved.input, { target: entry.inputTarget }).rejected;

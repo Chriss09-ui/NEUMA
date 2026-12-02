@@ -28,6 +28,7 @@ import { deferredObligations, platformOverview } from "../architecture/architect
 
 const forbiddenSections = new Set(["__proto__", "prototype", "constructor"]);
 const sectionPattern = /^[A-Za-z_][A-Za-z0-9_]{0,79}$/;
+const caseFixtureFields = ["testFixtureLimits", "jsonValueSchemaGuide", "testFixtureSchema"] as const;
 const notice = "部分字段是不完整摘要，或仅提供分页索引。contextSections.delivery=full 表示该字段已完整提供，无须重新读取；summary 表示不完整摘要，paged 表示正文尚未提供。只对当前工作实际需要的 summary/paged 字段调用 read_development_context，按 section 和 nextOffset 读取；不能把摘要当作完整验收依据。";
 
 function validSection(value: unknown) {
@@ -185,8 +186,9 @@ export function compactDevelopmentContext(input: unknown, maxChars = 16_000): Pr
   for (const [limit, count] of [[4000, 6], [1600, 4], [800, 3], [400, 2], [160, 1], [64, 1], [24, 1]] as const) {
     let result = describeDelivery({ ...base, ...summaries(payload, limit, count) });
     if (encoded(result).length <= maxChars) {
-      // Put actual task material ahead of repeated schema guides; full evidence remains pageable.
-      for (const field of ["task", "caseAssignments", "testCapabilities", "reviewScope", "feedback", "unresolvedIssues", "historyPolicy", "report", "plan", "previousPlan", "historicalPlanningDraft", "requirements", "deferredObligations", "platformOverview", "design", "runtimeCapabilities", "verificationAssignments", "deferredVerifications", "runtime", "entrypoint", "application", "checkpoint", "admissionFacts", "caseFacts", "planningWorkspace", "acceptanceAdapterGuide", "developmentRevision", "planningFiles", "valueSchemaGuide", "jsonValueSchemaGuide", "planSchema", "serviceManifestSchema", "testFixtureSchema", "testFixtureLimits"]) {
+      // For case groups, reserve space for the small fixture rules before expanding optional plan details.
+      for (const field of new Set(["task", "caseAssignments", "testCapabilities", "reviewScope", "feedback", "unresolvedIssues", "historyPolicy",
+        ...(payload.caseAssignments ? caseFixtureFields : []), "report", "plan", "previousPlan", "historicalPlanningDraft", "requirements", "deferredObligations", "platformOverview", "design", "runtimeCapabilities", "verificationAssignments", "deferredVerifications", "runtime", "entrypoint", "application", "checkpoint", "admissionFacts", "caseFacts", "planningWorkspace", "acceptanceAdapterGuide", "developmentRevision", "planningFiles", "valueSchemaGuide", "jsonValueSchemaGuide", "planSchema", "serviceManifestSchema", "testFixtureSchema", "testFixtureLimits"])) {
         if (!Object.hasOwn(payload, field)) continue;
         const candidate = describeDelivery({ ...result, [field]: payload[field] });
         if (encoded(candidate).length <= maxChars) result = { ...candidate, [field]: structuredClone(payload[field]) };
@@ -201,6 +203,7 @@ export function developmentNodeContext(payload: DevelopmentContextPayload, kind:
   const fields = ["architectureRef", "executionConfig", "subjectHash", "mode", "modelBudget", "planningBlockerContract", "workAssignment", "caseAssignments", "reviewScope", "partSchema", "task", "feedback", "submissionFeedback", "issues", "remaining", "unresolvedIssues", "historyPolicy",
     "requirements", "design", "verificationAssignments", "entrypoint", "runtime", "application", "checkpoint", "planningWorkspace", "testCapabilities"];
   if (kind === "planner") fields.push("previousPlan", "planningRepair", "historicalPlanningDraft", "caseFacts", "completedTasks", "planningFiles");
+  if (kind === "planner" && payload.caseAssignments) fields.push(...caseFixtureFields);
   if (payload.workAssignment) fields.push("plan");
   if (kind === "developer") fields.push("cases", "activationCases", "activationChecks");
   if (kind === "reviewer") fields.push("plan", "planHash", "report", "codeHash", "caseFacts", "admissionFacts");

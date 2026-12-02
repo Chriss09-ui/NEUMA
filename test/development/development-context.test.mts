@@ -9,6 +9,8 @@ import { InputError } from "../../src/requirements/core.mjs";
 import { compactDevelopmentContext, createContextReadTool } from "../../src/development/development-context.mjs";
 import { developmentCaseFacts } from "../../src/development/development-case-facts.mjs";
 import { developmentContextMessage } from "../../src/development/development-context.mjs";
+import { FIXTURE_LIMITS, TEST_FIXTURE_SCHEMA } from "../../src/development/development-fixtures.mjs";
+import { JSON_VALUE_SCHEMA_DESCRIPTION } from "../../src/applications/value-schema-rules.mjs";
 import type { NeumaTool } from "../../src/runtime/pi-port.mjs";
 
 test("开发首包只给当前任务及依赖接口，完整回归和指南仍可按路径读取", async () => {
@@ -40,6 +42,8 @@ test("开发首包只给当前任务及依赖接口，完整回归和指南仍�
 
 test("用例组首包只带本组任务、验收和当前接口，其他设计仍能按需读取", async () => {
   const payload = { workAssignment: { id: "cases_0" }, caseAssignments: { rows: [{ taskId: "t1", acceptanceId: "a1" }] },
+    testFixtureLimits: FIXTURE_LIMITS, jsonValueSchemaGuide: JSON_VALUE_SCHEMA_DESCRIPTION, testFixtureSchema: TEST_FIXTURE_SCHEMA,
+    fullDesign: { instructions: "设计分页" }, fullRequirements: [{ id: "其他需求" }], acceptanceAdapterGuide: { action: "验收分页" },
     design: { profile: "custom", instructions: "全局细节不重复塞入", components: [{ id: "unrelated" }],
       acceptance: [{ id: "a1", expected: "明确拒绝错误输入" }, { id: "a2", expected: "其他业务" }] },
     plan: { runtime: "node-action", entrypoint: "main.mjs", application: { actions: [{ id: "run" }] },
@@ -50,6 +54,24 @@ test("用例组首包只带本组任务、验收和当前接口，其他设计�
   assert.deepEqual(packet.plan.tasks, [payload.plan.tasks[0]]); assert.deepEqual(packet.plan.application, payload.plan.application);
   assert.equal(packet.contextSections.find((row: { section: string }) => row.section === "plan").delivery, "summary");
   const tool = createContextReadTool(() => payload);
+  const { caseAssignments: _assignments, ...outline } = payload;
+  const opening = JSON.parse(developmentContextMessage(outline, 16000, { kind: "planner" }).message);
+  const crowded = { ...payload, plan: { ...payload.plan, application: { actions: [{ id: "run", inputSchema: {
+    type: "string", enum: Array.from({ length: 90 }, (_, i) => "v".repeat(73) + i) } }] } } };
+  const bounded = developmentContextMessage(crowded, 10000, { kind: "planner" }).message;
+  assert.ok(bounded.length <= 10000);
+  const limited = JSON.parse(bounded);
+  for (const key of ["testFixtureLimits", "jsonValueSchemaGuide", "testFixtureSchema"] as const) {
+    assert.deepEqual(packet[key], payload[key]);
+    assert.deepEqual(limited[key], payload[key]);
+    assert.equal(packet.contextSections.find((row: { section: string }) => row.section === key).delivery, "full");
+    assert.equal(opening[key], undefined);
+  }
+  for (const key of ["fullDesign", "fullRequirements", "acceptanceAdapterGuide"] as const) {
+    assert.equal(packet[key], undefined);
+    assert.equal(packet.contextSections.find((row: { section: string }) => row.section === key).delivery, "paged");
+    assert.deepEqual(JSON.parse((await call(tool, { section: key })).text), payload[key]);
+  }
   assert.deepEqual(JSON.parse((await call(tool, { section: "plan", pointer: "/tasks/1" })).text), payload.plan.tasks[1]);
   assert.equal(JSON.parse((await call(tool, { section: "design", pointer: "/instructions" })).text), payload.design.instructions);
 });

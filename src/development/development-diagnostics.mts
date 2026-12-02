@@ -7,7 +7,8 @@ interface SubmissionAttempt { sequence: number; role: string; phase: string; tas
 export interface SubmissionRecord { submissionCounts?: Record<string, { attempts: number; accepted: number; rejected: number }>; submissionAttempts?: SubmissionAttempt[] }
 import { toolInputValidation } from "../runtime/tool-input-diagnostics.mjs";
 import { validateActionInput, validateValueSchema } from "../applications/application-contract.mjs";
-import { resolveCaseValues, inputContractRejection } from "./development-fixtures.mjs";
+import { FIXTURE_LIMITS, isFixtureOperation, resolveCaseValues, inputContractRejection } from "./development-fixtures.mjs";
+import { materialIssueRemedy } from "./development-test-material-audit.mjs";
 import { activationCaseEntries } from "./development-contract.mjs";
 import { developmentAcceptanceItems, requiredDevelopmentRequirementIds } from "../verification/acceptance-contract.mjs";
 import { diagnoseApplicationManifest } from "./application-manifest-diagnostics.mjs";
@@ -120,6 +121,60 @@ const serviceRules = new Map<string, [string, string]>([
 
 const issue = (path: string, reason: string): SubmissionIssue => ({ path, reason, remedy: remedies[reason] ?? remedies.contract_invalid! });
 
+const fixtureRemedies: Readonly<Record<string, string>> = {
+  fixture_repeat_limit: `repeat和text节点的count都必须为0至${FIXTURE_LIMITS.repeat}的安全整数。需要更长文本时，可用多字符value配合合法count，不能仅缩小负例。`,
+  fixture_recipe_limit: `配方原始JSON最多${FIXTURE_LIMITS.recipeBytes}字节。用repeat/text/index表达重复数据。`,
+  fixture_complexity_limit: `配方最多${FIXTURE_LIMITS.nodes}节点、${FIXTURE_LIMITS.depth}层。合并冗余结构。`,
+  fixture_expansion_limit: `展开最多${FIXTURE_LIMITS.expandedNodes}节点。核对嵌套重复次数。`,
+  fixture_output_limit: "展开结果超过当前字段的字节额度。核对testFixtureLimits与用例类型。",
+  fixture_case_output_limit: "本用例全部夹具的展开字节合计超过testFixtureLimits.caseBytes。",
+  fixture_plan_output_limit: "全部用例夹具的展开字节合计超过testFixtureLimits.planBytes。",
+  fixture_text_work_limit: "concat、join、measure 的累计文本工作量超过testFixtureLimits.planBytes。合并重复的合成与测量。",
+  fixture_node_shape: "按testFixtureSchema核对节点字段。text.value是字符串，repeat.value是节点，object用fields，array用items。",
+  fixture_index_scope: "将index放在repeat内，使用最近一层重复索引。",
+  fixture_index_limit: "index的start、step和展开结果须为安全整数。",
+  fixture_unknown_operation: "使用testFixtureSchema声明的算子，如concat、join、measure。夹具不支持动态占位符。",
+  fixture_depth_limit: "夹具常量须为深度不超过32层的JSON数据。",
+  fixture_input_target_invalid: "仅input-rejection可选inputTarget，取action-value或task-envelope。",
+  fixture_json_required: "该字段须为合法JSON值文本，字符串预期需JSON字符串编码；也可用{fixture:{op:'value',value:原值}}直接保存结构化值，保留原输入与断言内容。",
+};
+const shapeGuides: Readonly<Record<string, string>> = {
+  concat: "concat.items 每项须展开为字符串。数组拼串用 join，重复文本用 text，不能直接放 repeat 或 array。",
+  join: "join.value 须展开为字符串数组，separator 须为字符串。",
+  measure: "measure.value 须展开为字符串，kind 选 sha256、utf8-bytes 或 utf16-units。",
+};
+const recipePath = /^fixture(?:\.fields(?:\.(?!__proto__\b|constructor\b|prototype\b)[A-Za-z_][A-Za-z0-9_]{0,31}|\[\*\])|\.items\[\d{1,3}\]|\.value){0,13}(?:\.(?:fields|items|count|kind|separator))?$/;
+export function planningFixtureFailure(error: unknown) {
+  const { reason, fixturePath, fixtureOp } = objectFields(error);
+  const code = typeof error === "string" ? error : reason;
+  const fixtureReason = typeof code === "string" && Object.hasOwn(fixtureRemedies, code) ? code : "fixture_invalid";
+  const op = isFixtureOperation(fixtureOp) ? fixtureOp : undefined;
+  return { reason: "invalid_json", fixtureReason,
+    ...(typeof fixturePath === "string" && fixturePath.length <= 600 && recipePath.test(fixturePath) ? { fixturePath } : {}),
+    ...(op ? { fixtureOp: op } : {}),
+    remedy: (fixtureReason === "fixture_node_shape" && op ? shapeGuides[op] : undefined) ?? fixtureRemedies[fixtureReason]
+      ?? "按testFixtureSchema与testFixtureLimits修正当前字段，保留输入和预期。" };
+}
+
+const fixtureField = /^(?:input(?:Target)?|mocks\[\d{1,2}\]\.(?:argsJson|resultJson)|assertions\[\d{1,2}\]\.expectedJson)$/;
+const materialField = /^(?:materialChecks(?:\[\d{1,2}\](?:\.(?:pointer|measure|encoding|expected))?)?|mocks\[\d{1,2}\]\.(?:argsJson\.content|resultJson\.(?:file|characters|integrity(?:\.(?:sha256|bytes|utf16Units))?)))$/;
+function caseSubmissionIssues(error: UnknownRecord): SubmissionIssue[] {
+  if (!isInteger(error.fixtureCaseIndex) || error.fixtureCaseIndex < 0 || error.fixtureCaseIndex >= 200) return [];
+  const base = `plan.${error.fixtureCaseGroup === "activationCases" ? "activationCases" : "cases"}[${error.fixtureCaseIndex}]`;
+  if (Array.isArray(error.materialIssues)) {
+    return error.materialIssues.flatMap(raw => {
+      const { path, reason } = objectFields(raw);
+      if (typeof path !== "string" || !materialField.test(path) || typeof reason !== "string") return [];
+      const remedy = materialIssueRemedy(path, reason);
+      return remedy ? [{ path: base + "." + path, reason, remedy }] : [];
+    });
+  }
+  if (typeof error.reason !== "string" || !error.reason.startsWith("fixture_")) return [];
+  const field = typeof error.fixtureField === "string" && fixtureField.test(error.fixtureField) ? "." + error.fixtureField : "";
+  const { fixturePath, ...detail } = planningFixtureFailure(error);
+  return [{ path: base + field + (fixturePath ? "." + fixturePath : ""), ...detail }];
+}
+
 function schemaIssue(input: unknown, path: string, reason: string) {
   const value = objectFields(input);
   const result = issue(path, reason);
@@ -172,7 +227,19 @@ function actionInputIssues(value: DevelopmentPlan, root: string, { expectRejecti
   return result;
 }
 
-export function submissionIssues(input: unknown, schema: ToolSchema, { root, error: errorInput, sdk = false, architecture }: { root: string; error?: unknown; sdk?: boolean; architecture?: DevelopmentArchitecture | undefined }): SubmissionIssue[] {
+interface SubmissionOptions { root: string; error?: unknown; sdk?: boolean; architecture?: DevelopmentArchitecture | undefined }
+export function submissionIssues(input: unknown, schema: ToolSchema, options: SubmissionOptions): SubmissionIssue[] {
+  const distinct = new Map<string, SubmissionIssue>();
+  for (const row of diagnoseSubmission(input, schema, options)) {
+    // Several approved references can have the same path and rule but require different corrections.
+    const key = JSON.stringify([row.path, row.reason, row.referenceId, row.inputPath, row.remedy]);
+    if (!distinct.has(key)) distinct.set(key, row);
+    if (distinct.size === 12) break;
+  }
+  return [...distinct.values()];
+}
+
+function diagnoseSubmission(input: unknown, schema: ToolSchema, { root, error: errorInput, sdk = false, architecture }: SubmissionOptions): SubmissionIssue[] {
   if (!sdk && errorInput instanceof PlanningInputConflict) return errorInput.issues;
   const error = objectFields(errorInput), raw = objectFields(input);
   if (error?.reason === "planning_artifact_invalid") {
@@ -203,10 +270,10 @@ export function submissionIssues(input: unknown, schema: ToolSchema, { root, err
     ]);
     const rule = outlineRules.get(String(error.message ?? ""));
     if (rule) return [issue(...rule)];
-    return submissionIssues(raw.plan, schema.properties.plan, { root, error: errorInput, sdk, architecture });
+    return diagnoseSubmission(raw.plan, schema.properties.plan, { root, error: errorInput, sdk, architecture });
   }
   if (root === "plan" && Number(raw.schemaVersion) >= 2 && Object.hasOwn(schema.properties ?? {}, "application")) {
-    const application = diagnoseApplicationManifest(raw.application, { schema: schema.properties?.application, plan: raw });
+    const application = diagnoseApplicationManifest(raw.application, { schema: schema.properties?.application, plan: raw, limit: 12 });
     if (!application.valid) return application.issues;
   }
   const structural = toolInputValidation(input, schema, { root });
@@ -232,11 +299,9 @@ export function submissionIssues(input: unknown, schema: ToolSchema, { root, err
     if (misplaced.length) return misplaced;
   }
   if (root === "work" && error?.reason === "work_file_unauthorized") return [issue("work.changedFiles", "work_file_unauthorized")];
-  if (root === "plan" && error?.reason === "fixture_json_required"
-    && isInteger(error.fixtureCaseIndex) && error.fixtureCaseIndex >= 0 && error.fixtureCaseIndex < 200
-    && /^(?:input|mocks\[(?:0|[1-9][0-9]?)\]\.(?:argsJson|resultJson)|assertions\[(?:0|[1-9][0-9]?)\]\.expectedJson)$/.test(String(error.fixtureField ?? ""))) {
-    return [{ path: `plan.${error.fixtureCaseGroup === "activationCases" ? "activationCases" : "cases"}[${error.fixtureCaseIndex}].${error.fixtureField}`, reason: "invalid_json",
-      remedy: "该字段须为合法JSON值文本，字符串预期需JSON字符串编码；也可用{fixture:{op:'value',value:原值}}直接保存结构化值，保留原输入与断言内容。" }];
+  if (root === "plan") {
+    const issues = caseSubmissionIssues(error);
+    if (issues.length) return issues;
   }
   if (error?.developmentIssue && Object.hasOwn(remedies, String(objectFields(error.developmentIssue).reason))) {
     const suppliedPath = String(objectFields(error.developmentIssue).path);

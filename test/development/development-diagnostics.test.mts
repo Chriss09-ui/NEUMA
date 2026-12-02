@@ -1,6 +1,6 @@
 import { callFixture, fixtureTools, recordArray } from "../helpers/m7-test-boundaries.mjs";
 import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { DevelopmentPlan, DevelopmentCase } from "../../src/contracts/development.mjs";
+import type { DevelopmentPlan, DevelopmentCase, FixtureNode } from "../../src/contracts/development.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
@@ -15,6 +15,7 @@ import type { RequirementDraft } from "../../public/ui-types.js";
 import type { RequirementItem,ArchitectureBase,ArchitectureReview } from "../../src/contracts/architecture.mjs";
 import type { ToolSchema } from "../../src/contracts/tools.mjs";
 import { checkPlanningInputAdmission } from "../../src/development/development-input-admission.mjs";
+import { diagnosePlanningPlan } from "../../src/development/development-plan-diagnostics.mjs";
 
 const valueSchema = () => ({ type: "object", properties: {}, required: [], additionalProperties: false });
 
@@ -197,6 +198,55 @@ test("真实用例JSON值文本错误定位input、替身和预期字段，不�
   const { plan, architecture, schema } = fixture();
   const error = Object.assign(new InputError("PRIVATE_ERROR"), { reason: "fixture_json_required", fixtureCaseIndex: 0, fixtureField: "PRIVATE_FIELD" });
   assert.doesNotMatch(JSON.stringify(submissionIssues(plan, schema, { root: "plan", error })), /PRIVATE_/);
+});
+
+test("正式提交与文件诊断定位到出错的夹具算子和操作数，并隐藏不安全字段与值", () => {
+  const literal = { op: "value", value: "PRIVATE_VALUE" } as const;
+  const examples: [string, FixtureNode, string, RegExp][] = [
+    ["html", { op: "concat", items: [literal, { op: "repeat", count: 2, value: literal }] }, "fixture.fields.html.items[1]", /字符串.*join.*text/],
+    ["html", { op: "join", separator: ",", value: { op: "value", value: ["PRIVATE_VALUE", 1] } }, "fixture.fields.html.value", /字符串数组/],
+    ["unsafe/PRIVATE_KEY", { op: "measure", kind: "sha256", value: { op: "array", items: [literal] } }, "fixture.fields[*].value", /value.*字符串/],
+  ];
+  for (const [key, node, suffix, guidance] of examples) {
+    const { plan, schema, architecture } = fixture();
+    plan.cases[0]!.assertions[0]!.expectedJson = { fixture: { op: "object", fields: { [key]: node } } };
+    const path = `plan.cases[0].assertions[0].expectedJson.${suffix}`;
+    const issues = rejected(plan, architecture, schema);
+    assert.equal(issues.length, 1);
+    const detailed = diagnosePlanningPlan(plan, schema, { architecture, sources: [{ path: "cases.json", localIndex: 0, caseId: plan.cases[0]!.id }] })
+      .issues.filter(row => row.fixtureReason === "fixture_node_shape");
+    assert.equal(detailed.length, 1);
+    for (const row of [issues[0]!, detailed[0]!]) {
+      assert.equal(row.path, path); assert.equal(row.fixtureOp, node.op); assert.match(row.remedy, guidance);
+      assert.doesNotMatch(JSON.stringify(row), /PRIVATE_/); assert.ok(row.remedy.length < 140);
+    }
+  }
+});
+
+test("材料问题保留用例归属，只回传最多十二个不同字段及宿主修正指引", () => {
+  for (const group of ["cases", "activationCases"] as const) {
+    const { architecture, plan, schema } = fixture(true);
+    const example = { ...plan.cases[0]!, id: "broken_material", mocks: [
+      { capability: "files.write", argsJson: "{}", resultJson: '{"saved":true}' },
+      ...Array.from({ length: 14 }, () => ({ capability: "files.write", argsJson: '{"content":"PRIVATE_TEXT"}',
+        resultJson: '{"integrity":{"sha256":"PRIVATE_HASH"}}' }))] };
+    if (group === "cases") plan.cases.push(example);
+    else plan.activationCases = [example];
+    const index = plan[group]!.length - 1;
+    let error;
+    try { validatePlan(plan, { architecture }); } catch (caught) { error = failureFields(caught); }
+    assert.ok(error && Array.isArray(error.materialIssues));
+    assert.equal(error.fixtureCaseIndex, index); assert.equal(error.fixtureCaseGroup, group);
+    const [first] = error.materialIssues;
+    error.materialIssues = [{ ...first, remedy: "PRIVATE_RAW_ERROR", path: "PRIVATE_PATH" }, { ...first, remedy: "PRIVATE_RAW_ERROR" }, ...error.materialIssues];
+    const issues = submissionIssues(plan, schema, { root: "plan", error });
+    assert.equal(issues.length, 12); assert.equal(new Set(issues.map(row => row.path)).size, 12);
+    assert.equal(issues[0]!.path, `plan.${group}[${index}].mocks[0].argsJson.content`);
+    assert.match(issues[0]!.remedy, /files.write.*argsJson.*字符串.*content/);
+    assert.equal(issues[1]!.path, `plan.${group}[${index}].mocks[1].resultJson.integrity.sha256`);
+    assert.match(issues[1]!.remedy, /fixture.*measure.*sha256.*utf8-bytes.*utf16-units/);
+    assert.doesNotMatch(JSON.stringify(issues), /PRIVATE_/);
+  }
 });
 
 test("入口拒绝用例若实际通过输入契约，反馈要求真实运行业务错误检查", () => {
