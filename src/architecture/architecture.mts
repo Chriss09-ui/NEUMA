@@ -20,7 +20,7 @@ import { InputError, ProviderError } from "../requirements/core.mjs";
 import { basename } from "node:path";
 import { substantiveRequirementHash } from "../requirements/task-spec.mjs";
 import { createExecutionSession as createPiSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
-import { isModelTransportPhase, modelIdleTimeoutMessage } from "../runtime/model-idle-timeout.mjs";
+import { modelIdleTimeoutFailure } from "../runtime/model-idle-timeout.mjs";
 import { readExecutionHistory } from "../runtime/execution-history.mjs";
 import { architectureModelOutputBudget } from "../runtime/model-limits.mjs";
 import { textWithinLimit } from "../runtime/text-length.mjs";
@@ -217,21 +217,9 @@ function failure(reason = "request_failed", details: UnknownRecord = {}) {
 }
 
 function modelFailure(value: unknown, details: UnknownRecord) {
-  const source = value instanceof ProviderError ? value.diagnostic : undefined;
-  const idle = source?.stage === "llm" && source.reason === "api_idle_timeout";
-  const mapped = idle ? { reason: source.reason, message: modelIdleTimeoutMessage(source.phase) }
-    : classifyModelFailure(value instanceof Error ? value.message : value);
-  const modelTransport: UnknownRecord = {};
-  if (idle) {
-    if (isModelTransportPhase(source.phase)) modelTransport.phase = source.phase;
-    for (const key of ["idleTimeoutMs", "elapsedMs", "firstResponseMs", "lastDataMs", "chunkCount", "receivedBytes"]) {
-      const entry = source[key];
-      if (isInteger(entry) && entry >= (key === "idleTimeoutMs" ? 1 : 0)
-        || entry === null && (key === "firstResponseMs" || key === "lastDataMs")) modelTransport[key] = entry;
-    }
-  }
-  return new ArchitectureError(mapped.message, { stage: "architecture", reason: mapped.reason, ...details,
-    ...(Object.keys(modelTransport).length ? { modelTransport } : {}) });
+  const idle = modelIdleTimeoutFailure(value instanceof ProviderError ? value.diagnostic : undefined);
+  const { message, ...diagnostic } = idle ?? classifyModelFailure(value instanceof Error ? value.message : value);
+  return new ArchitectureError(message, { stage: "architecture", ...details, ...diagnostic });
 }
 
 /** Two isolated model roles, optional research/delegation, and a deterministic handoff gate. */
@@ -1450,7 +1438,10 @@ export class ArchitectureDesigner {
             for (const content of event.result?.content ?? []) if (content.type === "text") rejected(content.text!, true);
           }
         }
-        if (event.type === "auto_retry_end" && !event.success) { failed = true; retryError = event.finalError || retryError; }
+        if (event.type === "auto_retry_end") {
+          if (event.success === true) retryError = "";
+          else { failed = true; retryError = event.finalError || retryError; }
+        }
         if (event.type === "auto_retry_start") {
           retries = Number.isInteger(event.attempt) && event.attempt! >= 0 && event.attempt! <= 5 ? event.attempt! : retries;
           retryError = event.errorMessage || retryError;

@@ -1,5 +1,7 @@
-import { objectFields } from "./type-boundary.mjs";
-import type { ModelConfig } from "../contracts/model.mjs";
+import { isInteger, objectFields } from "./type-boundary.mjs";
+import type { IdleTimeoutDiagnostic, ModelConfig } from "../contracts/model.mjs";
+import type { ProviderDiagnostic } from "../contracts/requirements.mjs";
+export type { IdleTimeoutDiagnostic };
 export interface ModelResponseTransport {
   ok: boolean; status?: number | undefined; statusText?: string | undefined; headers?: Headers | undefined;
   body?: { getReader?(): ReadableStreamDefaultReader<Uint8Array>; cancel(reason?: unknown): Promise<unknown> } | null | undefined;
@@ -7,14 +9,13 @@ export interface ModelResponseTransport {
 }
 export type FetchPort<R = Response> = (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<R>;
 export type ModelRequestAuthorization = (input: Parameters<FetchPort>[0], init: RequestInit) => Promise<RequestInit>;
-export interface IdleTimeoutDiagnostic { phase: "auth" | "headers" | "body"; idleTimeoutMs: number; elapsedMs: number; firstResponseMs: number | null; lastDataMs: number | null; chunkCount: number; receivedBytes: number }
 export interface ModelIdleTimeoutOptions {
   idleTimeoutMs: number;
   authorize?: ModelRequestAuthorization | undefined;
   onDiagnostic?: (diagnostic: IdleTimeoutDiagnostic) => unknown | Promise<unknown>;
 }
 const nativeResponse = (value: unknown): boolean => value instanceof Response;
-export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 180_000;
+export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 300_000;
 
 export function isModelTransportPhase(value: unknown): value is IdleTimeoutDiagnostic["phase"] {
   return value === "auth" || value === "headers" || value === "body";
@@ -22,6 +23,19 @@ export function isModelTransportPhase(value: unknown): value is IdleTimeoutDiagn
 
 export function modelIdleTimeoutMessage(phase?: unknown) {
   return phase === "auth" ? "等待 Google Cloud 本机凭据超时，模型请求尚未发出" : "模型连续未返回响应数据，已停止等待；已有进度保留";
+}
+
+export function modelIdleTimeoutFailure(source: ProviderDiagnostic | undefined) {
+  if (source?.stage !== "llm" || source.reason !== "api_idle_timeout") return;
+  const modelTransport: Partial<IdleTimeoutDiagnostic> = {};
+  if (isModelTransportPhase(source.phase)) modelTransport.phase = source.phase;
+  for (const key of ["idleTimeoutMs", "elapsedMs", "firstResponseMs", "lastDataMs", "chunkCount", "receivedBytes"] as const) {
+    const entry = source[key];
+    if (isInteger(entry) && entry >= (key === "idleTimeoutMs" ? 1 : 0)) modelTransport[key] = entry;
+    else if (entry === null && (key === "firstResponseMs" || key === "lastDataMs")) modelTransport[key] = null;
+  }
+  return { reason: source.reason, message: modelIdleTimeoutMessage(modelTransport.phase),
+    ...(Object.keys(modelTransport).length ? { modelTransport } : {}) };
 }
 
 export function modelIdleTimeoutMs(config: ModelConfig = {}) {

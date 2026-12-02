@@ -103,7 +103,7 @@
 
 > 蓝图派单后，各模块按依赖提交。宿主先组装候选并核验，再由整合节点处理允许修改的字段，通过程序检查后进入独立评审。新设计在 `architecture.json` 的 `designProgressCheckpoint` 保存 v7 检查点，蓝图派单协议为 `module-handoff-v3`，交付的候选为 schema 3。这三个版本分别标识恢复格式、节点交接和候选结构。历史检查点按各自版本读取。[设计管线](../src/architecture/architecture-design-pipeline.mts) · [架构基线](../ARCHITECTURE.md)
 
-架构节点等待主模型超时时，运行时把阶段与收包统计交给宿主，宿主写入失败记录的 `diagnostic.modelTransport`。`phase` 的 `auth` 表示 Vertex 正在取 Google 本机凭据，`headers` 表示已调用模型 HTTP 传输并在等响应头，`body` 表示已收到响应头并在等正文。默认连续等待上限为 180 秒。旧记录保留原阶段与数值，早期 Vertex 记录的 `headers` 也可能包含取凭据等待。[字段与计时口径](../ARCHITECTURE.md#41-角色与预算)
+架构节点等待主模型超时时，运行时把阶段与收包统计交给宿主，宿主写入失败记录的 `diagnostic.modelTransport`。`phase` 的 `auth` 表示 Vertex 正在取 Google 本机凭据，`headers` 表示已调用模型 HTTP 传输并在等响应头，`body` 表示已收到响应头并在等正文。默认连续等待上限为 300 秒（5 分钟）。旧记录保留原阶段与数值，早期 Vertex 记录的 `headers` 也可能包含取凭据等待。[字段与计时口径](../ARCHITECTURE.md#41-角色与预算)
 
 ### 2.1 子节点：蓝图（blueprint）
 
@@ -318,6 +318,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 > 研发从已通过的架构生成交付包 `DevelopmentPackage`。记录、工作区、快照和会话分别保存在 `.neuma/agents/<id>/development/` 下的 `records/`、`workspaces/<runId>/`、`snapshots/`、`sessions/`。记录通过 `architectureRef` 绑定架构，通过 `planHash`、代码快照和验收台账绑定交付对象。
 
 当前 `retryPolicy` 按责任任务累计内容退回，默认第 5 次停止。格式错误先向原会话反馈，再给 3 次实际纠正机会。`planning.turns` 和任务的 `turns` 是累计用量。旧预算和退回回执保存在记录中，恢复沿用已用次数。每轮使用当前材料、最新稿和待解决问题，需要旧计划或会话时可调用 `read_development_history`。[研发计数](../src/development/development-policy.mts) · [会话恢复测试](../test/development/development-session-recovery.test.mts)
+
+研发角色遇到模型无响应超时时，控制器保存 `diagnostic.reason="api_idle_timeout"`。`diagnostic.phase` 标明研发阶段（如 `planning`），`diagnostic.modelTransport.phase` 标明超时发生在取凭据、等响应头或等正文。重连成功会清除临时连接错误，`diagnostic.retries` 保留实际重试次数。没有 `modelTransport` 的旧记录可按原样读取。[传输字段与计时口径](../ARCHITECTURE.md#41-角色与预算)
 
 ### 4.1 阶段节点：intake 接收设计
 

@@ -636,7 +636,10 @@ export class MainAgent {
         if (event.type === "auto_retry_start") {
           ctx.failure = classifyModelFailure(event.errorMessage); ctx.onProgress({ type: "status", phase: "thinking", label: "模型请求未完成，正在重试…" });
         }
-        if (event.type === "auto_retry_end") { ctx.failed = !event.success; if (!event.success) ctx.failure = classifyModelFailure(event.finalError); }
+        if (event.type === "auto_retry_end") {
+          ctx.failed = !event.success;
+          ctx.failure = event.success === true ? undefined : classifyModelFailure(event.finalError);
+        }
         if (event.type === "message_start" && event.message?.role === "assistant") { ctx.reply = ""; ctx.onProgress({ type: "text-start" }); }
         if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta") {
           ctx.reply += event.assistantMessageEvent.delta; ctx.onProgress({ type: "text-delta", delta: event.assistantMessageEvent.delta }); this.scheduleSave(ctx);

@@ -17,6 +17,11 @@ const string = { type: "string" }, integer = { type: "integer" }, boolean = { ty
 const array = (items: ToolSchema): ToolSchema => ({ type: "array", items });
 const object = (properties: Record<string, ToolSchema>, required: string[] = []): ToolSchema => ({ type: "object", properties, required, additionalProperties: true });
 const nullable = (schema: ToolSchema): ToolSchema => ({ anyOf: [schema, { type: "null" }] });
+const transportCount = { ...integer, minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
+const modelTransport = { type: "object", additionalProperties: false, properties: {
+  phase: { enum: ["auth", "headers", "body"] }, idleTimeoutMs: { ...transportCount, minimum: 1 }, elapsedMs: transportCount,
+  firstResponseMs: nullable(transportCount), lastDataMs: nullable(transportCount), chunkCount: transportCount, receivedBytes: transportCount,
+} };
 const strings = array(string);
 const reference = object({ version: integer, candidateHash: string }, ["version", "candidateHash"]);
 const file = object({ path: string, hash: string, size: integer }, ["path", "hash", "size"]);
@@ -89,7 +94,7 @@ const properties = {
   handoffs: array(object({ ...WORK_SCHEMA.properties, taskId: string, codeHash: string, files: array(file) }, [...WORK_SCHEMA.required, "taskId", "codeHash", "files"])),
   currentTaskId: nullable(string), snapshot: nullable(snapshot), verifiedSnapshot: nullable(snapshot), package: nullable(packageSchema),
   deliveries: array(object({ package: packageSchema, status: string, failureReportId: string }, ["package", "status"])), feedback: nullable(feedback),
-  diagnostic: nullable(object({ stage: string, phase: string, reason: string, role: string }, ["stage", "phase", "reason"])), acceptanceLedger: ledger,
+  diagnostic: nullable(object({ stage: string, phase: string, reason: string, role: string, modelTransport }, ["stage", "phase", "reason"])), acceptanceLedger: ledger,
   sessions: { type: "object", additionalProperties: session }, needsReplan: boolean,
   pendingPlan: nullable(object({ plan, planHash: string }, ["plan", "planHash"])),
   pendingReview: nullable(object({ mode: string, subjectHash: string, planHash: nullable(string), codeHash: nullable(string), reportId: nullable(string) }, ["mode", "subjectHash", "planHash", "codeHash", "reportId"])),

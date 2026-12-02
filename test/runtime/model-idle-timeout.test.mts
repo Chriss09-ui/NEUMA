@@ -9,9 +9,9 @@ const settle = () => new Promise(setImmediate);
 const bytes = new TextEncoder();
 
 test("模型等待配置沿用旧字段，但只表示连续无响应间隔", () => {
-  assert.equal(modelIdleTimeoutMs(), 180_000);
-  assert.equal(modelIdleTimeoutMs({ llmTimeoutMs: 300_000 }), 300_000);
-  assert.equal(modelIdleTimeoutMs({ llmTimeoutMs: 300_000, llmIdleTimeoutMs: 100 }), 100);
+  assert.equal(modelIdleTimeoutMs(), 300_000);
+  assert.equal(modelIdleTimeoutMs({ llmTimeoutMs: 120_000 }), 120_000);
+  assert.equal(modelIdleTimeoutMs({ llmTimeoutMs: 120_000, llmIdleTimeoutMs: 100 }), 100);
   for (const value of [0, -1, 1.5, Infinity, "100", 2_147_483_648])
     assert.throws(() => callFixture(modelIdleTimeoutMs, undefined, [{ llmIdleTimeoutMs: value }]), /正整数/);
 });
@@ -36,7 +36,7 @@ test("持续收到数据不受单次总时长限制，结束后计时器清理",
   assert.deepEqual<typeof diagnostics>(diagnostics, []);
 });
 
-test("默认连续等待响应头 180 秒才取消，不依赖传输自行响应 abort", async (t) => {
+test("默认连续等待响应头 300 秒才取消，不依赖传输自行响应 abort", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let signal: AbortSignal | null | undefined, calls = 0;
   const fetch = withModelIdleTimeout((_url, init) => {
@@ -48,7 +48,7 @@ test("默认连续等待响应头 180 秒才取消，不依赖传输自行响应
     assert.equal(failureFields(error).diagnostic!.chunkCount, 0);
     return true;
   });
-  await settle(); t.mock.timers.tick(179_999);
+  await settle(); t.mock.timers.tick(299_999);
   assert.equal(signal!.aborted, false);
   t.mock.timers.tick(1); await rejected;
   assert.equal(signal!.aborted, true); assert.equal(calls, 1);

@@ -903,7 +903,7 @@ test("模型与 provider 错误不泄露原始敏感载荷", async (t) => {
 
 test("架构失败记录读回 ADC 阶段及历史响应头、正文阶段，只保留安全统计", async (t) => {
   for (const phase of ["auth", "headers", "body"] as const) {
-    const idleTimeoutMs = phase === "auth" ? 180_000 : 90_000;
+    const idleTimeoutMs = phase === "auth" ? 300_000 : 90_000;
     const transport = { phase, idleTimeoutMs, elapsedMs: idleTimeoutMs + 20, firstResponseMs: phase === "body" ? 10 : null,
       lastDataMs: phase === "body" ? 20 : null, chunkCount: phase === "body" ? 1 : 0, receivedBytes: phase === "body" ? 8 : 0 };
     const upstream = new ProviderError("private-fixture", { stage: "llm", reason: "api_idle_timeout", ...transport, raw: "private-fixture" });
@@ -950,6 +950,16 @@ test("架构失败保留安全的模型原因、失败阶段和重试数", async
     assert.match(saved!.summary, /服务暂时不可用/);
     assert.doesNotMatch(JSON.stringify(saved), /private-key|Bearer/);
   }
+});
+
+test("架构重连成功后按后续请求的异常记录失败", async (t) => {
+  const { designer } = await fixture(t, { onPrompt: ({ emit }) => {
+    emit({ type: "auto_retry_start", attempt: 1, errorMessage: "ECONNRESET" });
+    emit({ type: "auto_retry_end", success: true });
+    throw new Error("Stream ended without finish_reason");
+  } });
+  await assert.rejects(designer.design(definition()), error => error instanceof ProviderError
+    && error.diagnostic.reason === "api_stream_interrupted" && error.diagnostic.retries === 1);
 });
 
 test("未完成的架构工具参数被截断时不会误报模型连接失败", async (t) => {

@@ -21,7 +21,7 @@ import { readDevelopmentRunRecord } from "../../src/development/development-reco
 import { DevelopmentStore } from "../../src/development/development-store.mjs";
 import { DevelopmentWorkspace } from "../../src/development/development-workspace.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
-import { InputError } from "../../src/requirements/core.mjs";
+import { InputError, ProviderError } from "../../src/requirements/core.mjs";
 import { createPlatformSnapshot, platformCapabilityCatalog, renderPlatformRules } from "../../src/architecture/platform-contract.mjs";
 import { WebCapabilities } from "../../src/runtime/web-capabilities.mjs";
 import { developmentArchitecture, developmentPlan, developmentReview, developmentIssue, developmentWork, developmentJevResponse } from "../helpers/development.mjs";
@@ -456,12 +456,16 @@ test("独立研发评审请求关闭可选思考后，长度不足仍不能接�
   assert.equal(executor.calls.verify.length, 0);
 });
 
-test("研发模型重试、截断和半截流保存各自原因，不再统称连接失败", async (t) => {
+test("研发分别保存重试耗尽、截断和重连成功后响应流中断的原因", async (t) => {
   for (const [outcome, reason] of [["retry", "api_unavailable"], ["truncated", "repeated_tool_error"], ["stream", "api_stream_interrupted"]])
     await t.test(outcome, async (child) => {
       const { controller, architecture } = await fixture(child, { onPrompt: async ({ record, emit }) => {
         assert.equal(record.role, "planner");
-        if (outcome === "stream") throw new Error("Stream ended without finish_reason private-key-fixture");
+        if (outcome === "stream") {
+          emit({ type: "auto_retry_start", attempt: 1, errorMessage: "ECONNRESET" });
+          emit({ type: "auto_retry_end", success: true });
+          throw new Error("Stream ended without finish_reason private-key-fixture");
+        }
         if (outcome === "truncated") { record.stopReason = "length"; return; }
         emit({ type: "auto_retry_start", attempt: 5, errorMessage: "503 Service unavailable private-key-fixture" });
         emit({ type: "auto_retry_end", success: false, finalError: "503 Service unavailable private-key-fixture" });
@@ -475,6 +479,36 @@ test("研发模型重试、截断和半截流保存各自原因，不再统称�
       assert.doesNotMatch(JSON.stringify(result), /private-key-fixture/);
       assert.deepEqual((await controller.get(architecture.agentId))!.diagnostic!, result.diagnostic);
     });
+});
+
+test("研发重连期间发生取凭据超时，读回本次传输统计和实际重试数", async (t) => {
+  const transport = { phase: "auth", idleTimeoutMs: 24_000, elapsedMs: 24_015,
+    firstResponseMs: null, lastDataMs: null, chunkCount: 0, receivedBytes: 0 };
+  const { controller, architecture, config, controllers } = await fixture(t, { onPrompt: ({ emit }) => {
+    emit({ type: "auto_retry_start", attempt: 1, errorMessage: "ECONNRESET" });
+    throw new ProviderError("upstream-fixture", { stage: "llm", reason: "api_idle_timeout", ...transport, raw: "upstream-fixture" });
+  } });
+  await controller.run(architecture);
+  const restored = new DevelopmentController(config); controllers.push(restored);
+  const saved = await restored.get(architecture.agentId);
+  assert.equal(saved?.status, "failed");
+  assert.deepEqual(saved.diagnostic, { stage: "model", phase: "planning", role: "planner",
+    reason: "api_idle_timeout", retries: 1, modelTransport: transport });
+  assert.match(saved.summary!, /等待 Google Cloud 本机凭据超时/);
+  assert.doesNotMatch(JSON.stringify(saved), /upstream-fixture/);
+});
+
+test("旧研发模型失败记录缺少传输统计时原样读回，损坏的新字段会被拒绝", async (t) => {
+  const { controller, architecture, config, controllers } = await fixture(t, {
+    onPrompt: () => { throw new Error("ECONNRESET"); },
+  });
+  const run = await controller.run(architecture);
+  const diagnostic = { stage: "model", phase: "planning", role: "planner", reason: "api_connection", retries: 0 };
+  const legacy = await controller.store.save({ ...run, diagnostic });
+  const restored = new DevelopmentController(config); controllers.push(restored);
+  assert.deepEqual((await restored.get(architecture.agentId))?.diagnostic, diagnostic);
+  assert.deepEqual(await restored.store.getRun(run.id), legacy);
+  assert.throws(() => readDevelopmentRunRecord({ ...legacy, diagnostic: { ...diagnostic, modelTransport: { elapsedMs: -1 } } }), InputError);
 });
 
 test("规划、开发与评审均记录执行前拒绝，并且不保存SDK回执中的原始内容", async (t) => {

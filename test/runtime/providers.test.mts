@@ -73,10 +73,10 @@ test("Jev 默认使用固定的 1.14 版本，显式配置仍然优先", () => {
   assert.equal(getProviderConfig({ TYPESAFE_MODEL: " jev-1.13.0 " }).jevModel, "jev-1.13.0");
 });
 
-test("模型默认连续无响应 180 秒才超时，旧配置字段仍兼容", () => {
-  assert.equal(getProviderConfig({}).llmTimeoutMs, 180_000);
+test("模型默认连续无响应 300 秒才超时，旧配置字段仍兼容", () => {
+  assert.equal(getProviderConfig({}).llmTimeoutMs, 300_000);
   assert.equal(getProviderConfig({ NEUMA_LLM_TIMEOUT_MS: "120000" }).llmTimeoutMs, 120_000);
-  assert.equal(getProviderConfig({ NEUMA_LLM_TIMEOUT_MS: "999999" }).llmTimeoutMs, 180_000);
+  assert.equal(getProviderConfig({ NEUMA_LLM_TIMEOUT_MS: "999999" }).llmTimeoutMs, 300_000);
 });
 
 test("Vertex 需求整理与流式回复均报告 ADC 超时，每次仅取一次凭据", async (t) => {
@@ -522,7 +522,7 @@ test("流式鉴权、超时与连接错误使用安全提示", async () => {
   for (const [fetchImpl, expected] of [
     [async () => new Response("private server response", { status: 401 }), /鉴权失败/],
     [async () => new Response("private server response", { status: 429 }), /请求过于频繁/],
-    [async () => { throw new DOMException("private server response", "TimeoutError"); }, /连续 180 秒未收到模型响应/],
+    [async () => { throw new DOMException("private server response", "TimeoutError"); }, /连续 300 秒未收到模型响应/],
     [async () => { throw new Error("private server response"); }, /连接失败/],
   ] as const) {
     await assert.rejects(makeProviders(config, fetchImpl).streamReply!({ summary: "资料整理" }), (error) => {

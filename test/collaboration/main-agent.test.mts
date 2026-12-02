@@ -1107,6 +1107,17 @@ test("缺少模型配置和模型失败持久化真实失败，原始错误不�
   assert.doesNotMatch(value, /private-key-fixture/); assert.equal(JSON.parse(value).messages[3].status, "failed");
 });
 
+test("主对话重连成功后保存最后一条回复的失败原因", async (t) => {
+  const f = await fixture(t, (record, _session, emit) => {
+    emit({ type: "auto_retry_start", attempt: 1, errorMessage: "ECONNRESET" });
+    emit({ type: "auto_retry_end", success: true });
+    record.stopReason = "error"; record.errorMessage = "Stream ended without finish_reason";
+  });
+  await assert.rejects(f.main.prompt(f.input()), error => error instanceof ProviderError && error.diagnostic.reason === "api_stream_interrupted");
+  const saved = await f.main.getConversation(f.conversation.id);
+  assert.equal(saved.conversation.messages.at(-1)?.diagnostic?.reason, "api_stream_interrupted");
+});
+
 test("服务重启把未终结回复标记中断，保留正文且不自动重放操作", async (t) => {
   const f = await fixture(t); await f.main.prompt(f.input());
   const path = join(f.dataDir, "main", "conversations", `${f.conversation.id}.json`);

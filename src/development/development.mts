@@ -49,8 +49,9 @@ type RoleOptions<T> = { kind: DevelopmentRole; tools?: RegisteredTool[]; validat
   diagnose?: (value: unknown, error: unknown) => SubmissionIssue[];
   onModelCall?: (event: { purpose?: string; retryAttempt?: number }) => Promise<void> };
 import { randomUUID } from "node:crypto";
-import { InputError } from "../requirements/core.mjs";
+import { InputError, ProviderError } from "../requirements/core.mjs";
 import { createExecutionSession as createPiSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
+import { modelIdleTimeoutFailure } from "../runtime/model-idle-timeout.mjs";
 import { developmentModelOutputBudget } from "../runtime/model-limits.mjs";
 import { toolInputValidation } from "../runtime/tool-input-diagnostics.mjs";
 import { modelSubmissionTool, modelReadInputIssues } from "../runtime/model-submission-arguments.mjs";
@@ -132,9 +133,11 @@ function checkContent(ctx: DevelopmentContext, owner: string) {
 }
 
 function modelStop(ctx: DevelopmentContext, handle: DevelopmentHandle, value: unknown) {
-  const failure = handle.failure ?? classifyModelFailure(value);
-  return new Stop(`${failure.message}。研发进度已保存，可继续。`, "failed", {
-    stage: "model", phase: ctx.record.phase, role: handle.kind, reason: failure.reason, retries: handle.retries ?? 0,
+  const idle = modelIdleTimeoutFailure(value instanceof ProviderError ? value.diagnostic : undefined);
+  const { message, ...diagnostic } = idle ?? handle.failure ?? classifyModelFailure(errorField(value, "message") ?? value);
+  const summary = idle ? message : `${message}。研发进度已保存，可继续。`;
+  return new Stop(summary, "failed", {
+    stage: "model", phase: ctx.record.phase, role: handle.kind, retries: handle.retries ?? 0, ...diagnostic,
   });
 }
 
@@ -624,8 +627,12 @@ export class DevelopmentController {
         if (Number.isInteger(event.attempt) && event.attempt! >= 0 && event.attempt! <= 5) handle.retries = event.attempt!;
         handle.failure = classifyModelFailure(event.errorMessage);
       }
-      if (event.type === "auto_retry_end" && !event.success) {
-        handle.failed = true; handle.failure = event.finalError ? classifyModelFailure(event.finalError) : handle.failure ?? classifyModelFailure();
+      if (event.type === "auto_retry_end") {
+        if (event.success === true) delete handle.failure;
+        else {
+          handle.failed = true;
+          handle.failure = event.finalError ? classifyModelFailure(event.finalError) : handle.failure ?? classifyModelFailure();
+        }
       }
       if (event.type === "turn_end" && !handle.session.modelCallAccounting && ++handle.turnsInPrompt > 1) {
         counter.turns++;
@@ -715,7 +722,7 @@ export class DevelopmentController {
             await this.current(ctx); return handle.result;
           }
           if (ctx.signal.aborted || error instanceof InputError || error instanceof Stop) throw error;
-          throw modelStop(ctx, handle, errorField(error, "message"));
+          throw modelStop(ctx, handle, error);
         }
         await ctx.writes;
         this.guard(ctx);

@@ -3,6 +3,7 @@ import type { ArchitectureRecord, ArchitectureReview } from "../contracts/archit
 import type { DevelopmentArchitecture, DevelopmentPlan, DevelopmentTask, DevelopmentWork, DevelopmentReview, SavedDevelopmentReview } from "../contracts/development.mjs";
 import type { AcceptanceLedger } from "../contracts/verification.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
+import type { IdleTimeoutDiagnostic } from "../contracts/model.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
 import type { PlanningSnapshot, PlanningDraftSnapshot } from "./development-artifacts.mjs";
 import type { SubmissionRecord, SubmissionIssue } from "./development-diagnostics.mjs";
@@ -35,7 +36,7 @@ export interface TaskProgress extends DevelopmentTask { status: string; attempts
   feedback?: VerificationFeedback; nextAction: string; summary?: string; verifiedCodeHash?: string }
 export interface DevelopmentPackage { id: string; buildId: string; architectureRef: ArchitectureReference; codeHash: string; planHash: string; entrypoint: string;
   runtime: string; snapshot: DevelopmentSnapshot; protocolVersion?: number; application?: ApplicationManifest; verificationId: string; acceptanceLedger?: AcceptanceLedger }
-export interface DevelopmentDiagnostic extends UnknownRecord { stage: string; phase: string; reason: unknown; role?: string }
+export interface DevelopmentDiagnostic extends UnknownRecord { stage: string; phase: string; reason: unknown; role?: string; modelTransport?: Partial<IdleTimeoutDiagnostic> }
 export interface HistoricalReview { sourceRunId: string; reviewedPlanHash: string; review: DevelopmentReview & { subjectVersion?: number }; instruction: string }
 export interface PlanningDraft { bindingHash: string; snapshot: PlanningDraftSnapshot; historicalReview?: HistoricalReview }
 export interface DevelopmentRunRecord extends SubmissionRecord {
