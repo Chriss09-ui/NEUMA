@@ -9,7 +9,7 @@ const settle = () => new Promise(setImmediate);
 const bytes = new TextEncoder();
 
 test("模型等待配置沿用旧字段，但只表示连续无响应间隔", () => {
-  assert.equal(modelIdleTimeoutMs(), 90_000);
+  assert.equal(modelIdleTimeoutMs(), 180_000);
   assert.equal(modelIdleTimeoutMs({ llmTimeoutMs: 300_000 }), 300_000);
   assert.equal(modelIdleTimeoutMs({ llmTimeoutMs: 300_000, llmIdleTimeoutMs: 100 }), 100);
   for (const value of [0, -1, 1.5, Infinity, "100", 2_147_483_648])
@@ -36,19 +36,21 @@ test("持续收到数据不受单次总时长限制，结束后计时器清理",
   assert.deepEqual<typeof diagnostics>(diagnostics, []);
 });
 
-test("首次响应停滞仅在连续无响应时取消，不依赖传输自行响应abort", async (t) => {
+test("默认连续等待响应头 180 秒才取消，不依赖传输自行响应 abort", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let signal: AbortSignal | null | undefined, calls = 0;
   const fetch = withModelIdleTimeout((_url, init) => {
     signal = init!.signal; calls++; return new Promise<never>(() => {});
-  }, { idleTimeoutMs: 50 });
+  });
   const rejected = assert.rejects(fetch("https://fixture.test"), error => {
     assert.equal(failureFields(error).reason, "idle_timeout");
     assert.equal(failureFields(error).diagnostic!.phase, "headers");
     assert.equal(failureFields(error).diagnostic!.chunkCount, 0);
     return true;
   });
-  await settle(); t.mock.timers.tick(50); await rejected;
+  await settle(); t.mock.timers.tick(179_999);
+  assert.equal(signal!.aborted, false);
+  t.mock.timers.tick(1); await rejected;
   assert.equal(signal!.aborted, true); assert.equal(calls, 1);
 });
 

@@ -18,10 +18,10 @@ import { createProjectReader, projectScriptFile, validateProjectPlan } from "../
 import { safeDiagnosticText } from "../projects/project-diagnostics.mjs";
 import { resolvedModelProfile, modelProfileHash, modelOutputBudget } from "./model-limits.mjs";
 import { piSessionManager, piSessionPolicy } from "./pi-session-state.mjs";
-import { modelIdleTimeoutMs, withModelIdleTimeout } from "./model-idle-timeout.mjs";
+import { modelIdleTimeoutMessage, modelIdleTimeoutMs, withModelIdleTimeout } from "./model-idle-timeout.mjs";
 import { boundModelResponse } from "./model-stream-bounds.mjs";
 import { admitModelRequest } from "./model-admission.mjs";
-import { vertexProjectAt, vertexReplayHooks, withVertexAuth } from "./vertex.mjs";
+import { vertexProjectAt, vertexReplayHooks, vertexRequestAuthorization } from "./vertex.mjs";
 import type { ExecutionSession } from "./execution-port.mjs";
 type Failure = ReturnType<typeof classifyModelFailure>;
 interface RetryState { attempt: number; failed: boolean; failure?: Failure | null }
@@ -76,8 +76,10 @@ export function classifyModelFailure(value: unknown = "") {
   const text = String(value);
   if (/\bNEUMA_MODEL_CALL_BLOCKED\b/u.test(text))
     return { reason: "request_blocked", message: "本地运行控制已停止后续模型请求，该请求没有发出；请检查任务停止原因" };
+  const authTimeout = modelIdleTimeoutMessage("auth");
+  if (text.includes(authTimeout)) return { reason: "api_idle_timeout", message: authTimeout };
   if (/NEUMA_MODEL_IDLE_TIMEOUT|UND_ERR_(?:HEADERS|BODY)_TIMEOUT|连续.{0,30}未(?:收到|返回).{0,20}响应/i.test(text))
-    return { reason: "api_idle_timeout", message: "模型连续未返回响应数据，已停止等待；已有进度保留" };
+    return { reason: "api_idle_timeout", message: modelIdleTimeoutMessage() };
   if (/^(?:HTTP\s*)?(?:401|403)\b|unauthorized|authentication|invalid api.?key|forbidden/i.test(text))
     return { reason: "api_authentication", message: "模型接口认证失败，请检查 API Key 和访问权限" };
   if (/^(?:HTTP\s*)?429\b|rate.?limit|too many requests/i.test(text))
@@ -296,9 +298,9 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
     session?.setAutoCompactionEnabled(false);
     void session?.abort().catch(() => {});
   };
-  const fetchWithIdleTimeout = withModelIdleTimeout(withVertexAuth(config, (input, options) => transportFetch(input, { ...options, dispatcher: transport })), {
-    idleTimeoutMs,
-    onDiagnostic: (diagnostic) => halt(new ProviderError("模型连续未返回响应数据，已停止等待；已有进度保留", {
+  const fetchWithIdleTimeout = withModelIdleTimeout((input, options) => transportFetch(input, { ...options, dispatcher: transport }), {
+    idleTimeoutMs, authorize: vertexRequestAuthorization(config),
+    onDiagnostic: (diagnostic) => halt(new ProviderError(modelIdleTimeoutMessage(diagnostic.phase), {
       stage: "llm", reason: "api_idle_timeout", ...diagnostic,
     })),
   });

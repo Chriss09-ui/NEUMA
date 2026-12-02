@@ -1,12 +1,15 @@
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureString, fixtureChatRequest } from "../helpers/http-model.mjs";
 import type { FetchPort, ModelResponseTransport } from "../../src/runtime/model-idle-timeout.mjs";
+import { DEFAULT_MODEL_IDLE_TIMEOUT_MS } from "../../src/runtime/model-idle-timeout.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getProviderConfig, makeProviders, requestJevDecision } from "../../src/requirements/providers.mjs";
 import { ProviderError } from "../../src/requirements/core.mjs";
+import { GoogleAuth } from "google-auth-library";
+import { vertexChatUrl } from "../../src/runtime/vertex.mjs";
 
 interface ProviderBody { state?: Record<string, unknown>; messages?: { role: string; content: string }[]; response_format?: { type: string }; thinking?: { type: string }; [key: string]: unknown }
 
@@ -70,10 +73,29 @@ test("Jev 默认使用固定的 1.14 版本，显式配置仍然优先", () => {
   assert.equal(getProviderConfig({ TYPESAFE_MODEL: " jev-1.13.0 " }).jevModel, "jev-1.13.0");
 });
 
-test("模型默认连续无响应 90 秒才超时，旧配置字段仍兼容", () => {
-  assert.equal(getProviderConfig({}).llmTimeoutMs, 90_000);
+test("模型默认连续无响应 180 秒才超时，旧配置字段仍兼容", () => {
+  assert.equal(getProviderConfig({}).llmTimeoutMs, 180_000);
   assert.equal(getProviderConfig({ NEUMA_LLM_TIMEOUT_MS: "120000" }).llmTimeoutMs, 120_000);
-  assert.equal(getProviderConfig({ NEUMA_LLM_TIMEOUT_MS: "999999" }).llmTimeoutMs, 90_000);
+  assert.equal(getProviderConfig({ NEUMA_LLM_TIMEOUT_MS: "999999" }).llmTimeoutMs, 180_000);
+});
+
+test("Vertex 需求整理与流式回复均报告 ADC 超时，每次仅取一次凭据", async (t) => {
+  const adc = t.mock.method(GoogleAuth.prototype, "getAccessToken", () => new Promise<string>(() => {}));
+  const send = t.mock.fn(async () => assert.fail("凭据尚未就绪"));
+  const provider = makeProviders({ ...config, chatUrl: vertexChatUrl("office-demo-123"),
+    modelAuthType: "vertex-adc", llmIdleTimeoutMs: 20 }, send);
+  for (const run of [() => callFixture(provider.generateDraft!, undefined, [{ message: "整理", previousDraft: {} }]),
+    () => provider.streamReply!({ summary: "整理" })]) {
+    await assert.rejects(run(), (error) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.diagnostic.reason, "idle_timeout");
+      assert.equal(error.diagnostic.phase, "auth");
+      assert.match(error.message, /凭据/);
+      return true;
+    });
+  }
+  assert.equal(adc.mock.callCount(), 2);
+  assert.equal(send.mock.callCount(), 0);
 });
 
 test("通用兼容接口的连接失败与连续无响应超时给出不同提示", async () => {
@@ -500,7 +522,7 @@ test("流式鉴权、超时与连接错误使用安全提示", async () => {
   for (const [fetchImpl, expected] of [
     [async () => new Response("private server response", { status: 401 }), /鉴权失败/],
     [async () => new Response("private server response", { status: 429 }), /请求过于频繁/],
-    [async () => { throw new DOMException("private server response", "TimeoutError"); }, /连续 90 秒未收到模型响应/],
+    [async () => { throw new DOMException("private server response", "TimeoutError"); }, /连续 180 秒未收到模型响应/],
     [async () => { throw new Error("private server response"); }, /连接失败/],
   ] as const) {
     await assert.rejects(makeProviders(config, fetchImpl).streamReply!({ summary: "资料整理" }), (error) => {
@@ -737,7 +759,7 @@ test("无效 Retry-After 使用有界退避，超过 30 秒的等待不提前重
       await result;
       assert.equal(calls, 2);
     }
-    for (const [retryAfter, timeoutMs] of [["31", 90_000], ["31", 500]] as const) {
+    for (const [retryAfter, timeoutMs] of [["31", DEFAULT_MODEL_IDLE_TIMEOUT_MS], ["31", 500]] as const) {
       let calls = 0;
       const provider = makeProviders({ ...config, llmTimeoutMs: timeoutMs }, async () => {
         calls++;
@@ -899,7 +921,7 @@ test("短流仅在尚未输出文字时恢复传输中断和暂时 HTTP 错误�
 
 test("短流持续失败最多请求三次，退避超过空闲时限仍保留原尝试次数", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 2_000_000_000_000 });
-  for (const timeoutMs of [90_000, 350] as const) {
+  for (const timeoutMs of [DEFAULT_MODEL_IDLE_TIMEOUT_MS, 350] as const) {
     let calls = 0;
     const provider = makeProviders({ ...config, llmTimeoutMs: timeoutMs }, async () => {
       calls++;

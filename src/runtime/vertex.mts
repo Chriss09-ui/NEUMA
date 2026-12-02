@@ -1,7 +1,7 @@
 import { GoogleAuth } from "google-auth-library";
 import { InputError } from "../requirements/core.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
-import type { FetchPort } from "./model-idle-timeout.mjs";
+import type { ModelRequestAuthorization } from "./model-idle-timeout.mjs";
 import { objectFields } from "./type-boundary.mjs";
 
 const prefix = "https://aiplatform.googleapis.com/v1/projects/";
@@ -31,17 +31,17 @@ export class VertexLoginError extends Error {
   constructor() { super("无法取得 Google Cloud 本机凭据，请运行 gcloud auth application-default login 后重试"); }
 }
 
-export function withVertexAuth<R>(config: ModelConfig, send: FetchPort<R>): FetchPort<R> {
-  if (config.modelAuthType !== "vertex-adc") return send;
+export function vertexRequestAuthorization(config: ModelConfig): ModelRequestAuthorization | undefined {
+  if (config.modelAuthType !== "vertex-adc") return;
   const endpoint = config.chatUrl, project = vertexProjectAt(endpoint);
-  return async (input, init = {}) => {
+  return async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (!project || url !== endpoint) throw new InputError("Google 本机凭据仅用于所选项目的 Vertex 官方模型接口");
-    const signal = init.signal ?? (input instanceof Request ? input.signal : undefined);
-    signal?.throwIfAborted();
+    init.signal?.throwIfAborted();
     let token: string | null | undefined;
     try { token = await auth.getAccessToken(); } catch { throw new VertexLoginError(); }
-    signal?.throwIfAborted();
+    // GoogleAuth does not accept a signal. Discard credentials that arrive after the caller stopped waiting.
+    init.signal?.throwIfAborted();
     if (!token) throw new VertexLoginError();
     const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set("authorization", "Bearer " + token);
@@ -54,7 +54,7 @@ export function withVertexAuth<R>(config: ModelConfig, send: FetchPort<R>): Fetc
         body = JSON.stringify(completion);
       }
     }
-    return send(input, { ...init, headers, ...(body !== undefined && { body }), redirect: "error" });
+    return { ...init, headers, ...(body !== undefined && { body }), redirect: "error" };
   };
 }
 

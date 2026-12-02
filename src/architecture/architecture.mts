@@ -20,6 +20,7 @@ import { InputError, ProviderError } from "../requirements/core.mjs";
 import { basename } from "node:path";
 import { substantiveRequirementHash } from "../requirements/task-spec.mjs";
 import { createExecutionSession as createPiSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
+import { isModelTransportPhase, modelIdleTimeoutMessage } from "../runtime/model-idle-timeout.mjs";
 import { readExecutionHistory } from "../runtime/execution-history.mjs";
 import { architectureModelOutputBudget } from "../runtime/model-limits.mjs";
 import { textWithinLimit } from "../runtime/text-length.mjs";
@@ -218,10 +219,11 @@ function failure(reason = "request_failed", details: UnknownRecord = {}) {
 function modelFailure(value: unknown, details: UnknownRecord) {
   const source = value instanceof ProviderError ? value.diagnostic : undefined;
   const idle = source?.stage === "llm" && source.reason === "api_idle_timeout";
-  const mapped = classifyModelFailure(idle ? "NEUMA_MODEL_IDLE_TIMEOUT" : value instanceof Error ? value.message : value);
+  const mapped = idle ? { reason: source.reason, message: modelIdleTimeoutMessage(source.phase) }
+    : classifyModelFailure(value instanceof Error ? value.message : value);
   const modelTransport: UnknownRecord = {};
   if (idle) {
-    if (source.phase === "headers" || source.phase === "body") modelTransport.phase = source.phase;
+    if (isModelTransportPhase(source.phase)) modelTransport.phase = source.phase;
     for (const key of ["idleTimeoutMs", "elapsedMs", "firstResponseMs", "lastDataMs", "chunkCount", "receivedBytes"]) {
       const entry = source[key];
       if (isInteger(entry) && entry >= (key === "idleTimeoutMs" ? 1 : 0)

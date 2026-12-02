@@ -1,5 +1,5 @@
 import type {SessionFactory,PiSessionOptions,SessionEvent} from "../../src/runtime/pi-port.mjs";
-import { callFixture } from "../helpers/m7-test-boundaries.mjs";
+import { callFixture, fixtureDeferred } from "../helpers/m7-test-boundaries.mjs";
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
@@ -28,7 +28,7 @@ const reply = (message:unknown = { role: "assistant", content: "OK" }) => new Re
   choices: [{ index: 0, finish_reason: "stop", message }],
 }));
 const success = async () => reply();
-const assertSafe = (error: TestFailure, reason: string|undefined, secrets = [config.apiKey, config.jevApiKey, config.chatUrl]) => {
+const assertSafe = (error: TestFailure, reason: string|undefined, secrets: readonly string[] = [config.apiKey, config.jevApiKey, config.chatUrl]) => {
   assert.ok(error instanceof ProviderError);
   assert.equal(error.diagnostic.stage, "llm");
   assert.equal(error.diagnostic.reason, reason);
@@ -426,6 +426,56 @@ test("Vertex 项目和登录出错时短测不发送模型请求，也不暴露�
   await assert.rejects(testModelConnection(config, { vertexProject: "office-demo-123" }, offline), (error: Error) =>
     /gcloud auth application-default login/.test(error.message) && !error.message.includes("synthetic-private-detail"));
   assert.equal(tokens, 1);
+});
+
+test("Vertex 短测分别计时 ADC 和 HTTP 响应头，超时或取消后丢弃迟到的凭据", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+  const marker = "adc-fixture-marker";
+  let token = fixtureDeferred<string>();
+  const adc = t.mock.method(GoogleAuth.prototype, "getAccessToken", () => token.promise);
+  let sendSignal: AbortSignal | null | undefined;
+  const send = t.mock.fn((_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    sendSignal = init?.signal;
+    return new Promise<Response>(() => {});
+  });
+  for (const phase of ["auth", "headers", "cancel"] as const) {
+    const controller = new AbortController();
+    token = fixtureDeferred<string>();
+    const result = testModelConnection({}, { vertexProject: "office-demo-123" },
+      { fetchImpl: send, signal: controller.signal, timeoutMs: 50 });
+    const rejected = assert.rejects(result, (error: TestFailure) => {
+      if (phase === "cancel") return error.name === "AbortError";
+      assertSafe(error, "timeout", [marker, "office-demo-123"]);
+      assert.equal(error.diagnostic!.phase, phase);
+      if (phase === "auth") assert.match(error.message, /凭据/);
+      return true;
+    });
+    await settle();
+    t.mock.timers.tick(49);
+    if (phase === "headers") {
+      token.resolve(marker); await settle();
+      t.mock.timers.tick(49);
+      assert.equal(sendSignal?.aborted, false);
+    }
+    if (phase === "cancel") controller.abort();
+    else t.mock.timers.tick(1);
+    await rejected;
+    token.resolve(marker); await settle();
+  }
+  assert.equal(adc.mock.callCount(), 3);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(sendSignal?.aborted, true);
+});
+
+test("Vertex 构建能力探针保留真实 Pi 会话的 ADC 超时原因", async (t) => {
+  const adc = t.mock.method(GoogleAuth.prototype, "getAccessToken", () => new Promise<string>(() => {}));
+  const transport = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("undici") as { fetch: typeof fetch };
+  const send = t.mock.method(transport, "fetch", async () => assert.fail("凭据尚未就绪"));
+  await assert.rejects(testAgentModelConnection({}, { vertexProject: "office-demo-123" }, { timeoutMs: 30 }),
+    (error: TestFailure) => assertSafe(error, "timeout") && error.diagnostic!.phase === "auth" && /凭据/.test(error.message));
+  assert.equal(adc.mock.callCount(), 1);
+  assert.equal(send.mock.callCount(), 0);
 });
 
 test("真实 Pi SDK 构建能力探针连续无响应会停止，且不泄漏正文", async (t) => {

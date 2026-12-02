@@ -10,8 +10,8 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExecutionSession as createPiSession, classifyModelFailure } from "./runtime/execution-runtime.mjs";
-import { withModelIdleTimeout } from "./runtime/model-idle-timeout.mjs";
-import { VertexLoginError, vertexProjectAt, withVertexAuth } from "./runtime/vertex.mjs";
+import { isModelTransportPhase, modelIdleTimeoutMessage, withModelIdleTimeout } from "./runtime/model-idle-timeout.mjs";
+import { VertexLoginError, vertexProjectAt, vertexRequestAuthorization } from "./runtime/vertex.mjs";
 interface ProbeOptions { fetchImpl?: FetchPort; signal?: AbortSignal | undefined; timeoutMs?: number }
 interface ProbeRequest { url: string; model: string; apiKey: string; request: unknown; stage: string; validReply(payload: unknown): boolean; missingMessage: string }
 
@@ -108,7 +108,9 @@ function requestFailure(error: unknown, timedOut: boolean, stage: string) {
   const timeoutMessage = stage === "jev" ? "Jev 连通性测试超时，请稍后重试"
     : "模型连续未返回响应数据，已停止本次测试，请检查接口地址或稍后重试";
   if (timedOut || errorField(error, "name") === "TimeoutError") {
-    return probeError(timeoutMessage, "timeout", {}, stage);
+    const phase = objectFields(errorField(error, "diagnostic")).phase;
+    return probeError(phase === "auth" ? modelIdleTimeoutMessage(phase) : timeoutMessage, "timeout",
+      isModelTransportPhase(phase) ? { phase } : {}, stage);
   }
   const code = objectFields(errorField(error, "cause")).code ?? errorField(error, "code");
   if (["ENOTFOUND", "EAI_AGAIN"].includes(code as string)) {
@@ -181,7 +183,15 @@ export async function testModelConnection(config: ModelConfig = {}, body: unknow
   return probeConnection({ url: effective.chatUrl, model: effective.model, apiKey: effective.apiKey,
     request, stage: "llm", validReply: hasReply,
     missingMessage: "模型接口未返回有效的模型回复，请检查模型名和接口配置" },
-  { fetchImpl: withVertexAuth(effective, fetchImpl), signal: externalSignal, timeoutMs });
+  { fetchImpl: withModelIdleTimeout(fetchImpl, { idleTimeoutMs: timeoutMs, authorize: vertexRequestAuthorization(effective) }),
+    signal: externalSignal, timeoutMs });
+}
+
+function agentProbeFailure(value: unknown) {
+  if (value instanceof ProviderError && value.diagnostic.stage === "llm" && value.diagnostic.reason === "api_idle_timeout")
+    return requestFailure(value, true, "llm");
+  const mapped = classifyModelFailure(typeof value === "string" ? value : errorField(value, "message"));
+  return probeError(mapped.message, mapped.reason === "api_idle_timeout" ? "timeout" : mapped.reason);
 }
 
 export async function testAgentModelConnection(config: ModelConfig = {}, body: unknown = {},
@@ -249,11 +259,8 @@ export async function testAgentModelConnection(config: ModelConfig = {}, body: u
     await Promise.race([activeSession.prompt("请开始构建连接测试。"), aborted]);
     signal.throwIfAborted();
     const last = activeSession.messages?.findLast((message) => message.role === "assistant");
-    if (["error", "aborted"].includes(last?.stopReason ?? "") || finalError) {
-      const mapped = classifyModelFailure(last?.errorMessage || finalError);
-      if (mapped.reason === "api_idle_timeout") throw requestFailure({ name: "TimeoutError" }, false, "llm");
-      throw probeError(mapped.message, mapped.reason);
-    }
+    if (["error", "aborted"].includes(last?.stopReason ?? "") || finalError)
+      throw agentProbeFailure(last?.errorMessage || finalError);
     if (last?.stopReason === "length") throw probeError("构建能力测试的模型输出被截断", "output_limit");
     if (invalidTool || toolsCalled !== 1 || activeSession.getLastAssistantText!()?.trim() !== `OK ${receipt}`)
       throw probeError("模型未完成工具调用与结果回传，暂不能确认构建能力", "tool_round_trip");
@@ -264,9 +271,7 @@ export async function testAgentModelConnection(config: ModelConfig = {}, body: u
     if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
     if (turnLimit) throw probeError("构建能力测试达到模型轮次上限", "turn_limit");
     if (error instanceof ProbeError) throw error;
-    const mapped = classifyModelFailure(errorField(error, "message"));
-    if (mapped.reason === "api_idle_timeout") throw requestFailure({ name: "TimeoutError" }, false, "llm");
-    throw probeError(mapped.message, mapped.reason);
+    throw agentProbeFailure(error);
   } finally {
     finished = true;
     externalSignal?.removeEventListener("abort", cancel);
@@ -301,7 +306,6 @@ async function probeConnection({ url, model, apiKey, request, stage, validReply,
   const { signal } = controller;
   let timedOut = false;
   const timeout = stage === "jev" ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs) : null;
-  const requestFetch = stage === "llm" ? withModelIdleTimeout(fetchImpl, { idleTimeoutMs: timeoutMs }) : fetchImpl;
   const cancel = () => controller.abort();
   externalSignal?.addEventListener("abort", cancel, { once: true });
   let rejectAbort: (reason: unknown) => void = () => {};
@@ -310,7 +314,7 @@ async function probeConnection({ url, model, apiKey, request, stage, validReply,
   signal.addEventListener("abort", onAbort, { once: true });
   const started = performance.now();
   try {
-    const response = await Promise.race([requestFetch(url, {
+    const response = await Promise.race([fetchImpl(url, {
       method: "POST", redirect: "error",
       headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(request), signal,

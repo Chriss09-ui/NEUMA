@@ -6,9 +6,23 @@ export interface ModelResponseTransport {
   text?(): Promise<string>;
 }
 export type FetchPort<R = Response> = (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<R>;
-export interface IdleTimeoutDiagnostic { phase: string; idleTimeoutMs: number; elapsedMs: number; firstResponseMs: number | null; lastDataMs: number | null; chunkCount: number; receivedBytes: number }
+export type ModelRequestAuthorization = (input: Parameters<FetchPort>[0], init: RequestInit) => Promise<RequestInit>;
+export interface IdleTimeoutDiagnostic { phase: "auth" | "headers" | "body"; idleTimeoutMs: number; elapsedMs: number; firstResponseMs: number | null; lastDataMs: number | null; chunkCount: number; receivedBytes: number }
+export interface ModelIdleTimeoutOptions {
+  idleTimeoutMs: number;
+  authorize?: ModelRequestAuthorization | undefined;
+  onDiagnostic?: (diagnostic: IdleTimeoutDiagnostic) => unknown | Promise<unknown>;
+}
 const nativeResponse = (value: unknown): boolean => value instanceof Response;
-export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 90_000;
+export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 180_000;
+
+export function isModelTransportPhase(value: unknown): value is IdleTimeoutDiagnostic["phase"] {
+  return value === "auth" || value === "headers" || value === "body";
+}
+
+export function modelIdleTimeoutMessage(phase?: unknown) {
+  return phase === "auth" ? "等待 Google Cloud 本机凭据超时，模型请求尚未发出" : "模型连续未返回响应数据，已停止等待；已有进度保留";
+}
 
 export function modelIdleTimeoutMs(config: ModelConfig = {}) {
   const value = config.llmIdleTimeoutMs ?? config.llmTimeoutMs ?? DEFAULT_MODEL_IDLE_TIMEOUT_MS;
@@ -18,7 +32,7 @@ export function modelIdleTimeoutMs(config: ModelConfig = {}) {
 }
 
 /** Watch transport inactivity, never the total duration or model response contents. */
-export function withModelIdleTimeout<R extends ModelResponseTransport>(fetchImpl: FetchPort<R>, { idleTimeoutMs = DEFAULT_MODEL_IDLE_TIMEOUT_MS, onDiagnostic }: { idleTimeoutMs?: number; onDiagnostic?: (diagnostic: IdleTimeoutDiagnostic) => unknown | Promise<unknown> } = {}): FetchPort<R | Response> {
+export function withModelIdleTimeout<R extends ModelResponseTransport>(fetchImpl: FetchPort<R>, { idleTimeoutMs = DEFAULT_MODEL_IDLE_TIMEOUT_MS, authorize, onDiagnostic }: Partial<ModelIdleTimeoutOptions> = {}): FetchPort<R | Response> {
   modelIdleTimeoutMs({ llmIdleTimeoutMs: idleTimeoutMs });
   return async (input, init = {}) => {
     const external = init.signal ?? objectFields(input).signal as AbortSignal | null | undefined;
@@ -26,6 +40,7 @@ export function withModelIdleTimeout<R extends ModelResponseTransport>(fetchImpl
     const controller = new AbortController(), started = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined, unreadErrorResponse: ModelResponseTransport | undefined, streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
     let finished = false, firstResponseMs: number | null = null, lastDataMs: number | null = null;
+    let phase: IdleTimeoutDiagnostic["phase"] = authorize ? "auth" : "headers";
     let chunkCount = 0, receivedBytes = 0;
     const cleanup = () => { clearTimeout(timer); external?.removeEventListener("abort", cancelled); };
     const finish = () => { finished = true; cleanup(); };
@@ -40,9 +55,10 @@ export function withModelIdleTimeout<R extends ModelResponseTransport>(fetchImpl
     const reset = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        const diagnostic = { phase: firstResponseMs === null ? "headers" : "body", idleTimeoutMs,
+        const diagnostic: IdleTimeoutDiagnostic = { phase, idleTimeoutMs,
           elapsedMs: Math.round(performance.now() - started), firstResponseMs, lastDataMs, chunkCount, receivedBytes };
-        const error = Object.assign(new Error(`NEUMA_MODEL_IDLE_TIMEOUT: 连续 ${idleTimeoutMs} 毫秒未收到模型响应数据`), {
+        const message = phase === "auth" ? modelIdleTimeoutMessage(phase) : `连续 ${idleTimeoutMs} 毫秒未收到模型响应数据`;
+        const error = Object.assign(new Error(`NEUMA_MODEL_IDLE_TIMEOUT: ${message}`), {
           name: "TimeoutError", code: "NEUMA_MODEL_IDLE_TIMEOUT", reason: "idle_timeout", idleTimeoutMs, diagnostic,
         });
         try { void Promise.resolve(onDiagnostic?.(diagnostic)).catch(() => {}); } catch { /* Diagnostics do not control the request. */ }
@@ -65,9 +81,17 @@ export function withModelIdleTimeout<R extends ModelResponseTransport>(fetchImpl
     external?.addEventListener("abort", cancelled, { once: true });
     reset();
     try {
-      const response = await wait(() => fetchImpl(input, { ...init, signal: controller.signal }));
+      let options: RequestInit = { ...init, signal: controller.signal };
+      if (authorize) {
+        options = await wait(() => authorize(input, options));
+        controller.signal.throwIfAborted();
+        phase = "headers";
+        reset();
+      }
+      const response = await wait(() => fetchImpl(input, options));
       controller.signal.throwIfAborted();
       firstResponseMs = Math.round(performance.now() - started);
+      phase = "body";
       reset();
       const lazyErrorBody = response.ok === false;
       if (lazyErrorBody && (typeof response.text !== "function" || response.body === null)) { finish(); return response; }

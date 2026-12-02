@@ -901,6 +901,25 @@ test("模型与 provider 错误不泄露原始敏感载荷", async (t) => {
   }
 });
 
+test("架构失败记录读回 ADC 阶段及历史响应头、正文阶段，只保留安全统计", async (t) => {
+  for (const phase of ["auth", "headers", "body"] as const) {
+    const idleTimeoutMs = phase === "auth" ? 180_000 : 90_000;
+    const transport = { phase, idleTimeoutMs, elapsedMs: idleTimeoutMs + 20, firstResponseMs: phase === "body" ? 10 : null,
+      lastDataMs: phase === "body" ? 20 : null, chunkCount: phase === "body" ? 1 : 0, receivedBytes: phase === "body" ? 8 : 0 };
+    const upstream = new ProviderError("private-fixture", { stage: "llm", reason: "api_idle_timeout", ...transport, raw: "private-fixture" });
+    const { designer, config } = await fixture(t, { sessionFactory: async () => { throw upstream; } });
+    await assert.rejects(designer.design(definition()), error => {
+      assert.ok(error instanceof ProviderError);
+      if (phase === "auth") assert.match(error.message, /凭据/);
+      return true;
+    });
+    const record = await new ArchitectureDesigner(config).get("weekly");
+    assert.equal(record!.diagnostic!.reason, "api_idle_timeout");
+    assert.deepEqual(record!.diagnostic!.modelTransport, transport);
+    assert.equal(JSON.stringify(record).includes("private-fixture"), false);
+  }
+});
+
 test("当前MiMo架构设计与评审均请求模型最高输出额度", async (t) => {
   const { designer, sessions } = await fixture(t);
   designer.config = { llmConfigured: true, chatUrl: "https://api.xiaomimimo.com/v1/chat/completions",
