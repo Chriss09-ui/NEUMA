@@ -85,6 +85,12 @@ const toolResult = (result: unknown): ToolResult => ({ content: [{ type: "text",
 const issue = (id: string, description: string, remedy: string) => ({ id, blocking: true, description, remedy });
 const designEvidenceHash = (record: StoredArchitectureRecord) => designHash({ evidence: record.evidence, researchGaps: record.researchGaps,
   designResearchCalls: record.designResearchCalls ?? 0 });
+function hasMatchingReviewDispatch(source: StoredArchitectureRecord, record: StoredArchitectureRecord) {
+  // Legacy targets without a staged pipeline retain the candidate and requirement binding.
+  const pipelineId = record.designProgressCheckpoint?.pipelineId;
+  return Boolean(source.reviewDispatchSource) && source.candidateHash === record.candidateHash && source.sourceFingerprint === record.sourceFingerprint
+    && (pipelineId === undefined || source.designProgressCheckpoint?.pipelineId === pipelineId);
+}
 const handoffSchema = object({ issues: { type: "array", minItems: 1, maxItems: 8, items: object({
   id: { ...text(80), pattern: "^[A-Za-z][A-Za-z0-9_-]*$" }, question: text(1000), impact: text(2000),
   requirementIds: { type: "array", items: text(80), minItems: 1, maxItems: 100 },
@@ -288,7 +294,7 @@ export class ArchitectureDesigner {
       && value.designProgressCheckpoint?.pipelineId === record.designProgressCheckpoint?.pipelineId && value.reviewRetryCheckpoint);
     const missingDispatch = record && typeof record.candidateHash === "string" && !Object.hasOwn(record, "reviewDispatchCheckpoint")
       && [...this.records.values()].some(value => value.agentId === id && value.version <= record.version
-        && value.candidateHash === record.candidateHash && value.reviewDispatchSource);
+        && hasMatchingReviewDispatch(value, record));
     const stalledReview = record && ["failed", "cancelled"].includes(record.status) && !record.review
       && (architectureReviewFailureStalled(readReviewProgressCheckpoint(record)?.diagnostic)
         || architectureReviewFailureStalled(readArchitectureFidelityProgress(record)?.state.diagnostic));
@@ -2088,8 +2094,7 @@ export class ArchitectureDesigner {
           delete record.reviewJudgmentCheckpoint;
         }
         // Attach review progress only after the exact candidate exists, never to an unsubmitted revision.
-        const dispatchSource = [...attemptHistory].sort((a, b) => b.version - a.version).find(value => value.candidateHash === record.candidateHash
-          && value.sourceFingerprint === record.sourceFingerprint && value.reviewDispatchSource);
+        const dispatchSource = [...attemptHistory].sort((a, b) => b.version - a.version).find(value => hasMatchingReviewDispatch(value, record));
         if (dispatchSource?.reviewDispatchSource) {
           record.reviewDispatchSource = dispatchSource.reviewDispatchSource;
           if (dispatchSource.reviewDispatchCheckpoint !== undefined) record.reviewDispatchCheckpoint = structuredClone(dispatchSource.reviewDispatchCheckpoint);

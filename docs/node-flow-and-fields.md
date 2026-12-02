@@ -97,6 +97,10 @@
 
 ## 三、节点 2：阶段化架构设计（`src/architecture/`）
 
+构建入口先核对活动定义、最新就绪架构及其交付路径。需求指纹和后续义务摘要均相同、原方案仍能承接其冻结义务和验收时，直接返回原版本。旧无代码方案若含研发义务或依赖交付包的验收，宿主把当前确认需求交给新版蓝图，旧版已完成的设计阶段保存在原记录。
+
+使用模拟模型在 `4cdb835` 发布的三份记录回放构建。带冻结研发义务和仅带研发验收的两个样本都保存了新版蓝图，在模块开始时取消后，旧版仍可使用且落盘记录一致。普通对话样本直接返回原版本，模型调用为零。[构建入口回归](../test/architecture/architecture-deferred-verification.test.mts)
+
 > 蓝图派单后，各模块按依赖提交。宿主先组装候选并核验，再由整合节点处理允许修改的字段，通过程序检查后进入独立评审。新设计在 `architecture.json` 的 `designProgressCheckpoint` 保存 v7 检查点，蓝图派单协议为 `module-handoff-v3`，交付的候选为 schema 3。这三个版本分别标识恢复格式、节点交接和候选结构。历史检查点按各自版本读取。[设计管线](../src/architecture/architecture-design-pipeline.mts) · [架构基线](../ARCHITECTURE.md)
 
 ### 2.1 子节点：蓝图（blueprint）
@@ -229,6 +233,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 > 宿主绑定完整候选、正式需求、证据和平台快照。主评审及分组评审收到任务、当前进度和只读资料目录 `materialFiles`，用 `read_architecture_file` 按文件名和路径读取所需原文。报告可用 `{file:"candidate.json",path:"/components"}` 指明依据。宿主校验位置与版本后，在 `architecture.json` 保存评审结果和尝试记录。[评审输入](../src/architecture/architecture-model-context.mts) · [资料文件](../src/architecture/architecture-material-files.mts)
 
 子组按 `assignment.ids` 提交自己负责的结果行。若某组对同一主题同时提交通过和阻塞意见，程序退回该组。当其他组的 `issues[].checkId` 指向主责组已通过的主题且 `blocking:true` 时，分派汇总将副本中对应的 `checks[].passed` 置为 `false`，`evidence` 列出来源组。逐组 JEV 从 `groups[*].parts` 的原稿取意见。主责组原判通过时，相关阻塞全部撤销则该项通过，保留任一条则未通过。[分组评审](../src/architecture/architecture-review-dispatch.mts) · [JEV 判定](../src/architecture/architecture-review-judgment.mts)
+
+分组评审按 `sourceFingerprint`、`candidateHash` 和当前蓝图的 `pipelineId` 续接。新蓝图生成相同候选时，按本轮配置分派评审。旧分组结果和 JEV 判定留在原版本。[同候选跨蓝图回归](../test/architecture/architecture-design-integration.test.mts)
 
 进入局部修订时，控制器核对原分组检查点的策略版本、候选、材料、分组、模型、逐条回执和完成摘要。与原评审一致的现行终判直接提供待改意见。原来源没有 JEV、未完成或使用旧策略时沿原修订复判流程，已有 `reviewRevisionJudgment` 时优先恢复它。分组修订可按需读取原 `deferredVerifications.json`，补丁合并后重新校验交付路径。[架构修订与恢复](../ARCHITECTURE.md#45-修订路径)
 
@@ -462,6 +468,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 节点 | 输入 | 输出 | 持久化 |
 | --- | --- | --- | --- |
 | 1 需求澄清与确认 | 用户消息 + 材料 + 评估 | `RequirementDraft` + `TaskSpecV1` + `RequirementReceipt` | `requirements.json` |
+| 构建入口 | 已确认需求 + 活动定义 + 最新架构的冻结义务与验收 | 可直接复用的原版本，或交架构处理的构建请求 | `definition.json`、`architecture.json` |
 | 2.1 蓝图 | requirements + taskSpec + 冻结验证义务（如有） + 平台快照 + 预算 | `ArchitectureBlueprint` | `architecture.json`→checkpoint.blueprint |
 | 2.2 模块（最多同时 3 个） | assignment + blueprint + dependencyInterfaces + requirements | `ArchitectureModule` | →checkpoint.modules[] |
 | 2.3 程序组装 | blueprint + modules | 基底候选及冲突清单 | 交整合节点，以 baseHash 绑定 |

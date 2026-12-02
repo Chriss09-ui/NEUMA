@@ -505,6 +505,24 @@ test("样例未达到新格式就回蓝图，新增能力从正式设计开始",
   });
 });
 
+test("新蓝图独立评审相同候选时按本轮配置分派，旧版已完成分组留在原记录", { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  f.designer.config.jevApiKey = "fixture-only";
+  const previous = await f.run();
+  assert.equal(previous.status, "passed"); assert.ok(previous.reviewDispatchCheckpoint); assert.ok(previous.reviewJudgmentCheckpoint);
+  delete f.designer.config.jevApiKey;
+  const start = f.requests.length;
+  const next = await f.run();
+  assert.equal(next.status, "passed");
+  assert.equal(next.candidateHash, previous.candidateHash);
+  assert.notEqual(next.designProgressCheckpoint?.pipelineId, previous.designProgressCheckpoint?.pipelineId);
+  assert.ok(f.requests.slice(start).some(request => request.kind === "reviewer"));
+  assert.equal(next.reviewDispatchCheckpoint, undefined); assert.equal(next.reviewJudgmentCheckpoint, undefined);
+  await f.reload();
+  assert.equal((await f.designer.get(f.definition.id))?.designRecovery, undefined);
+  assert.deepEqual((await f.designer.getVersion(f.definition.id, previous.version))?.reviewDispatchCheckpoint, previous.reviewDispatchCheckpoint);
+});
+
 test("真实Pi把扁平蓝图、模块正文和编码用例装配为正式候选，整合按目标类型还原并持久保存", { timeout: 30000 }, async t => {
   const f = await fixture(t, { compactHandoffs: true, encodedIntegrationValue: true });
   const built = await f.run();

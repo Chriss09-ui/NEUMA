@@ -33,7 +33,7 @@
 | 主对话页面怎样打开历史、接收消息或进入助手迭代 | [主对话页面](public/main-agent.ts) → [HTTP 路由](src/server.mts) → [主助理控制器](src/main/main-agent.mts) | [协作界面](test/collaboration/collaboration-ui.test.mts)、[主助理](test/collaboration/main-agent.test.mts) |
 | 一份需求何时可以确认并交给架构层 | [主对话的需求处理](src/main/main-requirements.mts)、[预审与确认回执](src/requirements/consultation.mts) | [需求测试](test/requirements) |
 | 蓝图如何派单、模块如何组装，评审模型能看到哪些材料 | [架构控制器](src/architecture/architecture.mts)、[设计管线](src/architecture/architecture-design-pipeline.mts)、[各角色的输入](src/architecture/architecture-model-context.mts) | [设计管线](test/architecture/architecture-design-pipeline.test.mts)、[模型实际收到的材料](test/architecture/architecture-model-context.test.mts) |
-| 哪些验收必须进入研发，局部修订如何核对分流 | [交付路径校验](src/architecture/architecture-stage-semantics.mts)、[完整候选契约](src/architecture/architecture-contract.mts) | [阶段校验](test/architecture/architecture-design-stages.test.mts)、[评审修订](test/architecture/architecture-review-revision.test.mts) |
+| 哪些验收必须进入研发，构建复用和局部修订如何核对分流 | [构建入口](src/agents/agent-prototype.mts)、[交付路径校验](src/architecture/architecture-stage-semantics.mts)、[完整候选契约](src/architecture/architecture-contract.mts) | [旧版构建复用](test/architecture/architecture-deferred-verification.test.mts)、[阶段校验](test/architecture/architecture-design-stages.test.mts)、[评审修订](test/architecture/architecture-review-revision.test.mts) |
 | JEV 复核一条争议时收到哪些原文、如何检查普通上下文容量 | [架构取材](src/architecture/architecture-judgment-materials.mts)、[研发取材](src/development/development-judgment-materials.mts)、[逐题预算](src/runtime/jev-material.mts) | [架构判定](test/architecture/architecture-review-judgment.test.mts)、[研发判定与恢复](test/development/development.test.mts) |
 | 研发在哪个任务停下，恢复后怎样计算退回次数 | [研发控制器](src/development/development.mts)、[按责任任务计数的策略](src/development/development-policy.mts) | [研发会话恢复](test/development/development-session-recovery.test.mts) |
 | 已交付的助手如何处理私聊和应用页面信息 | [工作助手](src/agents/agent-prototype.mts)、[应用对话上下文](src/applications/application-context.mts) | [工作助手测试](test/agents/agent-prototype.test.mts)、[应用上下文测试](test/applications/application-context.test.mts) |
@@ -97,7 +97,9 @@
 
 正式迭代以该助手已保存的需求为基准，按字段、约束和任务条目生成变更摘要。用户只确认新增、修改和移除的承诺，完整需求可展开查看。保存时在同一助手的写入队列内核对基准，遇到其他对话已保存的变更，先重新展示差异。对于旧版误收的单一偏好，主对话核对最近一次对应的需求确认、之后所有消息和当前交付状态。只有这些记录都指向同一项偏好时才提供“只保存这项偏好”。保存后恢复该助手最新的正式需求，这几条旧消息保留在历史中。
 
-正式需求确认后，架构入口先比较新版与当前已发布方案。无专属连接或对外动作、原验收均可在对话中完成的 v3 轻量助手，若变化仅涉及输出布局（编号列表、无序列表、Markdown 表格）、条目或数据行数量（2 至 10）、中文或英文输出，可在蓝图之前局部修订工作指令。程序核对新旧需求、平台能力和原有方案，保留原验收并补上新格式的检查。使用虚构的材料齐全和材料不足两种样例，在无工具会话中运行候选指令，由程序检查格式、独立会话核对实际输出与原有业务承诺。验证成功才按同一助手的新版本发布，并记录基底、候选与样例证据。差异超出上述范围或样例未通过时，进入原有架构设计。新建助手及需更改页面、代码或权限的需求沿用正式设计与评审。
+再次构建时，宿主核对活动定义与最新就绪架构的绑定，并用旧方案冻结的 `deferredVerifications` 和 `design.acceptance` 检查其交付路径。需求指纹、后续义务摘要一致且交付路径合规时，直接返回原版本，模型调用为零。旧版轻量方案若带研发义务或依赖研发交付包的验收，有任务规格的构建从新版蓝图开始，按本次确认的需求重新设计和评审。原版的发布记录、检查点与用量保留，查看和使用活动定义仍按原发布绑定核对。
+
+交付路径合规、无专属连接或对外动作、原验收均可在对话中完成的 v3 轻量助手，若正式需求变化仅涉及输出布局（编号列表、无序列表、Markdown 表格）、条目或数据行数量（2 至 10）、中文或英文输出，可在蓝图之前局部修订工作指令。程序核对新旧需求、平台能力和原有方案，保留原验收并补上新格式的检查。使用虚构的材料齐全和材料不足两种样例，在无工具会话中运行候选指令，由程序检查格式、独立会话核对实际输出与原有业务承诺。验证成功才按同一助手的新版本发布，并记录基底、候选与样例证据。差异超出上述范围或样例未通过时，进入原有架构设计。新建助手及需更改页面、代码或权限的需求沿用正式设计与评审。
 
 实现：`src/architecture/`（控制器 `architecture.mts`，契约 `architecture-contract.mts`，平台事实 `platform-contract.mts`，规程 `architecture-prompts.mts`，阶段管线 `architecture-design-pipeline.mts` / `architecture-design-stages.mts`，评审进度/分批/证据、反馈账本、保真复核、模型上下文等模块）。测试：`architecture*.test.mts`、`platform-contract.test.mts`、`architecture-design-stages.test.mts` 等。
 
@@ -196,7 +198,7 @@ v1–v6 检查点按原契约验证、续跑并保存结果。v6 派单已用正
 
 ### 4.6 恢复与例外授权
 
-新版本尚无候选时不挂载上一版的分组评审。设计稿真正保存后，只续接与该候选及需求来源一致的评审进度。兼容旧版误复制评审的未提交范围修订：须逐项核验原范围否定、修订基底版本、候选摘要、完整阶段检查点及原分派；全部一致才把该评审视为基底历史，继续设计。任一绑定损坏仍停止，不删除旧报告、重置累计次数或把别版评审算成本版结论。
+形成完整候选后，控制器按候选摘要和需求指纹查找可续接的分组评审。当前设计有 `designProgressCheckpoint.pipelineId` 时，分派记录还须属于同一轮蓝图。读取进度时按同一范围判断分组检查点是否缺失。因此新蓝图即使产出相同候选，也按本轮配置开展独立评审，旧版分组结果和 JEV 回执留在原记录。兼容旧版误复制评审的未提交范围修订：须逐项核验原范围否定、修订基底版本、候选摘要、完整阶段检查点及原分派；全部一致才把该评审视为基底历史，继续设计。任一绑定损坏仍停止，不删除旧报告、重置累计次数或把别版评审算成本版结论。
 
 所有例外入口都是用户显式操作、授权先行持久保存、逐级核验来源；不点击、普通重新生成、刷新或重启不签发新额度。设计调用次数的追加授权仅保留在未启用 `submissionPolicy` 的历史路径；当前内容五次与连续格式三次的独立计数不领取额外调用次数，达到对应上限也不能用旧的追加两次请求绕过。
 

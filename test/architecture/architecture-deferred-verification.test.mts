@@ -9,11 +9,13 @@ import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import { ArchitectureDesigner, architectureVerificationContext } from "../../src/architecture/architecture.mjs";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
+import { AgentStorage } from "../../src/agents/agent-storage.mjs";
 import { createPlatformSnapshot } from "../../src/architecture/platform-contract.mjs";
 import { designHash, requirementItems } from "../../src/architecture/architecture-contract.mjs";
 import { contentHash, substantiveRequirementHash } from "../../src/requirements/task-spec.mjs";
@@ -218,4 +220,54 @@ test("同需求新出现验证义务不能复用旧架构缓存，失败候选�
   assert.equal(next.architecture!.status, "needs_evidence"); assert.ok(next.architecture!.deferredVerifications);
   assert.equal(objectFields(next.agent).fingerprint, objectFields(previous.agent).fingerprint);
   assert.deepEqual(next.agent!.architectureRef, previous.agent!.architectureRef);
+});
+
+test("旧版轻量交付在构建入口按冻结义务和验收决定是否从新蓝图开始", async t => {
+  // 4cdb835 published these three versions using draft(), consultation() and local model fixtures.
+  // Keep the original bindings, completed stages and review receipts together for the historical reader.
+  const archive = await readFile(new URL("../fixtures/published-light-delivery.json.br", import.meta.url));
+  const examples = objectFields(JSON.parse(brotliDecompressSync(archive).toString("utf8")));
+  for (const scenario of ["deferred", "adapter", "conversation"]) await t.test(scenario, async child => {
+    const root = await mkdtemp(join(tmpdir(), "neuma-published-light-")), storage = new AgentStorage({ dataDir: root });
+    child.after(() => rm(root, { recursive: true, force: true }));
+    const files = objectFields(examples[scenario]);
+    for (const name of ["architecture.json", "definition.json", "requirements.json"]) await storage.writeJson("agent", name, files[name]);
+    const stop = new AbortController(), calls: unknown[] = [], model = sessions();
+    const agents = new PrototypeAgents({ config: { llmConfigured: true }, cwd: root, dataDir: root, storage,
+      sessionFactory: async options => {
+        const session = await model(options);
+        return { ...session, async prompt(text) {
+          const stage = objectFields(options.sessionStorage?.binding).stage;
+          calls.push(stage);
+          if (stage === "module") { stop.abort(); return; }
+          return session.prompt(text);
+        } };
+      } });
+    try {
+      const active = await agents.getActiveRuntime("agent");
+      assert.ok(active);
+      const old = active.architecture, input = { id: old.agentId, name: old.name, draft: old.draft };
+      assert.equal(old.status, "passed"); assert.equal(old.delivery, "ready");
+      assert.equal(old.design?.profile, "light"); assert.ok(old.designProgressCheckpoint?.pipelineId);
+      assert.equal(recordArray(objectFields(old.deferredVerifications).issues ?? []).some(row => row.stage === "development"), scenario === "deferred");
+      assert.equal(old.design.acceptance.some(row => row.verification?.adapterId === "action"), scenario !== "conversation");
+      if (scenario === "conversation") {
+        const reused = await agents.build(input);
+        assert.deepEqual(reused.agent?.architectureRef, { version: old.version, candidateHash: old.candidateHash });
+        assert.equal(reused.architecture?.version, old.version); assert.deepEqual(calls, []);
+      } else {
+        await assert.rejects(agents.build(input, { signal: stop.signal }), error => failureFields(error).diagnostic?.reason === "cancelled");
+        const next = await agents.getArchitecture(input.id);
+        assert.deepEqual(calls, ["blueprint", "module"]);
+        assert.equal(next?.version, old.version + 1); assert.equal(next.status, "cancelled");
+        const checkpoint = next.designProgressCheckpoint;
+        assert.ok(checkpoint); assert.notEqual(checkpoint.pipelineId, old.designProgressCheckpoint.pipelineId);
+        assert.equal(objectFields(objectFields(objectFields(checkpoint.blueprint).result).global).profile, "custom");
+        assert.equal(next.revisionSource, undefined);
+      }
+      assert.deepEqual((await agents.getActiveRuntime(input.id))?.architecture, old);
+      const history = recordArray((await storage.readJson(input.id, "architecture.json"))?.records);
+      assert.deepEqual(history.find(record => record.version === old.version), old);
+    } finally { await agents.close(); }
+  });
 });

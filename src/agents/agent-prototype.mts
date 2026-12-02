@@ -35,6 +35,7 @@ import { ArchitectureDesigner, architectureVerificationContext } from "../archit
 import { latestDevelopmentFailure, readHistoricalDevelopmentRun, savedDevelopmentRevisionSource, developmentFailureFromSavedSource,
   readHistoricalPlanningReference } from "../architecture/architecture-development-revision.mjs";
 import { supportedArchitectureVersion, requiresDevelopment, designHash } from "../architecture/architecture-contract.mjs";
+import { architectureDeliveryIssues } from "../architecture/architecture-stage-semantics.mjs";
 import { platformCapabilitySnapshotCompatible, createPlatformSnapshot } from "../architecture/platform-contract.mjs";
 import { DevelopmentController, developmentSummary } from "../development/development.mjs";
 import { AgentStorage } from "./agent-storage.mjs";
@@ -1353,8 +1354,12 @@ export class PrototypeAgents {
       const consultation = await this.getRequirementConsultation(definition.id) ?? undefined;
       const deferred = await architectureVerificationContext(definition.draft, consultation,
         createPlatformSnapshot({ allowNetwork: networkAllowed(definition.draft) }));
-      if (previous?.fingerprint === definition.fingerprint && this.approvedDefinition(previous, latest)
-        && latest?.delivery === "ready" && (objectFields(latest.deferredVerifications).hash ?? null) === (deferred.context?.hash ?? null))
+      const reusableDelivery = latest?.delivery === "ready" && latest.design !== null && this.approvedDefinition(previous, latest)
+        && architectureDeliveryIssues(latest.design, "design", {
+          deferredVerifications: latest.deferredVerifications, acceptance: latest.design.acceptance,
+        }).length === 0;
+      if (reusableDelivery && previous?.fingerprint === definition.fingerprint
+        && (objectFields(latest.deferredVerifications).hash ?? null) === (deferred.context?.hash ?? null))
         return { agent: cloneAgent(previous), architecture: latest };
       this.configured();
       let developmentFailure = null;
@@ -1383,8 +1388,7 @@ export class PrototypeAgents {
       const requestedRepair = objectFields(input).architectureRepair;
       const initialRepair = requestedRepair === undefined ? automaticRevision(latest) : requestedRepair;
       const canTryInstructionChange = initialRepair === undefined && previous && definition.draft.taskSpec
-        && previous.fingerprint !== definition.fingerprint && !previous.execution && latest?.delivery === "ready"
-        && !requiresDevelopment(latest.design) && this.approvedDefinition(previous, latest);
+        && previous.fingerprint !== definition.fingerprint && !previous.execution && reusableDelivery && !requiresDevelopment(latest.design);
       const designOptions = { signal: controller.signal, onProgress, consultation, developmentFailure, historicalPlanningReference,
         ...(canTryInstructionChange ? { publishedArchitecture: { version: latest.version, candidateHash: latest.candidateHash! },
           runInstructionSample: (instructions: string, sample: string, signal?: AbortSignal, onModelCall?: ExecutionOptions["onModelCall"]) =>
