@@ -106,13 +106,14 @@ async function sdkFixture(t: test.TestContext, { invalidPlan = false, sdkInvalid
       const called = body.messages.filter((message) => message.role === "assistant")
         .flatMap((message) => message.tool_calls ?? []).map((call) => call.function.name);
       const key = role === "reviewer" ? `reviewer-${payload.mode}` : role;
+      const opening = !requests.some(previous => previous.key === key);
       requests.push({ key, names, body, payload });
       const filesPlan = (plan.schemaVersion ?? 0) >= 2;
       const expected = role === "planner" ? filesPlan ? ["read", "write", "edit", "save_plan_cases", "edit_plan_cases", "save_plan_json", "update_plan_json", "list_plan_files", "read_plan_diagnostics", "read_plan_file", "submit_development_blocker", "submit_development_plan"] : ["list_code_files", "read_code_file", "submit_development_blocker", "submit_development_plan"]
         : role === "developer" ? ["list_code_files", "read_code_file", "run_development_checks", "submit_development_work", ...(filesPlan ? ["read", "write", "edit"] : ["write_code_file"])]
           : payload.mode === "plan" ? ["submit_development_review"] : ["list_code_files", "read_code_file", "submit_development_review"];
       assert.deepEqual(names, [...expected, "read_development_context", "read_development_history", ...(role === "reviewer" ? [] : ["web_search", "web_fetch"])].sort());
-      if (!called.length) {
+      if (opening) {
         assert.equal(body.messages.some((message) => ["assistant", "tool"].includes(message.role)), false);
         assert.doesNotMatch(JSON.stringify(body.messages), /PRIVATE_SESSION_FINISH/);
       }
@@ -159,13 +160,14 @@ async function sdkFixture(t: test.TestContext, { invalidPlan = false, sdkInvalid
           rejectedWriteChecks.push("nested-coercion");
         }
         const rejectedValues = structuredRejectedValues.length ? structuredRejectedValues : structuredValuePrimitive ? [7] : [];
-        if (allWrites.length < rejectedValues.length) {
+        if (structuredPlan && repairCase && called.includes("submit_development_plan")) {
+          if (called.includes("update_plan_json")) { name = "submit_development_plan"; args = { indexPath }; }
+          else { name = "update_plan_json"; args = { path: "cases.json", updates: [{ pointer: "/0", value: cases[0] }] }; }
+        } else if (allWrites.length < rejectedValues.length) {
           name = "save_plan_json"; args = { path: indexPath, value: rejectedValues[allWrites.length] };
         } else if (!writes.some((item: { path: string; }) => item.path === indexPath)) {
           name = writer; const value = { ...index, caseFiles: ["cases.json"] };
           args = { path: indexPath, ...(structuredPlan ? { value: structuredValueString ? JSON.stringify(value) : value } : { content: JSON.stringify(value) }) };
-        } else if (structuredPlan && repairCase && called.includes("submit_development_plan") && !called.includes("update_plan_json")) {
-          name = "update_plan_json"; args = { path: "cases.json", updates: [{ pointer: "/0", value: cases[0] }] };
         } else if (!writes.some((item: { path: string; }) => item.path === "cases.json") || (!structuredPlan && missingActionMocks && called.includes("submit_development_plan") && writes.filter((item: { path: string; }) => item.path === "cases.json").length < 2)) {
           name = dedicatedCases ? "save_plan_cases" : writer;
           const batch = structuredClone(cases);
@@ -179,7 +181,8 @@ async function sdkFixture(t: test.TestContext, { invalidPlan = false, sdkInvalid
           if (caseCalls.length === 1) { batch[0]!.input = 7; batch[0]!.assertions[0]!.expectedJson = 7; }
           args = { path: "cases.json", cases: batch };
         } else if (!called.includes("submit_development_plan") || repairCase) { name = "submit_development_plan"; args = { indexPath }; }
-      } else if (!name && role === "planner" && (!called.includes("submit_development_plan") || sdkInvalidPlan || missingActionMocks)) {
+      } else if (!name && role === "planner" && (invalidPlan ? !toolCalls.some(call => call.name === "submit_development_plan")
+        : !called.includes("submit_development_plan") || sdkInvalidPlan || missingActionMocks)) {
         name = "submit_development_plan";
         args = sdkInvalidPlan && (!repairSubmission || !called.includes("submit_development_plan"))
           ? { ...plan, summary: "PRIVATE_SUBMISSION_VALUE_".repeat(240) }
@@ -297,7 +300,8 @@ test("真实Pi结构化计划被程序拒绝时不能继续开发或用自然语
   assert.equal(result.plan, null); assert.equal(result.package, null);
   assert.equal(fixture.checks.length, 0); assert.equal(fixture.sessions.length, 1);
   assert.deepEqual(fixture.toolCalls.map(({ name }) => name), ["submit_development_plan"]);
-  const rejection = recordArray(objectFields(fixture.requests.at(-1)!.body).messages).findLast((message) => message.role === "tool");
+  const rejection = fixture.requests.flatMap(request => recordArray(objectFields(request.body).messages))
+    .find(message => message.role === "tool" && textOf(message.content).includes("invalid_entrypoint"));
   assert.match(textOf(rejection!.content), /plan\.entrypoint \[invalid_entrypoint\]/);
   assert.match(textOf(rejection!.content), /所选语言.*任务 files/);
   assert.doesNotMatch(textOf(rejection!.content), /outside\.mjs|Received arguments/);
@@ -382,9 +386,13 @@ test("真实Pi精确拒绝基本值工具参数及夹具根类型，原会话纠
   assert.doesNotMatch(textOf(feedback.at(-1)!.content), /PRIVATE_JSON_VALUE|Received arguments/);
   assert.equal(fixture.toolCalls[0]!.name, "save_plan_json"); assert.equal(typeof objectFields(fixture.toolCalls[0]!.args).value, "number");
   assert.equal(typeof objectFields(fixture.toolCalls[1]!.args).value, "object", "原会话纠正非法基本值，宿主不改写该值");
-  const draftFeedback = requests.flatMap((item) => recordArray(objectFields(item.body).messages).filter((message) => message.role === "tool")).map((message) => textOf(message.content))
-    .find((text) => text.includes("action_input_invalid") && text.includes("完整动作入参对象"));
-  assert.ok(draftFeedback); assert.match(draftFeedback, /"expectedType":"object".*"receivedType":"string"/);
+  const issue = result.submissionAttempts!.flatMap(attempt => attempt.issues).find(issue =>
+    issue.reason === "action_input_invalid" && issue.path === "plan.cases[0].input");
+  assert.ok(issue); assert.equal(issue.expectedType, "object"); assert.equal(issue.receivedType, "string");
+  assert.match(issue.remedy, /整个动作入参|完整动作入参/);
+  const draftFeedback = requests.flatMap(item => recordArray(objectFields(item.body).messages).filter(message => message.role === "tool"))
+    .map(message => textOf(message.content)).find(text => text.includes(issue.path) && text.includes(issue.reason) && text.includes(issue.remedy));
+  assert.ok(draftFeedback); assert.match(draftFeedback, /"expectedType":"object"/); assert.match(draftFeedback, /"receivedType":"string"/);
   assert.doesNotMatch(draftFeedback, /PRIVATE_BUSINESS_JSON/);
   const planner = fixture.sessions[0];
   const history = (await readFile(planner!.session.sessionFile!, "utf8")).trim().split("\n").map(value => JSON.parse(value));

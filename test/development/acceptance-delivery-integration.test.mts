@@ -98,7 +98,7 @@ function plan(requirements:RequirementItem[]) {
 
 function modelFactory(state:ModelFixtureState) {
   let largeCandidate: ArchitectureDesign | undefined, largeBlueprint: ArchitectureBlueprint | undefined;
-  const capacityAcceptanceIds: string[] = [];
+  const capacityCaseSources = new Map<string, string>();
   const stages = createArchitectureStageSessionFactory((payload) => {
     const candidate = design(payload.requirements);
     if (state.managed) candidate.execution!.hosting = "managed";
@@ -137,9 +137,11 @@ function modelFactory(state:ModelFixtureState) {
               module.steps = [{ ...largeCandidate.steps[0]!, id: key, componentId: key, dependsOn: [{ moduleId: "core", id: largeCandidate.steps[0]!.id }] }];
               module.coverage = assignment.requirementIds.map(requirementId => ({ requirementId, componentIds: [key], verification: "核对本组全部冻结要求" }));
               module.failureHandling = []; module.decisions = [];
-              const acceptanceId = `${key}_acceptance`; capacityAcceptanceIds.push(acceptanceId);
-              module.acceptance = [{ ...largeCandidate.acceptance[0]!, id: acceptanceId, requirementIds: assignment.requirementIds,
-                expected: "正常输入真实转换并保存完整文件，超过长度边界明确拒绝，保存失败明确返回失败；全部按原冻结断言核对。" }];
+              module.acceptance = largeCandidate.acceptance.filter(row => row.verification?.adapterId === "action").map(row => {
+                const id = `${key}_${row.id}`;
+                capacityCaseSources.set(id, row.id);
+                return { ...row, id, requirementIds: assignment.requirementIds };
+              });
             }
             await tools.submit_architecture_module!.execute(key, module);
           } else await tools.submit_architecture_integration!.execute("integration", { baseHash: payload.baseHash, updates: [] });
@@ -177,7 +179,7 @@ function modelFactory(state:ModelFixtureState) {
             const { cases: _cases, activationChecks: _activation, ...outline } = value;
             outline.tasks = largeBlueprint!.modules.map((module, index) => ({ id: `dev_${index}`, title: `实现第${index + 1}组转换要求`,
               description: "保持公开接口，逐组验证转换、边界和失败义务", requirementIds: module.requirementIds,
-              acceptanceIds: module.id === "core" ? ["valid", "boundary", "tool_failure"] : [`${module.id}_acceptance`],
+              acceptanceIds: value.tasks[0]!.acceptanceIds.map(id => module.id === "core" ? id : `${module.id}_${id}`),
               dependsOn: index ? [`dev_${index - 1}`] : [], files: ["actions.mjs"] }));
             await tools[submit]!.execute("outline", { plan: outline,
               actionOwners: [{ actionId: "normalize", taskId: "dev_0", acceptanceId: "valid" }],
@@ -186,8 +188,8 @@ function modelFactory(state:ModelFixtureState) {
             const scope = payload.caseAssignments as { rows: { taskId?: string; acceptanceId: string }[]; activation: boolean };
             const prefix = `g${String(assignment.id).slice("cases_".length)}_`;
             const cases = scope.rows.flatMap((row, group) => {
-              const selected = scope.activation ? value.cases.slice(0, 2) : capacityAcceptanceIds.includes(row.acceptanceId)
-                ? value.cases : value.cases.filter(item => item.acceptanceId === row.acceptanceId);
+              const sourceId = capacityCaseSources.get(row.acceptanceId) ?? row.acceptanceId;
+              const selected = scope.activation ? value.cases.slice(0, 2) : value.cases.filter(item => item.acceptanceId === sourceId);
               return selected.map((original, index) => {
                 const { taskId: _task, ...body } = original;
                 return { ...body, id: `${prefix}${group}_${index}`, acceptanceId: row.acceptanceId,
@@ -199,9 +201,10 @@ function modelFactory(state:ModelFixtureState) {
         }
         else if (submit === "submit_development_plan") {
           const value = plan(payload.requirements), { cases, ...index } = value;
-          for (const acceptanceId of capacityAcceptanceIds) {
+          for (const [acceptanceId, sourceId] of capacityCaseSources) {
             index.tasks[0]!.acceptanceIds.push(acceptanceId);
-            for (const original of value.cases.slice(0, 3)) cases.push({ ...structuredClone(original), id: `${original.id}_${acceptanceId}`, acceptanceId });
+            const original = cases.find(row => row.acceptanceId === sourceId)!;
+            cases.push({ ...structuredClone(original), id: `${original.id}_${acceptanceId}`, acceptanceId });
           }
           if (state.managed) {
             index.runtime = "managed-service";
@@ -285,6 +288,10 @@ test("120项需求及超过512KB的完整依据经确认、保存、架构、研
   const plannedRequirements = record!.plan!.tasks.flatMap(task => task.requirementIds);
   assert.deepEqual(plannedRequirements.slice().sort(), ids.slice().sort());
   assert.ok(record!.plan!.tasks.every(task => task.requirementIds.length <= 24));
+  for (const task of record!.plan!.tasks) {
+    const cases = record!.plan!.cases.filter(row => row.taskId === task.id);
+    assert.deepEqual(cases.map(row => JSON.parse(String(row.assertions[0]!.expectedJson)).error).sort(), ["", "save_failed", "too_long"]);
+  }
   assert.deepEqual(record!.architecture.design.coverage.map((item) => item.requirementId).sort(), ids.slice().sort());
   assert.deepEqual(record!.architecture.draft, f.draft);
   assert.equal(record!.acceptanceLedger!.items.find((item) => item.acceptanceId === "business")!.status, "passed");

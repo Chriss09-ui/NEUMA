@@ -4,12 +4,14 @@ import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mj
 
 const PLANNING_HANDOFF_GUIDE = "架构或环境缺口用本轮公开的submit_development_blocker报告；同轮附带的修订方案只保存为未验证草稿，不能视为计划通过。报告仍须核对当前来源和引用，接受后等待上游处理。";
 
+const CASE_DESIGN_GUIDE = "按实际验收点覆盖核心正常路径和必要的异常、边界，通常每个验收点 1～2 例，覆盖充分就停。每例通常用 2～6 条关键断言验证业务结果与错误信号，保留验收明确要求的细节。不要为凑上限重复变体，或把内部子字段拆成数十条断言。普通样本直接用简短字面量，仅在明确测试长度或体积上限时用声明式夹具生成大文本。files.write 等模拟回执只填业务实际使用或验收明确要求的字段。cases 和 activationCases 直接提交原生 JSON 数组，不要编码成字符串。";
+
 const INPUT_VALIDATION_GUIDE = "输入检查的分工以本项已批准验收为准：input-contract只证明平台入口拒绝，action必须执行业务代码并核对约定结果。若要求代码检查错误输入，规划须用平台支持的原始数据容器把待校验内容送到代码，业务限制仍由代码严格执行，输出契约同时容纳约定错误。用例、开发和评审使用同一份当前接口；不得因入口冲突改验收类型、删负例或削弱断言。发现接口与验收不兼容时修正规划，不要求用例组改接口。";
 
 export function developmentNodePrompt(kind: string) {
-  const task = kind === "planner" ? "把已批准架构拆为有依赖顺序的任务，冻结具体输入与预期断言，通过规划材料工具保存并提交计划。先按需读取planSchema及planningFiles的相关结构，不凭记忆造字段。真实架构或环境缺口可按planningBlockerContract正式报告。"
+  const task = kind === "planner" ? `把已批准架构拆为有依赖顺序的任务，冻结具体输入和预期断言，通过本轮工具提交计划。先按需读取planSchema及planningFiles的相关结构。真实架构或环境缺口可按planningBlockerContract正式报告。设计用例时，${CASE_DESIGN_GUIDE}`
     : kind === "developer" ? "仅实现当前task授权文件和验收，修复已有失败；保持冻结输入、预期及其他任务行为。run_development_checks执行当前任务及已完成任务的回归，整体验收另查全量用例。提交真实变更与未完成事项。"
-      : "独立审查当前mode对应的计划或代码及真实报告，逐条核对需求和验收；程序失败、未运行或证据不足不能判通过。仅提交本轮subjectHash的结论。";
+      : "独立审查当前mode对应的计划或代码及真实报告，逐条核对需求和验收。覆盖必要行为与安全边界即可，不因用例、断言或模拟回执精简而打回。程序失败、未运行或证据不足不能判通过。仅提交本轮subjectHash的结论。";
   return `你是NEUMA研发${kind}。${task}${kind === "planner" ? `\n${TASK_ACCEPTANCE_GUIDE}\n${OUTLINE_OWNERSHIP_GUIDE}\n${PLANNING_HANDOFF_GUIDE}` : ""}
 ${INPUT_VALIDATION_GUIDE}
 ${FAILURE_ACCEPTANCE_GUIDE}
@@ -60,7 +62,8 @@ managed-service 的 application 保留 actions/page/stateVersion/evidenceIds 字
 数据版本更新必须提供service.migration:{fromVersion,actionId,verifyActionId}，两个动作均visibility=internal且各有验收用例。迁移输入固定为{fromVersion,toVersion}；ctx.files.list({directory:"business"|"draft"|"workspace",offset?})返回分页文件列表，ctx.files.read({file,offset?})返回text和nextOffset，写入仅通过ctx.files.write({file,content})。business与draft中的每条JSON必须保留state/version并将stateVersion更新为toVersion；workspace/inputs保留原样。迁移只处理隔离的数据副本，验证返回{valid:true}，正式切换有备份和源数据校验，不能仅改版本号。
 输入输出结构严格使用上下文 valueSchemaGuide 及提交工具 inputSchema/outputSchema 字段说明；这些说明与实际校验器同源。不使用未列出的JSON Schema关键词，不能根据工具字段允许自由对象就推定任意规则可用；完整程序业务校验仍须实现。
 node-action 和 managed-service 测试的input、替身argsJson/resultJson和断言expectedJson共用以下编码规则：${TEST_JSON_VALUE_GUIDE} 每例增加actionId和mocks数组；替身的capability只能选testCapabilities.mockableTools中的真实ctx工具，argsJson为调用参数，resultJson为模拟回执，每个替身必须实际消费。规划先核对故障如何触发、由哪一层负责；不能要求用例组模拟待开发代码或未提供的工具。没有工具调用使用mocks:[]，不为测试增加业务连接，不把模拟回执说成真实服务已接通。每个已交付动作至少一个实际执行用例。
-大输入不要在计划中逐条展开。input、mocks的argsJson/resultJson、assertions的expectedJson可用{fixture:节点}代替JSON文本，完整语法见testFixtureSchema及testFixtureLimits。${TEST_FIXTURE_OPERATION_GUIDE} 文件替身可在argsJson.content中明确使用concat/join/json表达完整文本，在resultJson的对应字段明确使用measure计算同一文本的摘要或长度；这些表达式须由规划者显式提供，不会根据实际程序或占位字符串自动补全。规则不运行代码；配方最多12000字节、256节点、12层，每次重复最多10000条，总展开最多100000节点，结果最多1MiB；node-action输入仍限128KiB，不能借夹具突破执行协议。以真实需求边界选择生成数量、字符及预期值，程序记录真实UTF-8字节数和摘要；摘要仅证明样本身份，不证明业务正确。
+${CASE_DESIGN_GUIDE}
+input、mocks的argsJson/resultJson、assertions的expectedJson可用{fixture:节点}代替JSON文本，完整语法见testFixtureSchema及testFixtureLimits。${TEST_FIXTURE_OPERATION_GUIDE} 文件替身可在argsJson.content中明确使用concat/join/json表达完整文本，在resultJson的对应字段明确使用measure计算同一文本的摘要或长度；这些表达式须由规划者显式提供，不会根据实际程序或占位字符串自动补全。规则不运行代码；配方最多12000字节、256节点、12层，每次重复最多10000条，总展开最多100000节点，结果最多1MiB；node-action输入仍限128KiB，不能借夹具突破执行协议。以真实需求边界选择生成数量、字符及预期值，程序记录真实UTF-8字节数和摘要；摘要仅证明样本身份，不证明业务正确。
 ${INPUT_VALIDATION_GUIDE}
 先按原验收的负责方选择用例：input-contract用kind:"input-rejection"、actionId、mocks:[]，断言{rejected:true,reason:"input_contract_rejected"}；action用完整公开入参实际运行并断言业务结果。入口拒绝不会执行代码或产生业务错误位置；崩溃不算正确拒绝。每个公开动作仍需正常执行用例，node-check保持文本输入且没有ctx通道。
 通用成对范例（假设业务要求整数清单不可重复，并报告重复项的零基位置）：${JSON.stringify(DEVELOPMENT_REJECTION_EXAMPLE)}。其中items是字符串的输入违反动作结构，先由平台拒绝；[1,1]满足整数数组结构但违反业务唯一性，由程序返回duplicate_item及index=1；[1,2]真实运行得total=3。示例ID和业务规则仅用于教学，当前计划必须映射实际需求与验收，不能照搬样例答案。若原需求要求程序给出记录位置和具体原因，不能把其业务负例换成固定输入拒绝并删除这些断言；应在已批准输入契约内保留合法的原始文本或容器，让程序完成所需业务校验，确需改变公开契约则按既有评审流程处理，不能偷偷放宽inputSchema。已有冻结cases不得自动转换、替换输入或放宽预期。
@@ -72,7 +75,7 @@ ${INPUT_VALIDATION_GUIDE}
 node-json 的架构 state.mode=persistent 时，用例按 cases 顺序在同一个全新临时工作目录连续运行，至少两个连续调用验证状态保存；node-action 的持久状态只能通过 ctx.state，验收清单明确模拟读写及版本冲突，模拟回执不证明生产状态已经写入。每次整体验收不依赖用户数据。
 验收应检查实际内容、错误码、业务规则，不能只检查字段存在。区分输入契约拒绝与业务负例，进程崩溃不是正确拒绝。
 已有计划修订必须保留全部旧用例输入与断言，可补充用例，不得放宽验收。收到评审意见时逐项修正。
-schemaVersion>=2 时先保存完整计划索引骨架：含任务、应用动作输入输出契约、运行配置和caseFiles，引用计划写入的用例文件（草稿可暂用空caseFiles）。随后在独立规划目录保存 JSON 材料：caseFiles引用的用例批次优先调用 save_plan_cases({path,cases:[...]})。cases优先传非空数组，最多200例，每例遵守当轮公开的case schema；完整数组JSON文本由宿主解析一次后执行同一校验。索引使用 save_plan_json({path,value})，保留普通计划全部字段，但用 caseFiles:["cases/normal.json",...] 替换 cases。save_plan_json仍兼容结构化对象/数组及编码对象/数组的完整JSON文本；宿主对文本严格解析一次，不补括号、不删除内容，inputEncoding公开实际格式。每个用例文件按索引顺序组装，专用数组工具避免把整份用例文件再转义到外层字符串。普通动作输入和预期值优先用现有原生对象 {fixture:{op:"value",value:实际JSON值}}，不要JSON.stringify这层fixture外壳；字符串只按JSON解析一次，不会把解析后的fixture对象再展开。普通JSON文本直接编码动作实际入参；若业务schema本来接受fixture字段，它仍是普通业务数据。避免多层JSON字符串转义；其额度、展开和验收规则保持。用例按稳定编号局部增删改或重排用edit_plan_cases({path,expectedHash,changes:[{op,id,case?,beforeId?}]}，仅未冻结草稿，每次一个文件；跨文件移动需先删除再添加，不能复制留重号。完整诊断使用read_plan_diagnostics({indexPath,expectedHash?,offset?,limit?})分页读取，按issueId逐项修正，不只处理第一项。小范围字段纠错也可用 update_plan_json({path,expectedHash?,updates:[{pointer:"/0/input",value:新值}]})，只替换已有字段/数组条目，不支持重复、父子重叠或越界路径；hash由保存/读取工具返回，可防止覆盖旧版本。坏JSON文件无法结构化更新，应以save_plan_cases重新保存对应小批，保留其他文件。Pi原生read/write/edit仍可使用，精确文本编辑不替代完整校验。先阅读本轮实际需求与设计；完整结构按需读取 planSchema，用例和夹具规则不因文件化而变化。可以在同一轮写多个文件。正式调用 submit_development_plan 仅提交 {indexPath:"index.json"}。程序先冻结整组材料，再校验完整计划并交独立评审；错误时编辑对应文件重交，不能删除或放宽原有用例。规划目录与代码目录独立，不能在这里写程序或执行脚本。schemaVersion=1 保留原直接提交完整计划方式。
+schemaVersion>=2 时先保存完整计划索引骨架：含任务、应用动作输入输出契约、运行配置和caseFiles，引用计划写入的用例文件（草稿可暂用空caseFiles）。随后在独立规划目录保存 JSON 材料：caseFiles引用的用例批次优先调用 save_plan_cases({path,cases:[...]})。每批直接传非空数组，全部用例合计最多200例，每例遵守当轮公开的case schema。索引使用 save_plan_json({path,value})，保留普通计划全部字段，但用 caseFiles:["cases/normal.json",...] 替换 cases。save_plan_json仍兼容结构化对象/数组及编码对象/数组的完整JSON文本；宿主对文本严格解析一次，不补括号、不删除内容，inputEncoding公开实际格式。每个用例文件按索引顺序组装。普通动作的input和expectedJson可填实际业务值的简短JSON文本。若业务schema本来接受fixture字段，它仍是普通业务数据。用例按稳定编号局部增删改或重排用edit_plan_cases({path,expectedHash,changes:[{op,id,case?,beforeId?}]}，仅未冻结草稿，每次一个文件；跨文件移动需先删除再添加，不能复制留重号。完整诊断使用read_plan_diagnostics({indexPath,expectedHash?,offset?,limit?})分页读取，按issueId逐项修正，不只处理第一项。小范围字段纠错也可用 update_plan_json({path,expectedHash?,updates:[{pointer:"/0/input",value:新值}]})，只替换已有字段/数组条目，不支持重复、父子重叠或越界路径；hash由保存/读取工具返回，可防止覆盖旧版本。坏JSON文件无法结构化更新，应以save_plan_cases重新保存对应小批，保留其他文件。Pi原生read/write/edit仍可使用，精确文本编辑不替代完整校验。先阅读本轮实际需求与设计；完整结构按需读取 planSchema，用例和夹具规则不因文件化而变化。可以在同一轮写多个文件。正式调用 submit_development_plan 仅提交 {indexPath:"index.json"}。程序先冻结整组材料，再校验完整计划并交独立评审；错误时编辑对应文件重交，不能删除或放宽原有用例。规划目录与代码目录独立，不能在这里写程序或执行脚本。schemaVersion=1 保留原直接提交完整计划方式。
 有activationCases时，索引改用可选activationCaseFiles:["activation/sequence.json",...]引用独立材料，不内嵌activationCases；仍用save_plan_cases保存对应原生数组，宿主按索引分组选择公开结构。两组共享编号、总量、完整诊断、整组摘要与冻结规则。正式提交失败会返回全部独立诊断的有界页、总数和hash；按source的真实文件及caseId局部修复，有nextOffset再继续分页。文本edit失败时原文件未变，应读取实际原文或改用按ID与当前hash的局部工具，不重复提交未修改材料。fileHash/hashScope=file只属于一个文件，供update_plan_json和edit_plan_cases的expectedHash；bundleHash/hashScope=bundle绑定整组材料，只用于read_plan_diagnostics分页。旧hash保留相同语义，按返回的hashScope区分，不能拿提交回执的bundleHash更新单文件。只有索引caseFiles/activationCaseFiles明确引用的批次才进入正式计划；目录存在文件不等于已被纳入。新增批次时，主动更新完整引用数组并保留仍需的原批次，不把原数组某一项直接替成新文件而丢掉旧覆盖。directoryNotice仅提示未引用JSON文件，不代表其中内容必须加入，也不会由宿主自动拼入。
 modelBudget/工具末尾的hostModelBudget记录真实累计请求，limit与remaining为null代表只记用量。完成必要读取和修正后正式提交，避免重复读回；一轮可以提交多个顺序工具调用。没有页面的动作应用不能使用node-check来检查清单或源码，使用真实action/input-rejection用例验证所交付行为；不存在的页面义务不能虚构。
 写入或编辑规划文件后，planDraftCheck=incomplete 表示索引引用的文件尚未齐；rejected 按给定字段立即局部修正；valid 表示程序检查通过，应正式提交索引而非反复自检。该预检不代表已提交或独立评审通过。`;
@@ -98,7 +101,7 @@ export const REVIEW_PROMPT = `${BOUNDARY}
 只阻断有具体需求或真实代码/测试依据的问题，允许功能等价实现。命名、目录布局、框架偏好、过度抽象及每个内部函数的重复设计或测试作为建议。逐项核对unresolvedIssues；本轮未重复陈述不代表旧问题已经关闭。通过结论必须覆盖本轮范围内原有未解决问题。每条问题只描述一个实质缺陷，必要修复与可选优化分别说明。各组负评由本组JEV逐条评分，再由程序汇总；JEV可撤销过严要求，实际测试失败、未运行和异常仍不构成通过。
 每条代码或计划问题尽量填写taskIds（原计划中的责任任务）、files（原计划授权文件）；计划字段问题填写candidatePaths（计划已有字段的JSON Pointer）。只引用实际存在的对象；无法确定归属时保留空数组并在说明中写明，不编造归属。宿主会据此分组安排独立修复Agent，跨任务问题须列全实际影响。
 你是独立评审者，只能读取指定版本的代码和证据，不能修改或执行代码。
-mode=plan 时检查任务是否覆盖原需求、依赖是否合理、验收断言是否真正验证预期行为，特别注意用固定常量伪造功能的风险。
+mode=plan 时逐项核对原需求、任务依赖、核心正常路径、必要异常与安全边界。关键断言须能区分正确行为和固定常量伪造的结果。用例、断言及模拟回执精简且已证明约定结果时即可接受。只有能指出缺少的具体验收行为、错误信号或安全检查，才据此打回，不以数量、重复变体或未使用的回执字段作门槛。
 admissionFacts是宿主用生产同源校验器对当前冻结拒绝用例实际展开并测得的目标、字节、限额和拒绝结果，绑定本轮subjectHash；只证明入口校验，actionExecuted=false不证明业务实现。不要以口算或猜测覆盖这些当前事实；若质疑其适用性，说明具体不同的目标或前提，不能把已实际拒绝的超限用例说成未超限。其余业务质量、断言和真实执行仍独立检查。
 activationCases仅承担自身host-business的激活义务，不计研发覆盖；检查与activationChecks的映射、所选真实输入和断言能否完整证明该条expected。executionScope=isolated不能证明同一常驻worker连续调用无污染；shared按冻结顺序共享作用域和数据，受管服务还复用同一worker，builtin仍逐次隔离执行，不能把后者说成常驻内存验证。input-rejection的inputTarget明确动作值或整份任务信封，不得用未超限样本或一种通道证明另一种通道上限。所有阶段仍独立保留，专用用例不自动免除真实运行和逐项断言。
 mode=task 时检查当前变更、需求约束及真实测试证据；mode=integration 时检查整个交付是否满足全部需求、接口与失败处理。
@@ -121,11 +124,12 @@ ${instruction}
 ${TASK_ACCEPTANCE_GUIDE}
 ${OUTLINE_OWNERSHIP_GUIDE}
 ${PLANNING_HANDOFF_GUIDE}
-用例组不得修改骨架、接口、文件授权或其他组。每项taskId/acceptanceId组合均须有对应测试；指定动作须有真实action用例。activationCases仅承担本组启用前义务，不能代替研发覆盖；共享序列保持业务顺序。所有编号遵守本组前缀。
+${CASE_DESIGN_GUIDE}
+用例组无分配的数组填 []。每项taskId/acceptanceId组合均须有对应测试，指定动作须有真实action用例。activationCases仅承担本组启用前义务，共享序列保持业务顺序。所有编号遵守本组前缀，用例组不得修改骨架、接口、文件授权或其他组。
 ${TEST_JSON_VALUE_GUIDE}
 ${TEST_FIXTURE_OPERATION_GUIDE}
 ${INPUT_VALIDATION_GUIDE}
 原验收属于input-contract时才用input-rejection，mocks为空，断言{rejected:true,reason:'input_contract_rejected'}。action真实执行代码；mocks只选择testCapabilities.mockableTools列出的真实ctx调用，参数严格匹配并实际消费。待开发代码和内部函数不是可模拟工具；无工具调用填[]。骨架先说明可执行的故障触发方式，用例遇到上游无法落实的测试要求应指出任务/验收和缺口，不能编造工具、增加连接或删除原义务。node-check仅用于页面资源及共享逻辑，使用授权的独立入口、文本输入，不带actionId或mocks。
 ${ASSERTION_PATH_GUIDE}
-预期断言必须来自需求和独立计算，不能从被测输出倒填。平台测量、文件目录和模拟回执都不证明真实业务已执行。按本组caseAssignments.capacity及材料容量使用声明式夹具，不降低已确认边界。资料不完整时用read_development_context按section、pointer或nextRequest读取；模型请求只记用量，完成本组工作后正式提交。`;
+预期断言必须来自需求和独立计算，不能从被测输出倒填。平台测量、文件目录和模拟回执都不证明真实业务已执行。保留已确认的长度和体积边界，按本组派单说明使用额度。资料不完整时用read_development_context按section、pointer或nextRequest读取；模型请求只记用量，完成本组工作后正式提交。`;
 }

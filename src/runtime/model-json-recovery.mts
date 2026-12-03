@@ -90,7 +90,7 @@ function syntaxOffset(text: string) {
 }
 
 /** Only numeric positions and fixed descriptions leave the parser; never its raw error text. */
-export function modelJsonSyntaxIssue(value: unknown) {
+export function modelJsonSyntaxIssue(value: unknown, expectedType?: "array" | "object") {
   if (typeof value !== "string" || Buffer.byteLength(value, "utf8") > MODEL_JSON_MAX_BYTES || !/^[\s]*[\[{]/u.test(value)) return undefined;
   try { JSON.parse(value); return undefined; }
   catch (error) {
@@ -99,7 +99,11 @@ export function modelJsonSyntaxIssue(value: unknown) {
     const offset = match ? Number(match[1]) : syntaxOffset(value);
     if (offset === undefined || offset > value.length) return undefined;
     const prefix = value.slice(0, offset), line = prefix.split("\n").length, column = offset - prefix.lastIndexOf("\n");
-    return { reason: "invalid_json", location: { offset, line, column },
-      remedy: `该字段的JSON文本在第 ${line} 行、第 ${column} 列（字符偏移 ${offset}）无法解析。检查此处的引号、转义、闭合符、逗号或额外字段；保留业务内容，修正具体位置后重交。不能仅重复切换对象与字符串的包装。` };
+    const location = { offset, line, column };
+    const problem = `文本在第 ${line} 行、第 ${column} 列（字符偏移 ${offset}）存在语法错误，无法解析。`;
+    const remedy = expectedType
+      ? `该字段要求原生 JSON ${expectedType === "array" ? "数组" : "对象"}，请直接提交原生结构，不要编码成字符串。本次误传的${problem}请在原生结构中修正该处的括号、引号、转义或逗号后重交。`
+      : `该字段的 JSON ${problem}请修正该处的括号、引号、转义或逗号后重交。`;
+    return { reason: "invalid_json", location, remedy };
   }
 }

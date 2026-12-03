@@ -9,9 +9,22 @@ import { InputError } from "../../src/requirements/core.mjs";
 import { compactDevelopmentContext, createContextReadTool } from "../../src/development/development-context.mjs";
 import { developmentCaseFacts } from "../../src/development/development-case-facts.mjs";
 import { developmentContextMessage } from "../../src/development/development-context.mjs";
+import { developmentNodePrompt, developmentPartGuide, PLAN_PROMPT, REVIEW_PROMPT } from "../../src/development/development-prompts.mjs";
 import { FIXTURE_LIMITS, TEST_FIXTURE_SCHEMA } from "../../src/development/development-fixtures.mjs";
 import { JSON_VALUE_SCHEMA_DESCRIPTION } from "../../src/applications/value-schema-rules.mjs";
 import type { NeumaTool } from "../../src/runtime/pi-port.mjs";
+
+test("单会话与分组规划都指导精简出题，独立评审按实际覆盖把关", () => {
+  for (const guide of [developmentNodePrompt("planner"), PLAN_PROMPT, developmentPartGuide("planner", "submit_development_plan_part", "")]) {
+    assert.match(guide, /通常.{0,12}1～2 例/);
+    assert.match(guide, /通常.{0,12}2～6 条关键断言/);
+    assert.match(guide, /简短字面量.*长度或体积上限/);
+    assert.match(guide, /files\.write 等模拟回执只填业务/);
+    assert.match(guide, /cases 和 activationCases.*原生 JSON 数组.*不要编码成字符串/);
+  }
+  assert.match(REVIEW_PROMPT, /具体.*安全检查.*不以数量/);
+  assert.match(REVIEW_PROMPT, /程序测试不通过、未执行或发生异常时，不能宣称验收通过/);
+});
 
 test("开发首包只给当前任务及依赖接口，完整回归和指南仍可按路径读取", async () => {
   const basePayload = { architectureRef: { version: 1 }, task: { id: "t2", requirementIds: ["r2"], acceptanceIds: ["a2"] },

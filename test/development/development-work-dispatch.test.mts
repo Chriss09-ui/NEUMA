@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -6,6 +7,7 @@ import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import * as sdk from "@earendil-works/pi-coding-agent";
 import type { ValueSchema } from "../../src/contracts/application.mjs";
+import type { DevelopmentCase, FixtureNode } from "../../src/contracts/development.mjs";
 import type { NeumaTool, SessionFactory, SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { DevelopmentController } from "../../src/development/development.mjs";
 import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
@@ -20,12 +22,14 @@ import { piSessionManager } from "../../src/runtime/pi-session-state.mjs";
 import { createDevelopmentTaskCheckpoint, repairHash, runDevelopmentTaskSchedule } from "../../src/runtime/repair-scheduler.mjs";
 import { runDevelopmentParts, type DevelopmentPart } from "../../src/development/development-dispatch.mjs";
 import { validatePlanningOutline } from "../../src/development/development-planning-dispatch.mjs";
+import { planningCaseAllowances } from "../../src/development/development-planning-capacity.mjs";
+import { planningAdmissionFacts } from "../../src/development/development-fixtures.mjs";
 import { developmentSessionBinding } from "../../src/development/development-sessions.mjs";
 import type { TaskProgress, PassedDevelopmentArchitecture, DevelopmentContext } from "../../src/development/development-controller-types.mjs";
 
-function fixtureCases(id: string, payload: Record<string, unknown>) {
+function fixtureCases(id: string, payload: Record<string, unknown>): { cases: DevelopmentCase[]; activationCases: DevelopmentCase[] } {
   const assignment = objectFields(payload.caseAssignments), prefix = `g${id.slice("cases_".length)}_`;
-  const cases = (assignment.rows as { taskId: string; acceptanceId: string }[]).map((row, index) => {
+  const cases = (assignment.rows as { taskId: string; acceptanceId: string }[]).map((row, index): DevelopmentCase => {
     const n = assignment.activation ? 99 : Number(row.acceptanceId.slice("acceptance_".length)) + 1;
     return { id: `${prefix}${index}`, ...(row.taskId ? { taskId: row.taskId } : {}), acceptanceId: row.acceptanceId, kind: "action", actionId: "echo",
       mocks: [], input: JSON.stringify({ n }), assertions: [{ path: "n", expectedJson: String(n) }] };
@@ -35,7 +39,7 @@ function fixtureCases(id: string, payload: Record<string, unknown>) {
 
 async function fixture(t: test.TestContext, interrupt = false, activation = false, objection = false, rejectOutline = false,
   legacy?: { url: string; part: string; current?: boolean }, inputConflict = false,
-  checkCasePart?: (part: ReturnType<typeof fixtureCases>, submit: Pick<NeumaTool, "execute">) => Promise<void>) {
+  checkCasePart?: (part: ReturnType<typeof fixtureCases>, submit: Pick<NeumaTool, "execute">, id: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "neuma-development-dispatch-")), executor = new DevelopmentExecutor();
   const availability = await executor.probe();
   if (!availability.available) { await rm(root, { recursive: true, force: true }); t.skip(availability.reason); return; }
@@ -63,6 +67,7 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
     actionOwners: [{ actionId: "echo", taskId: "task_0", acceptanceId: "acceptance_0" }],
     activationScopes: activation ? [{ acceptanceId: "activation_check", executionScope: "shared" as const }] : [] };
   const calls: { id: string; mode?: string; scope?: { kind: string; ids: string[] } }[] = [], failures: string[] = [];
+  const caseAllowances: { capacity: number; expandedBytes: number; materialBytes: number }[] = [];
   let interrupted = false, active = 0, maxActive = 0, legacyEnabled = Boolean(legacy);
   const factory: SessionFactory = async options => {
     const tools = fixtureTools(options.customTools);
@@ -97,7 +102,12 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
             const page = JSON.parse(toolText(await tools.read_development_context!.execute("capabilities", { section: "testCapabilities", limit: 10000 })));
             assert.deepEqual(JSON.parse(page.text), testCapabilities, "骨架和用例节点读取同一份真实工具说明");
             if (id.startsWith("cases_")) {
+              const { capacity, expandedBytes, materialBytes } = objectFields(payload.caseAssignments);
+              caseAllowances.push({ capacity: Number(capacity), expandedBytes: Number(expandedBytes), materialBytes: Number(materialBytes) });
               const schema = objectFields(tools.submit_development_plan_part.parameters);
+              const fields = objectFields(schema.properties), activation = objectFields(payload.caseAssignments).activation;
+              assert.equal(objectFields(fields[activation ? "activationCases" : "cases"]).maxItems, capacity);
+              assert.equal(objectFields(fields[activation ? "cases" : "activationCases"]).maxItems, 0);
               const capability = objectFields(objectFields(objectFields(objectFields(objectFields(objectFields(schema.properties).cases).items).properties).mocks).items).properties;
               assert.match(String(objectFields(objectFields(capability).capability).description), /web\.fetch/);
             }
@@ -114,7 +124,7 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
               if (inputConflict) assert.equal(calls.filter(row => row.id === "outline").length, 2, "确定的输入冲突须在分派用例前交回规划者");
               if (interrupt && !interrupted && id === "cases_1") { interrupted = true; throw new Error("controlled planning interruption"); }
               const part = fixtureCases(id, payload);
-              if (id === "cases_0") await checkCasePart?.(part, tools.submit_development_plan_part);
+              await checkCasePart?.(part, tools.submit_development_plan_part, id);
               if (inputConflict) for (const row of part.cases) if (row.acceptanceId === "acceptance_0") {
                 row.input = '{"n":"bad"}'; row.assertions = [{ path: "/error", expectedJson: '"invalid_integer"' }];
               }
@@ -147,30 +157,78 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
     await unseal(root); await rm(root, { recursive: true, force: true });
   });
   return { controller: controllers[0]!, restart() { const controller = new DevelopmentController(options); controllers.push(controller); return controller; },
-    architecture, outline, calls, failures, useCurrentAdapter() { legacyEnabled = false; }, maxActive: () => maxActive };
+    architecture, outline, calls, failures, caseAllowances, useCurrentAdapter() { legacyEnabled = false; }, maxActive: () => maxActive };
 }
 
-test("用例组正式工具对两种容量、归属与动作覆盖分别返回可定位的短反馈", async t => {
-  const f = await fixture(t, false, false, false, false, undefined, false, async (part, submit) => {
+test("按必需用例分配各组上限，总额紧张时先保留每组必需覆盖", () => {
+  const capacities = (minimums: number[]) => planningCaseAllowances(minimums).map(group => group.capacity);
+  assert.deepEqual(capacities([1, 2, 3, 4, 5, 6, 8, 12]), [3, 4, 6, 8, 10, 12, 12, 12]);
+  const full = Array<number>(49).fill(4);
+  assert.deepEqual(capacities([...full, 4]), [...full, 4]);
+  assert.deepEqual(capacities([...full, 2]), [5, 5, ...full.slice(2), 2]);
+  assert.throws(() => planningCaseAllowances([...full, 5]), /200/);
+  const legacy = planningCaseAllowances([1], true)[0]!;
+  assert.equal(legacy.capacity, 12);
+  assert.equal(legacy.expandedBytes, Math.floor(16 * 1024 * 1024 * 12 / 200));
+  assert.equal(legacy.materialBytes, Math.floor(8 * 1024 * 1024 * 12 / 200));
+});
+
+async function expectCaseRejection(submit: Pick<NeumaTool, "execute">, part: ReturnType<typeof fixtureCases>, reason: string, path: string) {
+  await assert.rejects(submit.execute(randomUUID(), part), (error: Error) => {
+    assert.ok(error.message.includes(path) && error.message.includes(reason), `缺少 ${path} / ${reason}`);
+    assert.ok(error.message.length < 240 && !error.message.includes("PRIVATE_SAMPLE"));
+    return true;
+  });
+}
+
+test("用例提交定位错误归属、动作漏测和无法封存的单例文件", async t => {
+  const f = await fixture(t, false, false, false, false, undefined, false, async (part, submit, id) => {
+    if (id !== "cases_0") return;
     const sample = part.cases[0]!;
-    const reject = async (reason: string, path: string, replacement: unknown) => {
-      await assert.rejects(submit.execute(reason, { ...part, cases: [replacement, ...part.cases.slice(1)] }), (error: Error) => {
-        assert.ok(error.message.includes(path) && error.message.includes(reason), `缺少 ${path} / ${reason}`);
-        assert.ok(error.message.length < 240 && !error.message.includes("PRIVATE_SAMPLE"));
-        return true;
-      });
-    };
-    await reject("group_case_assignment", "plan.cases[0].acceptanceId", { ...sample, acceptanceId: "PRIVATE_SAMPLE" });
-    await reject("group_case_coverage", "caseAssignments.rows[0].actionIds[0]", { ...sample, kind: "input-rejection" });
-    await reject("group_material_limit", "plan.cases", { ...sample, assertions: Array.from({ length: 12 }, (_, index) => ({
-      path: `v${index}`, expectedJson: JSON.stringify("PRIVATE_SAMPLE".repeat(4000)) })) });
-    await reject("group_fixture_limit", "plan.cases", { ...sample, assertions: ["one", "two"].map(path => ({
-      path, expectedJson: { fixture: { op: "text", value: "x".repeat(60), count: 10000 } } })) });
+    const withFirst = (row: DevelopmentCase) => ({ ...part, cases: [row, ...part.cases.slice(1)] });
+    await expectCaseRejection(submit, withFirst({ ...sample, acceptanceId: "PRIVATE_SAMPLE" }), "group_case_assignment", "plan.cases[0].acceptanceId");
+    await expectCaseRejection(submit, withFirst({ ...sample, kind: "input-rejection" }), "group_case_coverage", "caseAssignments.rows[0].actionIds[0]");
+    const mocks = Array.from({ length: 40 }, () => ({ capability: "files.read", argsJson: '{"file":"notes.txt"}', resultJson: JSON.stringify("x".repeat(55_000)) }));
+    await expectCaseRejection(submit, withFirst({ ...sample, mocks }), "group_material_limit", "plan.cases[0]");
   });
   if (!f) return;
   const result = await f.controller.run(f.architecture);
   assert.equal(result.status, "completed", result.summary);
-  assert.equal(result.retryPolicy!.content.plan!.count, 4);
+  assert.equal(result.retryPolicy!.content.plan!.count, 3);
+});
+
+test("同一批已收组与新提交共享材料、夹具展开和文本工作量三项额度", async t => {
+  // The first receipt uses 9 MB of text work and six expanded bytes (the integer 900000).
+  let text: FixtureNode = { op: "text", value: "x".repeat(90), count: 10000 };
+  for (let i = 0; i < 9; i++) text = { op: "concat", items: [text] };
+  const measurement = { fixture: { op: "measure", kind: "utf8-bytes", value: text } } as const;
+  const f = await fixture(t, false, false, false, false, undefined, false, async (part, submit, id) => {
+    const first = { ...part.cases[0]!, input: '{"n":900000}', assertions: [{ path: "n", expectedJson: measurement }] };
+    if (id === "cases_0") { part.cases[0] = first; return; }
+    if (id !== "cases_1") return;
+    await expectCaseRejection(submit, { ...part, cases: [first, ...part.cases.slice(1)] }, "group_fixture_limit", "caseAssignments.expandedBytes");
+
+    // Four 1 MiB fixture values per case, four cases. This submission fits alone.
+    const mib = 1024 * 1024;
+    const file = "f".repeat(mib - 128 * 8191 - Buffer.byteLength('{"file":"","text":""}'));
+    const read = { capability: "files.read", argsJson: JSON.stringify({ file }),
+      resultJson: { fixture: { op: "object", fields: { file: { op: "value", value: file }, text: { op: "text", value: "x".repeat(128), count: 8191 } } } } } as const;
+    const expanded = part.cases.map(row => ({ ...row, mocks: [read, read, read, read] }));
+    await expectCaseRejection(submit, { ...part, cases: expanded }, "group_fixture_limit", "caseAssignments.expandedBytes");
+
+    // Leave less than a single accepted case free in the 8 MiB pool. Each new file fits in 2 MiB.
+    const raw = [...part.cases, { ...part.cases[0]!, id: "g1_extra" }].map(row => ({ ...row, mocks: Array.from({ length: 40 },
+      () => ({ capability: "files.read", argsJson: '{"file":"notes.txt"}', resultJson: '""' })) }));
+    const batch = { ...part, cases: raw };
+    const perMock = Math.floor((8 * mib - Buffer.byteLength(JSON.stringify(batch))) / (raw.length * 40));
+    for (const row of raw) for (const mock of row.mocks) mock.resultJson = JSON.stringify("x".repeat(perMock));
+    assert.ok(Buffer.byteLength(JSON.stringify(batch)) <= 8 * mib);
+    await expectCaseRejection(submit, batch, "group_material_limit", "caseAssignments.materialBytes");
+  });
+  if (!f) return;
+  const result = await f.controller.run(f.architecture);
+  assert.equal(result.status, "completed", result.summary);
+  assert.equal(result.retryPolicy!.content.plan!.count, 3);
 });
 
 async function rejectedNativeFixture(t: test.TestContext, { part = "outline", invalidContent = false } = {}) {
@@ -487,11 +545,33 @@ test("旧分组从绑定原生开场核验历史计数，保留旧绑定；真�
   assert.deepEqual(await readFile(nativeFile), before);
 });
 
-test("v3分组规划保留独立激活用例及共享作用域，研发通过不冒充启用验证", async t => {
-  const f = await fixture(t, false, true); if (!f) return;
+test("小激活组可冻结 128 KiB 超限输入与大文件边界，研发通过后仍待真实启用验证", async t => {
+  const f = await fixture(t, false, true, false, false, undefined, false, async part => {
+    const sample = part.activationCases[0];
+    if (!sample) return;
+    const content: FixtureNode = { op: "concat", items: [{ op: "text", value: "x".repeat(100), count: 8000 }] };
+    sample.mocks = [{ capability: "files.write",
+      argsJson: { fixture: { op: "object", fields: { file: { op: "value", value: "boundary.txt" }, content } } },
+      resultJson: { fixture: { op: "object", fields: { characters: { op: "measure", kind: "utf16-units", value: content } } } } }];
+    part.activationCases.push({ ...sample, id: "g3_too_large", kind: "input-rejection", inputTarget: "task-envelope", mocks: [],
+      input: { fixture: { op: "object", fields: { n: { op: "value", value: 99 }, note: { op: "text", value: "a".repeat(16), count: 8190 } } } },
+      assertions: [{ path: "", expectedJson: '{"rejected":true,"reason":"input_contract_rejected"}' }] });
+  });
+  if (!f) return;
+  f.outline.plan.application.actions[0]!.inputSchema.properties!.note = { type: "string" };
   const result = await f.controller.run(f.architecture);
   assert.equal(result.status, "completed", JSON.stringify({ summary: result.summary, failures: f.failures }));
-  assert.equal(result.plan!.cases.length, 12); assert.equal(result.plan!.activationCases!.length, 1);
+  assert.deepEqual(f.caseAllowances.map(group => group.capacity), [8, 8, 8, 3]);
+  for (const [field, limit] of [["expandedBytes", 16 * 1024 * 1024], ["materialBytes", 8 * 1024 * 1024]] as const) {
+    const allocated = f.caseAllowances.reduce((sum, group) => sum + group[field], 0);
+    assert.ok(allocated <= limit && limit - allocated < f.caseAllowances.length, "按实际总容量分配，只有整字节取整余数");
+  }
+  assert.ok(f.caseAllowances[3]!.expandedBytes < 3 * 800_000, "合成文件、合成回执原文和测量所需的 240 万字节超过小组份额");
+  assert.equal(result.plan!.cases.length, 12); assert.equal(result.plan!.activationCases!.length, 2);
+  const [rejection] = planningAdmissionFacts(result.plan!);
+  assert.equal(rejection!.target, "task-envelope");
+  assert.equal(rejection!.limit, 128 * 1024);
+  assert.ok(rejection!.bytes > rejection!.limit && rejection!.rejected && !rejection!.actionExecuted);
   assert.equal(result.plan!.activationChecks![0]!.executionScope, "shared");
   assert.deepEqual(result.plan!.activationChecks![0]!.caseIds, result.plan!.activationCases!.map(row => row.id));
   const item = result.acceptanceLedger!.items.find(row => row.acceptanceId === "activation_check")!;

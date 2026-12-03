@@ -330,7 +330,11 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 **输入**包括冻结架构、正式需求和已有的历史规划失败参考。分组规划者收到 `caseAssignments`、本组任务与验收、当前接口及已有的 `testFixtureLimits`、`jsonValueSchemaGuide`、`testFixtureSchema`。`fullDesign`、`fullRequirements`、`acceptanceAdapterGuide` 通过 `read_development_context` 按需分页。
 
-`submit_development_plan_part` 返回的用例诊断最多 12 项。`path` 定位到 `plan.cases[i]`、`plan.activationCases[i]` 的字段或 `caseAssignments.rows[i]` 的缺项，`remedy` 给出修正方法。例如 `plan.cases[0].input.fixture.fields.html.items[1]` 可定位到 `concat` 收到了数组。
+`caseAssignments.rows` 指定任务、验收和必须实际执行的动作。新组的 `capacity` 按最低覆盖量分配，最低 1、2、3、4、5 项分别最多 3、4、6、8、10 例，6 项及以上最多 12 例。全部组共用 200 例。`expandedBytes`、`materialBytes` 是按实际容量计算的份额。必要边界可使用计划余量，分组材料总限 8 MiB，夹具展开与文本工作量各限 16 MiB。已派发的旧组沿原份额恢复。
+
+分组工具同时接收原生 JSON 数组 `cases` 和 `activationCases`，空的一项填 `[]`。每验收点通常 1～2 例，每例通常 2～6 条关键断言。普通样本用简短字面量，明确检验长度或体积的边界用夹具生成大文本。评审核对核心正常、必要异常和安全边界的证据。
+
+`submit_development_plan_part` 返回的用例诊断最多 12 项。`path` 定位到 `plan.cases[i]`、`plan.activationCases[i]` 的字段或 `caseAssignments.rows[i]` 的缺项，单例封存文件超过 2 MiB 时指向对应的用例下标，超出累计字节额度时指向 `caseAssignments` 相应额度字段。误传坏 JSON 容器文本时，`remedy` 先指明所需的原生数组或对象，`location` 给出零基字符偏移及一基行列，不附材料原值。例如 `plan.cases[0].input.fixture.fields.html.items[1]` 可定位到 `concat` 收到了数组。
 **输出（最全形态）** `DevelopmentPlan`（`src/contracts/development.d.mts:33`）：
 
 | 字段 | 类型 | 含义 | 示例 |
@@ -345,10 +349,10 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `cases[].id` | string | 全局唯一用例编号（研发+激活共 ≤200） | `"case-cls-001"` |
 | `cases[].taskId/acceptanceId` | 引用 | 所属任务/验收项 | `"task-2"` / `"acc-01"` |
 | `cases[].kind` | 枚举 | `action`（真实动作）/ `node-check`（只读检查）/ `input-rejection`（输入拒绝） | `"action"` |
-| `cases[].input` | `TestJson` | JSON 字符串或 `{fixture:FixtureNode}` 声明式夹具 | `{"fixture":{"op":"object","fields":{"contractId":{"op":"value","value":"CT-0001"},"clauses":{"op":"array","items":[{"op":"value","value":"乙方逾期每日千分之五违约金"}]}}}}` |
+| `cases[].input` | `TestJson` | JSON 字符串或 `{fixture:FixtureNode}` 声明式夹具 | `'{"contractId":"CT-0001","clauses":["乙方逾期每日千分之五违约金"]}'` |
 | `cases[].assertions[]` | `{path,expectedJson}` | 输出断言 | `[{ path:"/risks/0/level", expectedJson:"\"高\"" }]` |
 | `cases[].actionId` / `entrypoint` / `inputTarget` | 定位 | 动作 / node-check 入口 / 拒绝目标（`action-value`/`task-envelope`） | `"analyze_contract"` |
-| `cases[].mocks[]` | 能力替身 | `{capability,argsJson,resultJson}` | `[{"capability":"files.write","argsJson":"{\"file\":\"report.txt\",\"content\":\"OK\"}","resultJson":"{\"saved\":true,\"characters\":2}"}]` |
+| `cases[].mocks[]` | 能力替身 | `{capability,argsJson,resultJson}`，回执只填业务或验收用到的字段 | `[{"capability":"files.write","argsJson":"{\"file\":\"report.txt\",\"content\":\"OK\"}","resultJson":"{\"saved\":true}"}]` |
 | `cases[].materialChecks[]` | 材料度量 | `{source:"input",pointer,measure,encoding?,expected}` | `[{"source":"input","pointer":"/clauses/0","measure":"utf8-bytes","encoding":"text","expected":39}]` |
 | `activationChecks[]` | 启用前检查 | `{acceptanceId,executionScope:"isolated"\|"shared",caseIds[]}` | `[{ acceptanceId:"acc-host-01", executionScope:"isolated", caseIds:["case-act-001"] }]` |
 | `activationCases[]` | 启用前专用用例 | 绑定 host-business 验收，不计研发覆盖 | `[{ id:"case-act-001", acceptanceId:"acc-host-01", input:…, assertions:… }]` |
@@ -485,7 +489,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 2.4 整合 | baseCandidate + baseHash + conflicts + policy | 单处或批量补丁，通过校验后形成候选 | →checkpoint.integration |
 | 3 独立评审 | CandidateDraft + requirements + evidence + 平台 | `ArchitectureReview`，当前已完成分组判定可供同一候选修订 | →review/attempts，配置 JEV 时另存 reviewJudgmentCheckpoint |
 | 4.1 intake | PassedDevelopmentArchitecture | running/intake 记录 + 工作区 | development/records/ |
-| 4.2 planning | 冻结架构、需求，分组另带本组分配和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
+| 4.2 planning | 冻结架构、需求，分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.3 implementing | 任务 + 授权 + 交接 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
 | 4.4 verifying | 固定快照 + 冻结用例 | `DevelopmentEvidence` + `AcceptanceLedger` | 研发记录 |
 | 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |

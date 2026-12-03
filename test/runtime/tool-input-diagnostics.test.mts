@@ -2,6 +2,15 @@ import type { ToolSchema } from "../../src/contracts/tools.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { toolInputValidation } from "../../src/runtime/tool-input-diagnostics.mjs";
+import { modelJsonSyntaxIssue } from "../../src/runtime/model-json-recovery.mjs";
+
+test("未指定容器类型时只定位语法错误，不推断类型或回显内容", () => {
+  const text = '[\n"PRIVATE_VALUE",\n]';
+  const issue = modelJsonSyntaxIssue(text)!;
+  assert.deepEqual(issue.location, { offset: text.length - 1, line: 3, column: 1 });
+  assert.doesNotMatch(JSON.stringify(issue), /PRIVATE_|要求原生|切换对象/);
+  assert.equal(modelJsonSyntaxIssue("[]"), undefined);
+});
 
 test("同源严格参数诊断给出字段、应填与实际类型、枚举和边界，不转换参数或回显值", () => {
   const schema = { type: "object", additionalProperties: false, required: ["path", "items"], properties: {

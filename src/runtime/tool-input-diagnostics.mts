@@ -151,11 +151,13 @@ export function toolInputValidation(value: unknown, schema: ToolSchema, { root =
     const constraint = bounds.has(error.keyword) && typeof error.parentSchema[error.keyword] === "number" && Number.isFinite(error.parentSchema[error.keyword])
       ? { [error.keyword]: error.parentSchema[error.keyword] as number } : undefined;
     const actual = at(value, location.parts);
-    const syntax = error.keyword === "type" && ["object", "array"].includes(String(error.params.type)) ? modelJsonSyntaxIssue(actual.value) : undefined;
+    const expected = error.keyword === "type" ? typeHint({ type: error.params.type as string | string[] }) : {};
+    const { expectedType } = expected;
+    const syntax = expectedType === "array" || expectedType === "object"
+      ? modelJsonSyntaxIssue(actual.value, expectedType) : undefined;
     const entry: ToolInputIssue = { path: root + (location.path ? (location.path.startsWith("[") ? "" : ".") + location.path : ""),
       reason: error.keyword, remedy: remedies[error.keyword] ?? (constraint ? "按constraints中的具体上下限修正该字段，保留必要要求。" : "按当前工具声明修正该字段，再提交修改后的参数。"),
-      receivedType: actual.type, ...typeHint(target),
-      ...(error.keyword === "type" ? typeHint({ type: error.params.type as string }) : {}),
+      receivedType: actual.type, ...typeHint(target), ...expected,
       ...(["enum", "const"].includes(error.keyword) ? choiceHint(target) : {}),
       ...(error.keyword === "additionalProperties" ? fields(error.parentSchema) : {}),
       ...(constraint ? { constraints: constraint } : {}),

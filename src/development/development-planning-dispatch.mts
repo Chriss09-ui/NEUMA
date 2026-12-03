@@ -8,6 +8,8 @@ import { InputError } from "../requirements/core.mjs";
 import { activationBusinessAcceptanceItems } from "../verification/acceptance-contract.mjs";
 import { PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, hashValue, nextReadyDevelopmentTask, validatePlan, validatePlanningFragment } from "./development-contract.mjs";
 import { FIXTURE_LIMITS } from "./development-fixtures.mjs";
+import { CASE_MATERIAL_BYTES, planningCaseAllowances } from "./development-planning-capacity.mjs";
+import { PLAN_ARTIFACT_LIMITS } from "./development-artifacts.mjs";
 import type { DevelopmentController } from "./development.mjs";
 import type { DevelopmentContext } from "./development-controller-types.mjs";
 import { readDevelopmentWorkCheckpoint, runDevelopmentParts, type DevelopmentPart } from "./development-dispatch.mjs";
@@ -81,27 +83,21 @@ export function outlineSchema(schema: ToolSchema) {
     activationScopes: { type: "array", maxItems: 80, items: object({ acceptanceId: id, executionScope: { type: "string", enum: ["isolated", "shared"] } }) } });
 }
 
-function caseGroups(outline: Outline) {
+function caseGroups(outline: Outline, legacy = false) {
   const jobs: Assignment[] = outline.plan.tasks.flatMap(task => task.acceptanceIds.flatMap(acceptanceId => {
     const actions = outline.actionOwners.filter(owner => owner.taskId === task.id && owner.acceptanceId === acceptanceId).map(owner => owner.actionId);
     return Array.from({ length: Math.max(1, Math.ceil(actions.length / 4)) }, (_, index) => ({ taskId: task.id, acceptanceId, actionIds: actions.slice(index * 4, index * 4 + 4) }));
   }));
-  const groups: { assignments: Assignment[]; activation: boolean; minimum: number; capacity: number }[] = [];
+  const groups: { assignments: Assignment[]; activation: boolean; minimum: number }[] = [];
   for (const job of jobs) {
     const weight = Math.max(1, job.actionIds.length), previous = groups.at(-1);
     if (previous && previous.assignments.length < 4 && previous.minimum + weight <= 12) {
-      previous.assignments.push(job); previous.minimum += weight; previous.capacity += weight;
-    } else groups.push({ assignments: [job], activation: false, minimum: weight, capacity: weight });
+      previous.assignments.push(job); previous.minimum += weight;
+    } else groups.push({ assignments: [job], activation: false, minimum: weight });
   }
-  for (const scope of outline.activationScopes) groups.push({ assignments: [{ acceptanceId: scope.acceptanceId, actionIds: [] }], activation: true, minimum: 1, capacity: 1 });
-  let remaining = 200 - groups.reduce((sum, group) => sum + group.minimum, 0);
-  if (!groups.length || remaining < 0) throw new InputError("任务验收组合与动作覆盖至少需要超过200例，请在骨架阶段合并重复责任分配。");
-  while (remaining > 0) {
-    let assigned = false;
-    for (const group of groups) if (remaining && group.capacity < 12) { group.capacity++; remaining--; assigned = true; }
-    if (!assigned) break;
-  }
-  return groups;
+  for (const scope of outline.activationScopes) groups.push({ assignments: [{ acceptanceId: scope.acceptanceId, actionIds: [] }], activation: true, minimum: 1 });
+  const allowances = planningCaseAllowances(groups.map(group => group.minimum), legacy);
+  return groups.map((group, index) => ({ ...group, ...allowances[index]! }));
 }
 
 export function validatePlanningOutline(input: unknown, architecture: DevelopmentContext["record"]["architecture"], previous?: Outline): Outline {
@@ -152,8 +148,14 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
       planningRepair: "沿用最新稿和上一轮反馈修正输入输出契约及测试可行性，可同步摘要、标题和任务说明。错误输入要能到达约定检查方，错误结果须能通过输出契约；故障触发手段以testCapabilities为准，不能把待开发代码当作可模拟工具。真实架构缺口按planningBlockerContract报告。相关既有样本和预期按需读取；任务编号、依赖、动作、文件授权、运行配置及验收分配保持。" } } : {}),
     tools: planningResolverTools(controller, ctx), allowBlocker: true, validate: validateOutline }], 12);
   // Bind groups to their original assignments; deliver the latest validated interface and recheck saved results against it.
-  const original = savedOutlines(ctx)[0] ?? outline!, groups = caseGroups(original), outlineHash = hashValue(original);
-  const parts: DevelopmentPart<CasePart>[] = groups.map((group, index) => {
+  const original = savedOutlines(ctx)[0] ?? outline!, outlineHash = hashValue(original);
+  // The original schema, quotas and instruction are part of an issued dispatch's binding.
+  const legacyKey = `planning_cases_${outlineHash}`;
+  const legacy = Object.hasOwn(ctx.record.workDispatches ?? {}, legacyKey) || ctx.record.dispatchedWork?.includes(legacyKey) === true;
+  const key = legacy ? legacyKey : `planning_cases_v2_${outlineHash}`;
+  const groups = caseGroups(original, legacy);
+  const createBudget = () => ({ material: 0, expanded: 0, text: 0 });
+  const parts: DevelopmentPart<CasePart, ReturnType<typeof createBudget>>[] = groups.map((group, index) => {
     const partId = `cases_${index}`, prefix = `g${index}_`, caseSchema = structuredClone(planSchema.properties.cases.items!);
     const activationSchema = structuredClone(planSchema.properties.activationCases?.items ?? caseSchema);
     for (const current of [caseSchema, activationSchema]) current.properties!.id = { type: "string", pattern: `^${prefix}[A-Za-z0-9_-]{1,60}$` };
@@ -161,9 +163,11 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
       maxItems: group.activation ? 0 : group.capacity, items: caseSchema },
       activationCases: { type: "array", minItems: group.activation ? 1 : 0, maxItems: group.activation ? group.capacity : 0, items: activationSchema } });
     const requirementIds = new Set(group.assignments.flatMap(row => architecture.design.acceptance.find(item => item.id === row.acceptanceId)!.requirementIds));
-    const expandedBytes = Math.floor(FIXTURE_LIMITS.planBytes * group.capacity / 200), materialBytes = Math.floor(8 * 1024 * 1024 * group.capacity / 200);
+    const { expandedBytes, materialBytes } = group;
     return { id: partId, role: "planner", schema: partSchema,
-      instruction: `只设计caseAssignments中的冻结用例，最多${group.capacity}例；id使用${prefix}前缀。每项任务/验收组合必须有对应实际用例，指定actionIds各至少一次真实action执行；不能用入口拒绝代替。激活专用组仅返回activationCases，其他组仅返回cases。共享序列在本组按业务顺序提交。完整契约和夹具仍适用，直接提交分项，不写文件、不修改骨架。`,
+      instruction: legacy
+        ? `只设计caseAssignments中的冻结用例，最多${group.capacity}例；id使用${prefix}前缀。每项任务/验收组合必须有对应实际用例，指定actionIds各至少一次真实action执行；不能用入口拒绝代替。激活专用组仅返回activationCases，其他组仅返回cases。共享序列在本组按业务顺序提交。完整契约和夹具仍适用，直接提交分项，不写文件、不修改骨架。`
+        : `按caseAssignments.rows覆盖核心正常和必要异常、边界，够用就停，本组最多${group.capacity}例。id使用${prefix}前缀，每项任务/验收组合至少一例，指定actionIds各至少一次真实action执行。cases 和 activationCases 直接交原生 JSON 数组，${group.activation ? "cases" : "activationCases"}填 []，共享序列按业务顺序提交。expandedBytes和materialBytes是本组份额，必要边界可使用计划剩余额度。`,
       payload: { ...controller.base(ctx), requirements: architecture.requirements.filter(item => requirementIds.has(item.id)),
         design: { ...architecture.design, acceptance: architecture.design.acceptance.filter(item => group.assignments.some(row => row.acceptanceId === item.id)) },
         plan: original.plan, fullRequirements: architecture.requirements, fullDesign: architecture.design,
@@ -177,11 +181,21 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
         return submissionIssues({ ...outline!.plan, cases: part.cases, ...(part.activationCases.length ? { activationCases: part.activationCases } : {}) }, { ...planSchema, properties: { ...planSchema.properties,
           cases: { ...planSchema.properties.cases!, minItems: 0 } } }, { root: "plan", error, architecture });
       },
-      validate: input => {
+      validate: (input, total = createBudget()) => {
         check(input, partSchema);
         const part = input as CasePart, field = group.activation ? "activationCases" : "cases", rows = part[field];
-        if (Buffer.byteLength(JSON.stringify(part)) > materialBytes) throw new PlanningInputConflict([{
-          path: `plan.${field}`, reason: "group_material_limit", remedy: `本组材料最多 ${materialBytes} 字节。用声明式夹具表达重复文本，保留测试边界。` }]);
+        const material = Buffer.byteLength(JSON.stringify(part));
+        total.material += material;
+        const materialMax = legacy ? materialBytes : CASE_MATERIAL_BYTES;
+        if (total.material > materialMax) throw new PlanningInputConflict([{
+          path: legacy ? `plan.${field}` : "caseAssignments.materialBytes", reason: "group_material_limit",
+          remedy: `用例材料共 ${total.material} 字节，上限 ${materialMax} 字节。精简重复材料，保留必要边界。` }]);
+        if (material > PLAN_ARTIFACT_LIMITS.fileBytes) {
+          // saveRepairCandidate seals each case as a one-element JSON array.
+          const oversized = rows.findIndex(row => Buffer.byteLength(JSON.stringify([row])) > PLAN_ARTIFACT_LIMITS.fileBytes);
+          if (oversized >= 0) throw new PlanningInputConflict([{ path: `plan.${field}[${oversized}]`, reason: "group_material_limit",
+            remedy: "每个用例单独封存为材料文件，最多 2 MiB。精简字面量和模拟回执，长度或体积边界用声明式夹具表达。" }]);
+        }
         for (const [index, row] of rows.entries()) if (!group.assignments.some(item => item.acceptanceId === row.acceptanceId && (group.activation || item.taskId === row.taskId))) {
           const key = group.assignments.some(item => item.acceptanceId === row.acceptanceId) ? "taskId" : "acceptanceId";
           throw new PlanningInputConflict([{ path: `plan.${field}[${index}].${key}`, reason: "group_case_assignment",
@@ -196,9 +210,12 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
         }
         const budget: FixtureBudget = { bytes: 0 };
         const checked = validatePlanningFragment({ ...outline!.plan, cases: part.cases, ...(part.activationCases.length ? { activationCases: part.activationCases } : {}) }, { architecture, freshWorkspace: true }, budget);
-        if ((budget.bytes ?? 0) > expandedBytes || (budget.textBytes ?? 0) > expandedBytes)
-          throw new PlanningInputConflict([{ path: `plan.${field}`, reason: "group_fixture_limit",
-            remedy: `本组夹具展开字节和合成、测量的文本工作量各限 ${expandedBytes} 字节。合并重复样本，保留业务边界。` }]);
+        total.expanded += budget.bytes ?? 0;
+        total.text += budget.textBytes ?? 0;
+        const fixtureMax = legacy ? expandedBytes : FIXTURE_LIMITS.planBytes;
+        if (total.expanded > fixtureMax || total.text > fixtureMax)
+          throw new PlanningInputConflict([{ path: legacy ? `plan.${field}` : "caseAssignments.expandedBytes", reason: "group_fixture_limit",
+            remedy: `夹具展开 ${total.expanded} 字节，合成与测量的文本工作量 ${total.text} 字节，两项各限 ${fixtureMax} 字节。合并重复样本，保留必要边界。` }]);
         return { cases: checked.cases, activationCases: checked.activationCases ?? [] };
       } };
   });
@@ -207,7 +224,7 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
     return validatePlan({ ...outline!.plan, cases, ...(activationCases.length ? { activationCases,
       activationChecks: outline!.activationScopes.map(scope => ({ ...scope, caseIds: activationCases.filter(test => test.acceptanceId === scope.acceptanceId).map(test => test.id) })) } : {}) }, { architecture, freshWorkspace: true });
   };
-  const results = await runDevelopmentParts(controller, ctx, `planning_cases_${outlineHash}`, { ...binding, outlineHash }, parts, 8, assemble);
+  const results = await runDevelopmentParts(controller, ctx, key, { ...binding, outlineHash }, parts, 8, assemble, legacy ? undefined : createBudget);
   const candidate = assemble(results);
   const saved = await controller.artifacts.saveRepairCandidate(ctx.record.agentId, ctx.record.id, candidate, { signal: ctx.signal });
   if (hashValue(saved.plan) !== hashValue(candidate)) throw new InputError("分组规划合并材料与候选不一致。");

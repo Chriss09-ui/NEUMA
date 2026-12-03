@@ -206,6 +206,7 @@ function readCheckpoint(input: unknown, review: boolean, development = false): R
 interface ScheduleOptions<L extends number | null> { checkpoint: RepairCheckpoint<L>; binding: unknown; base: unknown;
   save(state: RepairCheckpoint<L>): Promise<void>; run(worker: RepairWorker<L>): Promise<unknown>; signal?: AbortSignal | undefined;
   inFlight?: number;
+  validateWithWavePeers?: boolean;
   retryInvalidMerge?: boolean;
   onInvalidMerge?: ((groupIds: string[], receiptHash: string, phase: "saved" | "submission" | "assembly") => Promise<void>) | undefined;
   validateCandidate?: ((candidate: unknown, final: boolean) => unknown | Promise<unknown>) | undefined }
@@ -337,7 +338,9 @@ async function runSchedule<L extends number | null>(options: ScheduleOptions<L>,
         }) } : {}),
         submit: async value => {
           active(); const result = validateRepairResult(value, current(), base);
-          try { await options.validateCandidate?.(applyRepairUpdates(base, result.updates), false); }
+          // Serial planning groups can spend a shared byte budget. Their bound base predates their peers' receipts.
+          const peers = options.validateWithWavePeers ? state.groups.filter(group => group.wave === wave).flatMap(group => group.result?.updates ?? []) : [];
+          try { await options.validateCandidate?.(applyRepairUpdates(base, [...peers, ...result.updates]), false); }
           catch (error) {
             if (state.version !== 4) throw error;
             await options.onInvalidMerge?.([original.id], repairHash({ group: original.id, calls: current().calls, result }), "submission");

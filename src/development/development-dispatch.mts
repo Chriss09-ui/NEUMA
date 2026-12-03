@@ -20,8 +20,8 @@ interface WorkIdentity { binding: unknown; assignments: { id: string; role: Deve
 export type DevelopmentWorkCheckpoint = { version: 1; bindingHash: string; dispatch: RepairCheckpoint<null> }
   | { version: 2; bindingHash: string; materialHash: string; originalAccounting?: AccountingSnapshot[];
     submissionReplays?: DevelopmentSubmissionReplay[]; dispatch: RepairCheckpoint<null> };
-export interface DevelopmentPart<T> { id: string; role: DevelopmentRole; instruction: string; schema: ToolSchema;
-  payload: UnknownRecord; tools?: RegisteredTool[]; allowBlocker?: boolean; validate(value: unknown): T;
+export interface DevelopmentPart<T, Budget = undefined> { id: string; role: DevelopmentRole; instruction: string; schema: ToolSchema;
+  payload: UnknownRecord; tools?: RegisteredTool[]; allowBlocker?: boolean; validate(value: unknown, budget?: Budget): T;
   delivery?: UnknownRecord; diagnose?(value: unknown, error: unknown): SubmissionIssue[] }
 
 export function readDevelopmentWorkCheckpoint(value: unknown, sessions?: Record<string, DevelopmentSessionReference>): DevelopmentWorkCheckpoint {
@@ -96,8 +96,9 @@ async function historicalIdentity(controller: DevelopmentController, ctx: Develo
 }
 
 /** Fixed assignments, independent sessions, bounded concurrency, and results accepted before merging. */
-export async function runDevelopmentParts<T>(controller: DevelopmentController, ctx: DevelopmentContext, key: string,
-  binding: unknown, parts: DevelopmentPart<T>[], callLimit = 6, validateCombined?: (results: T[]) => unknown): Promise<T[]> {
+export async function runDevelopmentParts<T, Budget = undefined>(controller: DevelopmentController, ctx: DevelopmentContext, key: string,
+  binding: unknown, parts: DevelopmentPart<T, Budget>[], callLimit = 6, validateCombined?: (results: T[]) => unknown,
+  createBudget?: () => Budget): Promise<T[]> {
   const supplied: WorkIdentity = JSON.parse(JSON.stringify({ binding, assignments: parts.map(part => ({ id: part.id, role: part.role, schema: part.schema,
     instruction: part.instruction, payload: part.payload, allowBlocker: part.allowBlocker === true })), callLimit }));
   const material = materialIdentity(supplied), materialHash = repairHash(material);
@@ -141,8 +142,15 @@ export async function runDevelopmentParts<T>(controller: DevelopmentController, 
     const values = objectFields(objectFields(value).parts);
     if (Object.keys(objectFields(value)).join() !== "parts" || repairHash(Object.keys(values).sort()) !== repairHash(parts.map(part => part.id).sort()))
       throw new InputError("研发分组结果范围不一致。");
-    for (const part of parts) if (values[part.id] !== null) part.validate(values[part.id]);
-    if (final && validateCombined) try { validateCombined(parts.map(part => part.validate(values[part.id]))); }
+    const budget = createBudget?.(), checked: T[] = [];
+    for (const part of parts) if (values[part.id] !== null) {
+      const result = part.validate(values[part.id], budget);
+      if (final && validateCombined) checked.push(result);
+    }
+    if (final && validateCombined) try {
+      if (checked.length !== parts.length) throw new InputError("仍有分组缺少提交结果。");
+      validateCombined(checked);
+    }
     catch (error) {
       if (!(error instanceof InputError)) throw error;
       throw Object.assign(new InputError(`分组规划合并检查未通过：${error.message}`), { reason: "planning_assembly_invalid",
@@ -166,7 +174,7 @@ export async function runDevelopmentParts<T>(controller: DevelopmentController, 
   let result: unknown;
   for (;;) try {
   result = await runDevelopmentTaskSchedule({ checkpoint: checkpoint.dispatch, binding: identity, base, signal: ctx.signal,
-    validateCandidate: validate,
+    validateCandidate: validate, validateWithWavePeers: Boolean(createBudget),
     onInvalidMerge: async (_ids, receiptHash, phase) => {
       // Rechecking an already recorded result is not another formal submission.
       if (phase === "saved" || parts.every(part => part.role === "reviewer")) return;

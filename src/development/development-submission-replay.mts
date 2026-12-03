@@ -55,8 +55,8 @@ export function readDevelopmentSubmissionReplays(input: unknown, dispatch: Repai
 }
 
 /** Recheck only the last failed call in a bound native session. No model call or historical edit occurs here. */
-export async function prepareDevelopmentSubmissionReplay<T>(controller: DevelopmentController, ctx: DevelopmentContext, key: string,
-  checkpoint: DevelopmentWorkCheckpoint, parts: DevelopmentPart<T>[], initialBase: unknown,
+export async function prepareDevelopmentSubmissionReplay<T, Budget>(controller: DevelopmentController, ctx: DevelopmentContext, key: string,
+  checkpoint: DevelopmentWorkCheckpoint, parts: DevelopmentPart<T, Budget>[], initialBase: unknown,
   validate: (value: unknown, final?: boolean) => unknown) {
   if (checkpoint.version !== 2) return null;
   if (!checkpoint.dispatch.groups.some(group => !group.result && group.sessionFile
@@ -128,9 +128,9 @@ export async function prepareDevelopmentSubmissionReplay<T>(controller: Developm
       sessions[sessionKey] = nextReference;
       recovered++;
     }
-    if (groups.some(group => !group.result)) break;
-    base = applyRepairUpdates(base, groups.flatMap(group => group.result!.updates));
+    base = applyRepairUpdates(base, groups.flatMap(group => group.result?.updates ?? []));
     validate(base, dispatch.groups.every(group => group.result));
+    if (groups.some(group => !group.result)) break;
   }
   if (!recovered) return null;
   const { hash: _hash, ...body } = dispatch;

@@ -76,13 +76,21 @@ test("开发改动声明越权只返回固定字段诊断，不回传错误路�
   assert.doesNotMatch(JSON.stringify(issues), /PRIVATE_/);
 });
 
-test("不能还原的容器JSON反馈具体字符位置，错误正文和业务值不进入诊断", () => {
-  const input = '{\n"PRIVATE_FIELD": "PRIVATE_VALUE",\n"n":\n}';
-  const schema = { type: "object", required: ["plan"], additionalProperties: false, properties: { plan: { type: "object" } } };
-  const [entry] = submissionIssues({ plan: input }, schema, { root: "submission", sdk: true });
-  assert.equal(entry!.path, "submission.plan"); assert.equal(entry!.reason, "invalid_json");
-  assert.deepEqual(entry!.location, { offset: input.indexOf("}"), line: 4, column: 1 });
-  assert.match(entry!.remedy, /第 4 行.*第 1 列/); assert.doesNotMatch(JSON.stringify(entry), /PRIVATE_/);
+test("误传损坏的容器文本时先要求对应原生结构，并只用数值定位语法错误", () => {
+  const inputs = { plan: '{\n"PRIVATE_FIELD": "PRIVATE_VALUE",\n"n":\n}', cases: '[\n"PRIVATE_CASE",\n]' };
+  const schema = { type: "object", properties: { plan: { type: "object" }, cases: { type: ["array"] } } };
+  const issues = submissionIssues(inputs, schema, { root: "submission", sdk: true });
+  for (const [field, type, label, line] of [["plan", "object", "对象", 4], ["cases", "array", "数组", 3]] as const) {
+    const entry = issues.find(issue => issue.path === `submission.${field}`)!;
+    assert.equal(entry.reason, "invalid_json");
+    assert.equal(entry.expectedType, type);
+    assert.equal(entry.receivedType, "string");
+    const offset = inputs[field].length - 1;
+    assert.deepEqual(entry.location, { offset, line, column: 1 });
+    assert.match(entry.remedy.split("。")[0]!, new RegExp(`原生 JSON ${label}.*不要编码成字符串`));
+    assert.match(entry.remedy, new RegExp(`第 ${line} 行.*第 1 列.*字符偏移 ${offset}`));
+    assert.doesNotMatch(JSON.stringify(entry), /PRIVATE_/);
+  }
 });
 
 test("真实规划契约拒绝映射具体字段及固定修复建议，不再只有plan/contract_invalid", () => {
