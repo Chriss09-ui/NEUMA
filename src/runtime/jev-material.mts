@@ -10,7 +10,7 @@ const commonHan = commonChineseCharacters();
 const chinesePunctuation = new Set("，。；：（）“”、！？");
 
 // JEV evaluates each question against the same state. Leave headroom for its framing and answer.
-export function jevMaterialOverflow(state: unknown, questions: unknown) {
+export function* jevQuestionSizes(state: unknown, questions: unknown) {
   const stateJson = JSON.stringify(state);
   for (const [id, question] of Object.entries(objectFields(questions))) {
     const json = `{"state":${stateJson},"questions":${JSON.stringify({ [id]: question })}}`;
@@ -24,8 +24,13 @@ export function jevMaterialOverflow(state: unknown, questions: unknown) {
     }
     // Charge 1.5 tokens per common Han character, rounded up. Uncalibrated Unicode keeps its byte cost.
     estimatedTokens -= Math.floor(hanCount * 1.5);
-    if (estimatedTokens > 28_000 || bytes > 64 * 1024) return { question: id, bytes, estimatedTokens };
+    yield { question: id, bytes, estimatedTokens };
   }
+}
+
+export function jevMaterialOverflow(state: unknown, questions: unknown) {
+  for (const measure of jevQuestionSizes(state, questions))
+    if (measure.estimatedTokens > 28_000 || measure.bytes > 64 * 1024) return measure;
   return null;
 }
 

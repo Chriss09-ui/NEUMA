@@ -1,17 +1,15 @@
 import type { UnknownRecord } from "../contracts/json.mjs";
 import { objectFields, isArray, isInteger } from "./type-boundary.mjs";
 import { createHash } from "node:crypto";
-import { MAX_RUNTIME_FILE_BYTES } from "./file-limits.mjs";
+import { MAX_RUNTIME_FILE_BYTES, WORKSPACE_TEXT_WRITE_CODE_UNITS, WORKSPACE_TEXT_READ_CODE_UNITS, APPLICATION_STATE_VALUE_BYTES } from "./file-limits.mjs";
+export { WORKSPACE_TEXT_WRITE_CODE_UNITS, WORKSPACE_TEXT_READ_CODE_UNITS, APPLICATION_STATE_VALUE_BYTES };
 import { VALUE_SCHEMA_RULES, JSON_VALUE_SCHEMA_DESCRIPTION } from "../applications/value-schema-rules.mjs";
 import { SERVICE_HOSTS, SERVICE_LANGUAGES } from "../services/service-runtime-options.mjs";
 import { InputError } from "../requirements/core.mjs";
 export interface HostDeliveryCapability { id: string; version: number; status: "available"; scope: string }
 
-export const WORKSPACE_TEXT_WRITE_CODE_UNITS = 120_000;
-export const WORKSPACE_TEXT_READ_CODE_UNITS = 24_000;
 export const WORKSPACE_LIST_PAGE_ITEMS = 120;
 export const MANAGED_SERVICE_MESSAGE_BYTES = 2 * 1024 * 1024;
-export const APPLICATION_STATE_VALUE_BYTES = 900 * 1024;
 export const APPLICATION_STATE_RECORD_BYTES = 1024 * 1024;
 export const APPLICATION_ACTION_VALUE_BYTES = 1024 * 1024;
 export const APPLICATION_TASK_INPUT_BYTES = 128 * 1024;

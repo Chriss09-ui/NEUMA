@@ -686,6 +686,7 @@
                 <span class="field-name">模型接入方式</span>
                 <select id="settings-provider">
                   <option value="api-key">兼容接口 · API Key</option>
+                  <option value="openai">OpenAI · GPT-6.1 Terra</option>
                   <option value="vertex">Google Cloud · Vertex AI</option>
                 </select>
               </label>
@@ -697,7 +698,7 @@
               <label id="settings-url-field" class="field">
                 <span class="field-name">接口地址</span>
                 <input id="settings-chat-url" type="url" required spellcheck="false" placeholder="https://api.xiaomimimo.com/v1/chat/completions">
-                <span class="field-help">以 /chat/completions 结尾。<button id="settings-use-mimo" class="inline-button" type="button">使用小米 MiMo 按量付费地址</button></span>
+                <span class="field-help"><span id="settings-url-description">以 /chat/completions 结尾。</span> <button id="settings-use-mimo" class="inline-button" type="button">使用小米 MiMo 按量付费地址</button></span>
               </label>
               <label class="field">
                 <span class="field-name">模型名</span>

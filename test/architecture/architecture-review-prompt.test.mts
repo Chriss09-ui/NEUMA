@@ -58,9 +58,10 @@ test("设计、完整评审与分批评审保留页面共享逻辑真实执行�
   }
 });
 
-test("返需只针对需求本身不清楚，技术问题不返回用户", () => {
+test("返需处理未定的业务范围和超出平台后的业务取舍，技术事实由系统核实", () => {
   for (const prompt of [HANDOFF_POLICY, DESIGN_PROMPT, REVIEW_PROMPT, renderArchitectureReviewPrompt({ batchMode: true })]) {
-    assert.match(prompt, /需求本身仍不清楚|需求原文仍未写明/);
+    assert.match(prompt, /业务(?:内容|范围)尚未明确/);
+    assert.match(prompt, /超出(?:平台边界|宿主能力).*业务取舍/);
     assert.match(prompt, /技术问题|技术核实/);
   }
   assert.match(DESIGN_PROMPT, /禁止返回给用户/);

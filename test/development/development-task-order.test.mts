@@ -15,6 +15,8 @@ import { diagnosePlanningPlan } from "../../src/development/development-plan-dia
 import { PLAN_V3_SCHEMA } from "../../src/development/development-contract.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { DevelopmentController } from "../../src/development/development.mjs";
+import { developmentRepairIssues } from "../../src/development/development-repair.mjs";
+import { developmentIssue, developmentReview } from "../helpers/development.mjs";
 import { planReviewSubject } from "../../src/verification/plan-review-subject.mjs";
 import type { PathLike } from "fs";
 
@@ -31,6 +33,32 @@ function fixture() {
       actions: [{ id: "process", title: "处理", inputSchema: value, outputSchema: value, connectionIds: [] }] } };
   return { architecture, plan, task, check };
 }
+
+function repairDependencies(plan: DevelopmentPlan, assignments: string[][]) {
+  const review = developmentReview("plan", { issues: assignments.map((taskIds, index) => ({
+    ...developmentIssue("plan", `issue_${index}`), taskIds })) });
+  return Object.fromEntries(developmentRepairIssues(plan, { review }, "plan", []).map(issue => [issue.owner, issue.afterOwners]));
+}
+
+test("线性任务的重叠归属按首末拓扑序和归属名解环，同一归属多条意见只产生一条依赖", () => {
+  const { plan, task } = fixture();
+  plan.tasks = [3, 2, 0, 1].map(n => task(`task_${n}`, [`file${n}.mjs`], n ? [`task_${n - 1}`] : []));
+  const wide = "task_1+task_2+task_3", span = "task_1+task_3", pair = "task_2+task_3";
+  const assignments = [pair, span, "task_2", wide, "task_0", "task_2"].map(owner => owner.split("+"));
+  const expected = { task_0: [], [wide]: ["task_0"], [span]: ["task_0", wide], task_2: [wide, span], [pair]: [wide, span, "task_2"] };
+  assert.deepEqual(repairDependencies(plan, assignments), expected);
+  assert.deepEqual(repairDependencies(plan, assignments.toReversed()), expected);
+});
+
+test("菱形两支可独立修复，跨支归属含较早任务也必须等待另一支的真实上游", () => {
+  const { plan, task } = fixture();
+  plan.tasks = [task("root", ["root"]), task("left", ["left"], ["root"]), task("right", ["right"], ["root"]),
+    task("join", ["join"], ["left", "right"])];
+  const assignments = [["join", "left"], ["join"], ["left"], ["right"], ["root"]];
+  assert.deepEqual(repairDependencies(plan, assignments), {
+    root: [], left: ["root"], right: ["root"], "join+left": ["left", "right", "root"], join: ["join+left", "left", "right"],
+  });
+});
 
 test("入口前检拒绝必然缺入口的首helper任务，明确源文件并保留计划不变", () => {
   const { architecture, plan } = fixture(), before = structuredClone(plan);

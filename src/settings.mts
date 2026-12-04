@@ -6,18 +6,19 @@ import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { InputError } from "./requirements/core.mjs";
-import { checkedModelProfile, resolvedModelProfile, modelProfileHash } from "./runtime/model-profile.mjs";
+import { checkedModelProfile, resolvedModelProfile, modelProfileHash, OPENAI_TERRA } from "./runtime/model-profile.mjs";
 import { VERTEX_HYDROGEN_MODEL, vertexChatUrl, vertexProjectAt } from "./runtime/vertex.mjs";
 
 const FIELDS = {
   chatUrl: "NEUMA_LLM_CHAT_URL",
   model: "NEUMA_LLM_MODEL",
   apiKey: "NEUMA_LLM_API_KEY",
+  openaiApiKey: "OPENAI_API_KEY",
   jevApiKey: "TYPESAFE_API_KEY",
   jevModel: "TYPESAFE_MODEL",
 };
-const SECRET_FIELDS = new Set(["apiKey", "jevApiKey"]);
-const CLEARABLE = new Set(["apiKey", "jevApiKey", "modelProfile"]);
+const SECRET_FIELDS = new Set(["apiKey", "openaiApiKey", "jevApiKey"]);
+const CLEARABLE = new Set([...SECRET_FIELDS, "modelProfile"]);
 const fileWrites = new Map<string, Promise<void>>();
 
 function secretHint(value: string | undefined) {
@@ -26,7 +27,12 @@ function secretHint(value: string | undefined) {
 }
 
 export function settingsView(config: SettingsConfig) {
+  const compatible = config.compatibleConnection;
   return {
+    provider: config.modelAuthType === "openai" ? "openai" : config.modelAuthType === "vertex-adc" ? "vertex" : "api-key",
+    openai: { model: OPENAI_TERRA.model, responsesUrl: OPENAI_TERRA.responsesUrl, apiKey: secretHint(config.openaiApiKey) },
+    ...(compatible && { compatible: { chatUrl: compatible.chatUrl, model: compatible.model, apiKey: secretHint(compatible.apiKey),
+      ...(compatible.modelAuthType === "vertex-adc" && { vertexProject: vertexProjectAt(compatible.chatUrl) }) } }),
     ...(config.modelAuthType === "vertex-adc" && { vertexProject: vertexProjectAt(config.chatUrl) }),
     chatUrl: config.chatUrl || "",
     model: config.model || "",
@@ -42,11 +48,15 @@ export function settingsView(config: SettingsConfig) {
 }
 
 export function configEnv(config: SettingsConfig) {
+  const openai = config.modelAuthType === "openai";
+  const compatible = openai ? config.compatibleConnection : config;
   return {
-    NEUMA_LLM_AUTH_TYPE: config.modelAuthType === "vertex-adc" ? "vertex-adc" : "",
-    NEUMA_LLM_CHAT_URL: config.chatUrl || "",
-    NEUMA_LLM_MODEL: config.model || "",
-    NEUMA_LLM_API_KEY: config.apiKey || "",
+    NEUMA_LLM_PROVIDER: openai ? "openai" : "",
+    OPENAI_API_KEY: (openai ? config.apiKey : config.openaiApiKey) || "",
+    NEUMA_LLM_AUTH_TYPE: compatible?.modelAuthType === "vertex-adc" ? "vertex-adc" : "",
+    NEUMA_LLM_CHAT_URL: compatible?.chatUrl || "",
+    NEUMA_LLM_MODEL: compatible?.model || "",
+    NEUMA_LLM_API_KEY: compatible?.apiKey || "",
     NEUMA_LLM_TIMEOUT_MS: config.llmTimeoutMs ? String(config.llmTimeoutMs) : "",
     NEUMA_LLM_MODEL_PROFILE: config.modelProfile ? JSON.stringify(checkedModelProfile(config.modelProfile)) : "",
     TYPESAFE_API_KEY: config.jevApiKey || "",
@@ -65,8 +75,24 @@ function checkChatUrl(value: string) {
 }
 
 // Values are written unquoted into .env, so anything that changes dotenv parsing is rejected.
-export function settingsUpdates(body: Record<string, unknown>) {
+export function settingsUpdates(body: Record<string, unknown>, current?: ModelConfig) {
   const updates: Record<string, string> = {};
+  if (body.provider !== undefined) {
+    if (body.provider !== "openai" && body.provider !== "api-key" && body.provider !== "vertex")
+      throw new InputError("无法识别模型接入方式");
+    updates.NEUMA_LLM_PROVIDER = body.provider === "openai" ? "openai" : "";
+    if (body.provider === "api-key") {
+      if (body.vertexProject) throw new InputError("兼容接口配置使用模型地址和 API Key");
+      updates.NEUMA_LLM_AUTH_TYPE = "";
+    }
+    if (body.provider === "vertex" && !body.vertexProject) throw new InputError("请填写 Google Cloud 项目 ID");
+  }
+  const openai = body.provider === "openai" || (body.provider === undefined && current?.modelAuthType === "openai");
+  if (openai) {
+    if (["chatUrl", "model", "apiKey", "vertexProject"].some(field => body[field] !== undefined)
+      || Array.isArray(body.clear) && body.clear.includes("apiKey"))
+      throw new InputError("OpenAI 预设使用固定接口、型号和独立的 OpenAI API Key");
+  } else if (body.openaiApiKey !== undefined) throw new InputError("填写 OpenAI API Key 时请先选择 OpenAI");
   if (body.vertexProject !== undefined) {
     if (body.vertexProject === "" && typeof body.chatUrl === "string") {
       updates.NEUMA_LLM_AUTH_TYPE = "";

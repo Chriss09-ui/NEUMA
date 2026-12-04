@@ -32,6 +32,8 @@ for (const wrapped of [false, true]) test(`返需复核完整JSON${wrapped ? "�
     assert.match(options.systemPrompt!, /role=handoff-verifier，submitName=submit_handoff_necessity/u);
     assert.match(options.systemPrompt!, /技术问题一律不得判user_choice/);
     assert.match(options.systemPrompt!, /需求原文仍未写明用户要的业务结果/);
+    assert.match(options.systemPrompt!, /已确认要求确实超出平台.*用户决定可接受范围/);
+    assert.match(options.systemPrompt!, /系统添加的验收手段.*candidate_design_issue/);
     assert.match(options.systemPrompt!, /结构化结果也是本阶段正式提交通道/u);
     assert.equal(options.reasoningMode, "auto");
     const session = { messages: [] as SessionMessage[], modelCallAccounting: true, dispose() {}, async prompt(text: string) {

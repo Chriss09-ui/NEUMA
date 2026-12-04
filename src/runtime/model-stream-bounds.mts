@@ -29,6 +29,16 @@ function limit(value: number | undefined, fallback: number) {
   return value;
 }
 
+function responseItemChars(value: unknown) {
+  const item = objectFields(value);
+  const length = (part: unknown) => typeof part === "string" ? part.length : 0;
+  let size = length(item.arguments) + length(item.input) + length(item.encrypted_content);
+  for (const parts of [item.content, item.summary]) {
+    if (isArray(parts)) for (const part of parts) size += length(objectFields(part).text) + length(objectFields(part).refusal);
+  }
+  return size;
+}
+
 class ByteQueue {
   private parts: Uint8Array[] = [];
   private start = 0;
@@ -83,19 +93,39 @@ export function createModelStreamRewriter(options: StreamBoundOptions = {}) {
   const assembledCharLimit = limit(options.assembledCharLimit, MODEL_STREAM_ASSEMBLED_CHAR_LIMIT);
   const forwardedByteLimit = limit(options.forwardedByteLimit, MODEL_STREAM_FORWARDED_BYTE_LIMIT);
   const assembled = new Map<string, string>();
+  const responseItemSizes = new Map<number, number>();
   let chars = 0, forwarded = 0;
+  const countChars = (growth: number) => {
+    chars += growth;
+    if (chars > assembledCharLimit) throw modelStreamLimitError();
+  };
+  const countResponseItem = (index: number, size: number) => {
+    const previous = responseItemSizes.get(index) ?? 0;
+    if (size <= previous) return;
+    countChars(size - previous);
+    responseItemSizes.set(index, size);
+  };
   const take = (key: string, incoming: string) => {
     const previous = assembled.get(key) ?? "";
     const cumulative = previous.length > 0 && incoming.startsWith(previous);
     const next = cumulative ? incoming : previous + incoming;
     const growth = next.length - previous.length;
-    if (chars + growth > assembledCharLimit) throw modelStreamLimitError();
-    chars += growth;
+    countChars(growth);
     assembled.set(key, next);
     return cumulative ? incoming.slice(previous.length) : incoming;
   };
   const rewriteValue = (value: unknown) => {
     const root = objectFields(value);
+    if (typeof root.type === "string" && root.type.startsWith("response.")) {
+      // Responses deltas are literal. Its completion events repeat each item's full content.
+      const index = isInteger(root.output_index) ? root.output_index : 0;
+      if (typeof root.delta === "string") countResponseItem(index, (responseItemSizes.get(index) ?? 0) + root.delta.length);
+      if (typeof root.arguments === "string") countResponseItem(index, root.arguments.length);
+      if (root.item) countResponseItem(index, responseItemChars(root.item));
+      const output = objectFields(root.response).output;
+      if (isArray(output)) output.forEach((item, index) => countResponseItem(index, responseItemChars(item)));
+      return false;
+    }
     if (!isArray(root.choices)) return false;
     for (const [choiceIndex, choice] of root.choices.entries()) {
       const delta = objectFields(objectFields(choice).delta);

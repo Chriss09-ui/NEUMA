@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { DevelopmentPlan, DevelopmentReview } from "../../src/contracts/development.mjs";
+import { hashValue } from "../../src/development/development-contract.mjs";
+import { developmentCaseFacts } from "../../src/development/development-case-facts.mjs";
+import { developmentJudgmentStateV4, developmentJudgmentStateV5, type JudgmentPayload, type JudgmentScope } from "../../src/development/development-judgment-materials.mjs";
+import { judgeDevelopmentReview, type DevelopmentJudgmentCheckpoint } from "../../src/development/development-review-judgment.mjs";
+import { objectFields } from "../../src/runtime/type-boundary.mjs";
+import { jevMaterialOverflow } from "../../src/runtime/jev-material.mjs";
+import { developmentArchitecture, developmentIssue, developmentJevResponse, developmentPlan, developmentReview } from "../helpers/development.mjs";
+import { callFixture } from "../helpers/m7-test-boundaries.mjs";
+
+type Issue = DevelopmentReview["issues"][number];
+function materialsFixture() {
+  const architecture = developmentArchitecture(), base = developmentPlan(architecture);
+  const plan: DevelopmentPlan = { ...base, schemaVersion: 2, runtime: "node-action", application: {
+    protocolVersion: 2, runtime: "node-action", page: null, entrypoint: base.entrypoint, stateVersion: 1, evidenceIds: [],
+    actions: ["parse_value", "measure_value", "archive_value"].map(id =>
+      ({ id, title: id, inputSchema: { type: "string" }, outputSchema: { type: "string" }, connectionIds: [] })) } };
+  const [first, second] = plan.tasks;
+  first!.files = [plan.entrypoint, "common.mjs", "worker.mjs"]; second!.files.push(plan.entrypoint, "common.mjs");
+  const [a, b] = architecture.design.acceptance;
+  plan.cases = [
+    { id: "one", taskId: "core", acceptanceId: a!.id, actionId: "parse_value", input: '"a"', assertions: [{ path: "", expectedJson: '"a"' }] },
+    { id: "two", taskId: "guard", acceptanceId: b!.id, kind: "node-check", entrypoint: "guard.mjs", input: "{}", assertions: [] },
+    { id: "ten", taskId: "core", acceptanceId: a!.id, actionId: "measure_value", input: '"z"', assertions: [] },
+  ];
+  first!.acceptanceIds = [a!.id]; second!.acceptanceIds = [b!.id];
+  plan.activationCases = [{ id: "activate_one", acceptanceId: a!.id, actionId: "parse_value", input: '"live"', assertions: [] },
+    { id: "activate_two", acceptanceId: b!.id, actionId: "archive_value", input: '"archive"', assertions: [] }];
+  plan.activationChecks = [{ acceptanceId: a!.id, caseIds: ["activate_one"] }, { acceptanceId: b!.id, caseIds: ["activate_two"] }];
+  const facts = [...plan.cases, ...plan.activationCases].map(row => ({ caseId: row.id, measurement: row.id }));
+  const state = (issue: Partial<Issue>, scope?: JudgmentScope, extra?: Partial<JudgmentPayload>) =>
+    callFixture(developmentJudgmentStateV4, undefined, [{ record: { architecture, tasks: [] } }, "review_0", "plan",
+      { ...developmentIssue("plan"), description: "检查当前交付", remedy: "校对依据", ...issue },
+      { plan, planHash: hashValue(plan), admissionFacts: facts, caseFacts: { cases: facts }, ...extra }, null, scope]);
+  return { architecture, plan, state, facts };
+}
+
+const planPaths = (state: ReturnType<typeof developmentJudgmentStateV4>) => state.materials.filter(row => row.source === "plan").map(row => row.path);
+
+test("任务和动作争议保留完整索引，共用文件和验收关系不会扩大已定位的任务或附带用例正文", () => {
+  const { plan, state } = materialsFixture(), shared = [plan.entrypoint, "common.mjs"];
+  for (const anchor of [{ taskIds: ["guard"], files: shared }, { files: [...shared, "guard.mjs"] }, { candidatePaths: ["/tasks/1"], files: shared }]) {
+    const result = state({ description: "deliverable 与 measure_value 的接口", ...anchor });
+    assert.deepEqual(planPaths(result).sort(), ["/application/actions/1", "/tasks/1"]);
+    assert.deepEqual(result.programFacts.admissionFacts, []); assert.deepEqual(result.programFacts.caseFacts?.cases, []);
+    assert.deepEqual(result.caseIndex.map(row => [row.section, row.index, row.id]), [
+      ["cases", 0, "one"], ["cases", 1, "two"], ["cases", 2, "ten"], ["activationCases", 0, "activate_one"], ["activationCases", 1, "activate_two"]]);
+    assert.deepEqual(result.caseIndex[1], { section: "cases", index: 1, id: "two", taskId: "guard", acceptanceId: plan.cases[1]!.acceptanceId,
+      kind: "node-check", actionId: null, entrypoint: "guard.mjs" });
+    assert.deepEqual(result.actionIndex, ["parse_value", "measure_value", "archive_value"].map((id, index) => ({ id, index, entrypoint: plan.entrypoint })));
+  }
+  const broad = state({ description: "deliverable", files: shared, candidatePaths: ["/application/actions", "/cases"] });
+  assert.deepEqual(planPaths(broad).sort(), ["/tasks/0", "/tasks/1"]);
+  assert.deepEqual(broad.broadReferences, [{ path: "plan/application/actions", count: 3 }, { path: "plan/cases", count: 3 }]);
+});
+
+test("用例原文和程序事实跟随精确路径、点名、激活映射与实测失败，动作子字段保留原值", () => {
+  const { plan, state, facts } = materialsFixture();
+  const result = state({ candidatePaths: ["/cases/0/assertions/0/expectedJson", "/activationChecks/0/caseIds", "/application/actions/2/outputSchema"],
+    description: "请检查 two 的实测" }, { kind: "cases", ids: ["activate_two"] },
+    { report: { id: "report", status: "failed", codeHash: null, results: [{ caseId: "ten", status: "failed" }, { caseId: "activate_two", status: "passed" }] } });
+  const paths = planPaths(result);
+  const leaf = result.materials.find(row => row.path === "/cases/0/assertions/0/expectedJson");
+  assert.equal(leaf?.value, plan.cases[0]!.assertions[0]!.expectedJson);
+  assert.ok(paths.includes("/cases/0/input") && paths.includes("/cases/1") && paths.includes("/cases/2") && paths.includes("/activationCases/0"));
+  assert.ok(!paths.includes("/activationCases/1"));
+  assert.ok(paths.includes("/application/actions/0") && paths.includes("/application/actions/1"));
+  assert.deepEqual(result.materials.find(row => row.path === "/application/actions/2/outputSchema")?.value, plan.application?.actions[2]?.outputSchema);
+  assert.ok(paths.includes("/application/actions/2/inputSchema"));
+  assert.deepEqual(result.programFacts.caseFacts?.cases, facts.slice(0, 4));
+  assert.deepEqual(result.programFacts.admissionFacts, facts.slice(0, 4));
+  assert.deepEqual(result.report?.results, [{ caseId: "ten", status: "failed" }]);
+});
+
+test("无明确用例的用例组只补本组相交任务或验收，直接点名优先于分工", () => {
+  const { state, plan } = materialsFixture();
+  const scope = { kind: "cases", ids: ["two", "ten", "activate_one", "activate_two"] };
+  const selected = (issue: Partial<Issue>) => state(issue, scope).programFacts.caseFacts!.cases.map(row => row.caseId);
+  assert.deepEqual(selected({}), ["two", "ten", "activate_one", "activate_two"]);
+  assert.deepEqual(selected({ files: ["worker.mjs", plan.entrypoint] }), ["ten", "activate_one"]);
+  assert.deepEqual(selected({ description: plan.cases[1]!.acceptanceId }), ["two", "activate_two"]);
+  assert.deepEqual(selected({ description: "one" }), ["one"]);
+});
+
+test("开发争议保留直接设计行、验收和验证义务，限制间接设计摘要与确认引文", () => {
+  const { state, architecture, plan } = materialsFixture();
+  const [requirement] = architecture.requirements;
+  architecture.requirements.push({ id: "R_probe", text: "交付前检查快照" }, { id: "R_other", text: "独立义务" });
+  const probe = "不应内联的大型探测记录".repeat(3000);
+  const obligation = { id: "sys_001", owner: "system", stage: "development", status: "deferred", requirementId: "R_probe",
+    requirementIds: [requirement!.id], question: "需要快照吗", impact: "交付完整性", checks: probe, verification: probe,
+    stageDecision: { stage: "development", reason: "交付前验证", checks: probe } };
+  Object.assign(architecture, { deferredVerifications: { issues: [obligation, { id: "sys_010", requirementId: "R_other", stage: "runtime" }] },
+    confirmedRequirementContext: { taskSources: [{ requirementId: requirement!.id, quoteIds: ["q1"] }],
+      sourceQuotes: [{ id: "q1", quote: "已确认".repeat(20000), messageId: "m1", role: "user" }] } });
+  architecture.design.coverage.push({ requirementId: "R_probe", componentIds: [architecture.design.components[0]!.id], verification: probe });
+  architecture.design.coverage.forEach(row => { row.verification = probe; });
+  architecture.design.failureHandling.push({ scenario: "明确点名的设计场景", response: "直接依据" }, { scenario: "其他故障", response: probe });
+  const named = state({ kind: "code", taskIds: ["guard"], description: "deferredVerifications.sys_001 和 " + architecture.design.decisions[0]!.id,
+    candidatePaths: ["/failureHandling/" + (architecture.design.failureHandling.length - 2)] });
+  const linked = state({ description: requirement!.id });
+  for (const result of [named, linked]) {
+    assert.deepEqual(result.deferredVerifications.map(row => objectFields(row).id), ["sys_001"]);
+    assert.deepEqual(result.deferredVerifications[0]!.stageDecision, { stage: "development", reason: "交付前验证" });
+    assert.ok(result.requirements.some(row => row.id === "R_probe"));
+    assert.ok(!JSON.stringify(result).includes(probe));
+  }
+  assert.deepEqual(named.confirmedRequirementContext.sourceQuotes, []);
+  assert.ok(named.materials.some(row => row.path === "/decisions/0" && row.source === "design"));
+  assert.deepEqual(named.materials.find(row => row.path.startsWith("/failureHandling/"))?.value, architecture.design.failureHandling.at(-2));
+  assert.ok(named.design.related.length && Buffer.byteLength(JSON.stringify(named.design.related)) < 1600);
+  assert.deepEqual(linked.confirmedRequirementContext.sourceQuotes.map(row => [row.id, row.excerpted]), [["q1", true]]);
+  assert.ok(Buffer.byteLength(JSON.stringify(linked.confirmedRequirementContext)) < 4300);
+  const acceptance = state({ description: plan.cases[0]!.acceptanceId });
+  assert.deepEqual(acceptance.materials.find(row => row.source === "design" && row.path === "/acceptance/0")?.value, architecture.design.acceptance[0]);
+});
+
+test("v5 对直接引用的大用例在任何发送和扣次前执行逐题容量检查", async t => {
+  const { plan, architecture } = materialsFixture();
+  plan.cases[0]!.input = JSON.stringify("x".repeat(65536));
+  const planHash = hashValue(plan), issue = { ...developmentIssue("plan"), candidatePaths: ["/cases/0"] };
+  const original = developmentReview(planHash, { verdict: "revise", issues: [issue] });
+  const record = { id: "capacity", architecture, architectureRef: { version: 1, candidateHash: architecture.candidateHash }, tasks: [],
+    phase: "planning", reviewJudgments: {} as Record<string, DevelopmentJudgmentCheckpoint> };
+  const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("容量检查应先于请求"); });
+  const run = () => callFixture(judgeDevelopmentReview, undefined, [{ config: { jevApiKey: "fixture-only" }, guard() {}, async save() {} },
+    { record, signal: new AbortController().signal }, "single", "plan", original, { plan, planHash }]);
+  for (let i = 0; i < 2; i++) await assert.rejects(run(), error => {
+    const diagnostic = objectFields(objectFields(error).diagnostic);
+    assert.equal(diagnostic.reason, "review_judgment_material_capacity"); assert.equal(diagnostic.issueId, issue.id);
+    return true;
+  });
+  const saved = Object.values(record.reviewJudgments)[0]!;
+  assert.equal(saved.version, 5); assert.equal(saved.effective, null); assert.deepEqual(saved.receipts, {});
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("架构类意见引用六条计划用例时完整交付直接证据，间接设计和相同测量不占用逐题预算", async t => {
+  const { plan, architecture } = materialsFixture();
+  const template = plan.cases[0]!;
+  plan.cases = Array.from({ length: 24 }, (_, i) => ({ ...template, id: "fixture_" + i, input: JSON.stringify("冻结输入".repeat(120) + i) }));
+  architecture.design.coverage.forEach(row => { row.verification = "庞大的间接覆盖".repeat(1500); });
+  architecture.design.failureHandling.forEach(row => { row.response = "无关的失败说明".repeat(1500); });
+  const planHash = hashValue(plan), caseFacts = developmentCaseFacts(plan, { planHash });
+  const issue = { ...developmentIssue("architecture"), description: "检查 " + architecture.design.decisions[0]!.id,
+    candidatePaths: [...plan.cases.slice(0, 6).map((_, i) => `/cases/${i}`), "/components/0/purpose"] };
+  const original = developmentReview(planHash, { verdict: "revise", issues: [issue] });
+  const record = { id: "six-cases", architecture, architectureRef: { version: 1, candidateHash: architecture.candidateHash }, tasks: [] };
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const { state, questions } = JSON.parse(String(init.body));
+    const selected = state.materials.filter((row: { path: string }) => row.path.startsWith("/cases/"));
+    assert.deepEqual(selected.map((row: { value: unknown }) => row.value), plan.cases.slice(0, 6));
+    assert.deepEqual(state.requirements, architecture.requirements);
+    assert.deepEqual(state.acceptanceIndex.map((row: { id: string }) => row.id), architecture.design.acceptance.map(row => row.id));
+    assert.deepEqual(state.caseIndex.cases, plan.cases.map(row => row.id));
+    assert.ok(state.materials.some((row: { path: string }) => row.path === "/components/0/purpose"));
+    assert.ok(state.materials.some((row: { path: string }) => row.path === "/decisions/0"));
+    assert.doesNotMatch(JSON.stringify(state), /庞大的间接覆盖|无关的失败说明/);
+    const measured = state.programFacts.caseFacts.cases;
+    assert.equal(measured.length, 6);
+    for (const [index, row] of measured.entries()) {
+      const original = caseFacts.cases[index]!.input;
+      assert.equal(row.input.sha256, objectFields(original).sha256);
+      assert.equal(row.input.utf8Bytes, objectFields(original).utf8Bytes);
+      assert.equal(row.input.utf16Units, JSON.stringify(JSON.parse(String(plan.cases[index]!.input))).length);
+      for (const field of ["sourceText", "canonicalJson", "arrayLengths", "taskEnvelope"]) assert.ok(!Object.hasOwn(row.input, field));
+    }
+    assert.equal(jevMaterialOverflow({ ...state, headroom: "!".repeat(6000) }, questions), null);
+    return Response.json(developmentJevResponse(3, 1));
+  });
+  await callFixture(judgeDevelopmentReview, undefined, [{ config: { jevApiKey: "fixture-only" }, guard() {}, async save() {} },
+    { record, signal: new AbortController().signal }, "review_1", "plan", original, { plan, planHash, caseFacts }]);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+
+test("相同冻结替身可沿原位置完整还原，独立输入计量与准入测量保留", () => {
+  const { plan, architecture } = materialsFixture();
+  const content = "完整文件内容".repeat(100);
+  const argsJson = JSON.stringify({ file: "fixed.txt", content });
+  const mock = { capability: "files.write", argsJson, resultJson: '{"saved":true}' };
+  const first = { ...plan.cases[0]!, input: ' [ 1, 2 ] ', mocks: [mock] };
+  const second = { ...first, id: "same_call", input: '{"other":null}' };
+  const envelope = { ...first, id: "reject", kind: "input-rejection" as const, inputTarget: "task-envelope" as const, mocks: [] };
+  plan.cases = [first, second, envelope];
+  const facts = developmentCaseFacts(plan), issue = { ...developmentIssue("architecture"), candidatePaths: ["/cases/0", "/cases/1", "/cases/2"] };
+  const state = callFixture(developmentJudgmentStateV5, undefined, [{ record: { architecture, tasks: [] } }, "group", "plan", issue,
+    { plan, planHash: hashValue(plan), caseFacts: facts }, null]);
+  const roots: Record<string, unknown> = { caseFacts: structuredClone(state.programFacts.caseFacts), plan: { cases: [] } };
+  for (const row of state.materials.filter(row => row.source === "plan" && /^\/cases\/\d+$/.test(row.path)))
+    (objectFields(roots.plan).cases as unknown[])[Number(row.path.split("/")[2])] = structuredClone(row.value);
+  const ref = (path: string) => {
+    const parts = path.split("/").map(key => key.replace(/~1/g, "/").replace(/~0/g, "~"));
+    const key = parts.pop()!;
+    const parent = parts.reduce<Record<string, unknown>>((value, part) => value[part] as Record<string, unknown>, roots);
+    return { parent, key };
+  };
+  assert.ok(Object.keys(state.repeatedValues!).some(path => path.startsWith("plan/cases/1/mocks")));
+  for (const [path, source] of Object.entries(state.repeatedValues!)) {
+    const to = ref(path), from = ref(source);
+    assert.equal(to.parent[to.key], null); to.parent[to.key] = structuredClone(from.parent[from.key]);
+  }
+  assert.deepEqual(objectFields(roots.plan).cases, plan.cases);
+  const inputs = (objectFields(roots.caseFacts).cases as { input: Record<string, unknown> }[]).map(row => row.input);
+  const firstInput = objectFields(facts.cases[0]!.input);
+  assert.deepEqual(inputs[0]!.sourceText, firstInput.sourceText);
+  assert.deepEqual(inputs[0]!.arrayLengths, firstInput.arrayLengths);
+  assert.equal(objectFields(inputs[2]!.taskEnvelope).status, "measured");
+  assert.deepEqual(inputs[2]!.taskEnvelope, objectFields(facts.cases[2]!.input).taskEnvelope);
+});

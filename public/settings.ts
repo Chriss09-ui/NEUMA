@@ -1,14 +1,18 @@
 import { errorInfo } from "./ui-types.js";
 type ModelKind = "model" | "jev";
+type Provider = "api-key" | "openai" | "vertex";
 interface SecretView { set: boolean; hint?: string | undefined }
-interface SettingsView { chatUrl: string; model: string; vertexProject?: string; jevModel: string; apiKey: SecretView; jevApiKey: SecretView; llmConfigured: boolean; jevConfigured: boolean }
+interface ConnectionView { chatUrl: string; model: string; apiKey: SecretView; vertexProject?: string }
+interface SettingsView extends ConnectionView { provider: Provider; compatible?: ConnectionView;
+  openai: { model: string; responsesUrl: string; apiKey: SecretView }; jevModel: string; jevApiKey: SecretView; llmConfigured: boolean; jevConfigured: boolean }
 import { pageElement, type PageElements } from "./page-elements.js";
 const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id);
 const MIMO_URL = "https://api.xiaomimimo.com/v1/chat/completions";
 const form = byId("settings-form");
 const provider = byId("settings-provider"), project = byId("settings-vertex-project");
 const vertexSelected = () => provider.value === "vertex";
-let customModel = "", vertexModel = "google/gemini-4-hydrogen";
+let displayedProvider: Provider = "api-key";
+const drafts = new Map<Provider, { chatUrl: string; model: string; apiKey: string; vertexProject: string }>();
 const fields = { chatUrl: byId("settings-chat-url"), model: byId("settings-model"), apiKey: byId("settings-api-key"),
   jevApiKey: byId("settings-jev-key"), jevModel: byId("settings-jev-model") };
 let current: SettingsView | null = null, saving = false, clearJev = false;
@@ -29,22 +33,42 @@ function setStatus(id: keyof PageElements, configured: boolean, optional: boolea
   el.textContent = configured ? "已配置" : optional ? "未启用" : "未配置";
 }
 
+function connectionFor(settings: SettingsView, kind: Provider): ConnectionView {
+  if (kind === "openai") return { chatUrl: settings.openai.responsesUrl, model: settings.openai.model, apiKey: settings.openai.apiKey };
+  const compatible = settings.compatible ?? settings;
+  if (kind === "vertex") return { ...compatible, chatUrl: "", model: compatible.vertexProject ? compatible.model : "google/gemini-4-hydrogen" };
+  return compatible.vertexProject ? { chatUrl: "", model: "", apiKey: compatible.apiKey } : compatible;
+}
+
+function fillConnection(settings: SettingsView, preserveEdits = false) {
+  const saved = connectionFor(settings, displayedProvider);
+  const draft = drafts.get(displayedProvider) ?? { chatUrl: saved.chatUrl, model: saved.model, apiKey: "", vertexProject: saved.vertexProject ?? "" };
+  for (const key of ["chatUrl", "model", "apiKey"] as const) {
+    if (!preserveEdits || !editedFields.has(key)) fields[key].value = draft[key];
+  }
+  if (!preserveEdits || !editedFields.has("vertexProject")) project.value = draft.vertexProject;
+  fields.apiKey.placeholder = saved.apiKey.set ? "••••••••••••" : displayedProvider === "openai" ? "粘贴 OpenAI API Key" : "粘贴 API Key";
+  byId("settings-api-key-help").textContent = displayedProvider === "openai" && !saved.apiKey.set
+    ? "可在此填写，或在启动 NEUMA 的环境中设置 OPENAI_API_KEY。" : keyHelp(saved.apiKey, false);
+  const configured = displayedProvider === settings.provider ? settings.llmConfigured
+    : displayedProvider === "vertex" ? Boolean(saved.vertexProject) : Boolean(saved.chatUrl && saved.model && saved.apiKey.set);
+  setStatus("settings-llm-status", configured, false);
+}
+
 function fill(settings: SettingsView, preserveEdits = false) {
   current = settings;
-  if (!preserveEdits) { editedFields.clear(); clearJev = false; }
-  if (!editedFields.has("provider")) provider.value = settings.vertexProject ? "vertex" : "api-key";
-  if (!editedFields.has("vertexProject")) project.value = settings.vertexProject ?? "";
-  for (const [key, field] of Object.entries(fields)) {
-    if (!editedFields.has(key)) field.value = ["apiKey", "jevApiKey"].includes(key) ? "" : settings[key as "chatUrl" | "model" | "jevModel"];
+  if (!preserveEdits) { editedFields.clear(); drafts.clear(); clearJev = false; }
+  if (!editedFields.has("provider")) {
+    displayedProvider = settings.provider ?? (settings.vertexProject ? "vertex" : "api-key");
+    provider.value = displayedProvider;
   }
-  if (settings.vertexProject && !editedFields.has("chatUrl")) fields.chatUrl.value = "";
-  fields.apiKey.placeholder = settings.apiKey.set ? "••••••••••••" : "粘贴 API Key";
+  fillConnection(settings, preserveEdits);
+  if (!editedFields.has("jevModel")) fields.jevModel.value = settings.jevModel;
+  if (!editedFields.has("jevApiKey")) fields.jevApiKey.value = "";
   fields.jevApiKey.placeholder = settings.jevApiKey.set ? "••••••••••••" : "粘贴 TypeSafe API Key";
-  byId("settings-api-key-help").textContent = keyHelp(settings.apiKey, false);
   byId("settings-jev-key-help").textContent = clearJev ? "保存后将清除 Jev Key 并停用 Jev。" : keyHelp(settings.jevApiKey, true);
   byId("settings-clear-jev").hidden = !settings.jevApiKey.set;
   byId("settings-clear-jev").textContent = clearJev ? "撤销清除" : "清除此 Key";
-  setStatus("settings-llm-status", settings.llmConfigured, false);
   setStatus("settings-jev-status", settings.jevConfigured, true);
 }
 
@@ -73,11 +97,14 @@ for (const [key, field] of Object.entries(fields)) field.addEventListener("input
 
 function updateControls() {
   for (const el of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")) el.disabled = saving || !!modelTest;
-  const vertex = vertexSelected();
-  provider.disabled = saving || !!modelTest;
+  const vertex = vertexSelected(), openai = displayedProvider === "openai";
+  provider.disabled = saving || !!modelTest || !current;
   byId("settings-vertex-field").hidden = !vertex;
   byId("settings-url-field").hidden = byId("settings-key-field").hidden = vertex;
   fields.chatUrl.required = !vertex; project.required = vertex;
+  fields.chatUrl.readOnly = fields.model.readOnly = openai;
+  byId("settings-use-mimo").hidden = openai;
+  byId("settings-url-description").textContent = openai ? "Agent 通过此接口调用工具。" : "以 /chat/completions 结尾。";
   fields.chatUrl.disabled = fields.apiKey.disabled = provider.disabled || vertex;
   project.disabled = provider.disabled || !vertex;
   byId("settings-save").textContent = saving ? "保存中…" : "保存设置";
@@ -105,13 +132,32 @@ function invalidateTest(kind: ModelKind) {
   cancelModelTest("", kind); showTestResult("", "", kind);
 }
 
+function modelSettings(testing: boolean): Record<string, string> {
+  const body: Record<string, string> = {};
+  const key = fields.apiKey.value.trim(), model = fields.model.value.trim(), url = fields.chatUrl.value.trim();
+  if (displayedProvider === "openai") {
+    if (testing || key || current?.provider !== "openai") body.provider = "openai";
+    if (key) body.openaiApiKey = key;
+    return body;
+  }
+  const compatible = current?.compatible ?? current;
+  const leavingOpenAI = current?.provider === "openai";
+  if (leavingOpenAI) body.provider = displayedProvider;
+  if (vertexSelected()) {
+    if (testing || leavingOpenAI || project.value.trim() !== compatible?.vertexProject) body.vertexProject = project.value.trim();
+  } else {
+    if (testing || compatible?.vertexProject || url !== (compatible?.chatUrl ?? "")) body.chatUrl = url;
+    if (compatible?.vertexProject) body.vertexProject = "";
+    if (key) body.apiKey = key;
+  }
+  if (testing || body.vertexProject !== undefined || model !== (compatible?.model ?? "")) body.model = model;
+  return body;
+}
+
 async function testConnection(kind: ModelKind = "model") {
   if (saving || modelTest || loading || !current) return;
-  const body: Record<string, string | string[]> = kind === "jev" ? { jevModel: fields.jevModel.value.trim() }
-    : vertexSelected() ? { vertexProject: project.value.trim(), model: fields.model.value.trim() }
-    : { chatUrl: fields.chatUrl.value.trim(), model: fields.model.value.trim(), ...(current.vertexProject && { vertexProject: "" }) };
-  const key = (kind === "jev" ? fields.jevApiKey : fields.apiKey).value.trim();
-  if (key && (kind === "jev" || !vertexSelected())) body[kind === "jev" ? "jevApiKey" : "apiKey"] = key;
+  const body: Record<string, string | string[]> = kind === "jev" ? { jevModel: fields.jevModel.value.trim() } : modelSettings(true);
+  if (kind === "jev" && fields.jevApiKey.value.trim()) body.jevApiKey = fields.jevApiKey.value.trim();
   else if (kind === "jev" && clearJev) body.clear = ["jevApiKey"];
   const request = { kind, sequence: ++modelTestSequence, controller: new AbortController() };
   modelTest = request; updateControls(); showTestResult("正在测试连接…", "testing", kind);
@@ -136,18 +182,9 @@ async function testConnection(kind: ModelKind = "model") {
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (saving || modelTest) return;
-  const body: Record<string, string | string[]> = {};
-  for (const [key, el] of Object.entries(fields)) {
-    if (vertexSelected() && (key === "apiKey" || key === "chatUrl")) continue;
-    const value = el.value.trim();
-    if (key === "apiKey" || key === "jevApiKey") { if (value) body[key] = value; }
-    else if (value !== (current?.[key as "chatUrl" | "model" | "jevModel"] ?? "")) body[key] = value;
-  }
-  if (vertexSelected() && project.value.trim() !== current?.vertexProject) {
-    body.vertexProject = project.value.trim(); body.model = fields.model.value.trim();
-  } else if (!vertexSelected() && current?.vertexProject) {
-    body.vertexProject = ""; body.chatUrl = fields.chatUrl.value.trim();
-  }
+  const body: Record<string, string | string[]> = modelSettings(false);
+  if (fields.jevApiKey.value.trim()) body.jevApiKey = fields.jevApiKey.value.trim();
+  if (fields.jevModel.value.trim() !== (current?.jevModel ?? "")) body.jevModel = fields.jevModel.value.trim();
   if (clearJev && !body.jevApiKey) body.clear = ["jevApiKey"];
   if (!Object.keys(body).length) { byId("settings-note").textContent = "没有需要保存的修改。"; return; }
   loadSequence++; loading = null;
@@ -166,11 +203,13 @@ form.addEventListener("submit", async (event) => {
 
 byId("settings-model-test").addEventListener("click", () => { void testConnection(); });
 provider.addEventListener("input", () => {
-  if (vertexSelected()) { customModel = fields.model.value; fields.model.value = vertexModel; }
-  else { vertexModel = fields.model.value; fields.model.value = customModel; }
-  editedFields.add("provider"); editedFields.add("model");
+  if (!current || provider.value === displayedProvider) return;
+  drafts.set(displayedProvider, { chatUrl: fields.chatUrl.value, model: fields.model.value, apiKey: fields.apiKey.value, vertexProject: project.value });
+  displayedProvider = provider.value as Provider;
+  fillConnection(current);
+  editedFields.add("provider");
   invalidateTest("model"); updateControls();
-  (vertexSelected() ? project : fields.chatUrl).focus();
+  (vertexSelected() ? project : displayedProvider === "openai" ? fields.apiKey : fields.chatUrl).focus();
 });
 project.addEventListener("input", () => { editedFields.add("vertexProject"); invalidateTest("model"); });
 byId("settings-model-test-cancel").addEventListener("click", () => cancelModelTest("测试已取消。", "model"));

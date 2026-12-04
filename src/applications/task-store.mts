@@ -1,3 +1,4 @@
+import { APPLICATION_TASK_RECORD_BYTES } from "../runtime/file-limits.mjs";
 import { isExecutionAttempt, executionOutcome } from "../runtime/execution-attempt.mjs";
 import type { JsonValue, UnknownRecord } from "../contracts/json.mjs";
 import type { ApplicationTaskInput, ApplicationTask, TaskArtifact, TaskRecord, ApplicationState, WorkflowAnswer } from "../contracts/application.mjs";
@@ -43,7 +44,6 @@ function checkedTask(value: unknown, id: string): ApplicationTask {
 export { validateApplicationTaskEnvelope } from "./task-input-contract.mjs";
 
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"]);
-const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_STATE_BYTES = APPLICATION_STATE_RECORD_BYTES;
 const now = () => new Date().toISOString();
 export const taskFinished = (task: { status: string }) => TERMINAL.has(task.status);
@@ -79,7 +79,7 @@ export class ApplicationTaskStore {
     return pending;
   }
   async record(id: string): Promise<TaskRecord> {
-    const record = await readStoredObject(this.storage, id, "application/tasks.json", { maxBytes: MAX_BYTES });
+    const record = await readStoredObject(this.storage, id, "application/tasks.json", { maxBytes: APPLICATION_TASK_RECORD_BYTES });
     if (!record) return { version: 1, agentId: id, tasks: [] };
     if (record.version !== 1 || record.agentId !== id || !isArray(record.tasks)
       || record.tasks.some((task) => objectFields(task).agentId !== id || !isArray(objectFields(task).events))) throw new InputError("应用任务记录无效，请保留原文件");
@@ -88,9 +88,9 @@ export class ApplicationTaskStore {
   }
   async save(id: string, record: TaskRecord) {
     // Match AgentStorage's persisted encoding, including indentation.
-    json(record, MAX_BYTES, 2);
+    json(record, APPLICATION_TASK_RECORD_BYTES, 2);
     const interrupted = this.interruptedRecord(record);
-    if (interrupted) json(interrupted, MAX_BYTES, 2);
+    if (interrupted) json(interrupted, APPLICATION_TASK_RECORD_BYTES, 2);
     await this.storage.writeJson(id, "application/tasks.json", record);
   }
   event(task: ApplicationTask, type: string, value: UnknownRecord = {}) {

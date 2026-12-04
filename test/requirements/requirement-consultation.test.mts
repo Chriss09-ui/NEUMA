@@ -1022,3 +1022,35 @@ test("历史投影不能移除真实阻断或无效证据，未解决的非阻�
   assert.equal(real.requests.length, 2); assert.deepEqual(result.issues, [optional]);
   assert.equal(result.issueDecisions![0]!.status, "open");
 });
+
+test("预检在新提交中按页面形态纠正系统后移适配器，历史义务按原契约读取", async () => {
+  const shape = (page: boolean): RequirementDraft => ({ ...draft(), interaction: { page, defaultEntry: page ? "application" : "conversation",
+    operations: [], inputs: "清单", results: "文件", persistentData: "文件" } });
+  const file = shape(false), hosted = shape(true);
+  const required = issue({ owner: "system" as const, stage: "development" as const, blocking: false,
+    checks: ["platform.deliveryRoutes.downloadableFiles"], question: "核对文件内容", impact: "必须运行 node-check 核对产物" });
+  const assessment = await assessmentWith([required]);
+  const repair = /page-resources.*node-check.*interaction.page=true.*移除指定/;
+  assert.throws(() => validatePreflight(assessment, file), repair);
+  assert.deepEqual(validatePreflight(assessment, hosted).issues, [required]);
+  const activation = { ...required, stage: "activation" as const, question: "激活必须使用 page-resources", impact: "核对资源" };
+  assert.throws(() => validatePreflight({ ...assessment, issues: [activation] }, file), repair);
+  assert.deepEqual(validatePreflight({ ...assessment, issues: [activation] }, hosted).issues, [activation]);
+  assert.throws(() => validatePreflight({ ...assessment, issues: [{ ...required, impact: "Run an isolated node-check case" }] }, file), repair);
+  const neutral = { ...required, impact: "核对下载结果，不使用 page-resources（node-check）" };
+  assert.deepEqual(validatePreflight({ ...assessment, issues: [neutral] }, file).issues, [neutral]);
+  const historicalNote = { ...required, impact: "旧报告提到 node-check，当前核对下载结果" };
+  assert.deepEqual(validatePreflight({ ...assessment, issues: [historicalNote] }, file).issues, [historicalNote]);
+  const real = scriptedPreflight([assessment, await sufficientPreflight()]);
+  const result = await real.preflight!({ draft: file, platform: createPlatformSnapshot() });
+  assert.equal(real.requests.length, 2); assert.match(real.requests[1]!.messages.at(-1)!.content, repair);
+  assert.deepEqual(recordArray(objectFields(result.preflightDiagnostic).events).find(event => event.reason === "page_adapter_incompatible")?.paths, ["issues[].impact"]);
+  const verification = verificationFor(required.id, required.checks);
+  const stageDecision = { stage: required.stage, reason: "核对交付结果", checks: required.checks, assessmentId: "existing" };
+  const saved: Consultation = { ...newConsultation(), assessments: [{ id: "existing", requestId: "previous", createdAt: "2026-12-01",
+    requirementHash: substantiveRequirementHash(file), platformHash: contentHash({}), evidenceHash: contentHash([]), systemReviewVersion: 1,
+    ...assessment, deferredIssues: [{ ...required, stageDecision, verification: [verification] }] }] };
+  const before = structuredClone(saved);
+  assert.equal(currentDeferredIssues(file, saved, {})?.issues[0]?.impact, required.impact);
+  assert.deepEqual(saved, before);
+});

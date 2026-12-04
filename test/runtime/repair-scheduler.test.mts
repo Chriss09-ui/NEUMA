@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRepairCheckpoint, runRepairSchedule, readReviewTaskCheckpoint, runReviewTaskSchedule, readRepairCheckpoint,
-  readDevelopmentTaskCheckpoint, runDevelopmentTaskSchedule, createDevelopmentTaskCheckpoint } from "../../src/runtime/repair-scheduler.mjs";
-import type { RepairIssue, RepairWorker } from "../../src/runtime/repair-scheduler.mjs";
+  readDevelopmentTaskCheckpoint, runDevelopmentTaskSchedule, createDevelopmentTaskCheckpoint, findDependencyCycle,
+  reconcileDevelopmentTaskSchedule, repairHash } from "../../src/runtime/repair-scheduler.mjs";
+import type { RepairCheckpoint, RepairIssue, RepairWorker } from "../../src/runtime/repair-scheduler.mjs";
+import { createFormatRecovery, noteFormatRejection } from "../../src/runtime/format-recovery.mjs";
+import { InputError } from "../../src/requirements/core.mjs";
 
 const issue = (id: string, path: string, owner = id): RepairIssue => ({ id, paths: [path], owner, description: `修复${id}`, remedy: "保留原要求" });
 
@@ -16,11 +19,133 @@ test("无限请求调度在结果已提交后明确拒绝续请求，不误报�
   } });
   assert.equal(checkpoint.calls, 1); assert.equal(checkpoint.callLimit, null); assert.ok(checkpoint.groups[0]!.result);
 });
-async function submit(worker: RepairWorker<number | null>, value: unknown) {
-  await worker.onSession(worker.group.sessionFile ?? `${worker.group.id}.jsonl`); await worker.onCall();
+async function submit(worker: RepairWorker<number | null>, value: unknown, sessionFile = worker.group.sessionFile ?? `${worker.group.id}.jsonl`) {
+  await worker.onSession(sessionFile); await worker.onCall();
   await worker.submit({ baseHash: worker.baseHash, issueIds: worker.group.issueIds, summary: "局部修改，等待独立验证",
     updates: [{ path: worker.group.paths[0]!, value }] });
 }
+
+function reseal<T extends { hash: string }>(checkpoint: T) {
+  const { hash: _hash, ...body } = checkpoint;
+  checkpoint.hash = repairHash(body);
+  return checkpoint;
+}
+
+const ring = { cycleGroups: ["repair_3", "repair_4"], waitingEdges: [
+  { groupId: "repair_3", dependsOn: "repair_4" }, { groupId: "repair_4", dependsOn: "repair_3" }] };
+
+function legacySchedule() {
+  const binding = "overlapping-owners", base = { root: 0, ready: 0, a: 0, b: 0, tail: 0 };
+  const issues = Object.keys(base).map((id, i) => ({ ...issue(id, `/${id}`), afterOwners: [[], ["root"], ["ready"], ["a"], ["b"]][i]! }));
+  const quota = createRepairCheckpoint(binding, base, issues, 3, 2);
+  // Reproduce the old sealed edge list, before any worker has been dispatched.
+  quota.issues[1]!.afterOwners = ["root", "root"];
+  quota.issues[2]!.afterOwners = ["ready", "b"];
+  quota.groups[2]!.dependsOn = ["repair_2", "repair_4"];
+  return { binding, base, issues, previous: readDevelopmentTaskCheckpoint(reseal(quota)) };
+}
+
+test("新检查点封存前拒绝循环，只列出环内的组和等待边", () => {
+  const { binding, base, previous } = legacySchedule();
+  assert.throws(() => createDevelopmentTaskCheckpoint(binding, base, previous.issues), error => {
+    assert.ok(error instanceof InputError);
+    assert.deepEqual(error.diagnostic, { reason: "repair_dependency_cycle", ...ring });
+    return true;
+  });
+});
+
+async function completedBeforeDeadlock() {
+  const fixture = legacySchedule(), { binding, base } = fixture;
+  let previous = fixture.previous;
+  await assert.rejects(runDevelopmentTaskSchedule({ checkpoint: previous, binding, base, retryInvalidMerge: true,
+    save: async state => { previous = state; },
+    validateCandidate(candidate) {
+      if (previous.groups[0]!.result && (candidate as typeof base).root === -1) throw new InputError("已收补丁未通过合并校验");
+    },
+    run: async worker => {
+      const first = worker.group.id === "repair_1" && !worker.group.history?.length;
+      if (first) {
+        await worker.onSession("repair_1.jsonl"); await worker.onCall();
+        const recovery = createFormatRecovery();
+        noteFormatRejection(recovery, "submit_repair_patch", 1, repairHash("bad path"), [{ path: "updates", reason: "path", remedy: "核对授权路径" }]);
+        await worker.onFormatRecovery!(recovery);
+      }
+      await submit(worker, first ? -1 : 1);
+    },
+  }), error => {
+    assert.ok(error instanceof InputError);
+    assert.deepEqual(error.diagnostic, { reason: "repair_dependency_cycle", ...ring });
+    return true;
+  });
+  return { ...fixture, previous };
+}
+
+test("旧循环只改排未启动组，原波次、会话、纠正与合并退回凭据可在后续保存中复验", async () => {
+  const { previous, base, binding, issues } = await completedBeforeDeadlock();
+  const original = JSON.stringify(previous);
+  assert.deepEqual(previous.groups.map(group => group.wave), [1, 2, 0, 0, 0]);
+  assert.equal(previous.groups[0]!.history?.length, 1);
+  let current = reconcileDevelopmentTaskSchedule(previous, binding, base, issues);
+  assert.equal(JSON.stringify(current.previousSchedule), original);
+  assert.equal(JSON.stringify(current.groups.slice(0, 2)), JSON.stringify(previous.groups.slice(0, 2)));
+  assert.deepEqual(current.issues[1]!.afterOwners, ["root", "root"]);
+  assert.deepEqual(current.groups.slice(2).map(group => group.dependsOn), [["repair_2"], ["repair_3"], ["repair_4"]]);
+  assert.equal(findDependencyCycle(current.groups), null);
+  const started: string[] = [];
+  const result = await runDevelopmentTaskSchedule({ checkpoint: current, binding, base,
+    save: async state => { current = readDevelopmentTaskCheckpoint(state); },
+    run: async worker => { started.push(worker.group.id); await submit(worker, 2); } });
+  assert.deepEqual(started, ["repair_3", "repair_4", "repair_5"]);
+  assert.deepEqual(result, { root: 1, ready: 1, a: 2, b: 2, tail: 2 });
+  assert.equal(current.calls, previous.calls + 3);
+  assert.equal(JSON.stringify(current.previousSchedule), original);
+  assert.equal(JSON.stringify(previous), original);
+  assert.equal(JSON.stringify(current.groups.slice(0, 2)), JSON.stringify(previous.groups.slice(0, 2)));
+
+  // Real revalidation can later reopen a completed wave. Reading every write must accept its archived receipt.
+  await runDevelopmentTaskSchedule({ checkpoint: current, binding, base, retryInvalidMerge: true,
+    save: async state => { current = readDevelopmentTaskCheckpoint(state); },
+    validateCandidate(candidate) { if ((candidate as typeof base).ready === 1) throw new InputError("重新校验后退回"); },
+    run: worker => submit(worker, 2, worker.group.sessionFile ?? `rebased-${worker.group.id}.jsonl`) });
+  assert.deepEqual(current.groups[1]!.history?.[0]?.result, previous.groups[1]!.result);
+  assert.equal(JSON.stringify(current.previousSchedule), original);
+});
+
+test("改排拒绝无环来源、不同绑定或问题，以及需要改写已启动组的提案", async () => {
+  const { previous, base, binding, issues } = await completedBeforeDeadlock();
+  const acyclic = createDevelopmentTaskCheckpoint(binding, base, previous.issues.map(issue => ({ ...issue, afterOwners: [] })));
+  assert.throws(() => reconcileDevelopmentTaskSchedule(acyclic, binding, base, issues), /没有循环依赖/);
+  assert.throws(() => reconcileDevelopmentTaskSchedule(previous, "other", base, issues), /绑定/);
+  assert.throws(() => reconcileDevelopmentTaskSchedule(previous, binding, { ...base, a: 1 }, issues), /基底/);
+  assert.throws(() => reconcileDevelopmentTaskSchedule(previous, binding, base, issues.map(row => ({ ...row, remedy: "替换" }))), /原问题/);
+  assert.throws(() => reconcileDevelopmentTaskSchedule(previous, binding, base, issues.map(row => row.id === "ready" ? { ...row, afterOwners: [] } : row)), /已启动/);
+  const allocated = structuredClone(previous);
+  Object.assign(allocated.groups[3]!, { wave: 3, inputHash: repairHash(base) });
+  assert.throws(() => reconcileDevelopmentTaskSchedule(reseal(allocated), binding, base, issues), /未启动组没有循环依赖/);
+});
+
+test("两份封印分别校验，外层重新封印也不能抹去原成果、次数、环路或更换依赖", async () => {
+  const { previous, base, binding, issues } = await completedBeforeDeadlock();
+  const migrated = reconcileDevelopmentTaskSchedule(previous, binding, base, issues);
+  const rejected = (change: (state: RepairCheckpoint<null>) => void) => {
+    const state = structuredClone(migrated);
+    change(state);
+    assert.throws(() => readDevelopmentTaskCheckpoint(reseal(state)), InputError);
+  };
+  rejected(state => { state.previousSchedule!.hash = "bad seal"; });
+  rejected(state => { state.bindingHash = repairHash("different"); });
+  rejected(state => { state.groups[0]!.result!.summary = "替换已收结果"; });
+  rejected(state => { delete state.groups[0]!.formatRecovery; });
+  rejected(state => { state.groups[0]!.history = []; });
+  rejected(state => { state.groups[0]!.calls--; state.calls--; });
+  rejected(state => { state.groups[1]!.sessionFile = "replacement.jsonl"; });
+  rejected(state => { state.issues[2]!.description = "另一问题"; });
+  rejected(state => { state.groups.reverse(); });
+  rejected(state => { delete state.previousQuota; });
+  rejected(state => { state.groups[2]!.dependsOn.push("repair_4"); state.issues[2]!.afterOwners!.push("b"); });
+  rejected(state => { state.groups[4]!.dependsOn = []; state.issues[4]!.afterOwners = []; });
+  rejected(state => { state.previousSchedule = createDevelopmentTaskCheckpoint(binding, base, issues); delete state.previousQuota; });
+});
 
 test("研发升级真实旧调度停点，保存原额度与已完成组，原子累计超过旧请求上限", async () => {
   const base = { a: "old", b: "old" }, binding = "development-upgrade";

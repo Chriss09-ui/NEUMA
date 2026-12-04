@@ -34,7 +34,7 @@
 | 一份需求何时可以确认并交给架构层 | [主对话的需求处理](src/main/main-requirements.mts)、[预审与确认回执](src/requirements/consultation.mts) | [需求测试](test/requirements) |
 | 蓝图如何派单、模块如何组装，评审模型能看到哪些材料 | [架构控制器](src/architecture/architecture.mts)、[设计管线](src/architecture/architecture-design-pipeline.mts)、[各角色的输入](src/architecture/architecture-model-context.mts) | [设计管线](test/architecture/architecture-design-pipeline.test.mts)、[模型实际收到的材料](test/architecture/architecture-model-context.test.mts) |
 | 哪些验收必须进入研发，构建复用和局部修订如何核对分流 | [构建入口](src/agents/agent-prototype.mts)、[交付路径校验](src/architecture/architecture-stage-semantics.mts)、[完整候选契约](src/architecture/architecture-contract.mts) | [旧版构建复用](test/architecture/architecture-deferred-verification.test.mts)、[阶段校验](test/architecture/architecture-design-stages.test.mts)、[评审修订](test/architecture/architecture-review-revision.test.mts) |
-| JEV 复核一条争议时收到哪些原文、如何检查普通上下文容量 | [架构取材](src/architecture/architecture-judgment-materials.mts)、[研发取材](src/development/development-judgment-materials.mts)、[逐题预算](src/runtime/jev-material.mts) | [架构判定](test/architecture/architecture-review-judgment.test.mts)、[研发判定与恢复](test/development/development.test.mts) |
+| JEV 复核一条争议时收到哪些原文、如何检查普通上下文容量 | [架构取材](src/architecture/architecture-judgment-materials.mts)、[研发取材](src/development/development-judgment-materials.mts)、[逐题预算](src/runtime/jev-material.mts) | [架构判定](test/architecture/architecture-review-judgment.test.mts)、[研发取材](test/development/development-judgment-materials.test.mts)、[研发判定与恢复](test/development/development.test.mts) |
 | 研发在哪个任务停下，恢复后怎样计算退回次数 | [研发控制器](src/development/development.mts)、[按责任任务计数的策略](src/development/development-policy.mts) | [研发会话恢复](test/development/development-session-recovery.test.mts) |
 | 分组规划怎样分配用例和字节额度，怎样接收大文件边界夹具 | [分组容量](src/development/development-planning-capacity.mts)、[规划派单与收件](src/development/development-planning-dispatch.mts) | [分组规划与恢复](test/development/development-work-dispatch.test.mts) |
 | 已交付的助手如何处理私聊和应用页面信息 | [工作助手](src/agents/agent-prototype.mts)、[应用对话上下文](src/applications/application-context.mts) | [工作助手测试](test/agents/agent-prototype.test.mts)、[应用上下文测试](test/applications/application-context.test.mts) |
@@ -78,7 +78,9 @@
 
 **澄清与确认**：需求按"先证明足以交付，再选择最简实现"判断；领域名称、未说明规模、字段已填满不能成为选轻量实现的依据。形成基本轮廓、实质需求改变及确认前缺少有效结果时，由需求层审查当前工作台能否实现：每次用户消息最多一轮审查、六个模型回合、两次只读资料核实（格式修复计入预算），问题归属为用户选择、系统核实或运行时检查。确认凭据由服务端当前评估生成，普通 JSON 不能伪造；保存后的回执绑定请求编号、需求内容和评估。系统问题由可信只读检查提供平台事实，不交给用户回答平台实现；真实平台缺口或业务取舍仍阻断创建，尚未生成的测试/配置/输入检查可在独立复核后保留为后续义务（`verification_` 正式要求，进入架构覆盖与验收）。
 
-**返需**：架构设计者和独立评估者返回需求层，只限需求本身仍不清楚、且会改变交付承诺的非技术问题；实现选型、容量、接口、权限、工具可用性、验收构造、平台事实和运行时具体输入留在当前会话。返需必要性复核不把技术问题判为 `user_choice`；未全部认定为需求不清楚时提案退回当前会话。复核各最多两次，计入发起角色预算。
+需求首轮遇到阅后删除、自动清理、只追加或排他写入时，先核对平台能力并说明可接受的业务取舍，原要求未解决时保持阻断。预审只将验证目标交给后续阶段。新提交在 `page=false` 时给研发或激活指定页面适配器，会收到 `page_adapter_incompatible` 和对应字段的修正说明。读取历史评估仍按原契约核验。
+
+设计者或主评审通过 `request_requirements` 核对尚未明确、影响交付的业务选择，包括已确认的生命周期或运行要求超出平台后，用户可接受的范围。技术事实由系统核实。系统增加的验证手段与宿主能力冲突，由正式架构重查纠正并同步交接，完整保留用户要求。返需提案经独立必要性复核，最多两次，计入发起角色预算。
 
 **整数推导**：预评估可为已有系统问题请求受限 JSON 公式 + BigInt 计算，不运行生成代码、不访问网络和文件；与资料/宿主核实共享两次预算。回执绑定需求、平台、问题及参数公式摘要，保存和复读均重算；`calculated` 不代表前提正确或业务已验证。
 
@@ -88,7 +90,7 @@
 
 **主对话路由**：未确认需求时先经只有寻址提交工具的只读判断区分继续当前需求、新建另一智能体和明确切换话题；继续和新建由控制器直接调用独立需求层。仅服务端已有完整任务要求、等待系统核实且无活跃用户阻断时，"继续/重试"类整句保留当前需求直接续查。用户修改当前需求后，历史问题仍用原可信台账核对，不把旧操作编号当新问题校验。
 
-**单次输出额度**。需求草稿、追问判断、正式回复、预评估、主对话和需求寻址使用已核实画像的最高输出。画像来源包括精确绑定的 Vertex 内置配置、本地模型目录和匹配的显式声明。思考和正式结果共用这一额度，模型可以提前结束。无法核实时，草稿和预评估用 8192 tokens，正式回复用 2048，追问判断和需求寻址用 1024，主对话用 8192。构建能力探针单独使用 512 tokens。正式请求受模型上限和当轮上下文余量约束。
+**单次输出额度**。需求草稿、追问判断、正式回复、预评估、主对话和需求寻址使用已核实画像的最高输出。画像来源包括精确绑定的 OpenAI 和 Vertex 内置配置、本地模型目录和匹配的显式声明。思考和正式结果共用这一额度，模型可以提前结束。无法核实时，草稿和预评估用 8192 tokens，正式回复用 2048，追问判断和需求寻址用 1024，主对话用 8192。构建能力探针单独使用 512 tokens。正式请求受模型上限和当轮上下文余量约束。
 
 ## 4. 架构层
 
@@ -116,18 +118,29 @@
 - 阶段化设计（蓝图、模块、整合、蓝图专项及其范围修订）使用 `submissionPolicy` v2：输出/工具参数的格式、类型、字段、取值和数量错误按 `formatRecovery` 连续三次停止；需求覆盖、方案约束、接口等内容问题及正式评审退回按 `submissionRecovery` 累计五次停止。格式错误不进入内容计数。换错误字段、工具或重启不重置格式次数，正常读取也不重置；正式提交能进入内容判断或成功接受后，下一次格式纠错重新计数。正常请求、读取和成功提交仅记录用量。各节点保存按顺序追加的分类回执，重复校验只记一次；同批正式评审意见只给直接负责人计一次内容退回，依赖下游同步重做不另扣。旧 v1 混合计数按绑定原会话的程序诊断恢复分类，保留每个原回执；格式退回从内容计数移出但不消失。完整 JSON 正文及原生工具提交适用同一规则，未知或缺失历史停止恢复，不能猜测补零。检查点仍沿用 v1–v7 原格式绑定；旧请求用量、会话和已保存结果保留，历史每节点五次/全链二十五次请求限额不再约束新请求。
 - 架构角色、范围复核和返需必要性复核均请求已核实画像的最高输出，思考和正式结果共用额度，实际请求受 SDK 当轮上下文余量约束。未知模型由 `architectureModelOutputBudget` 按职责回退。蓝图使用 `designer` 的 8192 tokens，整合使用 `reviewer` 的 4096，模块和蓝图专项咨询使用 `module` 的 4096。非阶段化设计者使用 8192，其余架构角色和返需复核使用 4096。范围复核按需求数估算，从 8192 起，最多 32768，再受保守画像上限约束。
 - 页面进程同时接收模型流。工具参数、正文和思考字段如果再次带上已经收到的全文，运行器只把新增后缀交给模型客户端，避免同一轮回复按平方留在运行内存里。单行超过 2 MiB、各字段累计超过 150 万字，或转发后的流超过 8 MiB 时，停止这一次请求并记为 `api_output_limit`；不增加内容退回或格式退回，已保存进度保留。流式进度只投递增量，不在每个增量上再复制整段回复。不通过提高堆上限掩盖该增长。
-- `modelAuthType="vertex-adc"`、`vertexProjectAt(chatUrl)` 识别出官方全球端点项目、型号精确为 `google/gemini-4-hydrogen` 时，匹配的显式 `modelProfile` 优先，否则使用 NEUMA 内置画像（`source.kind="neuma-builtin"`）。该画像支持文本、图片和推理，上下文为 1,048,576 tokens，单次最高输出 65,536。Pi 使用 `max_tokens` 和 `reasoning_effort`。off、minimal、low 均发 low，medium、high 发同名档位，xhigh 和 max 均发 xhigh。其他端点与认证方式按现有精确目录或显式声明解析。小米官方 `mimo-v2.6-pro` / `mimo-v2.6-flash` 的目录画像为 1,048,576 上下文、131,072 最大输出，使用 `max_completion_tokens`。
+- `modelAuthType="vertex-adc"`、`vertexProjectAt(chatUrl)` 识别出官方全球端点项目、型号精确为 `google/gemini-4-hydrogen` 时，匹配的显式 `modelProfile` 优先，否则使用 NEUMA 内置画像（`source.kind="neuma-builtin"`）。该画像支持文本、图片和推理，上下文为 1,048,576 tokens，单次最高输出 65,536。Pi 使用 `max_tokens` 和 `reasoning_effort`。off、minimal、low 均发 low，medium、high 发同名档位，xhigh 和 max 均发 xhigh。小米官方 `mimo-v2.6-pro` / `mimo-v2.6-flash` 的目录画像为 1,048,576 上下文、131,072 最大输出，使用 `max_completion_tokens`。
+- OpenAI 官方端点的 `gpt-6.1-terra` 使用内置画像，支持文本、图片和推理，上下文为 1,050,000 tokens，单次最高输出 128,000。Agent 使用 Pi 的 `openai-responses` 适配器，工具结果按 `call_id` 回传。设置页短测调用 `/v1/responses`，纯文本需求请求调用 `/v1/chat/completions` 并使用 `max_completion_tokens`。`NEUMA_LLM_PROVIDER=openai` 选用独立的 `OPENAI_API_KEY`，兼容接口的三项配置仍可切回使用。其余端点按精确目录或显式声明解析。[OpenAI 模型规格](https://developers.openai.com/api/docs/models/gpt-6.1-terra)
 - 架构收到 `length` 时保存 `output_limit`。诊断中的 `requestedMaxOutputTokens` 是宿主为本轮申请的额度，`modelStopReason` 是截断回复的停止原因。服务端上报的该条回复输出总数记为 `providerOutputTokens`，其中的思考用量记为 `reasoningTokens`。两项按实际回执独立保存，明确的零可见，缺报的字段留空。既有 `outputTokens` / `outputUsageReceipts` 继续累计本次角色执行收到的正数输出回执。委派摘要沿用 `stopReason` 字段。诊断只取用量与停止原因，旧记录可按原字段读取。
 - 思考档位：全新设计及模块咨询请求 auto（锁定 Pi SDK 默认档位，经原生 setThinkingLevel 映射）；独立评审、已有方案技术修订、整合及局部修复请求 off。切换档位不重置会话、额度或验收条件；不读取或额外保存思考正文。
 - 主模型默认连续等待上限为 300 秒（5 分钟）。`NEUMA_LLM_TIMEOUT_MS` 可覆盖默认值，运行时优先采用显式的 `llmIdleTimeoutMs`。Vertex 获取 Google 应用默认凭据（ADC）单独使用同一上限。调用模型 HTTP 传输、收到响应头、收到每个非空正文块时都重新计时，持续有数据的请求可超过 5 分钟。各阶段均可取消，取凭据超时或取消后会丢弃迟到的结果。等待超时记为 `idle_timeout` / `api_idle_timeout` 并停止本次调用。正式 Pi 对可重试的连接故障最多重试五次（退避 1/2/4/8/8 秒），底层不叠加重试，网络重试不重复扣业务调用预算。
 - 架构和研发优先按本次模型调用的结构化超时异常记录 `diagnostic.reason="api_idle_timeout"`。重连成功后清除临时连接错误，诊断保留实际重试次数。`diagnostic.modelTransport.phase` 标明停点。Vertex 取凭据为 `auth`，等待 HTTP 响应头为 `headers`，收到响应头后等待正文为 `body`。同一对象只保留合法阶段和数值，包括阈值 `idleTimeoutMs`、累计耗时 `elapsedMs`、响应头及最近非空正文块相对本次调用开始的时间 `firstResponseMs` / `lastDataMs`（尚未收到时为 `null`），以及非空块数 `chunkCount` 和字节数 `receivedBytes`。旧研发记录缺少传输统计时按原样读回，旧版 Vertex 的 `headers` 同时涵盖取凭据与等待响应头。底层 `aborted` 事件可早于带具体原因的请求异常。首错停止的测试先锁住后续请求与工具，再等当前请求结束并收集异常，以保留根因。用户主动停止仍记为取消。
 - 兼容 JSON 接口在常规传输重试结束后读取 HTTP 错误体，上限 4 KiB，最多等待 1 秒。摘要优先读取 `error_type`、`message`、`msg`、`code`、`error`、`reason`、`detail`、`title`、`description`、`type`，支持嵌套及数组。非空且只有未知字段的短 JSON 生成有界脱敏摘要，回显的请求和私密字段会被遮盖。脱敏后 `httpErrorDetail` 最多保留 300 个字符。无法安全提取时，`httpErrorDetailSkipReason` 记录固定原因码，例如 `empty_json`、`unsafe_content`、`body_too_large` 或 `body_timeout`。
-- 架构 v5 与研发 v3 对普通 JEV 的 32k 上下文逐题预检。序列化的 `state` 与任一单题合计最多估算 28,000 tokens，且最多 64 KiB UTF-8。每段连续 ASCII 字母或连续数字按字符数除以 3 向上取整。GB 2312 一级汉字按每字 1.5 token 合计后向上取整，中文标点 `，。；：（）“”、！？` 各计 1 token，其余字符按 UTF-8 字节数计。超过任一界限在发送前报告 `review_judgment_material_capacity`，保留待评分意见。服务商明确报告上下文超限的 HTTP 400 直接保存 `max_tokens_exceeded`。实际发送前持久记录次数，暂时性连接错误仍按传输规则重试。HTTP 诊断附脱敏摘要或跳过原因，HTTP 400 另记状态字节数 `judgmentStateBytes` 和顶层形状 `judgmentStateShape`。旧回执可保留 `longContextRetry`。[中文材料校准样本](docs/node-flow-and-fields.md#jev-中文材料预检校准)
+- 架构 v5 与研发 v5 对普通 JEV 的 32k 上下文逐题预检。序列化的 `state` 与任一单题合计最多估算 28,000 tokens，且最多 64 KiB UTF-8。每段连续 ASCII 字母或连续数字按字符数除以 3 向上取整。GB 2312 一级汉字按每字 1.5 token 合计后向上取整，中文标点 `，。；：（）“”、！？` 各计 1 token，其余字符按 UTF-8 字节数计。超过任一界限在发送前报告 `review_judgment_material_capacity`，保留待评分意见。服务商明确报告上下文超限的 HTTP 400 直接保存 `max_tokens_exceeded`。实际发送前持久记录次数，暂时性连接错误仍按传输规则重试。HTTP 诊断附脱敏摘要或跳过原因，HTTP 400 另记状态字节数 `judgmentStateBytes` 和顶层形状 `judgmentStateShape`。旧回执可保留 `longContextRetry`。[中文材料校准样本](docs/node-flow-and-fields.md#jev-中文材料预检校准)
 - 委派失败：模块顾问达输出额度未正式提交时记录 `module_output_limit`，保留稳定编号、停止原因、已用回合及实际消耗，不补零或推算。父角色锁定首个明确委派失败，在同条回复的后续工具、下个模型请求前停止，避免工具异常回填后继续付费。运行器把 `NEUMA_MODEL_CALL_BLOCKED` 识别为本地未准入（`request_blocked`），只读诊断给出原因与用量，不增加请求或遥测。
 
 ### 4.2 平台契约与能力目录
 
-`platform-contract.mts` 是三角色与研发共同的平台事实来源，契约版本独立于架构 schema 与能力目录版本。当前平台快照 v4（v1/v2/v3 按各自冻结范围验证）。同轮设计、模块咨询、修订和评估复用同一份快照；记录与尝试同时绑定 `candidateHash` 与 `platformHash`，任一不匹配不放行。维护平台事实字段必须升级契约版本并保留旧版快照校验规则。
+`platform-contract.mts` 是三角色与研发共同的平台事实来源，契约版本独立于架构 schema 与能力目录版本。当前平台快照 v4（v1/v2/v3 按各自冻结范围验证）。同轮设计、模块咨询、修订和评估复用同一份快照；记录与尝试同时绑定 `candidateHash` 与 `platformHash`，任一不匹配不放行。维护平台事实字段必须升级契约版本并保留旧版快照校验规则。历史平台证据摘录也与实时提示分别生成。
+
+需求草拟与预审、架构设计与评审、研发规划与用例使用同一份[能力与验证边界](src/runtime/platform-boundaries.mts)。适配器登记和存储上限与执行端共用。实际权限、连接和验收仍按本次冻结契约核对。
+
+| 对象 | 可声称的范围 |
+| --- | --- |
+| 交付形态 | `page-resources` 的 `node-check` 只检查 `interaction.page=true` 的托管资源及共享逻辑。纯对话和下载文件走各自的交付路径。浏览器布局、渲染与交互留至 `runtime/conversation` 实际观察。 |
+| 文件和状态 | `files.write` 在专属目录原子替换整文件，每次最多 120,000 个 UTF-16 单元，无追加、删除、排他新建或会话结束清理。`files.read` 按 24,000 个 UTF-16 单元分页返回脱敏正文，`integrity.sha256/bytes` 对应原始字节。`state.set` 依 `expectedVersion` 比较并写入最多 900 KiB 的业务状态，独立于页面草稿。任务记录总限 16 MiB，持续保留。 |
+| 执行隔离 | 生成代码通过声明的 HTTP/MCP 连接访问外部业务，本机外部调用通过回环网关。生成进程没有直接网络、监听端口、子进程、任意装包、原生数据库协议、定时或外部事件触发、浏览器自动化能力。 |
+| 冻结替身 | `action` 与 `host-business` 按 `capability` 及 `args` 严格深相等匹配。所测副作用参数由输入确定，或在公开输入中显式接收。字面量替身无法匹配动作内部随机生成的标识或当前时间。 |
+| 验收证据 | `action` 证明生成逻辑，`input-contract` 证明输入拒绝，`delivery-review` 提供静态评审。`host-files`、`host-runtime` 和 `host-gateway` 分别探测文件、运行健康和已授权的协议目录。`host-business` 在隔离范围实跑文件和状态，核对能力参数及动作返回断言，使用真实宿主结果。其范围不含第三方账号调用或独立的前后状态差异审计。 |
 
 - `publicCapabilities` 与 `availabilitySemantics`（平台 v2 起）分别记录公共工具的实现、配置要求、调用范围与逐次验证方式；`available` 表示已实现且允许本轮调用，不证明目标站点读取成功、全文完整或业务效果已验收。
 - `platformCapabilityCatalog` 从冻结快照生成完整候选目录；设计者不能把目录外能力声明为 `available`。业务能力目录 `capabilityCatalogVersion=2`（v1 兼容）：含默认公共材料工具，材料按 Agent 共享；新记录按实际声明核对，历史记录按原四项完整快照核实。
@@ -240,7 +253,9 @@ v1–v6 检查点按原契约验证、续跑并保存结果。v6 派单已用正
 
 **分组规划与评审**：新v2/v3研发保留 `workloadPolicyVersion:1`。超过24条需求或10项验收时，先制定接口和任务骨架，再分组设计用例。骨架每任务最多24条需求、6项验收。新派用例组最多4项分配，按必需覆盖量确定上限。必需1、2、3、4、5项时分别最多3、4、6、8、10例，6项及以上最多12例。先保留各组必需用例，再轮流分配余量，研发与激活组共用200例。字节份额按实际分配容量计算，合法边界可使用计划余量。接收时核对每例封存文件的2 MiB上限，并累计核对8 MiB分组材料、16 MiB夹具展开量与单独的16 MiB文本工作量。旧分组沿已绑定的容量、会话及计数恢复。[分组容量与出题口径](docs/development-layer-design.md#3-规划材料冻结计划与历史参考)
 
-评审超过24条需求、4任务、12例或8文件时分为需求、用例、代码和接口组。检查点一波最多纳入3组；任务进程每次只运行一个分组模型会话，避免多个 Pi 会话同时把堆占满。配置JEV时每组逐条复核阻断意见，未拆组也按单组处理；必要分≥75且过严分<50保留打回，其余通过并可留建议，没有正常评分后的补查暂停。原始报告、评分回执、生效结论分别保存，生效结论再汇总；任务评审只要求当前及已完成任务。真实测试失败不被JEV覆盖。未配置时保留普通评审，已有JEV检查点不能绕过。 研发 JEV v3 根据本条意见选择需求、架构段落、计划任务与用例、快照文件和报告明细。继续未完成的 v1/v2 时，先按原材料核验已有回执，完整旧检查点存入 `previousPolicy`。已结算评分沿用原证据，待评分项继承全部响应和计数。
+评审超过24条需求、4任务、12例或8文件时分为需求、用例、代码和接口组。检查点一波最多纳入3组；任务进程每次只运行一个分组模型会话，避免多个 Pi 会话同时把堆占满。配置JEV时每组逐条复核阻断意见，未拆组也按单组处理；必要分≥75且过严分<50保留打回，其余通过并可留建议，没有正常评分后的补查暂停。原始报告、评分回执、生效结论分别保存，生效结论再汇总；任务评审只要求当前及已完成任务。真实测试失败不被JEV覆盖。未配置时保留普通评审，已有JEV检查点不能绕过。 研发 JEV v5 每条附全计划的精简用例、动作和验收索引，按引用、点名、激活检查映射、实测失败及用例分工选择正文。任务共用入口或文件时，按明确任务与独占文件定位。后续验证义务可通过义务号或关联需求找到。具体投递字段见[节点流程](docs/node-flow-and-fields.md#研发-jev-v5-逐条取材)。
+
+未完成的研发 v1/v2/v3/v4 升级前逐层核验原分组、模型、计划、报告及各版材料哈希。已完成的检查点保留原版本。v5 的 `previousPolicy` 保存完整来源链，已评分意见沿用原回执，待评分意见绑定新材料并继承原始响应、请求次数和格式失败次数。旧材料用于核验哈希，容量门槛用于 v5 实际待发送的逐题材料。
 
 **固定运行配置**：`development-execution-config` 从已批准架构统一确定计划版本、运行协议、应用协议版本及服务语言/托管方式。规划、用例、开发、评审的首包保留同一 `executionConfig`，修复会话也收到同源配置和入口约定。模型无需填写或重新选择这些字段；提交接收及规划索引显式保存时由程序带入，兼容旧稿同名字段，随后执行原完整校验。入口路径、动作、依赖、服务其余字段与业务内容仍由模型设计，不自动补造实现。旧分组契约和材料绑定保持，仅调整模型投递视图；原会话、已收成果、退回计数与用量保留。已接受或冻结的历史计划读取不做注入，继续严格核对原配置，不能借配置填充掩盖损坏或改写旧代码的运行方式。
 
@@ -259,6 +274,8 @@ v1–v6 检查点按原契约验证、续跑并保存结果。v6 派单已用正
 **开发执行**：原生read/write/edit复用Pi工具与NEUMA安全文件操作，不开放宿主Shell。研发角色与研发 v4 修复组的首包携带当前任务、最新稿、反馈及未解决问题。同一次任务请求中，首次终止提交完成前保留全部预读、编辑及回执。提交所在回复的全部工具都有结果后，下一次请求只带首包、最近一次完整提交回复及其后的消息。纯文本正常结束后收到宿主续交提醒时，从该文本回复起保留。签名内容块、同批工具配对和后续提醒随原消息投递，完整历史仍在原生会话。`read_development_history`按需读取旧会话、计划、报告与交接；`latestSubmission`保留末次完整提交，`sessionIndex`标明工具及错误状态并提供可直接复制的`readRequest`，当前资料仍由 `read_development_context` 提供；不能把裁掉的内容标成已投递。结构合格提交先持久为pendingResult，再发布回执推进；恢复重验对应计划、代码和授权。请求用量在原会话累计。
 
 **动态修复调度**：计划、任务、集成及启动修复共用调度器，按原责任任务/文件分组，跨任务回归也分派；每组最多3项问题。检查点一波最多3组，任务进程每次只运行一个修复会话，重叠修改按序执行。研发使用v4只记请求用量的检查点，保留旧配额检查点和全部已用次数；旧绑定可核验时沿原会话及已收结果继续。内容拒绝记对应任务，格式问题在明确反馈后最多实际纠正3次，合并退回不借新子组重领。文件与容量、版本和授权仍在提交及写入前检查，合并后重跑完整验收与独立评审。
+
+研发从任务依赖推导修复归属之间的先后关系。跨强连通分量的依赖保留原方向。重叠归属互相等待时，分量内按最早任务拓扑序、最晚任务拓扑序、归属名依次排序。调度器在新检查点封存前检测环路，研发记录以 `repair_dependency_cycle` 保存涉及的组和等待边。显式继续旧研发批次时，只有原封印、绑定、基底和问题均可核验，且未启动组之间确实存在环路，才会改排。调度器将原检查点存入 `previousSchedule`，连同新排程先行落盘，已启动组的原波次、会话、成果及用量完整保留。[研发修复归属](src/development/development-repair.mts) · [检查点与恢复测试](test/runtime/repair-scheduler.test.mts)
 
 **规划问题报告的恢复比对**：先用研发记录中的原冻结架构完整核验报告摘要、对象绑定、版本和引用；再与当前架构比较，仅忽略顶层 `summary`、`updatedAt` 展示信息。其他字段（含需求、设计、平台/运行能力、权限、来源、评审及版本）仍须一致，嵌套同名字段不忽略。原报告和绑定摘要不迁移、不重算，历史会话及计数不变；无法核验原件或实质内容变化时不复用。显式新批次的旧失败规划草稿复用同一比较规则，同时保留原批次绑定摘要和文件快照校验，不继承通过状态。
 

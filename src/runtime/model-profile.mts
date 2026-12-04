@@ -10,6 +10,11 @@ import { InputError } from "../requirements/core.mjs";
 interface CatalogEntry extends Omit<ModelCapabilities, "schemaVersion" | "maxOutputTokens" | "api"> { api: string; id: string; baseUrl: string; provider: string; maxTokens: number }
 interface LocalCatalog { getBuiltinProviders(): string[]; getBuiltinModels(provider: string): CatalogEntry[]; getBuiltinModelDataGeneratedAt(): string | undefined }
 
+const OPENAI_BASE_URL = "https://api.openai.com/v1";
+export const OPENAI_TERRA = {
+  model: "gpt-6.1-terra", chatUrl: OPENAI_BASE_URL + "/chat/completions", responsesUrl: OPENAI_BASE_URL + "/responses",
+} as const;
+
 const manifestPath = findPackageJSON("@earendil-works/pi-ai", import.meta.resolve("@earendil-works/pi-coding-agent"));
 if (!manifestPath) throw new Error("锁定的 Pi 模型目录包缺失");
 const manifest: { version: string; exports: { "./providers/*": { import: string } } } = JSON.parse(await readFile(manifestPath, "utf8"));
@@ -109,7 +114,13 @@ export function resolvedModelProfile(config: ModelConfig = {}): ResolvedModelPro
   if (cache.has(key)) return cache.get(key)!;
   const matches = baseUrl && !vertexHydrogen ? models.filter((entry) => entry.api === "openai-completions" && entry.id === model && endpoint(entry.baseUrl) === baseUrl) : [];
   let profile: Omit<ResolvedModelProfile, "target" | "platformRequirements">;
-  if (matches.length === 1) {
+  if (baseUrl === OPENAI_BASE_URL && model === OPENAI_TERRA.model) {
+    // Terra supports text over Chat Completions, but function calls require Responses.
+    profile = { schemaVersion: 1, source: { kind: "neuma-builtin" }, api: "openai-responses",
+      contextWindow: 1_050_000, maxOutputTokens: 128_000, reasoning: true, input: ["text", "image"],
+      compat: { supportsStrictMode: true, maxTokensField: "max_completion_tokens" },
+      thinkingLevelMap: { off: "none", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" } };
+  } else if (matches.length === 1) {
     const entry = matches[0]!;
     profile = { schemaVersion: 1, source: { kind: "pi-local-catalog", provider: entry.provider, packageVersion: manifest.version,
       generatedAt: catalog.getBuiltinModelDataGeneratedAt() ?? null }, api: entry.api as "openai-completions", contextWindow: entry.contextWindow,

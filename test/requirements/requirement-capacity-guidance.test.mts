@@ -108,7 +108,8 @@ test("预评估和独立复核共用完整示例及阶段正反例，不增加�
     assert.ok(fixtureString(request.messages[0]!.content).includes(REQUIREMENT_STAGE_GUIDANCE));
     assert.match(fixtureString(request.messages[0]!.content), /交互可视化：用户要在工作台里看公式或概念的动态图形/);
     assert.match(fixtureString(request.messages[0]!.content), /没有其他真实缺口时 verdict=sufficient/);
-    assert.match(fixtureString(request.messages[0]!.content), /平台事实只见任务包platform/);
+    assert.match(fixtureString(request.messages[0]!.content), /owner=system 后移.*只写可观察验证目标/);
+    assert.equal(fixtureString(request.messages[0]!.content).split("integrity.sha256/bytes").length, 2);
     assert.deepEqual(JSON.parse(fixtureString(request.messages[1]!.content)).platform, createPlatformSnapshot());
     assert.doesNotMatch(fixtureString(request.messages[0]!.content), /当前阶段是设计和评估|schemaVersion:3|先证明方案足以完成已确认|request_requirements/);
   }

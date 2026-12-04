@@ -46,6 +46,17 @@ test("累计全文只转发新增后缀，普通增量保持原样", async () =>
   assert.deepEqual(passed.map(item => (item.choices[0]!.delta.tool_calls as { function: { arguments: string } }[])[0]!.function.arguments), ["{", "\"题目\":", "论文"]);
 });
 
+test("Responses 保留相同的连续增量，完成快照按每个输出项只计一次", async () => {
+  const line = (data: object) => "data: " + JSON.stringify(data) + "\n";
+  const delta = line({ type: "response.output_text.delta", output_index: 0, delta: "哈" });
+  const message = { type: "message", content: [{ type: "output_text", text: "哈哈" }] };
+  const complete = delta + delta + line({ type: "response.output_item.done", output_index: 0, item: message })
+    + line({ type: "response.completed", response: { output: [message] } });
+  assert.equal(await readStream([chunk(complete)], { assembledCharLimit: 2 }), complete);
+  const tool = line({ type: "response.output_item.done", output_index: 1, item: { type: "function_call", arguments: "{}" } });
+  await assert.rejects(readStream([chunk(delta + delta + tool)], { assembledCharLimit: 3 }), /NEUMA_MODEL_STREAM_LIMIT/);
+});
+
 test("思考字段的累计全文同样只保留新增部分，且跨字节片不被拆开", async () => {
   let full = "";
   const pieces = ["先看", "摘要", "再写结论"];

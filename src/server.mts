@@ -353,8 +353,9 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
     activeRequests.set(controller, new Promise<void>((done) => { settled = done; }));
     return { controller, release: () => { activeRequests.delete(controller); settled(); } };
   };
-  const saveSettings = (updates: Record<string, string>) => {
+  const saveSettings = (body: Record<string, unknown>) => {
     const result = settingsQueue.then(async () => {
+      const updates = settingsUpdates(body, config);
       const nextConfig = getProviderConfig({ ...configEnv(config), ...updates });
       try { await writeEnvFile(envPath, updates); }
       catch { throw new InputError("无法写入本机 .env 文件，请检查文件权限"); }
@@ -425,8 +426,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
         return sendJson(response, 200, settingsView(config));
       }
       if (request.method === "POST" && path === "/api/settings") {
-        const updates = settingsUpdates(await readJson(request));
-        return sendJson(response, 200, await saveSettings(updates));
+        return sendJson(response, 200, await saveSettings(await readJson(request)));
       }
       if (request.method === "POST" && path === "/api/settings/test-model") {
         const result = await modelConnectionTester(config, await readJson(request, 8_192), { signal: requestController.signal });

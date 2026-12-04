@@ -26,6 +26,8 @@
 
 > 收：用户消息 + 材料 + 每轮服务端评估 → 出：需求草稿 `RequirementDraft` + 任务规格 `TaskSpecV1` + 确认回执 `RequirementReceipt`。持久化：`.neuma/agents/<id>/requirements.json`。流向：确认后把 `draft` + `requirements[]` + `deferredVerifications` 交给架构层。
 
+需求草拟首轮、实现预审和独立复核接收同源的交付与验证边界。系统后移事项保留阶段和可观察目标。新草稿 `interaction.page=false` 时，研发或激活义务指定 `page-resources` 或 `node-check` 会收到 `page_adapter_incompatible`、字段位置和改写说明。历史评估、确认回执和交接按冻结版本读取。[三层能力边界](../ARCHITECTURE.md#42-平台契约与能力目录)
+
 ### 1.1 输入（最全形态）
 
 | 字段 | 类型 | 含义 | 示例 |
@@ -107,7 +109,7 @@
 
 ### 2.1 子节点：蓝图（blueprint）
 
-蓝图按设计者额度发请求，未知模型为 8192 tokens。模块和专项咨询按模块额度、整合按评审额度，三者均回退至 4096。精确绑定官方 Vertex Hydrogen 时，四个阶段都使用画像的 65,536 tokens 上限，匹配的显式画像可覆盖此值。这些额度属于模型请求参数，投递给节点的 `designModelBudget` 记录轮次和退回计数。[架构角色与预算](../ARCHITECTURE.md#41-角色与预算)
+蓝图按设计者额度发请求，未知模型为 8192 tokens。模块和专项咨询按模块额度、整合按评审额度，三者均回退至 4096。精确绑定官方 Vertex Hydrogen 时，四个阶段都使用画像的 65,536 tokens 上限，匹配的显式画像可覆盖此值。选用官方 OpenAI Terra 时，四个阶段按 128,000 tokens 的输出上限申请。实际请求受当轮剩余上下文约束。这些额度属于模型请求参数，投递给节点的 `designModelBudget` 记录轮次和退回计数。[架构角色与预算](../ARCHITECTURE.md#41-角色与预算)
 
 截断时，架构失败记录保存 `requestedMaxOutputTokens` 和 `modelStopReason="length"`。可选的 `providerOutputTokens` 是该条回复的服务端输出总数，`reasoningTokens` 是其中的思考用量。模型画像摘要独立于检查点和原生会话绑定。一次跨版本回归用 `0404b9d9c081` 的编译代码和模拟 Vertex 回复生成蓝图停点。升级后，同一原生 Pi 会话的申请额度从 4096 变为 65,536，蓝图累计请求从一次增至两次，原检查点和会话的绑定哈希一致。[阶段派发与恢复测试](../test/architecture/architecture-design-integration.test.mts)
 
@@ -248,9 +250,48 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 评审的 `modelBudget` 使用 `policy:"task_rejections"`、`limit:null` 和累计请求数 `used`。格式、类型、字段和数量错误连续三轮时暂停，即使每轮错在不同字段也累计。其他可诊断的正式提交退回按同因三次处理。读取工具另记纠正机会。中断恢复沿用原分项、会话和已用次数。
 
-架构 JEV v5 的 `state.materials` 提供本条引用的来源、路径和原值，并补充相关组件、步骤、失败响应与验收。已提供正文的验收从 `acceptanceIndex` 去重，确认引文和待验证义务按需附带。研发 JEV v3 同样选取需求、架构与计划行、相关报告结果及代码摘录。两层的 `previousPolicy` 保存升级来源，已用请求次数和格式失败计数继续累计。[架构逐条取材](../src/architecture/architecture-judgment-materials.mts) · [研发逐条取材](../src/development/development-judgment-materials.mts)
+架构 JEV v5 的 `state.materials` 提供本条引用的来源、路径和原值，并补充相关组件、步骤、失败响应与验收。已提供正文的验收从 `acceptanceIndex` 去重，确认引文和待验证义务按需附带。两层的 `previousPolicy` 保存升级来源，已用请求次数和格式失败计数继续累计。
+
+### 研发 JEV v5 逐条取材
+
+每条研发阻断意见的 `state` 含以下字段。
+
+| 字段 | 发送范围 |
+| --- | --- |
+| `caseIndex`、`actionIndex` | `caseIndex.cases` 和 `caseIndex.activationCases` 按各自原下标列出全部编号。动作列出 `index, id, entrypoint`，入口来自应用清单。 |
+| `materials`、`broadReferences` | 精确路径携带可还原的原值，集合引用登记路径与行数。任务号和独占文件定位任务。用例正文限于引用、点名、直接激活检查指向的用例、实测失败，以及无明确用例时匹配本组分工的用例。动作正文限于引用、点名和这些用例所用动作。 |
+| `requirements`、`deferredVerifications`、`confirmedRequirementContext` | 架构类意见携带全部确认需求与全部后移义务的阶段、问题、影响和责任。其他意见按义务号或关联需求投递。确认来源与引文按直接编号选取，摘录及省略行数带标记。 |
+| `design.related`、`acceptanceIndex` | 所有意见按引用与点名保留设计原文和相关验收，每条均附全部验收的路径、编号与类型。间接组件和步骤各至多一项摘要。 |
+| `programFacts`、`report`、`code` | 选中用例的准入事实、计划测量及对应报告结果。测量文本与输入的字节数、SHA-256 相同时合并并保留 UTF-16 长度，空数组计数及未测量的信封省略。代码取自冻结快照，带文件位置和指纹。 |
+
+`repeatedValues` 以原位置指向本包中第一次出现的完全相同的值。例如 `plan/cases/17/mocks` 可以引用 `plan/cases/14/mocks`。测量路径以 `caseFacts/cases/` 开头。仅映射表中的位置使用 `null` 占位，原始计划、测量及引用位置均可核对。
+
+继续未完成的研发 v1/v2/v3/v4 时，控制器逐层重建历史材料哈希，已完成评分保留原回执，其余意见按 v5 逐题预检。[架构逐条取材](../src/architecture/architecture-judgment-materials.mts) · [研发逐条取材](../src/development/development-judgment-materials.mts)
 
 普通 JEV 的 `state` 加任一单题超过估算 28,000 tokens 或 64 KiB 时，在发送前返回 `review_judgment_material_capacity`。服务商的超限 HTTP 400 直接返回 `review_judgment_request`，其中 `providerReason=max_tokens_exceeded`。HTTP 回执保留 `httpStatus`、脱敏摘要或跳过原因，400 另附 `judgmentStateBytes` 与 `judgmentStateShape`。架构用 `groupId,objection` 定位，分组外层 `causeReason` 保留实际原因。研发用 `groupId,issueId` 定位。
+
+#### 2026-12-04 规划复审的 14 条阻断意见
+
+只读重放 `dev_a53537fe12084590990b866e5c3d6ffc` 的第二次分组规划评审。核对冻结计划及分组绑定，逐条重建 `state`，以生产预检计算三个单题信封，表中取 UTF-8 字节数及估算 tokens 的最大值。14 条均由必要性题取得最大值。v4 有 2 条超限，v5 的 42 处直接引用均能按原位置还原，14 条全部通过。当前复审的 5 条 v4 评分均通过原材料验签，已结束组的 2 条沿用原版本，未完成组的 3 条在内存升级后与原回执完全一致。
+
+| 组 | 意见 | UTF-8 字节 | 估算 tokens |
+| ---: | --- | ---: | ---: |
+| 1 | `req_session_lifecycle` | 28,170 | 14,495 |
+| 1 | `req_snapshot_support` | 30,208 | 15,510 |
+| 4 | `precision_action_oracle` | 22,196 | 12,059 |
+| 4 | `dense_html_boundary` | 27,858 | 14,959 |
+| 4 | `guard_isolation_and_delivery` | 22,386 | 11,676 |
+| 4 | `delivery_mock_unique_names` | 40,599 | 21,988 |
+| 4 | `singularity_alternative` | 25,342 | 13,542 |
+| 5 | `file_failure_mock_name_unsupported` | 35,321 | 18,870 |
+| 6 | `g5_host_evidence_unavailable` | 29,571 | 15,714 |
+| 7 | `iface_filename` | 43,348 | 23,555 |
+| 7 | `iface_dense` | 31,349 | 16,699 |
+| 7 | `iface_missing_action_cases` | 37,340 | 20,453 |
+| 7 | `iface_snapshot` | 29,567 | 15,200 |
+| 7 | `iface_host_audit` | 34,132 | 18,087 |
+
+#### 历史材料对照
 
 2026-12-01 用同一份合成输入对照旧版与新版组包，统计紧凑 JSON 的 `state` UTF-8 字节数。逐题预算检查另计问题本身。
 
@@ -260,6 +301,10 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 研发代码争议，含大型无关架构决策、平台资料及位于文件中段的争议符号 | v2 · 366,832，触发原 128 KiB 本地上限 | v3 · 7,520 |
 
 架构样本核对了未被意见引用的流程、异常反证和确认引文。研发样本核对了真实测试快照的代码位置、关联用例和对应的模拟执行报告。[架构样本](../test/architecture/architecture-review-judgment.test.mts) · [研发样本](../test/development/development.test.mts)
+
+#### 研发 JEV v4 逐条取材
+
+2026-12-04 离线核对研发记录 `dev_a53537fe12084590990b866e5c3d6ffc` 中 7 组已提交的 18 条规划阻断意见。按冻结计划重建评审与分组哈希、准入和用例测量，用同一套评分问题逐题计算紧凑 JSON 的 UTF-8 字节数与估算 tokens。v3 有 13/18 条通过预检，v4 为 18/18。每条保留全部 28 个用例索引，52 处直接引用均能还原原值或对应集合行数。`req_node_check_missing` 与 `INT-3` 均含 `sys_001` 及其需求原文。最大单题为 `INT-4` 的 41,481 字节、24,085 tokens，含 4 条完整用例。引用 6 条用例的 `INT-5` 为 40,681 字节、22,502 tokens。此次仅核对发送前材料。[取材与容量回归](../test/development/development-judgment-materials.test.mts) · [历史回执与恢复](../test/development/development.test.mts)
 
 ### JEV 中文材料预检校准
 
@@ -320,6 +365,10 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 当前 `retryPolicy` 按责任任务累计内容退回，默认第 5 次停止。格式错误先向原会话反馈，再给 3 次实际纠正机会。`planning.turns` 和任务的 `turns` 是累计用量。旧预算和退回回执保存在记录中，恢复沿用已用次数。首次提交前保留本轮读取和编辑。研发角色及研发 v4 修复组重试时，首包之后只投递最近一次已配齐工具结果的提交及后续消息。正常文本结束后收到续交提醒时，保留该回复及后续提醒。原会话保留签名消息和历次回执，旧计划和会话可按需查取。[研发计数](../src/development/development-policy.mts) · [会话恢复测试](../test/development/development-session-recovery.test.mts)
 
 研发角色遇到模型无响应超时时，控制器保存 `diagnostic.reason="api_idle_timeout"`。`diagnostic.phase` 标明研发阶段（如 `planning`），`diagnostic.modelTransport.phase` 标明超时发生在取凭据、等响应头或等正文。重连成功会清除临时连接错误，`diagnostic.retries` 保留实际重试次数。没有 `modelTransport` 的旧记录可按原样读取。[传输字段与计时口径](../ARCHITECTURE.md#41-角色与预算)
+
+规划、任务及整体验收进入分组修复时，研发控制器从冻结计划生成问题的 `owner` 和 `afterOwners`。调度器将上游归属转换为 `groups[].dependsOn` 的组编号。互等的归属按所含任务的首末拓扑序及归属名定序，跨分量依赖沿用原方向。检测到环路时，控制器保存 `diagnostic.reason="repair_dependency_cycle"`、`cycleGroups` 和 `waitingEdges`。例如 `{groupId:"repair_3",dependsOn:"repair_4"}` 表示第 3 组等待第 4 组。仅被环路阻塞的下游不计入 `cycleGroups`。
+
+继续旧研发批次时，若未启动组之间存在环路且仅依赖关系需要修正，`repairBatches[key].checkpoint.previousSchedule` 保存原封印检查点。调度器在派发前保存新依赖，并完整保留已启动组的原问题、会话、结果和计数。[研发层设计](development-layer-design.md) · [控制器诊断测试](../test/development/development-recovery-routing.test.mts)
 
 ### 4.1 阶段节点：intake 接收设计
 

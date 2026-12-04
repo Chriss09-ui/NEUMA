@@ -16,9 +16,10 @@ import { preflightRejection, safePreflightDiagnostic } from "./preflight-diagnos
 import timers from "node:timers/promises";
 import { readModelReply } from "./requirement-stream.mjs";
 import { modelOutputBudget } from "../runtime/model-limits.mjs";
-import { readModelProfile } from "../runtime/model-profile.mjs";
+import { OPENAI_TERRA, readModelProfile, resolvedModelProfile } from "../runtime/model-profile.mjs";
 import { DEFAULT_MODEL_IDLE_TIMEOUT_MS, isModelTransportPhase, modelIdleTimeoutMessage, modelIdleTimeoutMs, withModelIdleTimeout } from "../runtime/model-idle-timeout.mjs";
-import { createPlatformSnapshot } from "../architecture/platform-contract.mjs";
+import { renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
+import { createPlatformSnapshot, renderRequirementDeliveryFacts } from "../architecture/platform-contract.mjs";
 import { contentHash, normalizeTaskSpec, taskSpecDiagnostic, taskSpecSchema, TASK_DIMENSIONS, validateTaskEvidence } from "./task-spec.mjs";
 import { modelSubmissionArguments } from "../runtime/model-submission-arguments.mjs";
 import { mergeConsultationIssues, PREFLIGHT_DIMENSION_STATUSES, preflightRequirementIds, preflightSchema, validateIssueDecisions, validatePreflight } from "./consultation.mjs";
@@ -60,7 +61,7 @@ const PREFLIGHT_PROMPT = `你是需求实现审查者。你属于需求层，不
 ${CONSULTATION_NOTE_RULES}
 ${TRUSTED_FACT_RULES}
 先判断规模、精度、交付标准、工作过程、数据周期和外部条件是否足以选择实现，再比较方案复杂度。不要按领域名或固定规模阈值选轻量。能由现有事实判断或不适用的维度不盘问；缺失但改变实现或交付承诺的关键事实必须追问，不能自行假定简单情况。用户交给智能体的资料，交付形式和大致量级都要有用户原话。形式是粘贴、上传、链接或从指定位置读取这类交给方式，不是某一种文件类型；量级是数量、篇幅、大小或频率。缺少时保留阻断性用户问题，不能改成系统推断，也不能默认量很小。
-优先复用平台实际能力，明确未知、缺少授权、需要研发、环境不支持；保留用户原始目的。必要的业务取舍交给用户，技术验证交给系统，未来具体材料的可读性等运行时问题不阻断创建。关注输出可观察验收标准及粗略/合格结果区别。
+首轮按交付事实核对生命周期及隔离。阅后即删、定时清理、只追加或排他不覆盖等超界承诺，须澄清可接受的业务范围或保持当前系统阻断，不能后移给业务代码。必要的业务取舍交给用户，技术验证交给系统，未来具体材料的可读性等运行时问题不阻断创建。关注输出可观察验收标准及粗略/合格结果区别。
 用户已明确有效输入范围和完整交付要求时，不仅凭“假如实现超限怎么办”再要求用户选择缩水方案；先由系统依据实际输入输出结构核算承载方式。确有证据不能满足时保留系统技术阻断并说明依据，不把用户坚持原承诺误写成尚未选择。内部代码与宿主入口如何映射，只要不改变结果、权限、成本或运行条件，就由系统判断，不要求用户重复确认技术分类。
 有界数据处理的 adequacy 应给出可检查的容量推导：分别对照输入总字节、任务封装余量、输出字段/分组上限、数值上限、序列化方式与宿主限额，或明确缺少哪个推导前提。已能单次接收的输入不必先设计分段；输出不包含的输入字段不计入结果体积。前置可行性推导与研发真实验收不同，不能仅以尚未运行待生成程序为由认定当前能力缺口；合法路径与上界充分时保留开发验收义务，实际超限或关键前提未知才保持系统阻断。
 已有system问题需要精确整数核算时，可仅返回{calculate:请求}，与research和最终评估互斥；请求严格按本轮calculationSchema。没有可用问题编号时先正常列出系统问题。它与资料核实、宿主事实检查共用总计两次只读预算，格式修复也占原六个模型回合。只支持有限JSON算术树：{value:"非负十进制整数"}、{ref:"前提或前序表达式编号"}、{op:"add|subtract|multiply|min|max|ceilDiv",args:[公式,...]}；不提交代码。前提须有单位和受控需求/平台引用；程序只核对引用存在并精确计算，不确认前提数值或公式覆盖了真实输入输出。derivations的calculated结果不是平台verified或业务验收，独立复核仍须检查编码、字段、封装与假设；不得仅因得到数值就自行解除阻断。
@@ -71,7 +72,6 @@ ${REQUIREMENT_STAGE_GUIDANCE}
 最终评估严格按本轮preflightSchema返回；当前requirementIds只允许allowedRequirementIds枚举中的编号，不是需求内容或平台路径。dimensionChecks 必须覆盖 ${TASK_DIMENSIONS.join("、")} 每项一次。sufficient 的维度需引用依据，unknown 可以不阻断但应说明为何不影响当前决定。总体 sufficient 不能含 blocking 问题，needs_input 至少有用户阻断项，blocked 至少有系统阻断项。runtime 项不得 blocking。${OWNER_STAGE_RULES}根据当前证据移除已经解决的问题，保留仍有影响的问题 id。
 owner=system 的问题必须增加checks字符串数组，例如["platform.deliveryRoutes.managedService","platform.runtime"]，不得使用{check,support}对象；支持说明写入impact或adequacy。选出需要宿主读取的平台事实或本机环境；仅允许 ${SYSTEM_REQUIREMENT_CHECKS.join("、")}。这些ID不是自由属性路径或代码，不可编造检查。平台网关交付查 platform.deliveryRoutes.managedService；生成代码隔离权限查 platform.runtime；运行通道查 platform.managedRuntime，机器准备情况再查对应 runtime。业务服务账号、未知第三方功能与真实业务效果不在该只读事实目录中，应保留系统未知，不拿无关检查冒充可用；确无可用检查时保留 system 阻断并省略 checks。用户问题和运行时问题不填 checks。
 previousIssues 中 status=resolved 是带依据的既定业务决定，不能改个问题 id 重问，也不能反复要求接受已拒绝的方案。只有相关新事实改变原决定时才能重新打开。用户关于技术实现的猜测不是系统能力事实。
-平台 deliveryRoutes.managedService.externalEntry=opt_in_loopback_gateway 是工作台宿主管理的本机 API/MCP 网关；runtime.directNetwork/listenPorts=false 是生成代码的隔离权限，不能据此推断宿主网关缺失或要求 Python/JavaScript 自行监听。配置授权与激活前运行验证是系统工作；环境待准备应明确标注，不反问已经确定的业务选择。
 每个问题可标 stage:requirements|development|activation|runtime。requirements 只阻断当前尚无法作出的业务承诺或真实平台缺口；开发代码及其容量/完整性测试属于development，交付后具体环境、接口授权及真实启动测试属于activation，未来输入检查属于runtime，后续阶段 blocking=false 且继续记录未验证义务。后移必须由独立复核基于可信平台事实证明存在合法实现路径，不把未知平台能力、未知第三方授权或明显超限需求说成未来总能解决；现有事实只给出原生上限，不证明尚未写出的程序或任意无限长度输入已通过。不要要求待开发功能先通过真实业务测试才能进入研发。
 核对整个draft的inputSource/task/deliverable/constraints/interaction与完整用户原话、taskSpec是否一致，不能只检查taskSpec引用存在。用户尚未接受的新输入类型、附加答疑、后台任务等不能伪装source=user；重要假设应澄清，未经同意且非必要的扩展应去除，不替用户扩大业务范围。普通文档保存优先已有文件能力，不能仅因此认定需要代码研发。`;
 
@@ -191,7 +191,7 @@ const REPLY_SYSTEM_PROMPT = `你是 NEUMA。NEUMA（纽玛）是用户正在使�
 不要添加事实、能力、方法或需求；不要提问，不要请求确认，不要声称已创建智能体或已执行任务，不作执行承诺。
 不要改变用户要求，不要输出推理过程、JSON、标题或代码块。下一条追问会由系统单独追加，你只输出承接语正文。`;
 
-const REQUIREMENT_SYSTEM_PROMPT = `你是 NEUMA。NEUMA（纽玛）是用户正在使用的本地工作台：先把一件重复工作问清楚，用户确认后再为他制作智能体。对用户只用这个名字，不要把它解释成乐谱、缩写或其他产品。你负责主动引导用户，把模糊愿望逐步整理成可执行、可验证的需求。每次问题要容易回答，避免重复和不必要的盘问；不要以减少轮数为理由跳过关键澄清。不要创建智能体，也不要设计技术架构。
+const REQUIREMENT_SYSTEM_PROMPT = `你是 NEUMA。NEUMA（纽玛）是用户正在使用的本地工作台：先把一件重复工作问清楚，用户确认后再为他制作智能体。对用户只用这个名字，不要把它解释成乐谱、缩写或其他产品。你负责主动引导用户，把模糊愿望逐步整理成可执行、可验证的需求。首轮遇到阅后即删、会话自动清理、定时清除、只追加或排他不覆盖，按宿主边界说明缺口并确认可接受的交付范围。未获同意就保留阻断，不承诺用业务代码补齐。每次问题要容易回答，避免重复和不必要的盘问；不要以减少轮数为理由跳过关键澄清。不要创建智能体，也不要设计技术架构。
 
 产品的交付约定：用户与 NEUMA 对话并确认需求后，新智能体会有左侧独立入口，默认通过 NEUMA 对话使用；需求涉及交互页面时，可交付 NEUMA 内的应用与对话入口。提示词属于内部配置，需求层不生成运行提示词或设计执行架构。首期交付目标是完成用户已确认的基本任务，后续用户可以回到 NEUMA 迭代需求。需求确认本身不代表制作完成，不能声称已创建可运行的智能体或已完成任务。除非用户明确提出额外形式，不追问是否要另做网页、独立聊天界面或导出提示词；deliverable 仍需澄清具体任务结果的内容、结构和粒度，不把“对话框”当成任务结果。
 
@@ -271,12 +271,8 @@ const REQUIREMENT_SYSTEM_PROMPT = `你是 NEUMA。NEUMA（纽玛）是用户正�
 - answeredPoint 只能取 goal、scenario、source、task、deliverable、boundary、conflict、external_boundary、trigger、none。它记录本轮用户原话对上的那一项，不是下一问，也不表示该项已经通过。
 - 每轮返回完整 draft，保留未修改的有效内容。只输出 JSON，不输出 Markdown、解释或代码块。`;
 
-function platformInstructions(platform: unknown) {
-  return objectFields(platform).deliveryRoutes ? "\n平台事实只见任务包platform。按实际可用能力澄清需求，区分平台机制、业务研发、配置与实际验收；不凭模型记忆改写事实，不把技术核实交给用户，也不擅自缩减业务范围。" : "";
-}
-
 function requirementDeliveryFacts(platform: unknown) {
-  return platformInstructions(platform);
+  return objectFields(platform).deliveryRoutes ? "\n" + renderRequirementDeliveryFacts(platform) : "";
 }
 
 function configValue(env: NodeJS.ProcessEnv, name: string) {
@@ -296,7 +292,11 @@ export function getProviderConfig(env: NodeJS.ProcessEnv = process.env): Provide
   const model = configValue(env, "NEUMA_LLM_MODEL");
   const apiKey = configValue(env, "NEUMA_LLM_API_KEY");
   const vertex = configValue(env, "NEUMA_LLM_AUTH_TYPE") === "vertex-adc";
-  if (vertex && !vertexProjectAt(chatUrl)) throw new InputError("Vertex 认证需要所选 Google Cloud 项目的官方接口地址");
+  const openai = configValue(env, "NEUMA_LLM_PROVIDER") === "openai";
+  if (!openai && vertex && !vertexProjectAt(chatUrl)) throw new InputError("Vertex 认证需要所选 Google Cloud 项目的官方接口地址");
+  const compatible = { chatUrl, model, apiKey, modelAuthType: vertex ? "vertex-adc" : undefined };
+  const openaiApiKey = configValue(env, "OPENAI_API_KEY");
+  const active = openai ? { chatUrl: OPENAI_TERRA.chatUrl, model: OPENAI_TERRA.model, apiKey: openaiApiKey, modelAuthType: "openai" } : compatible;
   const jevApiKey = configValue(env, "TYPESAFE_API_KEY");
   const jevModel = configValue(env, "TYPESAFE_MODEL") || "jev-1.14.0";
   const configuredTimeout = Number(configValue(env, "NEUMA_LLM_TIMEOUT_MS"));
@@ -305,10 +305,9 @@ export function getProviderConfig(env: NodeJS.ProcessEnv = process.env): Provide
     && configuredTimeout >= 10_000 && configuredTimeout <= 300_000
     ? configuredTimeout : DEFAULT_MODEL_IDLE_TIMEOUT_MS;
   return {
-    chatUrl, model, apiKey, jevApiKey, jevModel, llmTimeoutMs,
+    ...active, jevApiKey, jevModel, llmTimeoutMs, openaiApiKey, compatibleConnection: openai ? compatible : undefined,
     modelProfile: readModelProfile(configValue(env, "NEUMA_LLM_MODEL_PROFILE")),
-    modelAuthType: vertex ? "vertex-adc" : undefined,
-    llmConfigured: Boolean(chatUrl && model && (vertex || apiKey)),
+    llmConfigured: Boolean(active.chatUrl && active.model && (active.modelAuthType === "vertex-adc" || active.apiKey)),
     jevConfigured: Boolean(jevApiKey),
   };
 }
@@ -811,6 +810,12 @@ export function requirementMessageContext({ message, lastQuestion, userMessages,
 
 export function makeProviders(config: Partial<ProviderConfig> = getProviderConfig(), fetchImpl: FetchPort<ModelResponseTransport> = fetch, integrations: ProviderIntegrations = {}): Providers {
   const authorize = vertexRequestAuthorization(config);
+  const mimo = isMimoEndpoint(config.chatUrl ?? "");
+  const completionLimit = mimo || resolvedModelProfile(config).api === "openai-responses" ? "max_completion_tokens" : "max_tokens";
+  function chatOptions(fallback: number, json = true): Partial<ChatBody> {
+    return { [completionLimit]: modelOutputBudget(config, fallback),
+      ...(mimo && { thinking: { type: "disabled" }, ...(json && { response_format: { type: "json_object" } }) }) };
+  }
   const requestModelJson = async (body: ChatBody, signal?: AbortSignal) => parseModelContent(await postJson(config.chatUrl!, body,
     config.apiKey!, { idleTimeoutMs: modelIdleTimeoutMs(config), authorize }, fetchImpl, "兼容模型", true, signal));
   const generateDraft = async ({ message, previousDraft, lastQuestion, userMessages = [], signal,
@@ -824,9 +829,10 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
       && Object.hasOwn(evidenceIds, entry.role) && typeof entry.content === "string") evidenceIds[entry.role]!.push(entry.id);
     for (const role of Object.keys(evidenceIds)) evidenceIds[role] = [...new Set(evidenceIds[role])];
     const body: ChatBody = {
-      model: config.model!,
+      model: config.model!, ...chatOptions(8192),
       messages: [
-        { role: "system", content: REQUIREMENT_SYSTEM_PROMPT + (taskSpecVersion ? `\n\n${TASK_SPEC_PROMPT}${platformInstructions(platform)}` : "") },
+        { role: "system", content: REQUIREMENT_SYSTEM_PROMPT + (taskSpecVersion ? "\n" + TASK_SPEC_PROMPT : "")
+          + (requirementDeliveryFacts(platform) || (platform == null ? "\n" + renderPlatformBoundaries() : "")) },
         { role: "user", content: JSON.stringify({ currentDraft: previousDraft,
           ...requirementMessageContext({ message, lastQuestion, userMessages, evidenceMessages: taskSpecVersion ? evidenceMessages : undefined }),
           ...(taskSpecVersion ? { evidenceMessages, consultation: draftConsultationContext(consultation), platform, taskSpecVersion,
@@ -842,11 +848,6 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
           } : {}) }) },
       ],
     };
-    if (isMimoEndpoint(config.chatUrl!)) {
-      body.max_completion_tokens = modelOutputBudget(config, 8192);
-      body.response_format = { type: "json_object" };
-      body.thinking = { type: "disabled" };
-    } else body.max_tokens = modelOutputBudget(config, 8192);
     const initial = await requestModelJson(body, signal);
     if (!taskSpecVersion || objectFields(initial.draft).taskSpec === undefined) return initial;
     let initialSpec;
@@ -911,7 +912,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
       throw providerError("没有可复核的需求点", "兼容模型", "invalid_reask");
     }
     const body: ChatBody = {
-      model: config.model!,
+      model: config.model!, ...chatOptions(1024),
       messages: [
         { role: "system", content: REASK_SYSTEM_PROMPT },
         { role: "user", content: JSON.stringify({
@@ -927,11 +928,6 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
         }) },
       ],
     };
-    if (isMimoEndpoint(config.chatUrl!)) {
-      body.max_completion_tokens = modelOutputBudget(config, 1024);
-      body.response_format = { type: "json_object" };
-      body.thinking = { type: "disabled" };
-    } else body.max_tokens = modelOutputBudget(config, 1024);
     return requestModelJson(body, signal);
   } : null;
 
@@ -946,16 +942,12 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
     const request = withModelIdleTimeout(fetchImpl, { idleTimeoutMs: timeoutMs, authorize });
     const body: ChatBody = {
       model: config.model!,
-      stream: true,
+      stream: true, ...chatOptions(2048, false),
       messages: [
         { role: "system", content: REPLY_SYSTEM_PROMPT },
         { role: "user", content: JSON.stringify({ validatedSummary: summary }) },
       ],
     };
-    if (isMimoEndpoint(config.chatUrl!)) {
-      body.max_completion_tokens = modelOutputBudget(config, 2048);
-      body.thinking = { type: "disabled" };
-    } else body.max_tokens = modelOutputBudget(config, 2048);
     const requestBody = JSON.stringify(body);
     let delivered = false;
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -1063,11 +1055,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
     const model = async (context: ChatMessage[]) => {
       if (modelCalls >= 6) throw Object.assign(new Error("需求预评估预算已用完，请重试"), { reason: "budget_exhausted" });
       modelCalls++; signal?.throwIfAborted();
-      const body: ChatBody = { model: config.model!, messages: context };
-      if (isMimoEndpoint(config.chatUrl!)) {
-        body.max_completion_tokens = modelOutputBudget(config, 8192);
-        body.response_format = { type: "json_object" }; body.thinking = { type: "disabled" };
-      } else body.max_tokens = modelOutputBudget(config, 8192);
+      const body: ChatBody = { model: config.model!, messages: context, ...chatOptions(8192) };
       try { return await requestModelJson(body, signal); }
       catch (error) { note(typeof context[0]?.content === "string" && context[0]!.content.startsWith(ISSUE_REVIEW_PROMPT) ? "issue_review" : "assessment",
         ["invalid_json", "invalid_model_json"].includes(String(objectFields(errorField(error, "diagnostic")).reason)) ? "model_invalid_json" : "model_api_failed"); throw attachDiagnostic(error); }
@@ -1234,12 +1222,12 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
             throw error;
           }
           try {
-            const proposed = validateIssueDecisions(review?.decisions, { issues: pending, evidenceMessages, verification: systemChecks, derivations, allowPendingVerification: true });
+            const proposed = validateIssueDecisions(review?.decisions, { draft, issues: pending, evidenceMessages, verification: systemChecks, derivations, allowPendingVerification: true });
             if (proposed.length !== pending.length) throw new Error("必须复核每一个待解决问题");
             const requested = proposed.filter((decision) => (decision.owner ?? pending.find((issue) => issue.id === decision.issueId)?.owner) === "system"
               && decision.checks?.length).map((decision): RequirementIssue => ({ ...pending.find((issue) => issue.id === decision.issueId)!, owner: "system", checks: decision.checks! }));
             await verifyFacts(requested);
-            checked = validateIssueDecisions(proposed, { issues: pending, evidenceMessages, verification: systemChecks, derivations });
+            checked = validateIssueDecisions(proposed, { draft, issues: pending, evidenceMessages, verification: systemChecks, derivations });
             break;
           } catch (error) {
             const historicalReference = errorField(error, "message") === "计算复核必须引用同问题的有效推导编号" && priorDerivations.length

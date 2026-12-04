@@ -258,7 +258,7 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
   const aiManifestPath = findPackageJSON("@earendil-works/pi-ai", sdkUrl);
   if (!aiManifestPath) throw new Error("锁定的 Pi 模型适配包缺失");
   const aiManifest: { exports: { "./api/*": { import: string } } } = JSON.parse(await readFile(aiManifestPath, "utf8"));
-  const adapterPath = aiManifest.exports["./api/*"].import.replace("*", "openai-completions");
+  const adapterPath = aiManifest.exports["./api/*"].import.replace("*", profile.api);
   const { streamSimple }: { streamSimple: StreamSimple } = await import(new URL(adapterPath, pathToFileURL(aiManifestPath)).href);
   const lazyPath = aiManifest.exports["./api/*"].import.replace("*", "lazy");
   const { lazyStream }: { lazyStream: (model: Parameters<StreamSimple>[0], start: () => Promise<ReturnType<StreamSimple>>) => ReturnType<StreamSimple> } = await import(new URL(lazyPath, pathToFileURL(aiManifestPath)).href);
@@ -333,7 +333,7 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
   const extensionRuntime = sdk.createExtensionRuntime();
   const extension = await loadExtensionFromFactory(policy.factory, cwd, sdk.createEventBus(), extensionRuntime, "<inline:neuma-runtime>");
   modelRuntime.registerProvider(providerId, {
-    baseUrl, api: "openai-completions", authHeader: true,
+    baseUrl, api: profile.api, authHeader: true,
     streamSimple: (model, context, options) => lazyStream(model, async () => {
       if (runtimeError) {
         lastRequestRejection = modelRequestRejection(runtimeError, { purpose, retryAttempt });

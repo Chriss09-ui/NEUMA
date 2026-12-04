@@ -1091,11 +1091,13 @@ test("大型研发架构只投递本条的任务、用例、实测与相关代�
   assert.equal(effective.verdict, "revise"); assert.equal(requests, 1);
 });
 
-test("研发 v1/v2 只承接仍待评分的意见，校验旧材料、来源与计数", async t => {
+test("研发 v5 校验 v1/v2/v3/v4 原材料与整条升级链，沿用已结算评分和未结算用量", async t => {
   const architecture = developmentArchitecture(), plan = developmentPlan(architecture), planHash = hashValue(plan);
   const architectureRef = { version: architecture.version, candidateHash: architecture.candidateHash };
-  // Both incomplete checkpoints came from the old controllers (ec49063 and 5945217) after a format error and an interrupted send.
-  const samples: DevelopmentJudgmentCheckpoint[] = JSON.parse(await readFile(new URL("../fixtures/development-jev-migration.json", import.meta.url), "utf8"));
+  // Controller output frozen at 2993499 includes native v3 receipts and both v1/v2 → v3 upgrade paths.
+  const samples: DevelopmentJudgmentCheckpoint[] = [];
+  for (const file of ["development-jev-migration.json", "development-jev-v3.json", "development-jev-v4.json"])
+    samples.push(...JSON.parse(await readFile(new URL("../fixtures/" + file, import.meta.url), "utf8")));
   let calls = 0;
   t.mock.method(globalThis, "fetch", async () => { calls++; return Response.json(developmentJevResponse(3, 1)); });
   for (const sample of samples) {
@@ -1107,17 +1109,35 @@ test("研发 v1/v2 只承接仍待评分的意见，校验旧材料、来源与�
     const before = calls;
     await run(); const checkpoint = record.reviewJudgments[key]!;
     if (sample.effective) { assert.deepEqual(checkpoint, sample); assert.equal(calls, before); continue; }
-    assert.equal(checkpoint.version, 3); assert.deepEqual(checkpoint.previousPolicy, sample);
+    assert.equal(checkpoint.version, 5); assert.deepEqual(checkpoint.previousPolicy, sample);
     assert.deepEqual(checkpoint.receipts.first, sample.receipts.first);
     assert.equal(checkpoint.receipts.second!.attempts, sample.receipts.second!.attempts + 1);
     assert.equal(checkpoint.receipts.second!.formatFailures, 1);
+    assert.deepEqual(checkpoint.receipts.second!.responses.slice(0, -1), sample.receipts.second!.responses);
+    assert.notEqual(checkpoint.receipts.second!.stateHash, sample.receipts.second!.stateHash);
     await run(); assert.equal(calls, before + 1);
     const damaged = structuredClone(checkpoint);
     damaged.receipts.second!.formatFailures = 0;
     const { hash: _hash, ...body } = damaged; damaged.hash = hashValue(body);
     assert.throws(() => readDevelopmentJudgment(damaged), /旧评分、用量或响应/);
+    if (sample.version === 3) {
+      const invalidParent = { ...checkpoint, version: 3 as const };
+      const { hash, ...body } = invalidParent; invalidParent.hash = hashValue(body);
+      assert.throws(() => readDevelopmentJudgment(invalidParent), /策略升级来源无效/);
+    }
+    if (sample.previousPolicy) {
+      const corrupt = structuredClone(checkpoint), parent = corrupt.previousPolicy!, root = parent.previousPolicy!;
+      root.bindingHash = "0".repeat(64);
+      for (const entry of [root, parent, corrupt]) {
+        const { hash, ...body } = entry; entry.hash = hashValue(body);
+      }
+      record.reviewJudgments[key] = corrupt;
+      await assert.rejects(run(), /与当前计划、代码或报告不一致/);
+      assert.equal(calls, before + 1);
+    }
     record.reviewJudgments[key] = structuredClone(sample);
-    record.architecture = { ...architecture, requirements: [] };
+    record.architecture = structuredClone(architecture);
+    record.architecture.design.acceptance[0]!.input = "changed historical source".repeat(6000);
     await assert.rejects(run(), /材料版本不一致/);
     assert.deepEqual(record.reviewJudgments[key], sample); assert.equal(calls, before + 1);
   }

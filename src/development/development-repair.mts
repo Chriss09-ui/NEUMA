@@ -3,12 +3,14 @@ import type { DevelopmentController } from "./development.mjs";
 import type { DevelopmentContext, VerificationFeedback, TaskProgress } from "./development-controller-types.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
 import { inspectDevelopmentCode, validateDevelopmentCodeFiles } from "./development-workspace.mjs";
-import { createDevelopmentTaskCheckpoint, readDevelopmentTaskCheckpoint, runDevelopmentTaskSchedule, repairHash, repairPointer } from "../runtime/repair-scheduler.mjs";
+import { createDevelopmentTaskCheckpoint, readDevelopmentTaskCheckpoint, reconcileDevelopmentTaskSchedule, sameRepairIssues,
+  runDevelopmentTaskSchedule, repairHash, repairPointer } from "../runtime/repair-scheduler.mjs";
+import { orderCyclicOwners } from "../runtime/repair-dependencies.mjs";
 import type { RepairCheckpoint, RepairIssue } from "../runtime/repair-scheduler.mjs";
 import { runRepairAgent } from "../runtime/repair-agent.mjs";
 import { developmentModelOutputBudget } from "../runtime/model-limits.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { validatePlan } from "./development-contract.mjs";
+import { nextReadyDevelopmentTask, validatePlan } from "./development-contract.mjs";
 import { renderPlatformRules } from "../architecture/platform-contract.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { developmentExecutionConfig, developmentExecutionGuide } from "./development-execution-config.mjs";
@@ -18,7 +20,30 @@ import { noteDevelopmentRejection, unresolvedDevelopmentIssues, developmentConte
 export interface DevelopmentRepairBatch { checkpoint: RepairCheckpoint<null>; snapshot?: DevelopmentSnapshot; applied: boolean }
 type Feedback = { review: DevelopmentReview; report?: VerificationFeedback["report"] };
 
-function issuesFor(plan: DevelopmentPlan, feedback: Feedback, kind: "plan" | "code", allowedFiles: string[], combineFailures = false): RepairIssue[] {
+function ownerDependencies(tasks: DevelopmentPlan["tasks"], assignments: { owner: string; tasks: DevelopmentPlan["tasks"] }[]) {
+  const ownersByTask = new Map(tasks.map(task => [task.id, new Set<string>()]));
+  const graph = new Map(assignments.map(({ owner }) => [owner, new Set<string>()]));
+  for (const assignment of assignments) {
+    for (const task of assignment.tasks) ownersByTask.get(task.id)!.add(assignment.owner);
+  }
+  const pending = tasks.map(({ id, dependsOn }) => ({ id, dependsOn, status: "pending" }));
+  const ranks = new Map<string, { first: number; last: number }>();
+  for (let rank = 0; rank < tasks.length; rank++) {
+    const task = nextReadyDevelopmentTask(pending);
+    if (!task) throw new InputError("无法按原计划的任务依赖排列修复顺序。");
+    task.status = "verified";
+    for (const owner of ownersByTask.get(task.id)!) {
+      ranks.set(owner, { first: ranks.get(owner)?.first ?? rank, last: rank });
+      for (const id of task.dependsOn) {
+        for (const upstream of ownersByTask.get(id)!) if (upstream !== owner) graph.get(owner)!.add(upstream);
+      }
+    }
+  }
+  return orderCyclicOwners(graph, (a, b) =>
+    ranks.get(a)!.first - ranks.get(b)!.first || ranks.get(a)!.last - ranks.get(b)!.last || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+export function developmentRepairIssues(plan: DevelopmentPlan, feedback: Feedback, kind: "plan" | "code", allowedFiles: string[], combineFailures = false): RepairIssue[] {
   const rows: { id: string; description: string; remedy: string; taskIds?: string[]; files?: string[]; candidatePaths?: string[] }[] = feedback.review.issues
     .filter(issue => issue.blocking && !["architecture", "environment"].includes(issue.kind));
   const issues = rows.map(issue => ({ ...issue }));
@@ -42,8 +67,9 @@ function issuesFor(plan: DevelopmentPlan, feedback: Feedback, kind: "plan" | "co
     const tasks = plan.tasks.filter(task => issue.taskIds?.includes(task.id));
     return { tasks, owner: tasks.length ? tasks.map(task => task.id).sort().join("+") : issue.files?.length ? [...issue.files].sort().join("+") : `unassigned_${index}` };
   });
+  const dependencies = ownerDependencies(plan.tasks, owners);
   return issues.map((issue, index) => {
-    const tasks = plan.tasks.filter(task => issue.taskIds?.includes(task.id));
+    const { owner, tasks } = owners[index]!;
     const hintedFiles = [...new Set([...(issue.files ?? []), ...tasks.flatMap(task => task.files)])];
     if (issue.taskIds?.some(id => !plan.tasks.some(task => task.id === id)) || issue.files?.some(file => !plan.tasks.some(task => task.files.includes(file))))
       throw new InputError("修复意见引用了不存在的任务或文件。");
@@ -57,8 +83,7 @@ function issuesFor(plan: DevelopmentPlan, feedback: Feedback, kind: "plan" | "co
         ? tasks.map(task => `/tasks/${plan.tasks.indexOf(task)}`) : Object.keys(plan).map(key => `/${key}`);
     }
     return { id: `finding_${index + 1}_${issue.id}`, description: issue.description, remedy: issue.remedy, paths,
-      owner: owners[index]!.owner,
-      afterOwners: owners.filter(other => other.owner !== owners[index]!.owner && other.tasks.some(upstream => tasks.some(task => task.dependsOn.includes(upstream.id)))).map(other => other.owner) };
+      owner, afterOwners: dependencies.get(owner)! };
   });
 }
 
@@ -84,8 +109,12 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
     (ctx.record.dispatchedRepairs ??= []).push(key);
     batches[key] = batch; await controller.save(ctx);
   } else {
-    batch.checkpoint = readDevelopmentTaskCheckpoint(batch.checkpoint);
-    if (repairHash(batch.checkpoint.issues) !== repairHash(issues)) throw new InputError("修复分组与原问题不一致。");
+    const previous = readDevelopmentTaskCheckpoint(batch.checkpoint);
+    if (sameRepairIssues(previous.issues, issues)) batch.checkpoint = previous;
+    else {
+      batch.checkpoint = reconcileDevelopmentTaskSchedule(previous, binding, base, issues);
+      await controller.save(ctx);
+    }
   }
   const result = await runDevelopmentTaskSchedule({ checkpoint: batch.checkpoint, binding, base, signal: ctx.signal, validateCandidate,
     retryInvalidMerge: Boolean(snapshot),
@@ -127,7 +156,7 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
 
 export async function repairDevelopmentPlan(controller: DevelopmentController, ctx: DevelopmentContext, plan: DevelopmentPlan, feedback: Feedback) {
   const binding = { runId: ctx.record.id, architectureRef: ctx.record.architectureRef, kind: "plan", planHash: repairHash(plan), feedbackHash: repairHash(feedback) };
-  const key = repairHash(binding), issues = issuesFor(plan, feedback, "plan", [], ctx.record.repairDispatchVersion === 2);
+  const key = repairHash(binding), issues = developmentRepairIssues(plan, feedback, "plan", [], ctx.record.repairDispatchVersion === 2);
   const validate = (value: unknown) => validatePlan(value, {
     architecture: ctx.record.architecture, previousPlan: ctx.record.plan ?? undefined, freshWorkspace: ctx.planningWorkspace?.empty === true });
   const candidate = validate(await dispatch(controller, ctx, key, binding, plan, issues, feedback, undefined, validate));
@@ -171,7 +200,7 @@ export async function repairDevelopmentCode(controller: DevelopmentController, c
     }
   };
   const candidate = objectFields(await dispatch(controller, ctx, key, binding, { files },
-    issuesFor(plan, feedback, "code", allowedFiles, ctx.record.repairDispatchVersion === 2), feedback, snapshot, validateFiles));
+    developmentRepairIssues(plan, feedback, "code", allowedFiles, ctx.record.repairDispatchVersion === 2), feedback, snapshot, validateFiles));
   const updated = objectFields(candidate.files);
   if (Object.keys(updated).length !== Object.keys(files).length || Object.entries(updated).some(([path, content]) => !Object.hasOwn(files, path) || typeof content !== "string"))
     throw new InputError("修复代码文件集合不合法。");

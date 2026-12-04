@@ -1,0 +1,102 @@
+[
+  {
+    "version": 4,
+    "bindingHash": "69c93a00ab390b1cce94b78887ed3da52d98e89116c5153e67270a8e07dedccf",
+    "original": {
+      "subjectHash": "befd4361ec832f371b94e77f99139106ae23c66cb8009e9d1627b3c0ca493143",
+      "verdict": "revise",
+      "summary": "模拟评审通过",
+      "issues": [
+        {
+          "id": "first",
+          "blocking": true,
+          "kind": "plan",
+          "description": "需补齐当前场景的处理",
+          "remedy": "按失败用例修复并重新验证",
+          "taskIds": [
+            "core"
+          ],
+          "candidatePaths": [
+            "/summary"
+          ]
+        },
+        {
+          "id": "second",
+          "blocking": true,
+          "kind": "plan",
+          "description": "需补齐当前场景的处理",
+          "remedy": "按失败用例修复并重新验证",
+          "taskIds": [
+            "core"
+          ],
+          "candidatePaths": [
+            "/summary"
+          ]
+        }
+      ]
+    },
+    "receipts": {
+      "first": {
+        "stateHash": "78e96fde302e5aebdab2e67d0de5afdb2e7023d84f38476537d5c241c56dfc48",
+        "attempts": 1,
+        "formatFailures": 0,
+        "responses": [
+          {
+            "answers": {
+              "necessity": {
+                "type": "score",
+                "score": 3,
+                "confidence": 0.1,
+                "probabilities": {
+                  "0": 0,
+                  "1": 0,
+                  "2": 0,
+                  "3": 1,
+                  "4": 0
+                }
+              },
+              "strictness": {
+                "type": "score",
+                "score": 1,
+                "confidence": 0.1,
+                "probabilities": {
+                  "0": 0,
+                  "1": 1,
+                  "2": 0,
+                  "3": 0,
+                  "4": 0
+                }
+              },
+              "basis": {
+                "type": "choice",
+                "choice": "unproven",
+                "probabilities": {
+                  "supported": 0,
+                  "contradicted": 0,
+                  "unproven": 1
+                }
+              }
+            }
+          }
+        ],
+        "assessment": {
+          "necessity": 75,
+          "strictness": 25,
+          "basis": "unproven",
+          "route": "revise"
+        }
+      },
+      "second": {
+        "stateHash": "63ba1b920917290496763f53941146aade687021900bba1225162138932e893d",
+        "attempts": 2,
+        "formatFailures": 1,
+        "responses": [
+          {}
+        ],
+        "assessment": null
+      }
+    },
+    "effective": null,
+    "hash": "fe4ba1ac28f49863317720355a5f6e9f13aeb599456bcb6f313fb39bb6efee2e"
+  }
+]

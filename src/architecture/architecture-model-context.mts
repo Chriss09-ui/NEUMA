@@ -1,3 +1,4 @@
+import { renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ContextEvent } from "../runtime/execution-port.mjs";
 import { objectFields, isArray } from "../runtime/type-boundary.mjs";
@@ -206,7 +207,7 @@ export function projectVerificationMessages(messages: ContextEvent["messages"], 
   });
 }
 
-export function architectureNodePrompt({ role, pipelineStage, submitName, blueprintProtocol, flatHandoffs = false }: { role: string; pipelineStage?: string | undefined; submitName: string; blueprintProtocol?: unknown; flatHandoffs?: boolean }) {
+export function architectureNodePrompt({ role, pipelineStage, submitName, blueprintProtocol, platformVersion, flatHandoffs = false }: { role: string; pipelineStage?: string | undefined; submitName: string; blueprintProtocol?: unknown; platformVersion?: unknown; flatHandoffs?: boolean }) {
   const textHandoffs = blueprintProtocol === "module-handoff-v3";
   const task = pipelineStage === "review_slice" ? "你是独立评审小组，只核对assignment指定的检查、验收范围或历史问题；提交工具只显示本组结果、issues和summary，完整填写本组编号。你有本组通过权，只把有依据、影响已确认需求且当前必须修改的问题设为阻塞；个人偏好、等价可行方案及已有安排的后续验证不阻塞。每条意见只写一个可独立处理的问题。interfaces只负责跨组业务输入输出与职责的一致性，跨组疑点仍须具体依据。本组打回意见交给JEV后只产生打回设计修改或通过，不增加补查暂停环节。核对原文和反证，不修改设计，不代表其他组通过。"
     : pipelineStage === "blueprint" ? "按本轮工具的模块数量与每模块需求条数上限，设计全局蓝图及模块职责、依赖和需求分工；不提前展开各模块实现。"
@@ -219,7 +220,7 @@ export function architectureNodePrompt({ role, pipelineStage, submitName, bluepr
               : "依据已确认需求设计最简且充分的完整方案；修订时只改相关内容，保留有效设计与编号。";
   return `你是NEUMA的${role}。${task}
 ${role === "reviewer" || pipelineStage === "review_slice" ? ARCHITECTURE_REVIEW_SCOPE : ARCHITECTURE_DESIGN_SCOPE}
-${MODEL_CONTEXT_INSTRUCTIONS}
+${platformVersion === 4 ? renderPlatformBoundaries() + "\n" : ""}${MODEL_CONTEXT_INSTRUCTIONS}
 ${role !== "reviewer" && pipelineStage !== "review_slice" ? ARCHITECTURE_ID_READ_RULE : ""}
 按实际公开工具schema提交${submitName}；不要复制schema或编造字段。modelBudget记录请求用量，policy为task_rejections时依同一任务正式退回次数停止，提交后停止。roleGuide保留本角色详细规程，遇到具体协议疑问再读取。
 ${textHandoffs && pipelineStage === "blueprint" ? "给模块或专项顾问派单时，只把主责、上游输入、交付要求和例外写成一个handoffText，自然分段。编号、主题和依赖按工具单独提交。已确认的专属操作由宿主绑定，工具标明可省略时不用复写开关。" : ""}

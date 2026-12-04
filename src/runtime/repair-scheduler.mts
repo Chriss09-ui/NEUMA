@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { InputError } from "../requirements/core.mjs";
 import { objectFields, errorField } from "./type-boundary.mjs";
 import { readFormatRecovery, formatRecoveryExhausted, type FormatRecovery } from "./format-recovery.mjs";
+import { cyclicComponents, orderCyclicOwners } from "./repair-dependencies.mjs";
 
 export interface RepairIssue { id: string; description: string; remedy: string; paths: string[]; owner: string; afterOwners?: string[] }
 export interface RepairUpdate { path: string; value: unknown }
@@ -15,7 +17,8 @@ export interface RepairGroup { id: string; issueIds: string[]; paths: string[]; 
   dependsOn: string[]; sessionFile: string | null; inputHash: string | null; result: RepairResult | null; history?: RepairHistory[]; rejection?: TaskRejection;
   submissionReplay?: ReviewSubmissionReplay; formatRecovery?: FormatRecovery }
 export interface RepairCheckpoint<Limit extends number | null = number> { version: 1 | 2 | 3 | 4; bindingHash: string; baseHash: string; issues: RepairIssue[];
-  calls: number; callLimit: Limit; groupCallLimit: Limit; concurrency: number; groups: RepairGroup[]; hash: string; previousQuota?: RepairCheckpoint }
+  calls: number; callLimit: Limit; groupCallLimit: Limit; concurrency: number; groups: RepairGroup[]; hash: string;
+  previousQuota?: RepairCheckpoint; previousSchedule?: RepairCheckpoint<null> }
 export interface RepairWorker<Limit extends number | null = number> { group: RepairGroup; issues: RepairIssue[]; base: unknown; baseHash: string;
   callLimit: Limit; onSession(file: string): Promise<void>; onCall(retryAttempt?: number): Promise<void>;
   onRejection?(value: TaskRejection): Promise<void>; onFormatRecovery?(value: FormatRecovery): Promise<void>; submit(value: unknown): Promise<RepairResult> }
@@ -82,6 +85,37 @@ export function validateRepairResult(input: unknown, group: RepairGroup, base: u
 const callLimitFor = (version: number, groups: number, perGroup: number) => Math.min(groups * perGroup,
   version === 2 ? 1200 : 120);
 
+type GroupDependencies = Pick<RepairGroup, "id" | "dependsOn">;
+interface DependencyCycle { cycleGroups: string[]; waitingEdges: { groupId: string; dependsOn: string }[] }
+
+export function findDependencyCycle(groups: readonly GroupDependencies[]): DependencyCycle | null {
+  const components = cyclicComponents(new Map(groups.map(group => [group.id, group.dependsOn])));
+  if (!components.length) return null;
+  const membership = new Map(components.flatMap((ids, index) => ids.map(id => [id, index] as const)));
+  const cyclic = groups.filter(group => membership.has(group.id));
+  return { cycleGroups: cyclic.map(group => group.id), waitingEdges: cyclic.flatMap(group =>
+    group.dependsOn.filter(id => membership.get(id) === membership.get(group.id)).map(dependsOn => ({ groupId: group.id, dependsOn }))) };
+}
+
+function failDependencyCycle(cycle: DependencyCycle): never {
+  throw Object.assign(new InputError("修复分组的依赖无法推进，已保留问题和调度记录。"),
+    { diagnostic: { reason: "repair_dependency_cycle", ...cycle } });
+}
+
+// Keep the original group IDs and their order even if a shorter afterOwners list changes a batch's byte length.
+function groupDependencies(groups: RepairGroup[], issues: RepairIssue[]): string[][] {
+  const byId = new Map(issues.map(issue => [issue.id, issue]));
+  const owners = groups.map(group => {
+    const owner = byId.get(group.issueIds[0]!)?.owner;
+    if (!owner || group.issueIds.some(id => byId.get(id)?.owner !== owner)) return fail();
+    return owner;
+  });
+  return groups.map(group => {
+    const after = new Set(group.issueIds.flatMap(id => byId.get(id)!.afterOwners ?? []));
+    return groups.filter((_, index) => after.has(owners[index]!)).map(other => other.id);
+  });
+}
+
 export function createRepairCheckpoint(binding: unknown, base: unknown, issues: RepairIssue[], groupCallLimit: number, version: 1 | 2 = 1): RepairCheckpoint {
   if (![1, 2].includes(version) || !Number.isSafeInteger(groupCallLimit) || groupCallLimit < 1 || groupCallLimit > 12) fail("修复问题或额度无效。");
   return newCheckpoint(binding, base, issues, groupCallLimit, version);
@@ -101,6 +135,104 @@ export function readDevelopmentTaskCheckpoint(input: unknown): RepairCheckpoint<
   return seal({ ...clone(previous), version: 4, callLimit: null, groupCallLimit: null, previousQuota: previous });
 }
 
+const unstarted = (group: RepairGroup) => group.wave === 0 && group.calls === 0 && !group.sessionFile && !group.result && !group.history?.length;
+const coreIssues = (issues: RepairIssue[]) => issues.map(({ afterOwners: _afterOwners, ...core }) => core);
+function sortedAfterOwners(issue: RepairIssue) {
+  if (issue.afterOwners !== undefined && (!Array.isArray(issue.afterOwners) || issue.afterOwners.some(owner => typeof owner !== "string"))) fail();
+  return [...new Set(issue.afterOwners)].sort();
+}
+
+function issueOwnerGraph(issues: RepairIssue[]) {
+  const graph = new Map<string, Set<string>>();
+  for (const issue of issues) {
+    const dependencies = graph.get(issue.owner) ?? new Set<string>();
+    for (const owner of sortedAfterOwners(issue)) dependencies.add(owner);
+    graph.set(issue.owner, dependencies);
+  }
+  return graph;
+}
+
+/** Old issues can list a predecessor once per finding. Multiplicity and order never changed group readiness. */
+export function sameRepairIssues(previous: RepairIssue[], current: RepairIssue[]) {
+  return isDeepStrictEqual(coreIssues(previous), coreIssues(current))
+    && previous.every((issue, index) => isDeepStrictEqual(sortedAfterOwners(issue), sortedAfterOwners(current[index]!)));
+}
+
+const keepsPrefix = (previous: readonly unknown[], current: readonly unknown[]) =>
+  previous.length <= current.length && previous.every((value, index) => isDeepStrictEqual(value, current[index]));
+
+function keepsFormatRecovery(previous: FormatRecovery, current: FormatRecovery | undefined) {
+  if (!current || !isDeepStrictEqual(previous.legacy, current.legacy)) return false;
+  return previous.episodes.every((episode, index) => {
+    const next = current.episodes[index];
+    if (episode.closed) return isDeepStrictEqual(episode, next);
+    return next && next.id === episode.id && next.toolName === episode.toolName
+      && keepsPrefix(episode.failures, next.failures) && keepsPrefix(episode.corrections, next.corrections)
+      && (!episode.feedback || next.feedback && (next.feedback.turn > episode.feedback.turn
+        || next.feedback.turn === episode.feedback.turn && (next.failures.length > episode.failures.length || next.feedback.failureHash === episode.feedback.failureHash)));
+  });
+}
+
+function keepsGroupProgress(previous: RepairGroup, current: RepairGroup) {
+  const history = current.history ?? [], oldHistory = previous.history ?? [];
+  if (current.calls < previous.calls || !keepsPrefix(oldHistory, history)
+    || previous.rejection && !isDeepStrictEqual(previous.rejection, current.rejection)
+    || previous.formatRecovery && !keepsFormatRecovery(previous.formatRecovery, current.formatRecovery)) return false;
+  // A legitimate merge rejection archives the bound input and result before reopening the group.
+  const receipt = history[oldHistory.length] ?? current;
+  if (previous.result && receipt === current) return isDeepStrictEqual(previous, current);
+  return receipt.calls >= previous.calls && (!previous.wave || receipt.wave === previous.wave)
+    && (!previous.inputHash || receipt.inputHash === previous.inputHash)
+    && (!previous.sessionFile || receipt.sessionFile === previous.sessionFile)
+    && (!previous.result || receipt.calls === previous.calls && isDeepStrictEqual(previous.result, receipt.result)
+      && isDeepStrictEqual(previous.submissionReplay, receipt.submissionReplay));
+}
+
+function checkScheduleChange(previous: RepairCheckpoint<null>, current: RepairCheckpoint<number | null>) {
+  if (previous.bindingHash !== current.bindingHash || previous.baseHash !== current.baseHash || previous.calls > current.calls
+    || !isDeepStrictEqual(previous.previousQuota, current.previousQuota) || previous.groups.length !== current.groups.length
+    || !isDeepStrictEqual(coreIssues(previous.issues), coreIssues(current.issues))) fail();
+  if (!findDependencyCycle(previous.groups.filter(unstarted))) fail("原检查点的未启动组没有循环依赖，不能改排。");
+  const cycle = findDependencyCycle(current.groups);
+  if (cycle) failDependencyCycle(cycle);
+  const before = groupDependencies(previous.groups, previous.issues), after = groupDependencies(current.groups, current.issues);
+  const startedIssues = new Set<string>();
+  for (const [index, old] of previous.groups.entries()) {
+    const group = current.groups[index]!;
+    if (old.id !== group.id || !isDeepStrictEqual(old.issueIds, group.issueIds) || !isDeepStrictEqual(old.paths, group.paths)
+      || !isDeepStrictEqual(old.dependsOn, before[index]) || !isDeepStrictEqual(group.dependsOn, after[index]) || !keepsGroupProgress(old, group)) fail();
+    if (!unstarted(old)) {
+      if (!isDeepStrictEqual(old.dependsOn, group.dependsOn)) fail("已启动修复组的依赖不能改写。");
+      for (const id of old.issueIds) startedIssues.add(id);
+    }
+  }
+  if (previous.issues.some((issue, index) => startedIssues.has(issue.id) && !isDeepStrictEqual(issue, current.issues[index]))) fail();
+
+  // The stored binding contains hashes, not task ranks. Check the allowed edge changes here;
+  // dispatch independently derives the exact ordering from the bound plan on every resume.
+  const graph = issueOwnerGraph(current.issues);
+  const expected = orderCyclicOwners(issueOwnerGraph(previous.issues), (a, b) => Number(graph.get(a)!.has(b)) - Number(graph.get(b)!.has(a)));
+  if (current.issues.some(issue => !isDeepStrictEqual(sortedAfterOwners(issue), expected.get(issue.owner)))) fail("修复归属依赖与原任务关系不符。");
+}
+
+export function reconcileDevelopmentTaskSchedule(checkpoint: RepairCheckpoint<null>, binding: unknown, base: unknown, issues: RepairIssue[]): RepairCheckpoint<null> {
+  const previous = readCheckpoint(checkpoint, true, true) as RepairCheckpoint<null>;
+  if (previous.previousSchedule || previous.bindingHash !== repairHash(binding) || previous.baseHash !== repairHash(base)
+    || !isDeepStrictEqual(coreIssues(previous.issues), coreIssues(issues))) fail("修复绑定、基底或原问题不一致，不能改排。");
+  const next = clone(previous);
+  const pendingIssues = new Set(next.groups.filter(unstarted).flatMap(group => group.issueIds));
+  next.issues = next.issues.map((old, index) => {
+    const issue = issues[index]!;
+    if (pendingIssues.has(old.id)) return clone(issue);
+    if (!isDeepStrictEqual(sortedAfterOwners(old), sortedAfterOwners(issue))) fail("已启动修复组的依赖不能改写。");
+    return old;
+  });
+  const dependencies = groupDependencies(next.groups, next.issues);
+  next.groups.forEach((group, index) => { if (unstarted(group)) group.dependsOn = dependencies[index]!; });
+  checkScheduleChange(previous, next);
+  return seal({ ...next, previousSchedule: previous });
+}
+
 function newCheckpoint<L extends number | null>(binding: unknown, base: unknown, issues: RepairIssue[], groupCallLimit: L,
   version: 1 | 2 | 3 | 4): RepairCheckpoint<L> {
   if (!issues.length || issues.length > ([2, 4].includes(version) ? 400 : 160) || new Set(issues.map(issue => issue.id)).size !== issues.length
@@ -117,10 +249,10 @@ function newCheckpoint<L extends number | null>(binding: unknown, base: unknown,
   const groups = [...buckets.values()].flat().map((batch, index): RepairGroup => ({ id: `repair_${index + 1}`,
     issueIds: batch.map(issue => issue.id), paths: [...new Set(batch.flatMap(issue => issue.paths))].sort(), wave: 0,
     dependsOn: [], calls: 0, sessionFile: null, inputHash: null, result: null }));
-  for (const group of groups) {
-    const after = new Set(issues.filter(issue => group.issueIds.includes(issue.id)).flatMap(issue => issue.afterOwners ?? []));
-    group.dependsOn = groups.filter(other => other.id !== group.id && issues.some(issue => other.issueIds.includes(issue.id) && after.has(issue.owner))).map(other => other.id);
-  }
+  const dependencies = groupDependencies(groups, issues);
+  groups.forEach((group, index) => { group.dependsOn = dependencies[index]!; });
+  const cycle = findDependencyCycle(groups);
+  if (cycle) failDependencyCycle(cycle);
   return seal({ version, bindingHash: repairHash(binding), baseHash: repairHash(base), issues: clone(issues),
     calls: 0, callLimit: (groupCallLimit === null ? null : callLimitFor(version, groups.length, groupCallLimit)) as L, groupCallLimit, concurrency: 3, groups, hash: "" });
 }
@@ -151,7 +283,7 @@ function readCheckpoint(input: unknown, review: boolean, development = false): R
     || state.calls < 0 || state.callLimit !== null && state.calls > state.callLimit || state.calls !== state.groups.reduce((sum, group) => sum + group.calls, 0)
     || new Set(state.groups.map(group => group.id)).size !== state.groups.length) fail();
   const ids = state.groups.flatMap(group => group.issueIds);
-  if (state.previousQuota) {
+  if (state.previousQuota && state.previousSchedule === undefined) {
     if (!development) fail();
     const previous = readRepairCheckpoint(state.previousQuota);
     if (previous.bindingHash !== state.bindingHash || previous.baseHash !== state.baseHash || repairHash(previous.issues) !== repairHash(state.issues)
@@ -199,6 +331,11 @@ function readCheckpoint(input: unknown, review: boolean, development = false): R
       || group.wave === 0 && (group.calls && !rebased || group.result || group.inputHash)
       || group.wave > 0 && typeof group.inputHash !== "string" || group.result && !group.calls) fail();
     for (const path of group.paths) keys(path);
+  }
+  if (state.previousSchedule !== undefined) {
+    if (!development || objectFields(state.previousSchedule).version !== 4 || Object.hasOwn(state.previousSchedule, "previousSchedule")) fail();
+    const previous = readCheckpoint(state.previousSchedule, true, true) as RepairCheckpoint<null>;
+    checkScheduleChange(previous, state);
   }
   return state;
 }
@@ -267,7 +404,11 @@ async function runSchedule<L extends number | null>(options: ScheduleOptions<L>,
         if (!selected.some(other => other.paths.some(a => group.paths.some(b => overlaps(a, b))))) selected.push(group);
         if (selected.length >= state.concurrency) break;
       }
-      if (!selected.length) fail("修复分组存在未满足或循环依赖，保留全部问题等待重新核对归属。");
+      if (!selected.length) {
+        const waiting = state.groups.filter(group => !group.result), ids = new Set(waiting.map(group => group.id));
+        failDependencyCycle(findDependencyCycle(waiting) ?? { cycleGroups: [], waitingEdges: waiting.flatMap(group =>
+          group.dependsOn.filter(id => ids.has(id)).map(dependsOn => ({ groupId: group.id, dependsOn }))) });
+      }
       const ids = new Set(selected.map(group => group.id));
       await update(next => { for (const group of next.groups) if (ids.has(group.id)) { group.wave = wave; group.inputHash = repairHash(base); } });
       groups = state.groups.filter(group => group.wave === wave);

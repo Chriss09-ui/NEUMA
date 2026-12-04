@@ -59,7 +59,11 @@ neuma
 
 ### 2. 连接模型
 
-打开左下角「设置 → 模型服务」。选择「Google Cloud · Vertex AI」后，填写已启用 Vertex AI API 的 **Google Cloud 项目 ID**，默认模型为 Gemini 4 Hydrogen。首次在本机运行 `gcloud auth application-default login` 完成登录。其他兼容服务选择「兼容接口 · API Key」，填写以 `/chat/completions` 结尾的接口地址、模型名和 API Key。模型需支持流式回复和工具调用。点「测试连接」后可保存设置。模型请求由所选服务商计费。
+打开左下角「设置 → 模型服务」，选择服务商后可以先测试连接，再保存。模型请求由所选服务商计费。
+
+- **OpenAI · GPT-6.1 Terra** 会预填官方接口和 `gpt-6.1-terra`。填写 OpenAI API Key，或在启动 NEUMA 时提供环境变量 `OPENAI_API_KEY`。切回兼容接口时可继续使用原来的 MiMo 配置。
+- **Google Cloud · Vertex AI** 需要已启用 Vertex AI API 的 Google Cloud 项目 ID，默认模型为 Gemini 4 Hydrogen。首次在本机运行 `gcloud auth application-default login` 完成登录。
+- **兼容接口 · API Key** 需要接口地址、模型名和服务商的 API Key。接口地址以 `/chat/completions` 结尾，模型需支持流式回复和工具调用。
 
 通过本机 Google 登录连接项目的官方全球端点时，默认 Hydrogen 支持文本和图片，内置上下文为 1,048,576 tokens，单次输出上限为 65,536 tokens。主模型默认在连续 5 分钟没有收到响应数据时停止等待。收到响应头或非空正文块就重新计时，Vertex 获取本机凭据单独计时。[模型设置、等待时间与输出额度](docs/user-guide.md#源码版启动)
 
@@ -71,7 +75,7 @@ neuma
 
 > 帮我创建一个周报助手，把工作记录整理成本周进展、待解决问题和下周计划。
 
-1. 回答追问，查看右侧「需求说明」。
+1. 回答追问，查看右侧「需求说明」。若要求文件阅后即删或定时清理，NEUMA 会在首轮说明工作目录的限制，请你确认可接受的保存方式。
 2. 确认无误后，点「确认需求并开始制作」。后台保存需求并提交制作任务，切换页面后仍会继续。
 3. 就绪后从「我的智能体」打开，贴入工作记录即可使用。
 

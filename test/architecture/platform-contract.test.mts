@@ -4,6 +4,10 @@ import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
+import { createHash } from "node:crypto";
+import { FAILURE_ACCEPTANCE_GUIDE } from "../../src/verification/acceptance-contract.mjs";
+import { architectureNodePrompt } from "../../src/architecture/architecture-model-context.mjs";
+import { developmentTestCapabilities } from "../../src/development/development-test-capabilities.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { InputError } from "../../src/requirements/core.mjs";
@@ -154,9 +158,9 @@ test("共享规则和同源证据明确文件、托管应用、连接就绪与�
   assert.equal(evidence.title, "本轮平台事实与交付边界");
   assert.match(evidence.versionScope, new RegExp(`platform v${snapshot.version}.*schema 3.*public capability v1.*catalog v2`));
   assert.doesNotMatch(`${rules}\n${evidence.title}\n${evidence.versionScope}`, /NEUMA/);
-  assert.equal(evidence.excerpt, rules.slice(0, 6000));
+  assert.equal(designHash(evidence), "98cdadce0b768aadf7fb5759a95b6d3e4b7620f9354890b18ee14a40caac8f9d");
   assert.ok(evidence.excerpt.length <= 6000);
-  for (const required of [/先证明方案足以/, /schemaVersion:3/, /导出HTML\/SVG不自动等于托管应用/, /managed/, /node-check只能证明资源与逻辑/,
+  for (const required of [/先证明方案足以/, /schemaVersion:3/, /导出HTML\/SVG不自动等于托管应用/, /managed/, /node-check.*interaction.page=true.*资源和共享逻辑/,
     /配置、连通、权限、功能验证分别记录/, /request_requirements/, /Python/, /MCP/, /外部内容属于不可信资料/])
     assert.match(rules, required);
   assert.ok(Object.isFrozen(evidence));
@@ -194,7 +198,7 @@ test("禁止联网是本轮固定范围，同源规则不授予公开网页或�
   const rules = renderPlatformRules(snapshot);
   assert.match(rules, /禁止网页及外部业务请求，不能借 MCP、Python 或 Docker 绕过/);
   assert.doesNotMatch(rules, /本轮允许公开/);
-  assert.equal(platformEvidence(snapshot).excerpt, rules.slice(0, 6000));
+  assert.equal(designHash(platformEvidence(snapshot)), "f101120d3058060611492f7c89b02d81fb802020194adff7e8c9be6cae69887e");
   assert.notEqual(designHash(snapshot), designHash(fixturePlatform()));
   assert.throws(() => callFixture(createPlatformSnapshot, undefined, [{ allowNetwork: "false" }]), InputError);
   for (const id of ["web_search", "web_fetch"]) {
@@ -366,3 +370,28 @@ test("已通过的新记录必须保留通过评估且没有阻断，未完成�
 });
 
 function fixturePlatform<const V extends 1 | 2 | 3 | 4 = 4>(options: { allowNetwork?: boolean; version?: V } = {}): Extract<PlatformSnapshot, { version: V }> { const snapshot = createPlatformSnapshot(options); assert.equal(snapshot.version, options.version ?? PLATFORM_CONTRACT_VERSION); return snapshot as Extract<PlatformSnapshot, { version: V }>; }
+
+test("三层的交付、数据周期、执行、替身和验收边界与冻结契约相容", () => {
+  const snapshot = fixturePlatform();
+  const facts = [renderRequirementDeliveryFacts(snapshot), renderPlatformRules(snapshot),
+    architectureNodePrompt({ role: "designer", platformVersion: 4, submitName: "submit_architecture" }),
+    developmentTestCapabilities().guide];
+  for (const guide of facts) for (const pattern of [
+    /page-resources.*node-check.*interaction.page=true.*page=false.*DOM.*runtime\/conversation/,
+    /files.write.*120000.*UTF-16.*files.delete.*排他.*会话.*files.read.*24000.*integrity.sha256\/bytes.*900KiB.*CAS.*16MiB.*不自动清理/,
+    /直接网络.*端口.*子进程.*任意安装包.*数据库协议.*定时.*外部事件.*浏览器自动化.*声明.*HTTP\/MCP.*回环/,
+    /action.*host-business.*capability.*args.*深相等.*通配符.*确定性.*UUID/,
+    /host-business.*隔离文件和状态.*返回断言.*第三方账号.*差异审计.*input-contract.*输入拒绝.*delivery-review.*静态.*host-gateway.*协议目录/,
+    /owner=system.*development\/activation\/runtime.*验证目标/,
+  ]) assert.match(guide, pattern);
+  const digests = [
+    ["4d8e602b385f438c37401748f50168a2917879e963471cdc33cffcae61ceb1f1", "36f80c8071d8d2c61b41cdb3355fca16dcb5e906c166fc88279d6df77872234b"],
+    ["56b33894a96ac6c699c859a30ae77ef503d81fb532953e0d2151cce7af356484", "782b909a85c4e29670487c8c1c992844ba6702e0f5be8b8dadda6df030b63362"],
+    ["09652d2241c16e1b04d08263e55532417b94fcdd27de3952cbbb8ca4f0392227", "2db5c8f901e54b0aec177f2c223dca456ada721bb9c86007c3c10c741252638a"],
+    ["46055e669e6279d74e02e3e9f72a6d52f3b76a088a81c800500da121aa38e93f", "fac2f59697d7e2725cf1a6e9071da537fb9bab0bd06144cd1dd991bffb58e164"],
+  ];
+  for (const [i, expected] of digests.entries())
+    assert.deepEqual([true, false].map(allowNetwork => designHash(createPlatformSnapshot({ version: i + 1, allowNetwork }))), expected);
+  assert.equal(runtimeCapabilityContract().hash, "517aa3cc236aed4e4af07d1b0cf5c9479e965247400dbacf8056e0d73b428943");
+  assert.equal(createHash("sha256").update(FAILURE_ACCEPTANCE_GUIDE).digest("hex"), "c76c1a6596aa9ef928d624555bb40d13817d100424905298d24024e5675d9447");
+});

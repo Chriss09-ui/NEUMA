@@ -34,7 +34,10 @@ test("需求整理保留当前问题与原文，不重复发送完整评估和�
   const before = structuredClone(consultation);
   let sent: { evidenceMessages: unknown; consultation: { issues: { status?: unknown; resolution: { evidence?: unknown } }[]; handoff: { issues: { id: string }[] }; lastAssessment: unknown } } | undefined;
   const provider = makeProviders(config, async (_url, init) => {
-    sent = JSON.parse(JSON.parse(fixtureString(init!.body)).messages[1].content);
+    const { messages } = JSON.parse(fixtureString(init!.body));
+    assert.match(messages[0].content, /首轮.*阅后即删.*排他不覆盖/);
+    assert.match(messages[0].content, /files\.write.*整文件替换/);
+    sent = JSON.parse(messages[1].content);
     return new Response(JSON.stringify({ choices: [{ message: { content: '{"draft":{}}' } }] }));
   });
   await callFixture(provider.generateDraft!, undefined, [{ message: "继续", previousDraft: {}, evidenceMessages, consultation, taskSpecVersion: 1 }]);
@@ -396,6 +399,20 @@ test("流式解析支持逐字节中文、CRLF、注释和多行数据，忽略�
   });
   assert.equal(result, "访谈材料，已记下。");
   assert.deepEqual(chunks, ["访谈材料", "，已记下。"]);
+});
+
+test("Terra 的纯文本需求回复使用 Chat Completions 输出额度和 OpenAI 凭据", async () => {
+  const terra = getProviderConfig({ NEUMA_LLM_PROVIDER: "openai", OPENAI_API_KEY: "fixture-openai", NEUMA_LLM_API_KEY: "fixture-compatible" });
+  const provider = makeProviders(terra, async (url, init) => {
+    assert.equal(url, "https://api.openai.com/v1/chat/completions");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-openai");
+    const body = JSON.parse(fixtureString(init?.body));
+    assert.equal(body.model, "gpt-6.1-terra");
+    assert.equal(body.max_completion_tokens, 128_000);
+    assert.equal(body.max_tokens, undefined);
+    return streamResponse(streamEvent({ content: "已记下。" }, "stop") + "data: [DONE]\n\n");
+  });
+  assert.equal(await provider.streamReply!({ summary: "希望整理资料" }), "已记下。");
 });
 
 test("MiMo 正文流式请求关闭深度思考，不强制需求 JSON 格式", async () => {

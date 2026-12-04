@@ -379,6 +379,58 @@ test("真实 Pi SDK 构建能力探针持续收到数据时超过旧总时限仍
   assert.equal(recordArray(objectFields(requests[1]).messages).findLast((message) => message.role === "tool")!.tool_call_id, "probe-call");
 });
 
+test("OpenAI 短测固定使用 Responses 地址和独立凭据，只接受已完成的文本", async () => {
+  const draft = { provider: "openai", openaiApiKey: "fixture-openai" };
+  let status = "completed";
+  const options = { fetchImpl: async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    assert.equal(String(input), "https://api.openai.com/v1/responses");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-openai");
+    const request = JSON.parse(String(init?.body));
+    assert.equal(request.model, "gpt-6.1-terra");
+    assert.equal(request.store, false);
+    return Response.json({ status, output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "OK" }] }] });
+  } };
+  await assert.rejects(testModelConnection(config, { provider: "openai" }, { fetchImpl: async () => assert.fail("缺少 OpenAI Key") }), /OpenAI/);
+  assert.equal((await testModelConnection(config, draft, options)).model, "gpt-6.1-terra");
+  status = "incomplete";
+  await assert.rejects(testModelConnection(config, draft, options), ProviderError);
+});
+
+test("Terra 通过 Responses 声明工具、接收流式调用并按 call_id 回传结果", async (t) => {
+  const transport = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("undici") as { fetch: typeof fetch };
+  const requests: Record<string, unknown>[] = [];
+  t.mock.method(transport, "fetch", async (url: Parameters<typeof fetch>[0], init: RequestInit) => {
+    assert.equal(String(url), "https://api.openai.com/v1/responses");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture-openai");
+    const body = objectFields(JSON.parse(String(init.body)));
+    requests.push(body);
+    const event = (type: string, data: Record<string, unknown>) => "data: " + JSON.stringify({ type, output_index: 0, ...data }) + "\n\n";
+    let events: string;
+    if (requests.length === 1) {
+      const call = { id: "fc_123", call_id: "call_probe", type: "function_call", name: "check_agent_connection" };
+      const args = JSON.stringify({ challenge: "neuma-agent-probe" });
+      events = event("response.output_item.added", { item: { ...call, arguments: "" } })
+        + event("response.function_call_arguments.delta", { delta: args })
+        + event("response.output_item.done", { item: { ...call, arguments: args } });
+    } else {
+      const result = recordArray(body.input).find(item => item.type === "function_call_output");
+      assert.equal(result?.call_id, "call_probe");
+      const text = "OK " + JSON.parse(String(result!.output)).receipt;
+      const message = { type: "message", id: "msg_123", role: "assistant" };
+      events = event("response.output_item.added", { item: { ...message, content: [] } })
+        + event("response.output_text.delta", { delta: text })
+        + event("response.output_item.done", { item: { ...message, content: [{ type: "output_text", text }] } });
+    }
+    events += event("response.completed", { response: { id: "resp_123", status: "completed", output: [] } });
+    return new Response(events, { headers: { "content-type": "text/event-stream" } });
+  });
+  const result = await testAgentModelConnection(config, { provider: "openai", openaiApiKey: "fixture-openai" });
+  assert.equal(result.toolRoundTrip, true);
+  assert.equal(requests.length, 2);
+  assert.equal(recordArray(requests[0]!.tools)[0]?.name, "check_agent_connection");
+  assert.ok(requests.every(request => request.max_output_tokens === 512 && request.store === false));
+});
+
 test("Vertex 在每轮请求取得有效凭据，真实 Pi 工具回执带回所属调用的 Google 签名", async (t) => {
   const project = "office-demo-123", model = "google/gemini-4-hydrogen";
   const draft = { vertexProject: project, model };

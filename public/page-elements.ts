@@ -390,6 +390,7 @@ export interface PageElements {
   "settings-provider": HTMLSelectElement;
   "settings-key-field": HTMLDivElement;
   "settings-url-field": HTMLLabelElement;
+  "settings-url-description": HTMLSpanElement;
   "settings-vertex-field": HTMLLabelElement;
   "settings-vertex-project": HTMLInputElement;
   "setup-banner": HTMLElementTagNameMap["div"];

@@ -6,6 +6,7 @@ import { objectFields, isArray, errorField } from "./runtime/type-boundary.mjs";
 import { InputError, ProviderError } from "./requirements/core.mjs";
 import { getProviderConfig } from "./requirements/providers.mjs";
 import { configEnv, settingsUpdates } from "./settings.mjs";
+import { OPENAI_TERRA, resolvedModelProfile } from "./runtime/model-profile.mjs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,7 @@ import { VertexLoginError, vertexProjectAt, vertexRequestAuthorization } from ".
 interface ProbeOptions { fetchImpl?: FetchPort; signal?: AbortSignal | undefined; timeoutMs?: number }
 interface ProbeRequest { url: string; model: string; apiKey: string; request: unknown; stage: string; validReply(payload: unknown): boolean; missingMessage: string }
 
-const OVERRIDE_FIELDS = new Set<PropertyKey>(["chatUrl", "model", "apiKey", "vertexProject"]);
+const OVERRIDE_FIELDS = new Set<PropertyKey>(["provider", "chatUrl", "model", "apiKey", "vertexProject", "openaiApiKey"]);
 const JEV_OVERRIDE_FIELDS = new Set<PropertyKey>(["jevModel", "jevApiKey", "clear"]);
 const MAX_RESPONSE_BYTES = 64 * 1_024;
 class ProbeError extends ProviderError {}
@@ -30,18 +31,19 @@ function probeConfig(config: ModelConfig, body: unknown) {
   }
   const input = objectFields(body);
   if (Reflect.ownKeys(body).some((field) => !OVERRIDE_FIELDS.has(field))) {
-    throw new InputError("模型测试只接受模型名、接口地址和 API Key，或 Vertex 项目 ID");
+    throw new InputError("模型测试只接受模型接入方式及其地址、型号和凭据配置");
   }
   const overrides: UnknownRecord = {};
   for (const field of OVERRIDE_FIELDS as Set<string>) {
     if (!Object.hasOwn(input, field)) continue;
     if (typeof input[field] !== "string") throw new InputError("配置项必须是文字");
-    if (field === "apiKey" && !input[field].trim()) continue;
+    if ((field === "apiKey" || field === "openaiApiKey") && !input[field].trim()) continue;
     overrides[field] = input[field];
   }
-  const updates = Object.keys(overrides).length ? settingsUpdates(overrides) : {};
+  const updates = Object.keys(overrides).length ? settingsUpdates(overrides, config) : {};
   const effective = getProviderConfig({ ...configEnv(config), ...updates });
   if (!effective.llmConfigured) {
+    if (effective.modelAuthType === "openai") throw new InputError("请填写 OpenAI API Key，或在 NEUMA 环境中设置 OPENAI_API_KEY");
     throw new InputError("请先填写接口地址、模型名和 API Key；已保存的 API Key 可以留空沿用");
   }
   if (effective.modelAuthType === "vertex-adc") settingsUpdates({ vertexProject: vertexProjectAt(effective.chatUrl), model: effective.model });
@@ -173,6 +175,23 @@ function hasReply(raw: unknown): boolean {
 
 export async function testModelConnection(config: ModelConfig = {}, body: unknown = {}, { fetchImpl = fetch, signal: externalSignal, timeoutMs = 15_000 }: ProbeOptions = {}) {
   const effective = probeConfig(config, body);
+  const transport = { fetchImpl: withModelIdleTimeout(fetchImpl, { idleTimeoutMs: timeoutMs, authorize: vertexRequestAuthorization(effective) }),
+    signal: externalSignal, timeoutMs };
+  if (resolvedModelProfile(effective).api === "openai-responses") {
+    return probeConnection({ url: OPENAI_TERRA.responsesUrl, model: effective.model, apiKey: effective.apiKey, stage: "llm",
+      request: { model: effective.model, input: "Reply with OK only.", max_output_tokens: 32, reasoning: { effort: "none" }, store: false },
+      missingMessage: "OpenAI 未返回完整的文本回复，请检查模型访问权限",
+      validReply: (value) => {
+        const payload = objectFields(value);
+        return !payload.error && payload.status === "completed" && isArray(payload.output) && payload.output.some(item => {
+          const message = objectFields(item);
+          return message.type === "message" && message.role === "assistant" && isArray(message.content) && message.content.some(part => {
+            const content = objectFields(part);
+            return content.type === "output_text" && typeof content.text === "string" && Boolean(content.text.trim());
+          });
+        });
+      } }, transport);
+  }
   const request: UnknownRecord = {
     model: effective.model, stream: false, max_tokens: effective.modelAuthType === "vertex-adc" ? 256 : 32,
     messages: [{ role: "user", content: "Reply with OK only." }],
@@ -182,9 +201,7 @@ export async function testModelConnection(config: ModelConfig = {}, body: unknow
   }
   return probeConnection({ url: effective.chatUrl, model: effective.model, apiKey: effective.apiKey,
     request, stage: "llm", validReply: hasReply,
-    missingMessage: "模型接口未返回有效的模型回复，请检查模型名和接口配置" },
-  { fetchImpl: withModelIdleTimeout(fetchImpl, { idleTimeoutMs: timeoutMs, authorize: vertexRequestAuthorization(effective) }),
-    signal: externalSignal, timeoutMs });
+    missingMessage: "模型接口未返回有效的模型回复，请检查模型名和接口配置" }, transport);
 }
 
 function agentProbeFailure(value: unknown) {

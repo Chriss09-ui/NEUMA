@@ -1,8 +1,9 @@
-import type { AcceptanceItem, AcceptanceAdapterId, AcceptanceVerification, AcceptanceStage, AcceptanceStatus, AcceptanceLedger, AcceptanceLedgerItem, AcceptanceBinding, AcceptanceEvidence } from "../contracts/verification.mjs";
+import type { AcceptanceItem, AcceptanceAdapterId, AcceptanceVerification, AcceptanceStatus, AcceptanceLedger, AcceptanceLedgerItem, AcceptanceBinding, AcceptanceEvidence } from "../contracts/verification.mjs";
 import type { DevelopmentArchitecture, DevelopmentPlan, DevelopmentApplication, DevelopmentCase, DevelopmentReport, SavedDevelopmentReview } from "../contracts/development.mjs";
 import type { RequirementDraft } from "../contracts/requirements.mjs";
 import { objectFields, isInteger } from "../runtime/type-boundary.mjs";
-interface AdapterInfo { stage: AcceptanceStage; owner: AcceptanceVerification["owner"]; scope: string; pendingScope?: string }
+import { ACCEPTANCE_ADAPTERS, type AdapterInfo } from "../runtime/platform-boundaries.mjs";
+export { ACCEPTANCE_ADAPTERS };
 export interface ActivationResult { status: AcceptanceStatus; bindingHash: string; reason?: string; scope: string; evidenceId: string; evidenceHash: string; mode: string }
 export type AcceptanceAdapter = (input: { acceptance: AcceptanceItem; binding: AcceptanceBinding; bindingHash: string; signal?: AbortSignal | undefined }) => Promise<ActivationResult>;
 interface ActivationOptions { architecture?: DevelopmentArchitecture | undefined; stage?: string; adapters?: Partial<Record<AcceptanceAdapterId, AcceptanceAdapter>>; acceptanceIds?: string[]; signal?: AbortSignal | undefined }
@@ -16,18 +17,6 @@ import { INPUT_REJECTION_TARGETS, INPUT_REJECTION_RESULT_CONTRACT, INPUT_REJECTI
 import { TEST_FIXTURE_SCHEMA, FIXTURE_LIMITS } from "../development/development-fixtures.mjs";
 
 export const FAILURE_ACCEPTANCE_GUIDE = "失败验收依据确认需求、实际依赖和负责层。待开发代码、平台运行器和网关机制不自动产生业务工具故障；真实工具/连接的失败响应、用户明确要求的异常处理和恢复仍须保留。平台自身故障由平台处理，应用不重复制造。架构说明失败来源、负责方和验证方向即可，脚本和夹具留给研发。模拟只替换实际调用的工具回执，不替换被测代码；缺少对应依赖或支持手段须纠正验收适用性，不能当成以后补材料。正式架构重查可纠正系统额外加入的技术验收，并同步职责和交接；用户要求不删减，研发不自行改写批准验收。";
-
-export const ACCEPTANCE_ADAPTERS: Readonly<Record<AcceptanceAdapterId, Readonly<AdapterInfo>>> = Object.freeze({
-  action: Object.freeze({ stage: "development", owner: "generated-code", scope: "generated-action-execution" }),
-  "input-contract": Object.freeze({ stage: "development", owner: "platform", scope: "action-input-admission" }),
-  "page-resources": Object.freeze({ stage: "development", owner: "generated-code", scope: "page-resource-static-check" }),
-  "host-files": Object.freeze({ stage: "activation", owner: "platform", scope: "artifact-file-roundtrip" }),
-  "host-runtime": Object.freeze({ stage: "activation", owner: "platform", scope: "isolated-runtime-health" }),
-  "host-business": Object.freeze({ stage: "activation", owner: "platform", scope: "isolated-business-case-execution" }),
-  "host-gateway": Object.freeze({ stage: "activation", owner: "platform", scope: "authorized-gateway-contract", pendingScope: "gateway-configuration-state" }),
-  "delivery-review": Object.freeze({ stage: "development", owner: "platform", scope: "independent-plan-and-code-review" }),
-  conversation: Object.freeze({ stage: "runtime", owner: "conversation", scope: "actual-conversation" }),
-});
 
 function freezeAdapterGuide<const T extends Record<AcceptanceAdapterId, object>>(details: T) {
   return Object.freeze(Object.fromEntries(Object.entries(details).map(([id, value]) => [id, Object.freeze({

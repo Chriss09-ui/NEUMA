@@ -13,6 +13,7 @@ const [source, html] = await Promise.all(["settings.js", "index.html"].map((file
 const settle = () => new Promise(setImmediate);
 const deferred = fixtureDeferred;
 const settings = (overrides = {}) => ({ chatUrl: "https://example.test/v1/chat/completions", model: "old-model", jevModel: "jev",
+  openai: { responsesUrl: "https://api.openai.com/v1/responses", model: "gpt-6.1-terra", apiKey: { set: false } },
   apiKey: { set: false, hint: "" }, jevApiKey: { set: true, hint: "" }, llmConfigured: false, jevConfigured: true, ...overrides });
 
 async function setup({ load, save, probe, probeJev }:{load?:()=>unknown|Promise<unknown>;save?:(body:Record<string,unknown>)=>unknown|Promise<unknown>;probe?:(body:unknown,signal:unknown)=>unknown|Promise<unknown>;probeJev?:(body:unknown,signal:unknown)=>unknown|Promise<unknown>} = {}) {
@@ -111,6 +112,24 @@ test("Vertex 草稿只提交项目和模型，测试与保存均不会发送其�
   assert.deepEqual(ui.requests.at(-1)!.body, { vertexProject: "office-demo-123", model: "google/gemini-4-hydrogen" });
   await ui.submit();
   assert.deepEqual(ui.requests.at(-1)!.body, { vertexProject: "office-demo-123", model: "google/gemini-4-hydrogen" });
+});
+
+test("选择 OpenAI 预填 Terra，仅提交该服务的密钥，切回后保留原草稿", async () => {
+  const ui = await setup();
+  await ui.input("settings-api-key", "fixture-compatible");
+  await ui.input("settings-provider", "openai");
+  assert.equal(ui.get("settings-model").value, "gpt-6.1-terra");
+  assert.equal(ui.get("settings-chat-url").value, "https://api.openai.com/v1/responses");
+  assert.equal(ui.get("settings-api-key").value, "");
+  await ui.click("settings-model-test");
+  assert.deepEqual(ui.requests.at(-1)!.body, { provider: "openai" });
+  await ui.input("settings-api-key", "fixture-openai");
+  await ui.input("settings-provider", "api-key");
+  assert.equal(ui.get("settings-api-key").value, "fixture-compatible");
+  assert.equal(ui.get("settings-model").value, "old-model");
+  await ui.input("settings-provider", "openai");
+  await ui.submit();
+  assert.deepEqual(ui.requests.at(-1)!.body, { provider: "openai", openaiApiKey: "fixture-openai" });
 });
 
 test("保存后旧读取结果和旧读取失败都不能回写表单或错误", async () => {

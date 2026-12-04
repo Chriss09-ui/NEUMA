@@ -1,11 +1,11 @@
 import type { DevelopmentPlan, DevelopmentReview } from "../contracts/development.mjs";
 import type { DevelopmentContext, DevelopmentEvidence, TaskProgress } from "./development-controller-types.mjs";
 import type { inspectDevelopmentCode } from "./development-workspace.mjs";
-import { judgmentMaterials, relatedJudgmentDesign, type JudgmentReference } from "../architecture/architecture-judgment-materials.mjs";
-import { judgmentTerms, judgmentTextScore, recordRows } from "../runtime/jev-material.mjs";
+import { judgmentMaterials, judgmentRequirementContext, relatedJudgmentDesign, type JudgmentReference } from "../architecture/architecture-judgment-materials.mjs";
+import { containsPath, judgmentTerms, judgmentTextScore, recordRows, stringIds } from "../runtime/jev-material.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mjs";
-import { developmentTestCapabilities } from "./development-test-capabilities.mjs";
+import { historicalDevelopmentTestCapabilities as developmentTestCapabilities, developmentTestCapabilities as currentTestCapabilities } from "./development-test-capabilities.mjs";
 import { hashValue } from "./development-contract.mjs";
 
 export interface JudgmentPayload { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; task?: TaskProgress | null;
@@ -143,4 +143,325 @@ export function developmentJudgmentState(ctx: DevelopmentContext, groupId: strin
         cases: recordRows(facts.cases).filter(row => caseIds.has(String(row.caseId))) } : null },
     routing: { necessityAtLeast: 75, strictnessBelow: 50, otherwise: "pass" },
     instruction: "只判本条争议。按当前任务阶段核对相关要求、代码和实测。未列行和大文件摘录以外的代码不能作为缺失或通过的证据。" };
+}
+
+type Design = DevelopmentContext["record"]["architecture"]["design"];
+type Named = (id: unknown) => boolean;
+
+function developmentCitations(issue: Issue, plan: DevelopmentPlan, design: Design) {
+  const direct: JudgmentReference[] = [], broad: { path: string; count: number }[] = [];
+  for (const path of issue.candidatePaths ?? []) {
+    const [, field = "", index] = path.split("/");
+    const source = Object.hasOwn(design, field) && (issue.kind === "architecture" || !Object.hasOwn(plan, field)) ? "design" : "plan";
+    const table = objectFields(source === "design" ? design : plan);
+    if (!Object.hasOwn(table, field)) continue;
+    const list = table[field];
+    if (Array.isArray(list) && index === undefined) broad.push({ path: source + path, count: list.length });
+    else if (source === "plan" && plan.application && (path === "/application" || path === "/application/actions")) {
+      broad.push({ path: "plan/application/actions", count: plan.application.actions.length });
+      if (path === "/application") for (const key of Object.keys(plan.application))
+        if (key !== "actions") direct.push({ source, path: "/application/" + key });
+    } else direct.push({ source, path });
+  }
+  return { direct, broad };
+}
+
+function confirmedJudgmentContext(context: unknown, named: Named) {
+  const source = objectFields(context), belongs = (row: Record<string, unknown>) =>
+    named(row.requirementId) || named(row.id) || stringIds(row.requirementIds).some(named) || stringIds(row.quoteIds).some(named);
+  const tasks = recordRows(source.taskSources).filter(belongs), choices = recordRows(source.resolvedChoices).filter(belongs);
+  const quoteIds = new Set([...tasks, ...choices].flatMap(row => stringIds(row.quoteIds)));
+  const quotes = recordRows(source.sourceQuotes).filter(row => named(row.id) || quoteIds.has(String(row.id)));
+  let remaining = 4096, omittedRows = 0;
+  function compact(rows: Record<string, unknown>[], fields: string[]) {
+    const result = [];
+    for (const row of rows) {
+      if (result.length >= 3 || remaining <= 0) { omittedRows++; continue; }
+      const entry: Record<string, unknown> = {};
+      for (const key of fields) {
+        const value = row[key];
+        if (typeof value === "string") {
+          entry[key] = value.slice(0, 384).replace(/[\uD800-\uDBFF]$/u, "");
+          if (entry[key] !== value) entry.excerpted = true;
+        } else if (Array.isArray(value)) {
+          entry[key] = stringIds(value).slice(0, 8);
+          if (value.length > 8) entry.excerpted = true;
+        }
+      }
+      const bytes = Buffer.byteLength(JSON.stringify(entry));
+      if (bytes > remaining) { omittedRows++; continue; }
+      result.push(entry); remaining -= bytes;
+    }
+    return result;
+  }
+  return { taskSources: compact(tasks, ["requirementId", "kind", "quoteIds", "reason"]),
+    resolvedChoices: compact(choices, ["id", "requirementIds", "question", "reason", "quoteIds"]),
+    sourceQuotes: compact(quotes, ["id", "messageId", "role", "quote"]), omittedRows };
+}
+
+function developmentDesignEvidence(design: Design, requirements: { id: string; text: string }[], issue: Issue, text: string,
+  named: Named, direct: JudgmentReference[], requirementIds: Set<string>, acceptanceIds: Set<string>, version: 4 | 5 = 4) {
+  const paths = direct.filter(ref => ref.source === "design").map(ref => ref.path);
+  for (const [field, list] of Object.entries(design)) for (const [i, row] of recordRows(list).entries()) {
+    const path = `/${field}/${i}`;
+    if (named(row.id) || paths.some(ref => containsPath(path, ref))
+      || field === "failureHandling" && typeof row.scenario === "string" && row.scenario && text.includes(row.scenario)) paths.push(path);
+  }
+  const cited = (path: string) => paths.some(ref => containsPath(path, ref) || containsPath(ref, path));
+  const supplement: JudgmentReference[] = [];
+  const add = (path: string) => supplement.push({ source: "design", path });
+  const architectureIssue = version === 4 && issue.kind === "architecture";
+  const related = relatedJudgmentDesign(objectFields(design), requirements, { text, paths,
+    requirementIds: architectureIssue ? requirementIds : new Set(requirementIds), acceptanceIds: new Set(acceptanceIds) });
+  paths.forEach(add);
+  if (architectureIssue) {
+    related.relatedPaths.forEach(add);
+    return { supplement, acceptanceIndex: related.acceptanceIndex, summaries: [], omitted: related.omitted };
+  }
+  const acceptancePaths = design.acceptance.map((_, i) => `/acceptance/${i}`);
+  const fullAcceptance = new Set(acceptancePaths.filter(cited));
+  if (version === 5) design.acceptance.forEach((row, index) => { if (acceptanceIds.has(row.id)) fullAcceptance.add(acceptancePaths[index]!); });
+  if (!fullAcceptance.size) {
+    const best = related.relatedPaths.find(path => {
+      if (!path.startsWith("/acceptance/")) return false;
+      const row = design.acceptance[Number(path.split("/")[2])]!;
+      return acceptanceIds.size ? acceptanceIds.has(row.id) : row.requirementIds.some(id => requirementIds.has(id));
+    });
+    if (best) fullAcceptance.add(best);
+  }
+  const acceptanceIndex = [];
+  for (const [i, row] of design.acceptance.entries()) {
+    const path = acceptancePaths[i]!;
+    if (fullAcceptance.has(path)) {
+      add(path); row.requirementIds.forEach(id => requirementIds.add(id));
+    } else if (acceptanceIds.has(row.id) || row.requirementIds.some(id => requirementIds.has(id))) acceptanceIndex.push({ path, id: row.id, kind: row.kind });
+  }
+  // Only directly named/cited design rows need their complete contracts in a development dispute.
+  const summaries = [];
+  for (const section of ["components", "steps"] as const) {
+    const path = related.relatedPaths.find(path => path.startsWith("/" + section + "/") && !cited(path));
+    if (path) {
+      const row = design[section][Number(path.split("/")[2])]!;
+      const body = "purpose" in row ? row.purpose : row.completion;
+      summaries.push({ path, id: row.id, ...("componentId" in row ? { componentId: row.componentId } : {}),
+        [section === "components" ? "purpose" : "completion"]: body.slice(0, 160).replace(/[\uD800-\uDBFF]$/u, ""),
+        ...(body.length > 160 ? { excerpted: true } : {}) });
+    }
+  }
+  return { supplement, acceptanceIndex, summaries, omitted: {} };
+}
+
+export function developmentJudgmentStateV4(ctx: DevelopmentContext, groupId: string, mode: string, issue: Issue, payload: JudgmentPayload,
+  code: JudgmentCode, scope?: JudgmentScope) {
+  const { plan, report } = payload, { architecture } = ctx.record, { design } = architecture;
+  const text = [issue.description, issue.remedy].join(" "), terms = judgmentTerms(text);
+  const names = new Set(text.toLowerCase().match(/[a-z0-9_-]+/g));
+  names.add(issue.id.toLowerCase());
+  const named: Named = id => typeof id === "string" && (names.has(id.toLowerCase()) || terms.has(id.toLowerCase()));
+  const { direct, broad } = developmentCitations(issue, plan, design);
+  const cited = (source: string, path: string) => direct.some(ref => ref.source === source && containsPath(path, ref.path));
+  const files = new Set(issue.files), taskIds = new Set(issue.taskIds);
+  const requirementIds = new Set(architecture.requirements.filter(row => named(row.id)).map(row => row.id));
+  const acceptanceIds = new Set(design.acceptance.filter((row, i) => named(row.id) || cited("design", `/acceptance/${i}`)).map(row => row.id));
+  const obligations = recordRows(architecture.deferredVerifications?.issues);
+  for (const row of obligations) if (named(row.id) && typeof row.requirementId === "string") requirementIds.add(row.requirementId);
+  for (const [i, row] of design.coverage.entries()) if (cited("design", `/coverage/${i}`)) requirementIds.add(row.requirementId);
+
+  const caseIndex = (["cases", "activationCases"] as const).flatMap(section => (plan[section] ?? []).map((row, index) =>
+    ({ section, index, id: row.id, taskId: row.taskId ?? null, acceptanceId: row.acceptanceId,
+      kind: row.kind ?? (plan.runtime === "node-json" ? "node-json" : "action"), actionId: row.actionId ?? null, entrypoint: row.entrypoint ?? null })));
+  const actionIndex = (plan.application?.actions ?? []).map((row, index) => ({ index, id: row.id, entrypoint: plan.application!.entrypoint }));
+  const actionIds = new Set(actionIndex.filter(row => named(row.id) || cited("plan", `/application/actions/${row.index}`)).map(row => row.id));
+  const caseIds = new Set(caseIndex.filter(row => named(row.id) || cited("plan", `/${row.section}/${row.index}`)).map(row => row.id));
+  const checks = plan.activationChecks ?? [];
+  for (const [i, row] of checks.entries()) if (cited("plan", `/activationChecks/${i}`)) {
+    acceptanceIds.add(row.acceptanceId); row.caseIds.forEach(id => caseIds.add(id));
+  }
+  for (const row of caseIndex) if (caseIds.has(row.id)) {
+    if (row.taskId) taskIds.add(row.taskId);
+    acceptanceIds.add(row.acceptanceId);
+  }
+
+  const owners = new Map<string, Set<string>>();
+  for (const [i, task] of plan.tasks.entries()) {
+    if (named(task.id) || cited("plan", `/tasks/${i}`)) taskIds.add(task.id);
+    for (const path of task.files) {
+      const ids = owners.get(path) ?? new Set<string>();
+      owners.set(path, ids.add(task.id));
+      if (text.includes(path)) files.add(path);
+    }
+  }
+  if (!(files.size || taskIds.size || caseIds.size || actionIds.size || requirementIds.size || acceptanceIds.size)) {
+    if (payload.task && !payload.task.integration) taskIds.add(payload.task.id);
+    else if (scope?.kind === "requirements") scope.ids.forEach(id => requirementIds.add(id));
+    else if (scope?.kind === "files") scope.ids.forEach(path => files.add(path));
+    else if (scope?.kind !== "cases") {
+      const ranked = plan.tasks.map(task => ({ task, score: judgmentTextScore(task.title + " " + task.description, terms) }))
+        .filter(row => row.score >= 2).sort((a, b) => b.score - a.score);
+      ranked.slice(0, 3).forEach(({ task }) => taskIds.add(task.id));
+    }
+  }
+  for (const path of files) {
+    const ids = owners.get(path);
+    if (path !== plan.entrypoint && ids?.size === 1) ids.forEach(id => taskIds.add(id));
+  }
+  const entrypointOwners = owners.get(plan.entrypoint);
+  if (!taskIds.size && files.has(plan.entrypoint) && entrypointOwners?.size === 1) entrypointOwners.forEach(id => taskIds.add(id));
+  if (!taskIds.size) {
+    for (const task of plan.tasks) if (task.requirementIds.some(id => requirementIds.has(id)) || task.acceptanceIds.some(id => acceptanceIds.has(id)))
+      taskIds.add(task.id);
+    if (!taskIds.size && payload.task && !payload.task.integration) taskIds.add(payload.task.id);
+    if (!taskIds.size && plan.tasks.length === 1) taskIds.add(plan.tasks[0]!.id);
+  }
+  if (!caseIds.size && scope?.kind === "cases") {
+    const taskAcceptances = new Set(plan.tasks.filter(row => taskIds.has(row.id)).flatMap(row => row.acceptanceIds));
+    for (const row of caseIndex) if (scope.ids.includes(row.id) && (acceptanceIds.size ? acceptanceIds.has(row.acceptanceId)
+      : !taskIds.size || (row.taskId ? taskIds.has(row.taskId) : taskAcceptances.has(row.acceptanceId)))) caseIds.add(row.id);
+  }
+  for (const row of report?.results ?? []) if (row.status === "failed") caseIds.add(row.caseId);
+  const selectedCases = caseIndex.filter(row => caseIds.has(row.id));
+  for (const row of selectedCases) {
+    acceptanceIds.add(row.acceptanceId);
+    if (row.taskId) taskIds.add(row.taskId);
+    if (row.actionId) actionIds.add(row.actionId);
+  }
+  const tasks = plan.tasks.filter(row => taskIds.has(row.id));
+  if (!requirementIds.size && !acceptanceIds.size) for (const row of tasks) row.requirementIds.forEach(id => requirementIds.add(id));
+  for (const row of design.acceptance) if (acceptanceIds.has(row.id)) row.requirementIds.forEach(id => requirementIds.add(id));
+  const designEvidence = developmentDesignEvidence(design, architecture.requirements, issue, text, named, direct, requirementIds, acceptanceIds);
+  const matchedObligations = obligations.filter(row => named(row.id) || requirementIds.has(String(row.requirementId))
+    || stringIds(row.requirementIds).some(id => requirementIds.has(id)));
+  for (const row of matchedObligations) if (typeof row.requirementId === "string") requirementIds.add(row.requirementId);
+  const projected = judgmentRequirementContext(null, { issues: matchedObligations }, requirementIds, [], []).deferredVerifications;
+  const deferredVerifications = projected.map(row => {
+    const fields = objectFields(row), decision = row.stageDecision;
+    if (named(fields.id) || named(fields.requirementId) || typeof decision?.reason !== "string" || decision.reason.length <= 160) return row;
+    return { ...row, stageDecision: { stage: decision.stage, reason: decision.reason.slice(0, 160).replace(/[\uD800-\uDBFF]$/u, ""), excerpted: true } };
+  });
+  const supplement = designEvidence.supplement;
+  const add = (path: string) => supplement.push({ source: "plan", path });
+  plan.tasks.forEach((row, i) => { if (taskIds.has(row.id)) add(`/tasks/${i}`); });
+  selectedCases.forEach(row => add(`/${row.section}/${row.index}`));
+  checks.forEach((row, i) => { if (cited("plan", `/activationChecks/${i}`) || row.caseIds.some(id => caseIds.has(id))) add(`/activationChecks/${i}`); });
+  for (const row of actionIndex) if (actionIds.has(row.id)) add(`/application/actions/${row.index}`);
+
+  const selectedFiles = files.size ? files : new Set(tasks.flatMap(task => task.files));
+  for (const row of selectedCases) if (row.entrypoint) selectedFiles.add(row.entrypoint);
+  if (!selectedFiles.size && issue.kind === "code") selectedFiles.add(plan.entrypoint);
+  const scopeIds = scope?.kind === "cases" ? caseIds : scope?.kind === "requirements" ? requirementIds : selectedFiles;
+  const runtimeFacts = Object.fromEntries(Object.entries(objectFields(architecture.runtimeCapabilities)).flatMap(([field, value]) => {
+    if (!Array.isArray(value)) return named(field) && (typeof value !== "object" || value === null) ? [[field, value]] : [];
+    const rows = value.filter(row => named(objectFields(row).id));
+    return rows.length ? [[field, rows]] : [];
+  }));
+  const facts = objectFields(payload.caseFacts);
+  return { stage: `研发独立评审：${mode}`, groupId, scope: { kind: scope?.kind ?? "whole-object", ids: scope?.ids.filter(id => scopeIds.has(id)) ?? [] },
+    objection: issue, requirements: architecture.requirements.filter(row => requirementIds.has(row.id)), deferredVerifications,
+    confirmedRequirementContext: confirmedJudgmentContext(architecture.confirmedRequirementContext, named),
+    design: { profile: design.profile, state: design.state?.mode ?? null, language: design.execution?.language ?? null,
+      hosting: design.execution?.hosting ?? null, page: design.interaction?.page ?? null, operations: design.interaction?.operations ?? null,
+      related: designEvidence.summaries },
+    plan: { planHash: payload.planHash, runtime: plan.runtime, entrypoint: plan.entrypoint,
+      ...(!tasks.length && !caseIds.size && !direct.length ? { summary: plan.summary } : {}) }, caseIndex, actionIndex,
+    materials: judgmentMaterials({ plan, design }, direct, supplement), broadReferences: broad,
+    acceptanceIndex: designEvidence.acceptanceIndex, omittedRelatedRows: designEvidence.omitted,
+    code: code ? [...selectedFiles].map(path => codeEvidence(path, code, text)) : [], currentTaskId: payload.task?.id ?? null,
+    completedTaskIds: ctx.record.tasks.filter(row => row.status === "verified" && taskIds.has(row.id)).map(row => row.id),
+    report: report ? { id: report.id, status: report.status, codeHash: report.codeHash, reportHash: hashValue(report),
+      totalResults: report.results.length, results: report.results.filter(row => caseIds.has(row.caseId)) } : null,
+    runtimeCapabilities: runtimeFacts, failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE, testCapabilities: developmentTestCapabilities(),
+    programFacts: { admissionFacts: recordRows(payload.admissionFacts).filter(row => caseIds.has(String(row.caseId))),
+      caseFacts: payload.caseFacts ? { planHash: facts.planHash ?? null, scope: facts.scope ?? null,
+        generatedCodeExecuted: facts.generatedCodeExecuted ?? null, hostCallsExecuted: facts.hostCallsExecuted ?? null,
+        cases: recordRows(facts.cases).filter(row => caseIds.has(String(row.caseId))) } : null },
+    routing: { necessityAtLeast: 75, strictnessBelow: 50, otherwise: "pass" },
+    instruction: "只判本条争议。用例和动作索引列出全计划。程序测量区分输入、替身和真实执行报告，未附正文不能作为缺失或通过的证据。" };
+}
+
+function compactCaseMeasurements(row: Record<string, unknown>) {
+  const original = objectFields(row.input);
+  if (original.status !== "measured") return row;
+  const input = { ...original };
+  for (const field of ["sourceText", "canonicalJson"]) {
+    const measured = objectFields(input[field]);
+    if (typeof measured.sha256 === "string" && measured.sha256 === input.sha256 && measured.utf8Bytes === input.utf8Bytes) {
+      input.utf16Units = measured.utf16Units;
+      delete input[field];
+    }
+  }
+  if (objectFields(input.arrayLengths).total === 0) delete input.arrayLengths;
+  const embedded = objectFields(input.embeddedTexts);
+  if (Array.isArray(embedded.entries)) input.embeddedTexts = { ...embedded, entries: recordRows(embedded.entries).map(entry => {
+    const parsed = objectFields(entry.parsedJson);
+    if (objectFields(parsed.arrayLengths).total !== 0) return entry;
+    const { arrayLengths, ...measurements } = parsed;
+    return { ...entry, parsedJson: measurements };
+  }) };
+  if (objectFields(input.taskEnvelope).status === "not_measured") delete input.taskEnvelope;
+  return { ...row, input };
+}
+
+// Keep literal case values addressable even when several frozen mocks contain the same large fixture.
+// Null is a reference only at a path explicitly listed in repeatedValues; ordinary null inputs stay literal.
+function caseValueProjection() {
+  const retained = new Map<string, string>();
+  const repeatedValues: Record<string, string> = {};
+  function project(value: unknown, path: string): unknown {
+    if (value === null || typeof value !== "object" && typeof value !== "string") return value;
+    const json = JSON.stringify(value);
+    if (json.length < 120) return value;
+    const previous = retained.get(json);
+    if (previous && json.length > path.length + previous.length + 16) {
+      repeatedValues[path] = previous;
+      return null;
+    }
+    if (!previous) retained.set(json, path);
+    if (Array.isArray(value)) return value.map((child, i) => project(child, path + "/" + i));
+    if (typeof value === "string") return value;
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key,
+      project(child, path + "/" + key.replace(/~/g, "~0").replace(/\//g, "~1"))]));
+  }
+  return { project, repeatedValues };
+}
+
+export function developmentJudgmentStateV5(ctx: DevelopmentContext, groupId: string, mode: string, issue: Issue, payload: JudgmentPayload,
+  code: JudgmentCode, scope?: JudgmentScope) {
+  // The v4 selector resolves plan pointers, failed cases and file ownership. Its material values are references,
+  // so refining that selection here neither copies nor serializes indirect design rows.
+  const base = developmentJudgmentStateV4(ctx, groupId, mode, issue, payload, code, scope);
+  const { architecture } = ctx.record, { design } = architecture, { plan } = payload;
+  const text = [issue.description, issue.remedy].join(" ");
+  const names = new Set([...judgmentTerms(text), ...(text.toLowerCase().match(/[a-z0-9_-]+/g) ?? []), issue.id.toLowerCase()]);
+  const named: Named = id => typeof id === "string" && names.has(id.toLowerCase());
+  const planMaterials = base.materials.filter(ref => ref.source === "plan");
+  const acceptanceIds = new Set<string>();
+  for (const { path } of planMaterials) {
+    const [, section, index] = path.split("/");
+    if (section !== "cases" && section !== "activationCases" && section !== "activationChecks") continue;
+    const id = plan[section]?.[Number(index)]?.acceptanceId;
+    if (id) acceptanceIds.add(id);
+  }
+  const { direct } = developmentCitations(issue, plan, design);
+  const designEvidence = developmentDesignEvidence(design, architecture.requirements, issue, text, named, direct,
+    new Set(base.requirements.map(row => row.id)), acceptanceIds, 5);
+  const { project, repeatedValues } = caseValueProjection();
+  const projectedPlan = planMaterials.map(ref => /^\/(cases|activationCases)\/\d+(?:\/|$)/u.test(ref.path)
+    ? { ...ref, value: project(ref.value, "plan" + ref.path) } : ref);
+  const materials = [...projectedPlan, ...judgmentMaterials({ design }, direct.filter(ref => ref.source === "design"), designEvidence.supplement)];
+  const architectureDispute = issue.kind === "architecture";
+  const requirements = architectureDispute ? architecture.requirements : base.requirements;
+  const deferredVerifications = architectureDispute ? judgmentRequirementContext(null, architecture.deferredVerifications,
+    new Set(requirements.map(row => row.id)), [], []).deferredVerifications : base.deferredVerifications;
+  const facts = base.programFacts.caseFacts;
+  const caseFacts = facts && { ...facts, cases: facts.cases.map((row, index) => {
+    const compact = compactCaseMeasurements(row);
+    return project(compact, "caseFacts/cases/" + index);
+  }) };
+  return { ...base, requirements, deferredVerifications, design: { ...base.design, related: designEvidence.summaries },
+    materials, acceptanceIndex: design.acceptance.map(({ id, kind }, index) => ({ path: "/acceptance/" + index, id, kind })),
+    omittedRelatedRows: designEvidence.omitted,
+    caseIndex: { cases: plan.cases.map(row => row.id), activationCases: (plan.activationCases ?? []).map(row => row.id) },
+    testCapabilities: currentTestCapabilities(),
+    programFacts: { ...base.programFacts, caseFacts }, ...(Object.keys(repeatedValues).length ? { repeatedValues } : {}),
+    instruction: "只判本条争议。用例索引按原组原下标列出编号。repeatedValues 将 plan 或 caseFacts 中标记位置的 null 指回本包内完全相同的值，按路径还原。用例输入省略的同摘要来源或规范文本与 input 字节相同，省略的数组计数为零、信封未测量。原文和实测按争议选取，未附正文不能作为缺失或通过的证据。" };
 }

@@ -13,6 +13,37 @@ const profileTarget = { chatUrl: "https://gateway.example.test/v1/chat/completio
 const profile = { schemaVersion: 1, target: profileTarget, api: "openai-completions", contextWindow: 65536,
   maxOutputTokens: 12000, reasoning: true, input: ["text"], compat: { thinkingFormat: "zai", maxTokensField: "max_tokens" } };
 
+test("从已保存的 MiMo 切换 OpenAI，重启后可恢复两个服务各自的凭据", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "neuma-openai-settings-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const envPath = join(dir, "fixture-config.txt");
+  const mimo = { NEUMA_LLM_CHAT_URL: "https://api.xiaomimimo.com/v1/chat/completions",
+    NEUMA_LLM_MODEL: "mimo-v2.6-pro", NEUMA_LLM_API_KEY: "fixture-mimo-secret" };
+  await writeEnvFile(envPath, mimo);
+  const start = async () => {
+    const config = getProviderConfig(parseEnv(await readFile(envPath, "utf8")));
+    const handler = createRequestHandler({ config, envPath, projects: {}, projectAgent: { dispose: async () => {} },
+      prototypeAgents: { close: async () => {} } });
+    return { config, save: (body: Record<string, unknown>) => invoke(handler, "POST", "/api/settings", body) };
+  };
+  const first = await start();
+  const missing = await first.save({ provider: "openai" });
+  assert.equal(missing.body.model, "gpt-6.1-terra");
+  assert.equal(missing.body.llmConfigured, false);
+  assert.equal(first.config.apiKey, "");
+  const saved = await first.save({ provider: "openai", openaiApiKey: "fixture-openai-secret" });
+  assert.equal(saved.body.llmConfigured, true);
+  assert.doesNotMatch(JSON.stringify(saved.body), /fixture-(?:openai|mimo)-secret/);
+  const reopened = await start();
+  assert.equal(reopened.config.model, "gpt-6.1-terra");
+  assert.equal(reopened.config.apiKey, "fixture-openai-secret");
+  assert.equal((await reopened.save({ chatUrl: "https://other.example.test/v1/chat/completions" })).status, 400);
+  assert.equal((await reopened.save({ provider: "api-key" })).body.model, mimo.NEUMA_LLM_MODEL);
+  assert.equal(reopened.config.apiKey, mimo.NEUMA_LLM_API_KEY);
+  assert.equal((await reopened.save({ provider: "openai" })).body.llmConfigured, true);
+  assert.equal(reopened.config.apiKey, "fixture-openai-secret");
+});
+
 test("只填项目 ID 即可保存并重载 Vertex，认证目的地不合法时原配置保持可用", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "neuma-vertex-settings-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

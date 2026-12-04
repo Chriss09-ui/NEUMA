@@ -7,7 +7,9 @@ import type { SessionFactory, SessionMessage } from "../../src/runtime/execution
 import { DevelopmentController } from "../../src/development/development.mjs";
 import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
 import { validatePlan } from "../../src/development/development-contract.mjs";
-import { developmentArchitecture, developmentPlan, developmentReview, developmentWork } from "../helpers/development.mjs";
+import { developmentRepairIssues } from "../../src/development/development-repair.mjs";
+import { createDevelopmentTaskCheckpoint, readDevelopmentTaskCheckpoint, repairHash } from "../../src/runtime/repair-scheduler.mjs";
+import { developmentArchitecture, developmentIssue, developmentPlan, developmentReview, developmentWork } from "../helpers/development.mjs";
 import { fixtureTools, toolText } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import type { TaskProgress } from "../../src/development/development-controller-types.mjs";
@@ -105,6 +107,65 @@ test("一个前序任务问题也交给原责任文件的独立修复会话", as
   assert.equal(result.status, "completed", result.summary); assert.equal(f.calls.repair, 1);
   assert.match(await readFile(join(result.snapshot!.path, "main.mjs"), "utf8"), /corrected/);
   assert.equal(result.tasks[1]!.repairs, 1);
+});
+
+async function storedPlanningRepair(t: test.TestContext, overlapping: boolean) {
+  const f = await fixture(t, "self_test"); if (!f) return;
+  const stopped = await f.controller.run(f.architecture, { onProgress(event) {
+    if (event.phase === "planning") throw new Error("stop before planning");
+  } });
+  const plan = developmentPlan(f.architecture);
+  if (overlapping) {
+    plan.tasks.push({ ...plan.tasks[1]!, id: "tail", dependsOn: ["guard"] });
+    for (const row of plan.cases.filter(row => row.taskId === "guard")) plan.cases.push({ ...row, id: "tail_" + row.id, taskId: "tail" });
+  }
+  const planHash = repairHash(plan), owners = overlapping ? [["guard"], ["core", "guard", "tail"]] : [["core"], ["guard"]];
+  const review = developmentReview(planHash, { verdict: "revise", issues: owners.map((taskIds, index) => ({
+    ...developmentIssue("plan", `issue_${index}`), taskIds })) });
+  const binding = { runId: stopped.id, architectureRef: stopped.architectureRef, kind: "plan", planHash, feedbackHash: repairHash({ review }) };
+  const checkpoint = createDevelopmentTaskCheckpoint(binding, plan, developmentRepairIssues(plan, { review }, "plan", []));
+  if (overlapping) {
+    checkpoint.issues[1]!.afterOwners = ["guard"];
+    checkpoint.groups[1]!.dependsOn = ["repair_1"];
+  } else {
+    // The legacy reader accepts sealed group edges independently of the issue list.
+    checkpoint.groups[0]!.dependsOn = ["repair_2"];
+  }
+  const { hash: _hash, ...body } = checkpoint;
+  checkpoint.hash = repairHash(body);
+  const key = repairHash(binding);
+  const snapshot = await f.controller.workspace.snapshot(stopped.agentId, stopped.id);
+  await f.controller.store.save({ ...stopped, snapshot, pendingPlanRepair: true, feedback: { rejectedPlan: plan, review },
+    dispatchedRepairs: [key], repairBatches: { [key]: { checkpoint, applied: false } } });
+  const read = () => f.controller.storage.readJson(stopped.agentId, `development/records/${stopped.id}.json`);
+  return { ...f, checkpoint, key, read };
+}
+
+test("规划恢复读到互等的旧分组时，研发记录保存实际环路与等待边", async t => {
+  const f = await storedPlanningRepair(t, false); if (!f) return;
+  const result = await f.controller.run(f.architecture, { resume: true });
+  assert.equal(result.status, "failed");
+  assert.deepEqual(objectFields(await f.read()).diagnostic, { stage: "development", phase: "planning", reason: "repair_dependency_cycle",
+    cycleGroups: ["repair_1", "repair_2"], waitingEdges: [
+      { groupId: "repair_1", dependsOn: "repair_2" }, { groupId: "repair_2", dependsOn: "repair_1" }] }, result.summary);
+  assert.equal(f.calls.repair, 0);
+});
+
+test("规划修复从原反馈重算互等归属，首个修复会话开始前原检查点已落盘", async t => {
+  const f = await storedPlanningRepair(t, true); if (!f) return;
+  let atDispatch: ReturnType<typeof f.read> | undefined;
+  await f.controller.run(f.architecture, { resume: true, onProgress(event) {
+    if (String(event.label).startsWith("正在分组修复")) {
+      atDispatch = f.read();
+      throw new Error("stop before the repair session");
+    }
+  } });
+  assert.ok(atDispatch);
+  const batches = objectFields(objectFields(await atDispatch).repairBatches);
+  const saved = readDevelopmentTaskCheckpoint(objectFields(batches[f.key]).checkpoint);
+  assert.deepEqual(saved.previousSchedule, f.checkpoint);
+  assert.deepEqual(saved.groups.map(group => [group.wave, group.dependsOn]), [[0, ["repair_2"]], [1, []]]);
+  assert.equal(f.calls.repair, 0);
 });
 
 test("不可写补丁在保存完成结果前拒绝，恢复用原剩余额度重新提交", async t => {

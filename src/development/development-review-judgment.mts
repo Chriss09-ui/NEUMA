@@ -9,13 +9,13 @@ import type { DevelopmentContext } from "./development-controller-types.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
 import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mjs";
 import { jevMaterialOverflow } from "../runtime/jev-material.mjs";
-import { developmentJudgmentState, type JudgmentPayload, type JudgmentScope, type JudgmentCode } from "./development-judgment-materials.mjs";
-import { developmentTestCapabilities } from "./development-test-capabilities.mjs";
+import { developmentJudgmentState, developmentJudgmentStateV4, developmentJudgmentStateV5, type JudgmentPayload, type JudgmentScope, type JudgmentCode } from "./development-judgment-materials.mjs";
+import { historicalDevelopmentTestCapabilities } from "./development-test-capabilities.mjs";
 
 interface Assessment { necessity: number; strictness: number; basis: string; route: "pass" | "revise" }
 interface Receipt { stateHash: string; attempts: number; longContextRetry?: true; formatFailures: number; responses: unknown[]; assessment: Assessment | null }
 export interface DevelopmentJudgmentCheckpoint {
-  version: 1 | 2 | 3; previousPolicy?: DevelopmentJudgmentCheckpoint; bindingHash: string; original: DevelopmentReview; receipts: Record<string, Receipt>;
+  version: 1 | 2 | 3 | 4 | 5; previousPolicy?: DevelopmentJudgmentCheckpoint; bindingHash: string; original: DevelopmentReview; receipts: Record<string, Receipt>;
   effective: DevelopmentReview | null; hash: string;
 }
 const rubric = { version: "development-group-jev-v1", necessityAtLeast: 75, strictnessBelow: 50, questions: {
@@ -27,7 +27,9 @@ const rubric = { version: "development-group-jev-v1", necessityAtLeast: 75, stri
     criteria: { supported: "材料支持意见所述事实。", contradicted: "材料反证全部阻断主张。", unproven: "现有材料不足以确认意见。" } },
 } };
 const rubrics = { 1: rubric, 2: { ...rubric, version: "development-group-jev-v2", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE },
-  3: { ...rubric, version: "development-group-jev-v3", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE } };
+  3: { ...rubric, version: "development-group-jev-v3", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE },
+  4: { ...rubric, version: "development-group-jev-v4", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE },
+  5: { ...rubric, version: "development-group-jev-v5", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE } };
 
 function assess(response: unknown): Assessment {
   const answers = objectFields(objectFields(response).answers);
@@ -56,7 +58,7 @@ const seal = (value: DevelopmentJudgmentCheckpoint) => {
 };
 export function readDevelopmentJudgment(value: DevelopmentJudgmentCheckpoint) {
   const { hash, ...body } = value;
-  if ((value.version !== 1 && value.version !== 2 && value.version !== 3) || hash !== hashValue(body) || !/^[a-f0-9]{64}$/u.test(value.bindingHash)
+  if (![1, 2, 3, 4, 5].includes(value.version) || hash !== hashValue(body) || !/^[a-f0-9]{64}$/u.test(value.bindingHash)
     || !value.receipts || !value.original || !Array.isArray(value.original.issues)) throw new InputError("研发 JEV 判定记录无效。");
   for (const [id, receipt] of Object.entries(value.receipts)) {
     if (!value.original.issues.some(issue => issue.id === id && issue.blocking)
@@ -69,7 +71,7 @@ export function readDevelopmentJudgment(value: DevelopmentJudgmentCheckpoint) {
   }
   if (value.previousPolicy !== undefined) {
     const previous = value.previousPolicy;
-    if (value.version !== 3 || previous.version !== 1 && previous.version !== 2 || previous.effective !== null
+    if (!previous || value.version < 3 || previous.version >= value.version || previous.effective !== null
       || hashValue(previous.original) !== hashValue(value.original)) throw new InputError("研发 JEV 策略升级来源无效。");
     readDevelopmentJudgment(previous);
     for (const [id, old] of Object.entries(previous.receipts)) {
@@ -109,13 +111,11 @@ function historicalState(version: 1 | 2, ctx: DevelopmentContext, groupId: strin
     }) : [],
     currentTaskId: payload.task?.id ?? null, completedTaskIds: ctx.record.tasks.filter(task => task.status === "verified").map(task => task.id),
     report, runtimeCapabilities: ctx.record.architecture.runtimeCapabilities ?? null,
-    ...(version === 2 ? { failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE, testCapabilities: developmentTestCapabilities() } : {}),
+    ...(version === 2 ? { failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE, testCapabilities: historicalDevelopmentTestCapabilities() } : {}),
     programFacts: { admissionFacts: payload.admissionFacts ?? null, caseFacts: payload.caseFacts ? { ...facts,
       cases: Array.isArray(facts.cases) ? facts.cases.filter(row => caseIds.has(String(objectFields(row).caseId))) : [] } : null },
     routing: { necessityAtLeast: 75, strictnessBelow: 50, otherwise: "pass" },
     instruction: "仅判定本组这一条阻断意见，保留其他组职责。以实际材料判断，不能把评语当需求或把未执行当成功。合法评分只有通过和打回修改；程序测试失败仍由程序拦住。" };
-  if (Buffer.byteLength(JSON.stringify(state)) > 128 * 1024)
-    throw new InputError("本条研发 JEV 判定所需资料超过容量，原资料未截断；需要缩小具体问题范围。");
   return state;
 }
 
@@ -125,10 +125,10 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
   if (!controller.config?.jevApiKey && !saved) return original;
   const binding = (version: DevelopmentJudgmentCheckpoint["version"]) => hashValue({ runId: ctx.record.id, architectureRef: ctx.record.architectureRef, groupId, mode, rubric: rubrics[version],
     subjectHash: original.subjectHash, planHash: payload.planHash, codeHash: snapshot?.hash ?? null, reportId: payload.report?.id ?? null,
-    ...(version === 3 ? { scope: scope ?? null, reportHash: payload.report ? hashValue(payload.report) : null } : {}),
+    ...(version >= 3 ? { scope: scope ?? null, reportHash: payload.report ? hashValue(payload.report) : null } : {}),
     model: controller.config.jevModel || "jev-1.14.0", original });
   let checkpoint = saved ? structuredClone(readDevelopmentJudgment(saved))
-    : seal({ version: 3, bindingHash: binding(3), original: structuredClone(original), receipts: {}, effective: null, hash: "" });
+    : seal({ version: 5, bindingHash: binding(5), original: structuredClone(original), receipts: {}, effective: null, hash: "" });
   const persist = async () => {
     controller.guard(ctx); (ctx.record.reviewJudgments ??= {})[key] = seal(structuredClone(checkpoint)); await controller.save(ctx);
   };
@@ -137,15 +137,13 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
   const code = snapshot && issues.length ? await inspectDevelopmentCode((await controller.workspace.validateSnapshot(snapshot, ctx.record.agentId)).path) : null;
   if (snapshot && code && code.hash !== snapshot.hash) throw new InputError("研发 JEV 读取的代码与冻结快照不一致。");
   const stateFor = (version: DevelopmentJudgmentCheckpoint["version"], issue: DevelopmentReview["issues"][number]) => {
-    if (version !== 3) return historicalState(version, ctx, groupId, mode, issue, payload, code, scope);
-    const state = developmentJudgmentState(ctx, groupId, mode, issue, payload, code, scope);
-    const overflow = jevMaterialOverflow(state, rubrics[3].questions);
-    if (overflow) throw Object.assign(new InputError("本条研发争议材料超过普通 JEV 输入预算，请缩小引用范围。"), {
-      diagnostic: { stage: "development", phase: ctx.record.phase, role: "jev", reason: "review_judgment_material_capacity",
-        groupId, issueId: issue.id, ...overflow } });
-    return state;
+    if (version === 1 || version === 2) return historicalState(version, ctx, groupId, mode, issue, payload, code, scope);
+    if (version === 3) return developmentJudgmentState(ctx, groupId, mode, issue, payload, code, scope);
+    if (version === 4) return developmentJudgmentStateV4(ctx, groupId, mode, issue, payload, code, scope);
+    return developmentJudgmentStateV5(ctx, groupId, mode, issue, payload, code, scope);
   };
   const verifySource = (source: DevelopmentJudgmentCheckpoint) => {
+    if (source.previousPolicy) verifySource(source.previousPolicy);
     if (source.bindingHash !== binding(source.version) || hashValue(source.original) !== hashValue(original))
       throw new InputError("研发 JEV 判定与当前计划、代码或报告不一致，原用量保留。");
     for (const issue of issues) {
@@ -154,20 +152,23 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
         throw new InputError("研发 JEV 评分材料版本不一致。");
     }
   };
-  if (checkpoint.previousPolicy) verifySource(checkpoint.previousPolicy);
   verifySource(checkpoint);
-  if (checkpoint.version !== 3 && checkpoint.effective === null) {
+  if (checkpoint.version !== 5 && checkpoint.effective === null) {
     const previousPolicy = structuredClone(checkpoint);
     for (const issue of issues) {
       const receipt = checkpoint.receipts[issue.id];
-      if (receipt && !receipt.assessment) receipt.stateHash = hashValue(stateFor(3, issue));
+      if (receipt && !receipt.assessment) receipt.stateHash = hashValue(stateFor(5, issue));
     }
-    checkpoint = seal({ ...checkpoint, version: 3, bindingHash: binding(3), previousPolicy });
+    checkpoint = seal({ ...checkpoint, version: 5, bindingHash: binding(5), previousPolicy });
     await persist();
   }
   for (const issue of issues) {
     if (checkpoint.receipts[issue.id]?.assessment) continue;
     const state = stateFor(checkpoint.version, issue);
+    const overflow = jevMaterialOverflow(state, rubrics[checkpoint.version].questions);
+    if (overflow) throw Object.assign(new InputError("本条研发争议材料超过普通 JEV 输入预算，请缩小引用范围。"), {
+      diagnostic: { stage: "development", phase: ctx.record.phase, role: "jev", reason: "review_judgment_material_capacity",
+        groupId, issueId: issue.id, ...overflow } });
     const stateHash = hashValue(state), receipt: Receipt = checkpoint.receipts[issue.id] ??= { stateHash, attempts: 0, formatFailures: 0, responses: [], assessment: null };
     if (receipt.stateHash !== stateHash) throw new InputError("研发 JEV 评分材料版本不一致。");
     while (!receipt.assessment && receipt.formatFailures < 3) {
