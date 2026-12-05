@@ -3,12 +3,13 @@ import { ExecutionLifecycle } from "../runtime/execution-lifecycle.mjs";
 import { runRepairAgent } from "../runtime/repair-agent.mjs";
 import { runArchitectureReviewDispatch, revalidateArchitectureReviewDispatch, shouldDistributeArchitectureReview, architectureReviewDispatchRecovery } from "./architecture-review-dispatch.mjs";
 import { architectureGroupJevEnabled, judgeArchitectureReviewGroups, judgeArchitectureRevisionSource, judgmentApprovesReview } from "./architecture-review-judgment.mjs";
+import { judgeArchitectureFidelity } from "./architecture-fidelity-judgment.mjs";
 import type { WebCapabilityPort } from "../runtime/web-capabilities.mjs";
 import { feedbackLedger } from "./architecture-feedback-port.mjs";
 import type { ArchitectureOptions, ArchitectureRoleOptions, ArchitectureDesignOptions, StoredArchitectureRecord, Definition, ModuleConsultation, ArchitectureDiagnostic, ArchitectureRoleDiagnostic, HandoffResult } from "./architecture-controller-port.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ToolSchema, ToolResult } from "../contracts/tools.mjs";
-import type { ArchitectureDesign, ArchitectureReview, ArchitectureIssue, RequirementItem, ArchitectureContext, ReviewDiagnosticIssue, ReviewDiagnostic, Capability, ArchitectureDecision } from "../contracts/architecture.mjs";
+import type { ArchitectureDesign, ArchitectureReview, ArchitectureIssue, RequirementItem, ArchitectureContext, ReviewDiagnosticIssue, ReviewDiagnostic, Capability, ArchitectureDecision, FidelityReport } from "../contracts/architecture.mjs";
 import type { RequirementDraft, Consultation, RequirementIssue, EvidenceMessage } from "../contracts/requirements.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
 import type { AssistantSessionMessage, SessionMessage, SessionFactory, VerificationSessionFactory, PiSessionPort, NeumaTool, SessionStorage, Progress, PiSessionOptions, RawToolInput } from "../runtime/execution-port.mjs";
@@ -57,7 +58,7 @@ import { architectureToolValidation, diagnoseArchitectureReferences } from "./ar
 import { HANDOFF_REFERENCE_SCHEMA, HANDOFF_POLICY, verifyArchitectureHandoff, validateHandoffProposal } from "./architecture-handoff-verification.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE } from "../verification/acceptance-contract.mjs";
 import { createArchitectureEvidenceReader } from "./architecture-evidence-reader.mjs";
-import { verifyRequirementFidelity } from "./requirement-fidelity.mjs";
+import { diagnoseStoredFidelityReport, verifyRequirementFidelity } from "./requirement-fidelity.mjs";
 import { createArchitectureSubmissionRepair, createArchitectureUnsubmittedDraft } from "./architecture-submission-repair.mjs";
 import { architecturePriorFindings, validateArchitecturePriorFindings, architectureReviewTransitions } from "./architecture-prior-findings.mjs";
 import { createArchitectureFeedbackLedger, architectureFeedbackContext, validateArchitectureFeedbackCoverage,
@@ -179,7 +180,7 @@ function programIssue(entry: ArchitectureIssue) {
   return { ...entry, source: "program", candidateFields };
 }
 
-class ArchitectureError extends ProviderError {}
+export class ArchitectureError extends ProviderError {}
 
 const ARCHITECTURE_THOUGHT_ROLES = new Set(["designer", "reviewer", "specialist"]);
 
@@ -555,7 +556,7 @@ export class ArchitectureDesigner {
   async role<T>(options: ArchitectureRoleOptions<T>): Promise<T | HandoffResult>;
   async role<T>({ role, agentId: id, systemPrompt, payload, submitName, parameters, legacyReviewParameters, previousReviewParameters, prepareSubmission, validate, tools = [], signal, onProgress, allowHandoff = false, reviewEvidenceContext, recoverReviewReferences, onFidelity, onDiagnostics, editableDesign,
     onMainReviewValidated, onMainReviewBudget, resumeMainReview, assembledReview, initialModelCalls = 0, resumeReviewProgress, onReviewProgress,
-    getFidelitySessionStorage, resumeFidelityProgress, onFidelityProgress, technicalRevision = false,
+    getFidelitySessionStorage, resumeFidelityProgress, resumeFidelityReport, onFidelityProgress, technicalRevision = false,
     modelCallLimit = role === "reviewer" || payload.pipelineStage === "review_slice" ? null : ARCHITECTURE_ROLE_TURN_LIMIT, previousRejection, onSliceRejection, onStageModelCall, onStageResult, sessionStorage, onSessionRef, resumeStage = false,
     stageReasoningMode, maxOutputTokens, formatSubmissionLimit, resumeSubmissionIssue, reviewRetry = false,
     initialSubmissionRejections = 0, initialFormatRejections = 0, onStageSubmissionRejected }: ArchitectureRoleOptions<T>): Promise<T | HandoffResult> {
@@ -718,7 +719,7 @@ export class ArchitectureDesigner {
       const limit = formatBudgetOpen() ? ARCHITECTURE_FORMAT_SUBMISSION_LIMIT : modelCallLimit;
       return limit === null ? null : limit + readRecovery.extraCalls();
     };
-    let handoffFailure: unknown, scopeFailure: UnknownRecord | undefined, delegatedFailure: ArchitectureError | undefined, lastHandoffDiagnostic: unknown, fidelityDecision: Awaited<ReturnType<typeof verifyRequirementFidelity>> | undefined, fallbackEnded = false;
+    let handoffFailure: unknown, scopeFailure: UnknownRecord | undefined, fidelityJudgmentFailure: unknown, delegatedFailure: ArchitectureError | undefined, lastHandoffDiagnostic: unknown, fidelityDecision: FidelityReport | undefined, fallbackEnded = false;
     let modelStopReason: string | undefined, outputTokens = 0, outputUsageReceipts = 0;
     let outputLimit: ModelOutputLimitReceipt | undefined;
     const requestedMaxOutputTokens = maxOutputTokens ?? architectureModelOutputBudget(this.config, role);
@@ -874,6 +875,7 @@ export class ArchitectureDesigner {
       assertProgressWritable();
       reviewParts?.assertActive();
       if (delegatedFailure) throw failure(typeof objectFields(delegatedFailure.diagnostic).reason === "string" ? String(objectFields(delegatedFailure.diagnostic).reason) : "module_failed", details());
+      if (fidelityJudgmentFailure) throw fidelityJudgmentFailure;
       if (fidelityDecision && fidelityDecision.verdict !== "preserved") throw failure("scope_not_preserved", details());
       if (role === "reviewer" && truncated) throw outputLimitFailure();
       if (stalled()) throw failure(stalledReason(), details());
@@ -892,13 +894,14 @@ export class ArchitectureDesigner {
     };
     const checkFidelity = async () => {
       if (!fidelityDecision) {
-        if (requestsSpent() && !resumeFidelityProgress) { turnLimit = true; throw failure("turn_limit", details()); }
+        if (requestsSpent() && !resumeFidelityProgress && !resumeFidelityReport) { turnLimit = true; throw failure("turn_limit", details()); }
         try {
           const evidenceGuide = reviewEvidenceContext && Object.hasOwn(reviewEvidenceContext, "acceptanceAdapterGuide");
           const payloadGuide = Object.hasOwn(payload, "acceptanceAdapterGuide");
           const fidelityGuide = evidenceGuide ? objectFields(reviewEvidenceContext).acceptanceAdapterGuide
             : payloadGuide ? payload.acceptanceAdapterGuide : ACCEPTANCE_ADAPTER_GUIDE;
-          const contextVersion = resumeFidelityProgress ? architectureFidelityContextVersion(resumeFidelityProgress.state)
+          const contextVersion = resumeFidelityReport ? architectureFidelityContextVersion(resumeFidelityReport)
+            : resumeFidelityProgress ? architectureFidelityContextVersion(resumeFidelityProgress.state)
             : resumeMainReview || !reviewEvidenceContext ? undefined : ARCHITECTURE_FIDELITY_CONTEXT_VERSION;
           const sessionFactory = onMainReviewBudget ? async (options: PiSessionOptions) => {
             const child = await this.fidelitySessionFactory({ ...options, onModelCall: async (event) => {
@@ -908,20 +911,29 @@ export class ArchitectureDesigner {
             child.prompt = async (...args) => { await onMainReviewBudget(turns); return prompt(...args); };
             return child;
           } : this.fidelitySessionFactory;
-          fidelityDecision = await verifyRequirementFidelity({ sessionFactory, config: this.config,
-            cwd: this.cwd, dataDir: id ? await this.storage.directory(id, "", { create: true }) : this.dataDir,
-            charge, signal, meterRequests: meteredReview,
-            ...(getFidelitySessionStorage ? { sessionStorage: await getFidelitySessionStorage(), progress: resumeFidelityProgress?.state ?? null,
-              historyUnavailable: Boolean(resumeMainReview && !resumeFidelityProgress),
-              onProgress: (state) => onFidelityProgress!(state, turns) } : {}),
-            context: createArchitectureFidelityContext({ requirements: payload.requirements, draft: payload.draft ?? null,
+          const context = createArchitectureFidelityContext({ requirements: payload.requirements, draft: payload.draft ?? null,
               confirmedRequirementContext: payload.confirmedRequirementContext ?? null, candidate: payload.design,
               runtimeCapabilities: payload.runtimeCapabilities ?? null, acceptanceAdapterGuide: fidelityGuide,
               acceptanceAdapterGuideSource: evidenceGuide ? "review-evidence-context" : payloadGuide ? "review-payload" : "current-default",
               deferredVerifications: objectFields(reviewEvidenceContext).deferredVerifications ?? payload.deferredVerifications ?? null,
               evidence: objectFields(reviewEvidenceContext).evidence ?? payload.evidence, contextManifest: objectFields(reviewEvidenceContext).contextManifest ?? payload.contextManifest,
-              platformContractVersion: payload.platformContractVersion, platformHash: payload.platformHash, platformSnapshot: payload.platformSnapshot }, { contextVersion }) });
-          await onFidelity?.(fidelityDecision);
+              platformContractVersion: payload.platformContractVersion, platformHash: payload.platformHash, platformSnapshot: payload.platformSnapshot }, { contextVersion });
+          if (resumeFidelityReport) {
+            const { modelCalls } = resumeFidelityReport;
+            if (!resumeMainReview || !isInteger(modelCalls) || modelCalls < 1 || modelCalls > turns
+              || resumeFidelityProgress && modelCalls !== resumeFidelityProgress.state.calls
+              || !diagnoseStoredFidelityReport(context, resumeFidelityReport, resumeFidelityProgress?.state.schemaHash).valid)
+              throw new ArchitectureError("范围裁决的原始提交与当前冻结材料或已用次数不符。", { stage: "architecture",
+                role: "reviewer", phase: "evaluating", reason: "fidelity_judgment_binding" });
+          }
+          const original = resumeFidelityReport ?? await verifyRequirementFidelity({ sessionFactory, config: this.config,
+            cwd: this.cwd, dataDir: id ? await this.storage.directory(id, "", { create: true }) : this.dataDir,
+            charge, signal, meterRequests: meteredReview, context,
+            ...(getFidelitySessionStorage ? { sessionStorage: await getFidelitySessionStorage(), progress: resumeFidelityProgress?.state ?? null,
+              historyUnavailable: Boolean(resumeMainReview && !resumeFidelityProgress),
+              onProgress: (state) => onFidelityProgress!(state, turns) } : {}) });
+          try { fidelityDecision = await onFidelity?.(original, context) ?? original; }
+          catch (error) { fidelityJudgmentFailure = error; abort(); throw error; }
         } catch (error) {
           if (objectFields(error).fidelityDiagnostic) scopeFailure = objectFields(error);
           if (objectFields(error).reason === "scope_evaluation_incomplete" && modelCallLimit !== null && turns >= modelCallLimit) turnLimit = true;
@@ -1024,7 +1036,7 @@ export class ArchitectureDesigner {
           }
         }
         catch (error) {
-          if (error instanceof InputError) {
+          if (error instanceof InputError && !fidelityJudgmentFailure) {
             if (payload.pipelineStage === "blueprint") {
               const allocation = diagnoseBlueprintAssignments(originalSubmission, payload.requirements ?? [], typeof payload.moduleLimit === "number" ? payload.moduleLimit : undefined);
               if (allocation) error.message += "；蓝图需求分工诊断：" + JSON.stringify(allocation)
@@ -1494,6 +1506,7 @@ export class ArchitectureDesigner {
         if (stalled()) throw failure(stalledReason(), details());
         if (turnLimit) throw failure("turn_limit", details());
         if (handoffFailure) throw failure("handoff_evaluation_incomplete", details());
+        if (fidelityJudgmentFailure) throw fidelityJudgmentFailure;
         if (scopeFailure) throw failure(objectFields(scopeFailure.fidelityDiagnostic).stopReason === "review_repair_stalled" ? "scope_review_stalled" : "scope_evaluation_incomplete", details());
         if (failed || ["error", "aborted"].includes(last?.stopReason ?? "")) throw modelFailure(last?.errorMessage || retryError, details());
         if (last?.stopReason === "length" || truncated && result === undefined) throw outputLimitFailure(last?.usage);
@@ -1555,6 +1568,7 @@ export class ArchitectureDesigner {
       }
     } catch (error) {
       if (signal?.aborted) throw failure("cancelled", details());
+      if (fidelityJudgmentFailure) throw fidelityJudgmentFailure;
       if (delegatedFailure) throw failure(typeof objectFields(delegatedFailure.diagnostic).reason === "string" ? String(objectFields(delegatedFailure.diagnostic).reason) : "module_failed", details());
       if (fidelityDecision && fidelityDecision.verdict !== "preserved") throw failure("scope_not_preserved", details());
       if (stalled()) throw failure(stalledReason(), details());
@@ -1590,7 +1604,7 @@ export class ArchitectureDesigner {
     return structuredClone(record);
   }
 
-  async design(definition: Definition, { signal, onProgress = () => {}, consultation, developmentFailure, historicalPlanningReference, architectureRepair, publishedArchitecture, runInstructionSample }: ArchitectureDesignOptions = {}) {
+  async design(definition: Definition, { signal, onProgress = () => {}, consultation, developmentFailure, historicalPlanningReference, architectureRepair, fidelityRevisionSource, publishedArchitecture, runInstructionSample }: ArchitectureDesignOptions = {}) {
     definition = structuredClone(definition);
     await this.ready; signal?.throwIfAborted();
     const requirements = requirementItems(definition.draft);
@@ -1639,8 +1653,14 @@ export class ArchitectureDesigner {
     const candidateSchema = designSubmissionSchema(definition.draft, { requirements });
     const revisionContext = { requirements, platformContext, deferred, confirmedRequirementContext, runtimeCapabilities,
       evidenceHistory: attemptHistory };
-    const reviewRetry = recovery?.kind === "review_retry";
-    const reviewRevision = recovery?.kind === "review_revision" || reviewRetry;
+    const fidelitySeed = fidelityArchitectureRevisionSeed(previous, attemptHistory, definition, revisionContext);
+    if (fidelityRevisionSource && (!fidelitySeed?.fidelityRevision?.issues.length || previous?.version !== fidelityRevisionSource.version
+      || previous.candidateHash !== fidelityRevisionSource.candidateHash || previous.diagnostic?.reason !== "scope_not_preserved"))
+      throw new InputError("自动范围修订的原候选、需求或阻塞依据已变化。");
+    const negativePatchReview = previous?.mainReviewCheckpoint?.fidelityStatus === "not_preserved"
+      && Boolean(fidelitySeed?.fidelityRevision?.issues.length && previous.reviewRevisionCheckpoint);
+    const reviewRetry = recovery?.kind === "review_retry" && !negativePatchReview;
+    const reviewRevision = recovery?.kind === "review_revision" || reviewRetry || negativePatchReview;
     const reviewRetryCheckpoint = reviewRetry ? objectFields(architectureRepair).kind === "review_continue"
       ? createArchitectureReviewContinuation(previous) : Object.hasOwn(previous ?? {}, "reviewRetryCheckpoint")
         ? readArchitectureReviewRetry(previous) : createArchitectureReviewRetry(previous) : null;
@@ -1652,21 +1672,28 @@ export class ArchitectureDesigner {
         throw new InputError("手动续评的原始方案或检查点已变化，不能重新领取额度。");
       grant = grant.schemaVersion >= 2 ? readArchitectureReviewRetry(source) : null;
     }
-    const savedReviewRevision = reviewRevision ? readArchitectureReviewRevision(previous) : null;
+    const priorPatch = reviewRevision ? readArchitectureReviewRevision(previous) : null;
+    // A completed local patch is newer than the staged assembly. Edit that exact candidate on a new scope finding.
+    const patchScope = negativePatchReview && priorPatch?.result && priorPatch.resultHash === previous?.candidateHash;
+    const savedReviewRevision = patchScope ? null : priorPatch;
     const reviewRevisionSource = reviewRevision ? savedReviewRevision
       ? await this.getVersion(definition.id, savedReviewRevision.source.version) : previous : null;
-    const reviewedRevisionSeed = reviewRevision ? reviewedArchitectureSeed(reviewRevisionSource, definition, revisionContext) : null;
+    const patchScopeSeed = reviewRevisionSource?.mainReviewCheckpoint?.fidelityStatus === "not_preserved"
+      ? reviewRevisionSource.version === previous?.version ? fidelitySeed : fidelityArchitectureRevisionSeed(reviewRevisionSource, attemptHistory, definition, revisionContext) : null;
+    const reviewedRevisionSeed = reviewRevision ? patchScopeSeed ?? reviewedArchitectureSeed(reviewRevisionSource, definition, revisionContext) : null;
     if (reviewRevision && !reviewedRevisionSeed) throw new InputError("原方案与独立评审来源不能完整核验，请保留材料检查；不能建立替代修订。");
     const feedbackSeed = feedbackRepairSeed(previous, attemptHistory, definition, revisionContext);
     let revisionSeed = architectureRevisionSeed(previous, definition, revisionContext)
       ?? interruptedArchitectureRevisionSeed(previous, attemptHistory, definition, revisionContext);
     revisionSeed = await rejectedFidelityArchitectureRevisionSeed(previous, attemptHistory, definition, revisionContext,
       { storage: this.storage, cwd: this.cwd, signal })
-      ?? fidelityArchitectureRevisionSeed(previous, attemptHistory, definition, revisionContext)
+      ?? fidelitySeed
       ?? interruptedArchitectureReviewSeed(previous, definition, revisionContext, revisionSeed) ?? revisionSeed;
     if (feedbackSeed) revisionSeed = feedbackSeed;
     if (reviewRevision) revisionSeed = reviewRevisionContinuationSeed(previous, definition, revisionContext,
       reviewedRevisionSeed, savedReviewRevision);
+    if (fidelityRevisionSource && revisionSeed?.fidelityRevision?.source.evidenceHash !== fidelitySeed?.fidelityRevision?.source.evidenceHash)
+      throw new InputError("当前修订任务与已核验的范围否定不符，不能自动换用其他来源。");
     // An interrupted first design owns its progress; an older full candidate must not replace it.
     if (!reviewRevision && designProgressSource && !designProgressSource.design && !designProgressSource.designProgressCheckpoint?.revisionHash
       && !revisionSeed?.fidelityRevision)
@@ -1724,7 +1751,7 @@ export class ArchitectureDesigner {
       ...(revisionSeed?.developmentRevision ? { developmentRevision: revisionSeed.developmentRevision } : {}),
       createdAt: new Date().toISOString() };
     if (reviewRevision && !savedReviewRevision) {
-      record.reviewRevisionCheckpoint = createArchitectureReviewRevision(record, reviewRevisionSource, candidateSchema);
+      record.reviewRevisionCheckpoint = createArchitectureReviewRevision(record, reviewRevisionSource, candidateSchema, patchScopeSeed?.fidelityRevision);
       record.reviewRevisionSource = designHash(record.reviewRevisionCheckpoint.source);
     }
     const feedbackContext = { requirements, runtimeCapabilities, acceptanceAdapterGuide: ACCEPTANCE_ADAPTER_GUIDE,
@@ -1752,32 +1779,35 @@ export class ArchitectureDesigner {
       if (frozenReviewSource.feedbackLedger !== undefined) record.feedbackLedger = structuredClone(frozenReviewSource.feedbackLedger);
       else delete record.feedbackLedger;
     }
-    if (reviewRetry) {
-      if (!revisionSeed?.reviewPending) throw new InputError("方案已有新的待修问题，不能用手动续评跳过修订。");
-      // Persist the authorization together with the exact frozen review and its cumulative progress.
+    const resumingJudgment = frozenReviewSource?.fidelityJudgmentCheckpoint !== undefined;
+    if (reviewRetry || resumingJudgment) {
+      if (!revisionSeed?.reviewPending || resumingJudgment && revisionSeed.mainReviewCheckpoint?.fidelityStatus !== "pending")
+        throw new InputError("续评缺少匹配的冻结主评审或已有新的待修问题。");
+      // Even the first save of a continuation must survive a restart with its exact receipts and counters.
       const version = record.version, createdAt = record.createdAt, source = record.revisionSource;
-      Object.assign(record, structuredClone(previous), { version, createdAt, revisionSource: source,
-        status: "evaluating", delivery: "blocked", reviewRequestPolicy: "task_rejections", summary: "正在继续独立评审", reviewRetryCheckpoint });
+      Object.assign(record, structuredClone(resumingJudgment ? frozenReviewSource : previous), { version, createdAt, revisionSource: source,
+        status: "evaluating", delivery: "blocked", reviewRequestPolicy: "task_rejections", summary: "正在继续独立评审",
+        ...(reviewRetry ? { reviewRetryCheckpoint } : {}) });
       delete record.designRecovery;
       delete record.diagnostic;
       delete record.reviewDiagnostics;
       const progress = revisionSeed.reviewProgressCheckpoint;
-      if (!progress) throw new InputError("手动续评的已保存检查无法恢复，不能清空进度。");
+      if (!progress) throw new InputError("续评的已保存检查无法恢复，不能清空进度。");
       record.reviewProgressCheckpoint = createReviewProgressCheckpoint(record, progress.review, progress.modelCalls,
         { origin: progress.origin, diagnostic: progress.diagnostic, ...(progress.parts ? { parts: progress.parts } : {}),
           ...(progress.rejectedInput !== undefined ? { rejectedInput: progress.rejectedInput } : {}),
           ...(progress.rejectedParts !== undefined ? { rejectedParts: progress.rejectedParts } : {}) });
-      if (!record.reviewProgressCheckpoint) throw new InputError("手动续评的已保存检查无法恢复，不能清空进度。");
+      if (!record.reviewProgressCheckpoint) throw new InputError("续评的已保存检查无法恢复，不能清空进度。");
       if (revisionSeed.mainReviewCheckpoint) {
         const main = revisionSeed.mainReviewCheckpoint;
         record.mainReviewCheckpoint = createMainReviewCheckpoint(record, main.review, main.modelCalls,
           { fidelityStatus: main.fidelityStatus, fidelityEvidence: main.fidelityEvidence });
-        if (!record.mainReviewCheckpoint) throw new InputError("手动续评的主评审无法恢复。");
+        if (!record.mainReviewCheckpoint) throw new InputError("续评的主评审无法恢复。");
       }
       if (revisionSeed.requirementFidelityProgress) {
         const fidelity = revisionSeed.requirementFidelityProgress;
         record.requirementFidelityProgress = createArchitectureFidelityProgress(record, fidelity.state, fidelity.parentModelCalls);
-        if (!record.requirementFidelityProgress) throw new InputError("手动续评的范围复核无法恢复。");
+        if (!record.requirementFidelityProgress) throw new InputError("续评的范围复核无法恢复。");
       }
     }
     const stageBinding = { agentId: record.agentId, sourceFingerprint: record.sourceFingerprint,
@@ -1914,7 +1944,7 @@ export class ArchitectureDesigner {
       validateArchitectureFeedbackCoverage(feedbackLedger(record.feedbackLedger));
       let revisionAssessment: Awaited<ReturnType<typeof judgeArchitectureReviewGroups>> | undefined;
       let revisionAssessmentContext: unknown;
-      if (reviewRevision && !reviewRetry && reviewRevisionSource?.reviewDispatchCheckpoint
+      if (reviewRevision && !reviewRetry && !patchScopeSeed && reviewRevisionSource?.reviewDispatchCheckpoint
         && (!savedReviewRevision || !savedReviewRevision.result && !savedReviewRevision.dispatch?.groups.some(group => group.result))
         && (architectureGroupJevEnabled(this.config) || record.reviewRevisionJudgment !== undefined)) {
         const subject = structuredClone(reviewRevisionSource);
@@ -2016,7 +2046,7 @@ export class ArchitectureDesigner {
                 ? { replacesRevisionHash: objectFields(record.revisionSource?.fidelityRouting).replacesRevisionHash } : {}) } } : {}) }) : null;
         const revisedCandidate = !resumeReview && reviewRevision ? revisionAssessment?.review.verdict === "pass"
           ? validateDesign(reviewRevisionSource!.design, context(), "stored") : await runArchitectureReviewRevision({ record, source: reviewRevisionSource,
-          candidateSchema, validate: (value, origin) => validateDesign(value, context(), origin), signal,
+          candidateSchema, fidelity: patchScopeSeed?.fidelityRevision, validate: (value, origin) => validateDesign(value, context(), origin), signal,
           runWorker: async worker => runRepairAgent({ worker: revisionAssessment ? { ...worker, issues: worker.issues.map(item => {
             const original = reviewRevisionSource!.issues.filter(issue => issue.blocking)[Number(item.id.replace("issue_", "")) - 1];
             const decision = original && revisionAssessment.review.issues.find(issue => issue.id === original.id);
@@ -2195,10 +2225,11 @@ export class ArchitectureDesigner {
           await this.save(record);
         };
         const resumeMainReview = savedMainReview?.fidelityStatus === "pending" ? savedMainReview : undefined;
+        if (record.fidelityJudgmentCheckpoint && !resumeMainReview) throw new InputError("范围裁决缺少匹配的主评审，不能重开复核。");
         let resumeReviewProgress = savedMainReview ? undefined : savedProgress;
         if (reviewRetry && (!savedProgress || !readArchitectureReviewRetry(record)))
           throw new InputError("手动续评的冻结材料或累计用量已变化，不能重开评审。");
-        let savedFidelityProgress;
+        let savedFidelityProgress: ReturnType<typeof readArchitectureFidelityProgress> | undefined;
         if (resumeMainReview && Object.hasOwn(revisionSeed ?? {}, "requirementFidelityProgress")) {
           savedFidelityProgress = revisionSeed!.requirementFidelityProgress;
           if (!savedFidelityProgress || !architectureFidelityProgressMatches(savedFidelityProgress, record))
@@ -2283,6 +2314,7 @@ export class ArchitectureDesigner {
             savedFidelityProgress?.parentModelCalls ?? 0),
           resumeReviewProgress,
           resumeFidelityProgress: savedFidelityProgress,
+          resumeFidelityReport: record.fidelityJudgmentCheckpoint?.original,
           getFidelitySessionStorage: async () => {
             const checkpoint = readMainReviewCheckpoint(record);
             if (!checkpoint) throw new InputError("范围复核缺少有效主评审绑定");
@@ -2312,12 +2344,31 @@ export class ArchitectureDesigner {
             signal?.throwIfAborted();
           },
           onMainReviewBudget: saveMainReviewBudget,
-          onFidelity: async (evidence) => {
+          onFidelity: async (original, fidelityContext) => {
+            let evidence = original;
+            if (record.fidelityJudgmentCheckpoint !== undefined || original.verdict !== "preserved" && original.restrictions.length && architectureGroupJevEnabled(this.config)) {
+              const parent = readMainReviewCheckpoint(record);
+              if (!parent || !evidenceContext) throw new InputError("范围裁决缺少有效的主评审或冻结材料。");
+              onProgress({ type: "status", phase: "evaluating", label: "正在逐条核对范围复核提出的限制…" });
+              evidence = await judgeArchitectureFidelity({ config: this.config, original, parent, context: evidenceContext,
+                checkpoint: record.fidelityJudgmentCheckpoint, signal, save: async checkpoint => {
+                  const before = record.fidelityJudgmentCheckpoint;
+                  record.fidelityJudgmentCheckpoint = checkpoint;
+                  try { await this.save(record); } catch (error) {
+                    if (before) record.fidelityJudgmentCheckpoint = before; else delete record.fidelityJudgmentCheckpoint;
+                    throw error;
+                  }
+                } });
+              const checked = diagnoseStoredFidelityReport(fidelityContext, evidence, savedFidelityProgress?.state.schemaHash);
+              if (!checked.valid) throw new ArchitectureError("范围裁决后的结论未通过冻结平台事实与提交校验。", {
+                stage: "architecture", role: "reviewer", phase: "evaluating", reason: "scope_evaluation_incomplete", issues: checked.issues });
+            }
             record.requirementFidelity = evidence;
             if (evidence.verdict !== "preserved" && record.mainReviewCheckpoint)
               record.mainReviewCheckpoint = createMainReviewCheckpoint(record, record.mainReviewCheckpoint.review, record.mainReviewCheckpoint.modelCalls,
                 { fidelityStatus: "not_preserved", fidelityEvidence: evidence });
             await this.save(record);
+            return evidence;
           },
           onDiagnostics: async (diagnostic) => {
             if (diagnostic.mainReviewCheckpointEligible === false) delete record.mainReviewCheckpoint;

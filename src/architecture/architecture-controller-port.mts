@@ -27,7 +27,7 @@ export interface StoredArchitectureRecord extends UnknownRecord {
   reviewProgressCheckpoint?: UnknownRecord | null; mainReviewCheckpoint?: UnknownRecord | null; requirementFidelityProgress?: UnknownRecord | null;
   reviewRevisionCheckpoint?: UnknownRecord | null; reviewRetryCheckpoint?: UnknownRecord | null; reviewRevisionSource?: string; revisionSource?: UnknownRecord;
   reviewDispatchCheckpoint?: unknown; reviewDispatchSource?: string;
-  reviewJudgmentCheckpoint?: unknown;
+  reviewJudgmentCheckpoint?: unknown; fidelityJudgmentCheckpoint?: import("../contracts/architecture.mjs").FidelityJudgmentCheckpoint;
   requirementFidelity?: UnknownRecord; designRecovery?: UnknownRecord;
   developmentRevision?: unknown;
   feedbackLedger?: unknown;
@@ -37,6 +37,7 @@ export interface StoredArchitectureRecord extends UnknownRecord {
 export interface ArchitectureOptions { config: ModelConfig; cwd: string; dataDir: string; sessionFactory?: SessionFactory; handoffSessionFactory?: VerificationSessionFactory; fidelitySessionFactory?: VerificationSessionFactory;
   research?: { search(query: unknown, options?: { signal?: AbortSignal | undefined }): Promise<{ sources: EvidenceItem[]; gaps: string[] }> }; storage?: AgentStoragePort; web?: WebCapabilityPort }
 export interface ArchitectureDesignOptions { signal?: AbortSignal | undefined; onProgress?: Progress | undefined; consultation?: Consultation | undefined; developmentFailure?: unknown; historicalPlanningReference?: unknown; architectureRepair?: unknown;
+  fidelityRevisionSource?: { version: number; candidateHash: string };
   publishedArchitecture?: { version: number; candidateHash: string };
   runInstructionSample?: (instructions: string, sample: string, signal?: AbortSignal, onModelCall?: import("../runtime/execution-port.mjs").ExecutionOptions["onModelCall"]) => Promise<string> }
 export interface HandoffResult { needsInput: RequirementIssue[] }
@@ -46,7 +47,9 @@ export interface ArchitectureRoleOptions<T = unknown> { role: string; agentId?: 
   assembledReview?: T | undefined;
   tools?: NeumaTool[]; signal?: AbortSignal | undefined; onProgress?: Progress | undefined; allowHandoff?: boolean; reviewEvidenceContext?: unknown;
   recoverReviewReferences?: (messages: readonly SessionMessage[]) => UnknownRecord | undefined;
-  onFidelity?: (value: Awaited<ReturnType<typeof import("./requirement-fidelity.mjs").verifyRequirementFidelity>>) => unknown | Promise<unknown>; onDiagnostics?: (value: ArchitectureRoleDiagnostic) => unknown | Promise<unknown>;
+  resumeFidelityReport?: import("../contracts/architecture.mjs").FidelityReport | undefined;
+  onFidelity?: (value: import("../contracts/architecture.mjs").FidelityReport, context: unknown) => Promise<import("../contracts/architecture.mjs").FidelityReport | void> | void;
+  onDiagnostics?: (value: ArchitectureRoleDiagnostic) => unknown | Promise<unknown>;
   editableDesign?: unknown; onMainReviewValidated?: (value: T, turns: number) => unknown | Promise<unknown>; onMainReviewBudget?: (turns: number) => unknown | Promise<unknown>;
   resumeMainReview?: ReturnType<typeof import("./architecture-main-review-checkpoint.mjs").readMainReviewCheckpoint> | undefined; initialModelCalls?: number; resumeReviewProgress?: ReviewRoleProgress | null | undefined; onReviewProgress?: (value: { review?: unknown; origin?: string; parts?: unknown; rejectedParts?: unknown; rejectedInput?: unknown; modelCalls: number; diagnostic?: import("../contracts/architecture.mjs").ReviewDiagnostic }) => unknown | Promise<unknown>;
   getFidelitySessionStorage?: () => SessionStorage | Promise<SessionStorage>; resumeFidelityProgress?: ReturnType<typeof import("./architecture-fidelity-progress.mjs").readArchitectureFidelityProgress> | undefined; onFidelityProgress?: (value: unknown, turns: number) => unknown | Promise<unknown>;

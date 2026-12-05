@@ -15,7 +15,7 @@ import type { ModelConfig } from "../../src/contracts/model.mjs";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
+import { ArchitectureDesigner, ArchitectureError } from "../../src/architecture/architecture.mjs";
 import { designSubmissionCounts, readDesignSubmissionPolicy } from "../../src/architecture/architecture-design-rejections.mjs";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { createPlatformSnapshot, validatePlatformMetadata } from "../../src/architecture/platform-contract.mjs";
@@ -31,6 +31,7 @@ import { createArchitectureReviewRetry, createArchitectureReviewTestRetry } from
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { architectureStageSubmission } from "../helpers/architecture-stages.mjs";
 import { fidelityResult } from "../helpers/fidelity.mjs";
+import { failureFields } from "../helpers/failure-fields.mjs";
 import { fixtureMaterialSources, readModelContextSection } from "../helpers/model-context.mjs";
 import type { NeumaPiSession, PiSessionOptions } from "../../src/runtime/pi-port.mjs";
 import type { ArchitectureBase } from "../../src/contracts/architecture.mjs";
@@ -62,9 +63,10 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
   consultBeforeBlueprint = false, failConsultation = false, omitBlueprintRequirement = false, stallModule = false,
   acceptanceCount = 0, failReviewSlice = false, malformedReviewSlice = false, autoCorrectSlice = false, mixedFormatSlice = false,
   readReviewPages = false, rejectSlice = false, reviewSliceJson = false, legacyModuleContext = false, compactHandoffs = false, malformedCoverage = false,
-  interruptIntegration = false, truncateBlueprint = false, encodedIntegrationValue = false, mixedScopeReferences = false } = {}) {
+  interruptIntegration = false, truncateBlueprint = false, encodedIntegrationValue = false, mixedScopeReferences = false,
+  scopeRejections = 0, scopeVariants = Infinity } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-design-native-")), requests: { kind: string; body: FixtureChatRequest }[] = [], errors: ((unknown))[] = [], sessions: ({ "session": (NeumaPiSession); "options": (PiSessionOptions); })[] = [], researchCalls: ((unknown))[] = [];
-  const state = { sampleDropsEvidence: false, invalidSample: false, failModule, rejectReview, researchBeforeBlueprint, rejectModuleCalls, formatModuleCalls, rejectIntegrationCalls, failRevisionCalls, failRevisedReview,
+  const state = { sampleDropsEvidence: false, invalidSample: false, scopeReports: 0, failModule, rejectReview, researchBeforeBlueprint, rejectModuleCalls, formatModuleCalls, rejectIntegrationCalls, failRevisionCalls, failRevisedReview,
     programBlocker, researchIssued: false, consultationIssued: false, reviewRejected: false, malformedSliceSubmitted: false, malformedSliceInterrupted: false, formatSliceCalls: 0,
     blueprintDraft: null as Record<string, unknown> | null, blueprintAllocation: null as Record<string, unknown> | null, blueprintPatched: false,
     blueprintRawRejected: false, blueprintRawFeedback: "",
@@ -168,6 +170,8 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
           if (stage === "blueprint" && acceptanceCount) candidate.acceptance = Array.from({ length: acceptanceCount }, (_, i) => ({
             ...candidate.acceptance[i % candidate.acceptance.length]!, id: `case_${i}` }));
           if (stage === "module" && state.reviewRejected) candidate.components[0]!.purpose = "完整逐条归纳已确认工作记录并标记缺失项";
+          if (stage === "module" && scopeRejections)
+            candidate.acceptance[0]!.expected = `保留全部记录并标出缺失项，核对第 ${state.scopeReports % scopeVariants + 1} 处交付约束。`;
           const submission = compactHandoffs && stage === "integration"
             ? { name: stageNames.integration, args: { baseHash: payload.baseHash, path: "/instructions", value: candidate.instructions } }
             : architectureStageSubmission({ tools: Object.fromEntries(names.map((toolName) => [toolName, { name: toolName }])), payload, candidate });
@@ -285,7 +289,8 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
       } else if (kind === "review_revision") {
         const payload = payloads.findLast((row) => row.pipelineStage === "review_revision" && row.baseCandidate);
         assert.ok(payload); name = "submit_architecture_review_revision";
-        args = { baseHash: payload.baseHash, path: "/components/0/purpose", value: "完整逐条归纳已确认工作记录并标记缺失项" };
+        args = state.scopeReports ? { baseHash: payload.baseHash, path: "/acceptance/0/expected", value: "完整交付全部记录，缺失项单列。" }
+          : { baseHash: payload.baseHash, path: "/components/0/purpose", value: "完整逐条归纳已确认工作记录并标记缺失项" };
       } else if (kind === "reviewer") {
         const payload = payloads.findLast((row) => row.design && row.candidateHash);
         assert.ok(payload); name = "submit_architecture_review";
@@ -311,7 +316,10 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
         }
       } else {
         const payload = payloads.findLast((row) => row.contextHash && row.candidate);
-        assert.ok(payload); name = "submit_requirement_fidelity"; args = fidelityResult(payload);
+        assert.ok(payload); name = "submit_requirement_fidelity";
+        const narrowed = state.scopeReports < scopeRejections;
+        if (narrowed) state.scopeReports++;
+        args = fidelityResult(payload, narrowed ? "narrowed" : "preserved", { candidatePath: "/acceptance/0/expected" });
       }
       const reviewNode = ["review_slice", "reviewer", "fidelity"].includes(kind);
       if (kind === "fidelity" && autoCorrectSlice && !body.messages.some(row => row.role === "tool")) {
@@ -1218,6 +1226,55 @@ test("已完结的本组 JEV 打回直接进入原候选局部修订，零重复
   assert.deepEqual((await f.designer.getVersion(f.definition.id, source.version))!.reviewJudgmentCheckpoint, source.reviewJudgmentCheckpoint);
 });
 
+test("范围 JEV 中断后从落盘原报告续判，全部撤销即可交付原候选", { timeout: 30000 }, async t => {
+  const f = await fixture(t, { scopeRejections: 1 }), agents = await normalBuild(t, f);
+  f.designer.config.jevApiKey = "fixture-only";
+  const localFetch = globalThis.fetch;
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "127.0.0.1") return localFetch(input, init);
+    assert.equal(url.href, "https://api.typesafe.ai/v1/systemone");
+    assert.equal(JSON.parse(String(init?.body)).state.objection.candidatePath, "/acceptance/0/expected");
+    if (++requests === 1) return Promise.resolve(Response.json({ answers: {} }));
+    if (requests === 2) return Promise.resolve(Response.json({}, { status: 400 }));
+    const score = { type: "score", score: 2, confidence: 1, probabilities: { 0: 0, 1: 0, 2: 1, 3: 0, 4: 0 } };
+    return Promise.resolve(Response.json({ answers: { necessity: score, strictness: score } }));
+  });
+  await assert.rejects(agents.build(f.definition), error => failureFields(error).diagnostic?.reason === "fidelity_judgment_request");
+  const first = (await f.designer.get(f.definition.id))!;
+  assert.equal(first.mainReviewCheckpoint?.fidelityStatus, "pending");
+  const count = f.requests.length, original = first.fidelityJudgmentCheckpoint!;
+  assert.equal(original.original.verdict, "narrowed"); assert.equal(original.receipts[0]!.attempts, 2);
+  await agents.close(); await f.reload();
+  const atRestart = new PrototypeAgents({ config: f.config, cwd: f.root, dataDir: f.dataDir, architecture: f.designer });
+  await atRestart.ready;
+  const save = f.designer.save.bind(f.designer);
+  t.mock.method(f.designer, "save", async (record: Parameters<typeof save>[0]) => {
+    await save(record);
+    throw new Error("模拟续判版本首次落盘后退出");
+  });
+  await assert.rejects(atRestart.build(f.definition));
+  const interrupted = (await f.designer.getVersion(f.definition.id, first.version + 1))!;
+  assert.deepEqual(interrupted.fidelityJudgmentCheckpoint, original);
+  assert.equal(interrupted.mainReviewCheckpoint?.modelCalls, first.mainReviewCheckpoint?.modelCalls);
+  await atRestart.close(); await f.reload();
+  delete f.designer.config.jevApiKey;
+  const restarted = new PrototypeAgents({ config: f.config, cwd: f.root, dataDir: f.dataDir, architecture: f.designer });
+  await restarted.ready; t.after(() => restarted.close());
+  await assert.rejects(restarted.build(f.definition), error => failureFields(error).diagnostic?.providerReason === "not_configured");
+  f.designer.config.jevApiKey = "fixture-only";
+  const result = await restarted.build(f.definition), record = result.architecture!;
+  assert.equal(record.status, "passed"); assert.equal(result.agent?.status, "ready");
+  assert.equal(record.candidateHash, first.candidateHash); assert.equal(record.requirementFidelity?.verdict, "preserved");
+  const settled = record.fidelityJudgmentCheckpoint!;
+  assert.deepEqual(settled.original, original.original); assert.equal(settled.receipts[0]!.formatFailures, 1);
+  assert.deepEqual(settled.receipts[0]!.responses.map(row => row.attempt), [1, 3]);
+  assert.deepEqual(settled.receipts[0]!.transportFailures, [{ attempt: 2, reason: "http", httpStatus: 400 }]);
+  assert.deepEqual((await f.designer.getVersion(f.definition.id, first.version))?.fidelityJudgmentCheckpoint, original);
+  assert.equal(f.requests.length, count, "主评审和原范围模型均无需重新请求");
+});
+
 test("普通制作汇总子组负评后自动局部修订，重新评审及范围复核通过才交付", { timeout: 30000 }, async t => {
   const f = await fixture(t, { rejectReview: true, acceptanceCount: 13 });
   const agents = await normalBuild(t, f), progress: unknown[] = [];
@@ -1233,12 +1290,78 @@ test("普通制作汇总子组负评后自动局部修订，重新评审及范�
   const slices = readReviewTaskCheckpoint(objectFields(reviewed!.reviewDispatchCheckpoint).dispatch).groups;
   assert.ok(slices.some(group => group.result!.updates.some(update => recordArray(objectFields(objectFields(update.value).parts).checks)
     .some(check => check.id === "verification" && check.passed === false))));
-  assert.ok(progress.some(event => objectFields(event).label === "主评审提出修改意见，正在修订方案并重新评审…"));
+  assert.ok(progress.some(event => /主评审.*1\/3/.test(String(objectFields(event).label))));
   for (const kind of ["blueprint", "module", "integration", "review_revision"])
     assert.equal(f.requests.filter(request => request.kind === kind).length, 1);
   assert.equal(f.requests.filter(request => request.kind === "reviewer").length, 2);
   assert.equal(f.requests.filter(request => request.kind === "fidelity").length, 1);
   assert.deepEqual(f.errors, []);
+});
+
+test("普通制作从范围否定修复到轻量激活，保留每版来源及实际阶段用量", async t => {
+  for (const rejectReview of [false, true]) await t.test(rejectReview ? "主评审补丁后再修范围" : "范围退回责任模块", async t => {
+    const f = await fixture(t, { rejectReview, scopeRejections: 1 }), agents = await normalBuild(t, f), labels: string[] = [];
+    const built = await agents.build(f.definition, { onProgress: event => labels.push(String(objectFields(event).label)) });
+    assert.equal(built.agent?.status, "ready"); assert.equal(built.architecture?.delivery, "ready");
+    const version = rejectReview ? 3 : 2;
+    assert.equal(built.architecture?.version, version);
+    const stopped = (await f.designer.getVersion(f.definition.id, version - 1))!;
+    assert.equal(stopped.diagnostic?.reason, "scope_not_preserved");
+    assert.notEqual(stopped.candidateHash, built.architecture.candidateHash);
+    assert.equal(f.requests.filter(row => row.kind === "fidelity").length, 2);
+    assert.ok(labels.some(label => label.includes("范围复核") && label.includes((version - 1) + "/3")));
+    if (rejectReview) {
+      assert.equal((await f.designer.getVersion(f.definition.id, 1))?.status, "needs_changes");
+      assert.deepEqual(built.architecture.design!.components, stopped.design!.components);
+      assert.deepEqual(built.architecture.designProgressCheckpoint, stopped.designProgressCheckpoint);
+      assert.match(built.architecture.design!.acceptance[0]!.expected, /缺失项单列/);
+    } else {
+      assert.equal(f.requests.filter(row => row.kind === "module").length, 2);
+      assert.equal(f.requests.filter(row => row.kind === "blueprint").length, 1);
+      assert.ok(Number(built.architecture.designProgressCheckpoint!.modelCalls) > Number(stopped.designProgressCheckpoint!.modelCalls));
+    }
+    assert.deepEqual(f.errors, []);
+  });
+});
+
+test("范围修订达到三轮、交回相同候选或用户停止时保留真实停点", async t => {
+  for (const mode of ["cap", "unchanged", "cycle", "cancel"] as const) await t.test(mode, async t => {
+    const f = await fixture(t, { scopeRejections: 5, scopeVariants: mode === "unchanged" ? 1 : mode === "cycle" ? 2 : Infinity });
+    const agents = await normalBuild(t, f), controller = new AbortController(), rounds: string[] = [];
+    await assert.rejects(agents.build(f.definition, { signal: controller.signal, onProgress: event => {
+      const label = String(objectFields(event).label);
+      if (label.includes("自动修订")) { rounds.push(label); if (mode === "cancel") controller.abort(); }
+    } }), error => failureFields(error).diagnostic?.reason === (mode === "cancel" ? "cancelled" : "scope_not_preserved"));
+    const latest = (await f.designer.get(f.definition.id))!;
+    const versions = { cap: 4, cancel: 1, cycle: 3, unchanged: 2 };
+    assert.equal(latest.version, versions[mode]);
+    assert.equal(rounds.length, mode === "cancel" ? 1 : latest.version - 1);
+    assert.equal(f.requests.filter(row => row.kind === "fidelity").length, mode === "unchanged" ? 1 : latest.version);
+    assert.equal(latest.status, "failed"); assert.equal(latest.diagnostic?.reason, "scope_not_preserved");
+    assert.equal(await agents.get(f.definition.id), null);
+  });
+});
+
+test("制作原样返回返需、不可行和缺证据，保留未核验范围否定与连接错误", async t => {
+  const f = await fixture(t), agents = await normalBuild(t, f);
+  const base = await f.run();
+  for (const status of ["needs_input", "infeasible", "needs_evidence", "cancelled", "scope_not_preserved", "api_connection", "review_revision_unchanged"]) {
+    const stopped = { ...base, status, delivery: "blocked", version: base.version + 1 };
+    const failure = new ArchitectureError("固定的架构诊断", { stage: "architecture", reason: status });
+    const throws = ["scope_not_preserved", "api_connection", "review_revision_unchanged"].includes(status);
+    const design = t.mock.method(f.designer, "design", async () => {
+      if (throws) throw failure;
+      return stopped;
+    });
+    const labels: string[] = [];
+    const build = agents.build(f.definition, { onProgress: event => labels.push(String(objectFields(event).label)) });
+    if (throws) await assert.rejects(build, error => error === failure);
+    else assert.equal((await build).architecture?.status, status);
+    assert.equal(design.mock.callCount(), 1, status);
+    assert.ok(!labels.some(label => label.includes("自动修订")), status);
+    design.mock.restore();
+  }
+  assert.equal(await agents.get(f.definition.id), null);
 });
 
 test("自动修订中断保留原负评，重启续用原会话及额度，仍有阻断时停止", { timeout: 30000 }, async t => {

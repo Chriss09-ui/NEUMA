@@ -9,8 +9,10 @@ import { readMainReviewCheckpoint } from "./architecture-main-review-checkpoint.
 import { readReviewProgressCheckpoint, readLegacyReviewProgressCheckpoint } from "./architecture-review-progress.mjs";
 import { readArchitectureFidelityProgress } from "./architecture-fidelity-progress.mjs";
 import { validateArchitecturePriorFindings } from "./architecture-prior-findings.mjs";
-import { diagnoseRequirementFidelitySubmission } from "./requirement-fidelity.mjs";
+import { diagnoseRequirementFidelitySubmission, diagnoseStoredFidelityReport } from "./requirement-fidelity.mjs";
 import { architectureFidelityContextVersion, architectureRecordFidelityContext } from "./architecture-fidelity-context.mjs";
+import { verifyFidelityJudgment } from "./architecture-fidelity-judgment.mjs";
+import type { FidelityJudgmentCheckpoint } from "../contracts/architecture.mjs";
 
 const reviewSourceFields = ["candidate", "requirements", "runtimeCapabilities", "evidence", "confirmedRequirementContext",
   "deferredVerifications", "acceptanceAdapterGuide", "contextManifest"];
@@ -47,6 +49,12 @@ export function readArchitectureFidelityRevision(record: unknown, evidenceInput:
     if (Object.hasOwn(objectFields(record), "reviewProgressCheckpoint") && !progress || Object.hasOwn(objectFields(record), "requirementFidelityProgress") && !fidelity) return null;
     const schemaHash = fidelity?.state.schemaHash ?? diagnoseRequirementFidelitySubmission(context, null).schemaHash;
     const checked = diagnoseRequirementFidelitySubmission(context, submission, { canonical: true, schemaHash });
+    if (Object.hasOwn(objectFields(record), "fidelityJudgmentCheckpoint")) {
+      const judged = own(record, "fidelityJudgmentCheckpoint") as FidelityJudgmentCheckpoint;
+      verifyFidelityJudgment(judged, { original: judged.original, parent: checkpoint, context: evidenceContext });
+      if (!judged.effective || designHash(judged.effective) !== designHash(evidence)) return null;
+      if (!diagnoseStoredFidelityReport(context, judged.original, schemaHash).valid) return null;
+    }
     if (!checked.valid || evidence.fidelityDiagnostic && (objectFields(evidence.fidelityDiagnostic).schemaVersion !== 1
       || objectFields(evidence.fidelityDiagnostic).contextVersion !== contextVersion || objectFields(evidence.fidelityDiagnostic).contextHash !== checked.contextHash
       || objectFields(evidence.fidelityDiagnostic).modelCalls !== evidence.modelCalls || objectFields(evidence.fidelityDiagnostic).stopReason !== "submitted")) return null;

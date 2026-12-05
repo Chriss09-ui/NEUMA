@@ -531,7 +531,10 @@ async function pauseBeforeRetry(attempt: number, signal: AbortSignal, response?:
   }
 }
 
-interface JevDecisionAttempts { onAttempt(attempt: number): Promise<void> }
+interface JevDecisionAttempts {
+  onAttempt(attempt: number): Promise<void>;
+  onTransportFailure?(failure: { reason: "connection" | "http" | "response_read"; httpStatus?: number }): Promise<void>;
+}
 
 async function postJson(url: string, body: unknown, apiKey: string, options: ModelIdleTimeoutOptions, fetchImpl: FetchPort<ModelResponseTransport>, label: string, retryTransient = false, externalSignal?: AbortSignal, decision?: JevDecisionAttempts): Promise<unknown> {
   const signal = externalSignal ?? new AbortController().signal;
@@ -552,6 +555,7 @@ async function postJson(url: string, body: unknown, apiKey: string, options: Mod
         signal,
       });
     } catch (error) {
+      await decision?.onTransportFailure?.({ reason: "connection" });
       if (attempt < maxAttempts && retryableTransport(error, signal)
         && await pauseBeforeRetry(attempt, signal)) {
         continue;
@@ -560,6 +564,7 @@ async function postJson(url: string, body: unknown, apiKey: string, options: Mod
     }
     if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
     if (!response.ok) {
+      await decision?.onTransportFailure?.({ reason: "http", httpStatus: response.status! });
       if (attempt < maxAttempts && retryableStatus(response.status!)
         && await pauseBeforeRetry(attempt, signal, response, () => discardErrorBody(response.body))) continue;
       const detail = await readHttpErrorDetail(response, apiKey);
@@ -570,6 +575,7 @@ async function postJson(url: string, body: unknown, apiKey: string, options: Mod
     try {
       content = await response.text!();
     } catch (error) {
+      await decision?.onTransportFailure?.({ reason: "response_read" });
       if (attempt < maxAttempts && retryableTransport(error, signal)
         && await pauseBeforeRetry(attempt, signal)) {
         continue;

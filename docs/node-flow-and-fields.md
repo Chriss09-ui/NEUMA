@@ -107,6 +107,8 @@
 
 架构节点等待主模型超时时，运行时把阶段与收包统计交给宿主，宿主写入失败记录的 `diagnostic.modelTransport`。`phase` 的 `auth` 表示 Vertex 正在取 Google 本机凭据，`headers` 表示已调用模型 HTTP 传输并在等响应头，`body` 表示已收到响应头并在等正文。默认连续等待上限为 300 秒（5 分钟）。旧记录保留原阶段与数值，早期 Vertex 记录的 `headers` 也可能包含取凭据等待。[字段与计时口径](../ARCHITECTURE.md#41-角色与预算)
 
+蓝图、模块与整合共用平台的文件回执和降级交付规则。轻量文件工具与 `ctx.files` 均按原文件返回 `integrity.sha256/bytes/utf16Units`。同一文件读写摘要及字节数匹配即可交付，即使读取预览标记为脱敏。输入已提供但无法解析、含糊或无法求解时，当轮交付需求已约定的降级产物。必需输入完全缺失或需求明确要求先问时先澄清。[平台边界](../src/runtime/platform-boundaries.mts)
+
 ### 2.1 子节点：蓝图（blueprint）
 
 蓝图按设计者额度发请求，未知模型为 8192 tokens。模块和专项咨询按模块额度、整合按评审额度，三者均回退至 4096。精确绑定官方 Vertex Hydrogen 时，四个阶段都使用画像的 65,536 tokens 上限，匹配的显式画像可覆盖此值。选用官方 OpenAI Terra 时，四个阶段按 128,000 tokens 的输出上限申请。实际请求受当轮剩余上下文约束。这些额度属于模型请求参数，投递给节点的 `designModelBudget` 记录轮次和退回计数。[架构角色与预算](../ARCHITECTURE.md#41-角色与预算)
@@ -253,6 +255,18 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 评审的 `modelBudget` 使用 `policy:"task_rejections"`、`limit:null` 和累计请求数 `used`。格式、类型、字段和数量错误连续三轮时暂停，即使每轮错在不同字段也累计。其他可诊断的正式提交退回按同因三次处理。读取工具另记纠正机会。中断恢复沿用原分项、会话和已用次数。
 
 架构 JEV v5 的 `state.materials` 提供本条引用的来源、路径和原值，并补充相关组件、步骤、失败响应与验收。已提供正文的验收从 `acceptanceIndex` 去重，确认引文和待验证义务按需附带。两层的 `previousPolicy` 保存升级来源，已用请求次数和格式失败计数继续累计。
+
+### 独立范围复核与局部修订
+
+范围复核将 `contextHash,verdict,checks,restrictions` 提交给架构控制器。启用 JEV 或已有本次裁决检查点时，控制器逐条处理非 `preserved` 报告中的限制。
+
+| 交接 | 字段与用途 |
+| --- | --- |
+| 控制器 → 范围 JEV | `requirement` 和与其关联的 `confirmedRequirementContext,deferredVerifications`。另有 `materials[{source,path,value}]` 中的候选引用原值、`design` 顶层选择、`platformBoundaries` 和单条 `objection`。 |
+| JEV → 控制器 | `necessity,strictness` 两题有效评分换算为百分制。必要分 ≥75 且过严分 <50 为 `revise`，其余为 `pass`。每题独立预检 28,000 估算 tokens 与 64 KiB。 |
+| 控制器 → 修订或交付 | 可选的 `fidelityJudgmentCheckpoint` v1 保存 `bindingHash,original,receipts,effective,hash`。回执按限制原序保存材料摘要、模型、每次请求计数、各响应及对应尝试序号、`transportFailures` 中的传输失败、格式失败数与评分。全部撤销时 `requirementFidelity.verdict=preserved`。有保留项时，仅生效限制的 `candidatePath` 进入修订。 |
+
+普通制作共用三轮自动技术修订。每轮从已保存的 `needs_changes` 评审授权或 `scope_not_preserved` 生效限制建立下一版。修订后的候选重走完整程序检查、独立评审和范围复核。相同候选与原因重复、来源无效、需用户输入、不可行、证据不足、取消、连接失败或额度用尽时保留停点。模型会话与各责任节点的内容、格式退回独立累计。[范围裁决](../src/architecture/architecture-fidelity-judgment.mts) · [修订与恢复](../ARCHITECTURE.md#45-修订路径)
 
 ### 研发 JEV v5 逐条取材
 
@@ -539,6 +553,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 2.3 程序组装 | blueprint + modules | 基底候选及冲突清单 | 交整合节点，以 baseHash 绑定 |
 | 2.4 整合 | baseCandidate + baseHash + conflicts + policy | 单处或批量补丁，通过校验后形成候选 | →checkpoint.integration |
 | 3 独立评审 | CandidateDraft + requirements + evidence + 平台 | `ArchitectureReview`，当前已完成分组判定可供同一候选修订 | →review/attempts，配置 JEV 时另存 reviewJudgmentCheckpoint |
+| 3 范围复核 | 同候选的主评审、原需求、平台与范围报告 | 生效范围结论，具体阻塞位置交局部修订 | →requirementFidelity，可选 fidelityJudgmentCheckpoint |
 | 4.1 intake | PassedDevelopmentArchitecture | running/intake 记录 + 工作区 | development/records/ |
 | 4.2 planning | 冻结架构、需求，分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.3 implementing | 任务 + 授权 + 交接 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |

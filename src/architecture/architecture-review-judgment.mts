@@ -82,7 +82,7 @@ export function assembleArchitectureGroupReview(parts: ReviewParts): Architectur
     ? "各组分别检查和复核后，仍有必须修改的问题。" : "各组已分别通过，程序汇总完成；仍须独立需求范围复核。" };
 }
 
-function score(value: unknown): Score {
+export function architectureJudgmentScore(value: unknown): Score {
   const answer = objectFields(value), probabilities = objectFields(answer.probabilities);
   if (answer.type !== "score" || Object.keys(probabilities).sort().join() !== "0,1,2,3,4"
     || Object.values(probabilities).some(p => typeof p !== "number" || !Number.isFinite(p) || p < 0 || p > 1)
@@ -96,8 +96,12 @@ function score(value: unknown): Score {
   return { score: answer.score * 25, probabilities: p, confidence: answer.confidence };
 }
 
+export function architectureJudgmentRoute(necessity: number, strictness: number) {
+  return necessity >= routing.reviseNecessityAtLeast && strictness < routing.reviseStrictnessBelow ? "revise" : "pass";
+}
+
 function assess(response: unknown, version: PolicyVersion): Assessment {
-  const answers = objectFields(objectFields(response).answers), necessity = score(answers.necessity), strictness = score(answers.strictness);
+  const answers = objectFields(objectFields(response).answers), necessity = architectureJudgmentScore(answers.necessity), strictness = architectureJudgmentScore(answers.strictness);
   const basis = objectFields(answers.basis), p = objectFields(basis.probabilities);
   if (basis.type !== "choice" || !["supported", "contradicted", "unproven"].includes(String(basis.choice))
     || Object.keys(p).sort().join() !== "contradicted,supported,unproven"
@@ -105,7 +109,7 @@ function assess(response: unknown, version: PolicyVersion): Assessment {
     || Math.abs(Object.values(p).reduce<number>((sum, value) => sum + Number(value), 0) - 1) > .02)
     throw new InputError("JEV 依据判断结构无效。");
   if (version >= 3) return { necessity, strictness, basis: String(basis.choice),
-    route: necessity.score >= routing.reviseNecessityAtLeast && strictness.score < routing.reviseStrictnessBelow ? "revise" : "pass" };
+    route: architectureJudgmentRoute(necessity.score, strictness.score) };
   // Kept only to verify historical receipts. Current decisions never enter this branch.
   let route: Assessment["route"] = "recheck";
   const split = [necessity, strictness].some(a => a.probabilities["0"]! + a.probabilities["1"]! >= .25

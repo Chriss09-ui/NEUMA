@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import type { DevelopmentPlan, DevelopmentReview } from "../../src/contracts/development.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { developmentCaseFacts } from "../../src/development/development-case-facts.mjs";
@@ -188,6 +189,8 @@ test("相同冻结替身可沿原位置完整还原，独立输入计量与准�
   const facts = developmentCaseFacts(plan), issue = { ...developmentIssue("architecture"), candidatePaths: ["/cases/0", "/cases/1", "/cases/2"] };
   const state = callFixture(developmentJudgmentStateV5, undefined, [{ record: { architecture, tasks: [] } }, "group", "plan", issue,
     { plan, planHash: hashValue(plan), caseFacts: facts }, null]);
+  assert.equal(createHash("sha256").update(JSON.stringify(state.testCapabilities)).digest("hex"),
+    "bbb6a9a0555b64b1ff57f190b89cdb076f0da82bf5d4048358c927af1f99d755", "历史 v5 评分材料继续匹配已保存的回执");
   const roots: Record<string, unknown> = { caseFacts: structuredClone(state.programFacts.caseFacts), plan: { cases: [] } };
   for (const row of state.materials.filter(row => row.source === "plan" && /^\/cases\/\d+$/.test(row.path)))
     (objectFields(roots.plan).cases as unknown[])[Number(row.path.split("/")[2])] = structuredClone(row.value);

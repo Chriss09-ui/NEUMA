@@ -1,17 +1,15 @@
 import { nextReviewRejection } from "./architecture-review-protocol.mjs";
-import type { ReviewDiagnostic } from "../contracts/architecture.mjs";
+import type { FidelityCheck, FidelityReport, FidelityRestriction, RequirementItem, ReviewDiagnostic } from "../contracts/architecture.mjs";
 import { Ajv } from "ajv";
 import type { ValidateFunction } from "ajv";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ToolSchema, DiagnosticHint } from "../contracts/tools.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
-import type { RequirementItem } from "../contracts/architecture.mjs";
+import { PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
 import type { AssistantSessionMessage, SessionMessage, PiSessionPort, PiSessionOptions, VerificationSessionFactory, VerificationSessionPort, SessionStorage, NeumaTool } from "../runtime/execution-port.mjs";
 import { modelOutputLimitReceipt, type ModelOutputLimitReceipt } from "../runtime/execution-port.mjs";
 import { objectFields, isArray, isInteger } from "../runtime/type-boundary.mjs";
 interface FidelityContext extends UnknownRecord { requirements: RequirementItem[]; candidate?: unknown }
-interface FidelityCheck { requirementId: string; admissionPreserved: boolean; deliveryPreserved: boolean; newUnconfirmedRestriction: boolean }
-interface FidelityRestriction { candidatePath: string; requirementId: string; source: string; path: string; quote?: string; reason: string }
 interface ClaimRestriction { candidatePath: string; claimRef: { source: "requirements"; requirementId: string; offset?: number; length?: number }; reason: string }
 interface FidelityValue { contextHash: string; verdict: "preserved" | "narrowed" | "unproven"; checks: FidelityCheck[]; restrictions: FidelityRestriction[] }
 interface FileRestriction { candidatePath: string; requirementId: string; file: string; path: string; reason: string }
@@ -338,6 +336,10 @@ export function diagnoseRequirementFidelitySubmission(context: unknown, value: u
   return { ...diagnoseFidelity(value, { ...contract, canonical, historical: schemaHash !== undefined }), contextHash: contract.contextHash, schemaHash: contract.schemaHash };
 }
 
+export function diagnoseStoredFidelityReport(context: unknown, { contextHash, verdict, checks, restrictions }: FidelityReport, schemaHash?: string) {
+  return diagnoseRequirementFidelitySubmission(context, { contextHash, verdict, checks, restrictions }, { canonical: true, schemaHash });
+}
+
 export async function verifyRequirementFidelity({ context, sessionFactory = createPiSession, config, cwd, dataDir, charge, signal,
   sessionStorage, progress, onProgress, historyUnavailable = false, meterRequests = true }: FidelityOptions) {
   signal?.throwIfAborted();
@@ -482,6 +484,7 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
         + "\n候选的acceptance.input、acceptance.expected及decisions中的验收前提同样须核对是否改变业务承诺，不只检查运行时拒绝规则。用户业务输入只须符合原上限，不能被要求必须达到或接近上限；系统可自行构造符合原约束的边界验收样本，无需用户另外确认样本。条数、字段长度、类型、字符与序列化口径等多个约束须按交集核对样本可达性；未证或不可能的样本组合属于待核实或待修订的技术前提，除非实际减少业务集合或增加用户义务，否则不直接判narrowed。不能用未经确认的‘无代理对字符’或‘无控制字符’假设排除原来允许的业务字符串；已有来源或平台实际契约的相同限制仍保留。"
         + "\nacceptanceAdapterGuide是本轮评审同版冻结的平台适配器事实，含executionFacts中的夹具构造、展开与匹配协议，和runtimeCapabilities各保留自身范围；acceptanceAdapterGuideSource标明来源，current-default仅指当前新复核默认，不能倒推历史指南相同。候选自行声称某构造或测量受支持不是平台证据；逐项联查input、expected和关联decisions。只有平台事实缺口或与指南的矛盾实际影响原业务范围能否保持时才用unproven；已成立的新增业务限制按narrowed引用原需求。不得仅因研发测试材料尚未准备就否定范围保持。"
         + "\n系统可以自主选择满足原约束的代表性验收样本和核实计算，不要求用户提供具体样本或逐一确认可选质量提升。仅把改变既有承诺的新增必须条件计为范围变化；已知不成立且实际减少业务集合、增加用户义务或减少原交付的验收约束判narrowed，以现有checks标出真实变化及新增未确认限制，并在restrictions用实际candidatePath和原来源依据说明。架构只需保留业务场景、重要边界和适合的验证方向；实际用例、模拟数据和回归设计由研发补齐。已明确不可能且影响业务范围的验收前提仍须修正，不让用户缩减业务要求。"
+        + "\n" + PLATFORM_BOUNDARIES.workspaceReceipt + "\n" + PLATFORM_BOUNDARIES.fallback
         + "\n" + referenceRules + "\n引用位置索引（entries为[id,JSON Pointer]，候选编号只定位数组元素）：" + JSON.stringify(referenceIndex(current))
         + "\n引用优先交{candidatePath,requirementId,file,path,reason}，file从资料目录的原需求文件选择。requirements.json的path必须属于该requirementId。整条长需求可按位置引用，不复制原文；兼容claimRef稳定需求编号和旧详细摘录。目录只是位置，必须读取相关完整内容后独立判断。"
 
@@ -551,6 +554,7 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
       historicalReceipt = true;
       try { await tool.execute("recovered_fidelity_submission", completed); }
       finally { historicalReceipt = false; }
+      if (!result) throw new InputError("范围复核的历史提交未通过原契约核验。");
       return { ...result, modelCalls: calls, fidelityDiagnostic: diagnostic(), ...(contextVersion ? { contextVersion } : {}) };
     }
     completedSubmissionAvailable = false;

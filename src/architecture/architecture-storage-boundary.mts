@@ -6,6 +6,7 @@ import { InputError } from "../requirements/core.mjs";
 import { instructionRevisionMatches, LEGACY_DESIGN_SCHEMA, DESIGN_V2_SCHEMA, DESIGN_V3_SCHEMA, reviewSubmissionSchema } from "./architecture-contract.mjs";
 import { architectureToolValidation } from "./architecture-tool-diagnostics.mjs";
 import { objectFields, isRecord, isArray, isInteger } from "../runtime/type-boundary.mjs";
+import { repairHash } from "../runtime/repair-scheduler.mjs";
 const strings = (value: unknown): value is string[] => isArray(value) && value.every(entry => typeof entry === "string");
 const records = (value: unknown): value is UnknownRecord[] => isArray(value) && value.every(isRecord);
 function invalid(): never { throw new InputError("架构记录格式无效，请保留原文件"); }
@@ -72,6 +73,11 @@ export function checkedStoredArchitectureRecord(input: unknown): StoredArchitect
   for (const key of ["platformContractVersion", "capabilityCatalogVersion", "designResearchCalls"]) if (value[key] !== undefined && !isInteger(value[key])) invalid();
   if (value.reviewContext !== undefined && value.reviewContext !== null && !isRecord(value.reviewContext)) invalid();
   for (const key of ["reviewEvidence", "revisionSource", "requirementFidelity", "designRecovery"]) if (value[key] !== undefined && !isRecord(value[key])) invalid();
+  if (value.fidelityJudgmentCheckpoint !== undefined) {
+    const { hash, ...body } = objectFields(value.fidelityJudgmentCheckpoint);
+    if (body.version !== 1 || typeof body.bindingHash !== "string" || !isRecord(body.original) || !Array.isArray(body.receipts)
+      || body.effective !== null && !isRecord(body.effective) || hash !== repairHash(body)) invalid();
+  }
   for (const key of ["designProgressCheckpoint", "reviewProgressCheckpoint", "mainReviewCheckpoint", "requirementFidelityProgress", "reviewRevisionCheckpoint", "reviewRetryCheckpoint", "reviewDispatchCheckpoint", "reviewJudgmentCheckpoint", "reviewRevisionJudgment", "reviewRevisionWaiver"])
     if (value[key] !== undefined && value[key] !== null && !isRecord(value[key])) invalid();
   if (value.diagnostic !== undefined) diagnostic(value.diagnostic, true);

@@ -180,6 +180,40 @@ export function architectureRevisionSeed(previous: StoredArchitectureRecord | nu
   return previous?.status === "needs_changes" ? reviewedArchitectureSeed(previous, definition, context) : null;
 }
 
+export async function automaticArchitectureRevision(record: StoredArchitectureRecord | null, definition: Definition,
+  readVersion: (version: number) => Promise<StoredArchitectureRecord | null>) {
+  if (!definition.draft.taskSpec || record?.sourceFingerprint !== definition.fingerprint || !record.candidateHash
+    || !record.platformHash || !record.platformContractVersion || record.designRecovery?.status === "blocked") return;
+  const recovery = record.designRecovery, request = objectFields(recovery?.request);
+  const review = record.status === "needs_changes" && recovery?.kind === "review_revision" && recovery.status === "available"
+    && request.kind === "review_revision" && request.version === record.version && request.candidateHash === record.candidateHash;
+  const scope = record.status === "failed" && record.diagnostic?.reason === "scope_not_preserved"
+    && record.mainReviewCheckpoint?.fidelityStatus === "not_preserved";
+  if (!review && !scope) return;
+  const history = [record];
+  // Early v2 reviews kept the frozen catalog in an earlier version. Only those need a history lookup.
+  if (record.reviewEvidence?.version === 2 && !Object.hasOwn(record.reviewEvidence, "frozenEvidence")) {
+    for (let version = record.version - 1; version >= (record.restartSource?.preparedVersion ?? 1); version--) {
+      try { architectureHistoricalEvidenceCatalog(record, history); break; } catch { /* Try the next older catalog. */ }
+      const older = await readVersion(version);
+      if (older) history.push(older);
+    }
+  }
+  const context = { requirements: record.requirements,
+    platformContext: { platformSnapshot: record.platformSnapshot, platformHash: record.platformHash, platformContractVersion: record.platformContractVersion },
+    deferred: { requirements: [], context: record.deferredVerifications ?? null }, confirmedRequirementContext: record.confirmedRequirementContext ?? null,
+    runtimeCapabilities: record.runtimeCapabilities, evidenceHistory: history };
+  try {
+    if (review) {
+      if (request.reviewHash === designHash(record.review) && request.issuesHash === designHash(record.issues)
+        && request.checkpointHash === record.designProgressCheckpoint?.hash && reviewedArchitectureSeed(record, definition, context))
+        return { reason: "review_revision", options: { architectureRepair: request } };
+    } else if (fidelityArchitectureRevisionSeed(record, history, definition, context)?.fidelityRevision?.issues.length) {
+      return { reason: "scope_not_preserved", options: { fidelityRevisionSource: { version: record.version, candidateHash: record.candidateHash } } };
+    }
+  } catch { /* Missing or corrupt evidence cannot authorize an automatic design call. */ }
+}
+
 export function fidelityArchitectureRevisionSeed(previous: StoredArchitectureRecord | null | undefined, records: StoredArchitectureRecord[], definition: Definition, context: RevisionContext): RevisionSeed | null {
   if (!previous) return null;
   const reference = objectFields(previous?.revisionSource), repair = objectFields(reference.reviewRepair);
@@ -398,7 +432,8 @@ export function interruptedArchitectureRevisionSeed(previous: StoredArchitecture
 }
 
 function architectureInterruptionReason(reason: unknown) {
-  return ["turn_limit", "cancelled", "scope_evaluation_incomplete", "handoff_evaluation_incomplete", "submission_incomplete", "review_repair_stalled", "review_slice_incomplete", "process_interrupted",
+  return ["turn_limit", "cancelled", "scope_evaluation_incomplete", "fidelity_judgment_request", "fidelity_judgment_material_capacity", "fidelity_judgment_binding", "fidelity_judgment_format", "fidelity_judgment_storage",
+    "handoff_evaluation_incomplete", "submission_incomplete", "review_repair_stalled", "review_slice_incomplete", "process_interrupted",
     "output_limit", "module_output_limit", "module_failed", "request_blocked", "api_authentication", "api_rate_limit", "api_not_found", "api_unavailable", "api_context", "api_output_limit",
     "api_rejected", "api_stream_interrupted", "api_protocol", "api_connection", "api_idle_timeout"].some(value => value === reason);
 }

@@ -38,9 +38,22 @@ export interface ArchitectureContext { requirements?: RequirementItem[]; capabil
 export interface ArchitectureEvidenceContext { candidate: ArchitectureDesign; requirements: RequirementItem[]; runtimeCapabilities: unknown; evidence: EvidenceItem[];
   confirmedRequirementContext: unknown; deferredVerifications: unknown; acceptanceAdapterGuide: unknown;
   contextManifest: Record<string, { delivery: string; characters: number; sha256: string }> }
+export interface FidelityCheck { requirementId: string; admissionPreserved: boolean; deliveryPreserved: boolean; newUnconfirmedRestriction: boolean }
+export interface FidelityRestriction { candidatePath: string; requirementId: string; source: string; path: string; quote?: string; reason: string }
+export interface FidelityReport extends UnknownRecord {
+  contextHash: string; verdict: "preserved" | "narrowed" | "unproven"; checks: FidelityCheck[]; restrictions: FidelityRestriction[]; modelCalls: number;
+}
+export interface FidelityJudgmentReceipt {
+  stateHash: string; model: string; attempts: number; responses: { attempt: number; response: unknown }[]; formatFailures: number;
+  transportFailures: { attempt: number; reason: "connection" | "http" | "response_read"; httpStatus?: number }[];
+  assessment: { necessity: number; strictness: number; route: "pass" | "revise" } | null;
+}
+export interface FidelityJudgmentCheckpoint {
+  version: 1; bindingHash: string; original: FidelityReport; receipts: FidelityJudgmentReceipt[]; effective: FidelityReport | null; hash: string;
+}
 export interface ArchitectureRecord extends UnknownRecord { agentId: string; version: number; candidateHash: string; design: ArchitectureDesign; contractVersion: number;
   draft: RequirementDraft; requirements: RequirementItem[]; sourceFingerprint: string; platformHash: string; evidence: EvidenceItem[];
-  priorFindings?: { findings: { findingId: string }[] };
+  priorFindings?: { findings: { findingId: string }[] }; fidelityJudgmentCheckpoint?: FidelityJudgmentCheckpoint;
   reviewEvidence?: { snapshot?: { contextManifest?: Record<string, { delivery: string; characters: number; sha256: string }> }; frozenEvidence?: EvidenceItem[] };
   capabilityCatalogVersion?: number; capabilitySnapshot?: Capability[]; runtimeCapabilities?: unknown; platformSnapshot?: ArchitectureContext["platformSnapshot"] }
 export interface ReviewParts { candidateHash: string; checks: ArchitectureReview["checks"]; issues: ArchitectureReview["issues"]; acceptanceScopeChecks: NonNullable<ArchitectureReview["acceptanceScopeChecks"]>; priorFindingDecisions: NonNullable<ArchitectureReview["priorFindingDecisions"]> }

@@ -379,6 +379,8 @@ test("三层的交付、数据周期、执行、替身和验收边界与冻结�
   for (const guide of facts) for (const pattern of [
     /page-resources.*node-check.*interaction.page=true.*page=false.*DOM.*runtime\/conversation/,
     /files.write.*120000.*UTF-16.*files.delete.*排他.*会话.*files.read.*24000.*integrity.sha256\/bytes.*900KiB.*CAS.*16MiB.*不自动清理/,
+    /write_workspace_file.*read_workspace_file.*ctx\.files\.write.*ctx\.files\.read.*sha256, bytes, utf16Units.*sha256 与 bytes 均相同.*redacted.*true.*可正常交付/,
+    /无法解析、含糊或无法求解.*当轮生成并交付.*必需输入完全缺失.*需求明确要求先询问/,
     /直接网络.*端口.*子进程.*任意安装包.*数据库协议.*定时.*外部事件.*浏览器自动化.*声明.*HTTP\/MCP.*回环/,
     /action.*host-business.*capability.*args.*深相等.*通配符.*确定性.*UUID/,
     /host-business.*隔离文件和状态.*返回断言.*第三方账号.*差异审计.*input-contract.*输入拒绝.*delivery-review.*静态.*host-gateway.*协议目录/,

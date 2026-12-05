@@ -14,7 +14,7 @@ import type { ApplicationContext } from "../applications/application-context.mjs
 type PromptImages = NonNullable<NonNullable<Parameters<PiSessionPort["prompt"]>[1]>["images"]>;
 import type { ConnectionSnapshot, ConnectionDefinition } from "../contracts/connection.mjs";
 import type { DevelopmentRunRecord, DevelopmentPackage, ArchitectureReference, PassedDevelopmentArchitecture } from "../development/development-controller-types.mjs";
-import type { StoredArchitectureRecord } from "../architecture/architecture-controller-port.mjs";
+import type { ArchitectureDesignOptions, Definition, StoredArchitectureRecord } from "../architecture/architecture-controller-port.mjs";
 import type { AgentDefinition, AgentProfile, ActivationBinding, ActivationTransaction, DeliveryHistoryEntry, PrototypeSession, BuildContext,
   PrototypeOptions, CollaborationOptions, PromptInput, PromptOptions, CapabilityInput, MaterialTool, ArchitectureControllerPort } from "./prototype-port.mjs";
 import { objectFields, isRecord, isInteger, errorField } from "../runtime/type-boundary.mjs";
@@ -31,7 +31,8 @@ import { InputError, ProviderError } from "../requirements/core.mjs";
 import { textLength, textWithinLimit, truncateText } from "../runtime/text-length.mjs";
 import { assertRequirementDraftSize, REQUIREMENT_MESSAGE_MAX_CHARACTERS, REQUIREMENT_NAME_MAX_CHARACTERS } from "../requirements/requirement-limits.mjs";
 import { createExecutionSession as createPiSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
-import { ArchitectureDesigner, architectureVerificationContext } from "../architecture/architecture.mjs";
+import { ArchitectureDesigner, ArchitectureError, architectureVerificationContext } from "../architecture/architecture.mjs";
+import { automaticArchitectureRevision } from "../architecture/architecture-revision-source.mjs";
 import { latestDevelopmentFailure, readHistoricalDevelopmentRun, savedDevelopmentRevisionSource, developmentFailureFromSavedSource,
   readHistoricalPlanningReference } from "../architecture/architecture-development-revision.mjs";
 import { supportedArchitectureVersion, requiresDevelopment, designHash } from "../architecture/architecture-contract.mjs";
@@ -85,6 +86,8 @@ export const GROUP_MEMBER_BOUNDARY = `你是这个协作群里被分到本轮的
 只使用实际提供的工具。业务文件工具仍限制在这个 Agent 自己的工作目录，不获得其他 Agent 的文件或私人记忆。群工具的身份、成员范围和任务状态由平台核实。`;
 export const ACTION_MODEL_PROMPT = `你是当前应用动作里的模型步骤。根据输入提供结果；没有工具，不声称已执行外部操作。`;
 const GROUP_ROUTING_TOOLS = new Set(["submit_group_route", "read_group_turn_context"]);
+const MAX_AUTOMATIC_ARCHITECTURE_REVISIONS = 3;
+
 const schema = (properties: Record<string, ToolSchema>, required: string[] = []): ToolSchema => ({ type: "object", properties, required, additionalProperties: false });
 
 function validId(id: unknown, kind = "Agent") {
@@ -1325,6 +1328,43 @@ export class PrototypeAgents {
   operation(id: string, operationId: string, after?: string | null) { return this.operations.view(id, operationId, after); }
   cancelOperation(id: string, operationId: string, generation: string) { return this.operations.cancel(id, operationId, generation); }
 
+  private async designForBuild(definition: Definition, latest: StoredArchitectureRecord | null, requestedRepair: unknown,
+    options: ArchitectureDesignOptions & { signal: AbortSignal; onProgress: Progress }) {
+    const revisionFor = (record: StoredArchitectureRecord | null) => automaticArchitectureRevision(record, definition,
+      version => this.architecture.getVersion(definition.id, version));
+    let source = latest, next = requestedRepair === undefined ? await revisionFor(source) : undefined;
+    const attempted = new Set<string>();
+    let outcome: StoredArchitectureRecord | ArchitectureError;
+    do {
+      options.signal.throwIfAborted();
+      if (next) {
+        attempted.add(next.reason + "/" + source!.candidateHash);
+        const origin = next.reason === "review_revision" ? "主评审" : "范围复核";
+        options.onProgress({ type: "status", phase: "designing", architecture: source,
+          label: `${origin}提出技术修改，正在自动修订（第 ${attempted.size}/${MAX_AUTOMATIC_ARCHITECTURE_REVISIONS} 轮）…` });
+        options.signal.throwIfAborted();
+      }
+      try {
+        outcome = await this.architecture.design(definition, { ...options,
+          ...(next?.options ?? (requestedRepair === undefined ? {} : { architectureRepair: requestedRepair })) });
+      } catch (error) {
+        options.signal.throwIfAborted();
+        if (!(error instanceof ArchitectureError) || error.diagnostic.reason !== "scope_not_preserved") throw error;
+        outcome = error;
+      }
+      options.signal.throwIfAborted();
+      const scopeFailure = outcome instanceof ArchitectureError;
+      if (!scopeFailure && outcome.status !== "needs_changes" || attempted.size >= MAX_AUTOMATIC_ARCHITECTURE_REVISIONS) break;
+      const saved = await this.getArchitecture(definition.id);
+      if (!saved || saved.version <= (source?.version ?? 0) || (scopeFailure ? saved.status !== "failed"
+        : saved.status !== "needs_changes" || saved.version !== outcome.version || saved.candidateHash !== outcome.candidateHash)) break;
+      source = saved;
+      next = await revisionFor(saved);
+    } while (next && !attempted.has(next.reason + "/" + source.candidateHash));
+    if (outcome instanceof ArchitectureError) throw outcome;
+    return outcome;
+  }
+
   async build(input: unknown, { signal, onProgress = () => {} }: { signal?: AbortSignal | undefined; onProgress?: Progress } = {}) {
     const definition = buildInput(input); await this.ready; signal?.throwIfAborted(); if (signal && this.closing) throw new InputError("服务正在关闭"); await this.closing; signal?.throwIfAborted();
     if (this.enforceRequirementConfirmation || definition.draft.taskSpec) {
@@ -1379,33 +1419,14 @@ export class PrototypeAgents {
           ...(typeof this.architecture.getVersion === "function" ? { readArchitecture: (version) => this.architecture.getVersion(definition.id, version) } : {}) });
       }
       controller.signal.throwIfAborted();
-      const automaticRevision = (record: StoredArchitectureRecord | null) => {
-        const recovery = objectFields(record?.designRecovery);
-        if (!definition.draft.taskSpec || record?.status !== "needs_changes" || record.sourceFingerprint !== definition.fingerprint
-          || recovery.kind !== "review_revision" || recovery.status !== "available" || objectFields(recovery.request).kind !== "review_revision") return undefined;
-        return recovery.request;
-      };
       const requestedRepair = objectFields(input).architectureRepair;
-      const initialRepair = requestedRepair === undefined ? automaticRevision(latest) : requestedRepair;
-      const canTryInstructionChange = initialRepair === undefined && previous && definition.draft.taskSpec
+      const canTryInstructionChange = requestedRepair === undefined && previous && definition.draft.taskSpec
         && previous.fingerprint !== definition.fingerprint && !previous.execution && reusableDelivery && !requiresDevelopment(latest.design);
       const designOptions = { signal: controller.signal, onProgress, consultation, developmentFailure, historicalPlanningReference,
         ...(canTryInstructionChange ? { publishedArchitecture: { version: latest.version, candidateHash: latest.candidateHash! },
           runInstructionSample: (instructions: string, sample: string, signal?: AbortSignal, onModelCall?: ExecutionOptions["onModelCall"]) =>
             this.runInstructionSample(definition.id, instructions, sample, signal ?? controller.signal, onModelCall) } : {}) };
-      architecture = await this.architecture.design(definition, { ...designOptions,
-        ...(initialRepair !== undefined ? { architectureRepair: initialRepair } : {}) });
-      controller.signal.throwIfAborted();
-      const revisionRequest = architecture.status === "needs_changes" ? automaticRevision(await this.getArchitecture(definition.id)) : undefined;
-      if (revisionRequest) {
-        const reviewed = architecture;
-        // A failed revision owns a new record. Keep the completed review intact if it throws.
-        architecture = undefined;
-        controller.signal.throwIfAborted();
-        onProgress({ type: "status", phase: "designing", label: "主评审提出修改意见，正在修订方案并重新评审…", architecture: reviewed });
-        controller.signal.throwIfAborted();
-        architecture = await this.architecture.design(definition, { ...designOptions, architectureRepair: revisionRequest });
-      }
+      architecture = await this.designForBuild(definition, latest, requestedRepair, designOptions);
       controller.signal.throwIfAborted();
       if (architecture.status === "passed" && requiresDevelopment(architecture.design)) {
         onProgress({ type: "status", phase: "intake", label: "架构评估通过，正在进入研发…", architecture });

@@ -13,10 +13,13 @@ export function historicalDevelopmentTestCapabilities() {
   return { mockableTools: [...ACTION_CAPABILITIES], guide: HISTORICAL_TEST_GUIDE };
 }
 
-export const TEST_CAPABILITY_GUIDE = renderPlatformBoundaries() + "\n仅模拟获准且实际调用的 ctx 工具，待开发代码和内部函数不能充当替身。纯计算直接运行，mocks=[]。上游验收缺少可执行手段时交回规划或架构，保留用户义务，不增设业务连接或测试开关。";
+const mockGuidance = "\n仅模拟获准且实际调用的 ctx 工具，待开发代码和内部函数不能充当替身。纯计算直接运行，mocks=[]。上游验收缺少可执行手段时交回规划或架构，保留用户义务，不增设业务连接或测试开关。";
+export const TEST_CAPABILITY_GUIDE = renderPlatformBoundaries() + mockGuidance;
+// v5 receipts bind the pre-existing guide byte for byte.
+const judgmentV5Guide = renderPlatformBoundaries({ includeDelivery: false }) + mockGuidance;
 
-export function developmentTestCapabilities() {
-  return { mockableTools: [...ACTION_CAPABILITIES], guide: TEST_CAPABILITY_GUIDE };
+export function developmentTestCapabilities({ frozenJudgmentV5 = false } = {}) {
+  return { mockableTools: [...ACTION_CAPABILITIES], guide: frozenJudgmentV5 ? judgmentV5Guide : TEST_CAPABILITY_GUIDE };
 }
 
 export function testCapabilityIssue(capability: unknown, path: string, architecture?: DevelopmentArchitecture): SubmissionIssue | undefined {

@@ -461,7 +461,7 @@ export function developmentJudgmentStateV5(ctx: DevelopmentContext, groupId: str
     materials, acceptanceIndex: design.acceptance.map(({ id, kind }, index) => ({ path: "/acceptance/" + index, id, kind })),
     omittedRelatedRows: designEvidence.omitted,
     caseIndex: { cases: plan.cases.map(row => row.id), activationCases: (plan.activationCases ?? []).map(row => row.id) },
-    testCapabilities: currentTestCapabilities(),
+    testCapabilities: currentTestCapabilities({ frozenJudgmentV5: true }),
     programFacts: { ...base.programFacts, caseFacts }, ...(Object.keys(repeatedValues).length ? { repeatedValues } : {}),
     instruction: "只判本条争议。用例索引按原组原下标列出编号。repeatedValues 将 plan 或 caseFacts 中标记位置的 null 指回本包内完全相同的值，按路径还原。用例输入省略的同摘要来源或规范文本与 input 字节相同，省略的数组计数为零、信封未测量。原文和实测按争议选取，未附正文不能作为缺失或通过的证据。" };
 }

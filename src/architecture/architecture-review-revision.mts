@@ -12,6 +12,7 @@ export type ReviewRevisionCheckpoint = { schemaVersion: 1 | 2 | 3; schemaHash: s
   dispatch?: RepairCheckpoint; modelCalls: number; sessionRef: { file: string } | null; result: unknown; resultHash: string | null; hash: string }
 interface RetrySource { version: number; candidateHash: string; progressHash: string; modelCalls: number }
 type RevisionIssue = UnknownRecord & { blocking: unknown; candidatePaths?: string[]; candidateFields?: string[] };
+type FidelityRevision = ReturnType<typeof import("./architecture-fidelity-revision.mjs").readArchitectureFidelityRevision>;
 interface TestAuthorization { kind: "user_requested_test"; reason: string; authorizedAt: string }
 export type ReviewRetryCheckpoint = { bindingHash: string; additionalCalls: number; source: RetrySource; hash: string } & (
   { schemaVersion: 1; previousCheckpointHash?: never; authorization?: never } |
@@ -22,6 +23,7 @@ export interface ReviewRevisionRole { parameters: ToolSchema; validate(value: un
   resumeSubmissionIssue?: { path: string; reason: string } | undefined; sessionStorage: SessionStorage;
   onSessionRef(reference: unknown): Promise<void>; onModelCall(event?: unknown): Promise<void>; onResult(value: unknown): Promise<void> }
 interface RevisionOptions { record: UnknownRecord; source: unknown; candidateSchema: ToolSchema; validate(value: unknown, origin?: "submission" | "stored"): ArchitectureDesign;
+  fidelity?: FidelityRevision | undefined;
   runWorker?: ((worker: RepairWorker) => Promise<unknown>) | undefined;
   runRole(node: ReviewRevisionRole): Promise<unknown>; onSave(checkpoint: ReviewRevisionCheckpoint): Promise<void>; sessionDirectory: string;
   signal?: AbortSignal | undefined; formatSubmissionIssue?: ReviewDiagnosticIssue | undefined }
@@ -48,12 +50,12 @@ const materialHash = (input: unknown) => { const record = objectFields(input); r
   draft: record.draft, requirements: record.requirements, platformHash: record.platformHash, runtimeCapabilities: record.runtimeCapabilities,
   confirmedRequirementContext: record.confirmedRequirementContext ?? null, deferredVerifications: record.deferredVerifications ?? null,
   evidence: record.evidence, researchGaps: record.researchGaps, designResearchCalls: record.designResearchCalls ?? 0 }); };
-function sourceReference(input: unknown): RevisionSource {
+function sourceReference(input: unknown, fidelity?: FidelityRevision): RevisionSource {
   const record = objectFields(input), progress = objectFields(record.designProgressCheckpoint);
   if (!isInteger(record.version) || typeof record.candidateHash !== "string" || typeof progress.hash !== "string"
     || typeof progress.pipelineId !== "string" || !isInteger(progress.modelCalls)) throw invalid();
-  return { version: record.version, candidateHash: record.candidateHash, reviewHash: designHash(record.review),
-    issuesHash: designHash(record.issues), progressHash: progress.hash, pipelineId: progress.pipelineId, modelCalls: progress.modelCalls };
+  return { version: record.version, candidateHash: record.candidateHash, reviewHash: fidelity?.source.reviewHash ?? designHash(record.review),
+    issuesHash: designHash(fidelity?.issues ?? record.issues), progressHash: progress.hash, pipelineId: progress.pipelineId, modelCalls: progress.modelCalls };
 }
 const invalid = () => new InputError("评审修订来源或进度无法核验；不能重开会话刷新额度，请保留原材料。");
 const contentError = (message: string) => Object.assign(new InputError(message), {
@@ -344,9 +346,9 @@ export function architectureReviewRevisionRecovery(input: unknown, currentPolicy
       candidateHash: source.candidateHash, reviewHash: source.reviewHash, issuesHash: source.issuesHash } };
 }
 
-function repairIssues(source: unknown): RepairIssue[] {
+function repairIssues(source: unknown, fidelity?: FidelityRevision): RepairIssue[] {
   const value = objectFields(source);
-  return (isArray(value.issues) ? value.issues : []).map(objectFields).filter(issue => issue.blocking).map((issue, index) => {
+  return (fidelity?.issues ?? (isArray(value.issues) ? value.issues : [])).map(objectFields).filter(issue => issue.blocking).map((issue, index) => {
     const paths = (isArray(issue.candidatePaths) && issue.candidatePaths.length ? issue.candidatePaths
       : isArray(issue.candidateFields) ? issue.candidateFields.map(field => `/${String(field)}`) : ["/instructions"]).map(String);
     return { id: `issue_${index + 1}`, description: String(issue.description ?? issue.id ?? "评审问题"), remedy: String(issue.remedy ?? "按原需求核对并修复"),
@@ -354,19 +356,31 @@ function repairIssues(source: unknown): RepairIssue[] {
   });
 }
 
-export function createArchitectureReviewRevision(record: unknown, source: unknown, candidateSchema: ToolSchema): ReviewRevisionCheckpoint {
-  if (!hasReviewedArchitectureCandidate(source) || materialHash(source) !== materialHash(record)) throw invalid();
-  const dispatch = createRepairCheckpoint(sourceReference(source), objectFields(source).design, repairIssues(source), ARCHITECTURE_REVIEW_REVISION_CALL_LIMIT);
+function checkedRevisionSource(record: unknown, input: unknown, fidelity?: FidelityRevision) {
+  const source = objectFields(input);
+  if (materialHash(source) !== materialHash(record)) throw invalid();
+  if (fidelity) {
+    const main = readMainReviewCheckpoint(source), patch = readArchitectureReviewRevision(source);
+    if (!main || main.fidelityStatus !== "not_preserved" || !patch?.result || patch.resultHash !== source.candidateHash
+      || fidelity.source.candidateHash !== source.candidateHash || fidelity.source.architectureVersion !== source.version
+      || fidelity.source.bindingHash !== main.bindingHash || fidelity.source.reviewHash !== main.reviewHash
+      || fidelity.source.evidenceHash !== designHash(main.fidelityEvidence) || !fidelity.issues.length) throw invalid();
+  } else if (!hasReviewedArchitectureCandidate(source)) throw invalid();
+  return sourceReference(source, fidelity);
+}
+
+export function createArchitectureReviewRevision(record: unknown, source: unknown, candidateSchema: ToolSchema, fidelity?: FidelityRevision): ReviewRevisionCheckpoint {
+  const reference = checkedRevisionSource(record, source, fidelity);
+  const dispatch = createRepairCheckpoint(reference, objectFields(source).design, repairIssues(source, fidelity), ARCHITECTURE_REVIEW_REVISION_CALL_LIMIT);
   return seal({ schemaVersion: dispatch.groups.length > 1 ? 2 as const : 1 as const,
-    ...(dispatch.groups.length > 1 ? { dispatch } : {}), schemaHash: designHash(candidateSchema), bindingHash: materialHash(record), source: sourceReference(source),
+    ...(dispatch.groups.length > 1 ? { dispatch } : {}), schemaHash: designHash(candidateSchema), bindingHash: materialHash(record), source: reference,
     modelCalls: 0, sessionRef: null, result: null, resultHash: null });
 }
 
-export async function runArchitectureReviewRevision({ record, source: sourceInput, candidateSchema, validate, runRole, runWorker, onSave, sessionDirectory, signal, formatSubmissionIssue }: RevisionOptions): Promise<ArchitectureDesign> {
+export async function runArchitectureReviewRevision({ record, source: sourceInput, fidelity, candidateSchema, validate, runRole, runWorker, onSave, sessionDirectory, signal, formatSubmissionIssue }: RevisionOptions): Promise<ArchitectureDesign> {
   const source = objectFields(sourceInput);
-  if (!hasReviewedArchitectureCandidate(source) || materialHash(source) !== materialHash(record)) throw invalid();
   let checkpoint = readArchitectureReviewRevision(record);
-  const expected = sourceReference(source);
+  const expected = checkedRevisionSource(record, source, fidelity);
   if (checkpoint && (designHash(checkpoint.source) !== designHash(expected) || checkpoint.schemaHash !== designHash(candidateSchema))) throw invalid();
   if (record.reviewRevisionSource !== undefined && record.reviewRevisionSource !== designHash(expected)) throw invalid();
   let writes = Promise.resolve();
@@ -385,7 +399,7 @@ export async function runArchitectureReviewRevision({ record, source: sourceInpu
     return task;
   };
   if (!checkpoint) {
-    checkpoint = createArchitectureReviewRevision(record, source, candidateSchema);
+    checkpoint = createArchitectureReviewRevision(record, source, candidateSchema, fidelity);
     record.reviewRevisionSource = designHash(checkpoint.source);
     await save(() => {});
   }
@@ -407,8 +421,9 @@ export async function runArchitectureReviewRevision({ record, source: sourceInpu
   if (checkpoint!.result) return validateCandidate(checkpoint!.result, checkpoint!.schemaVersion !== 3);
   if (checkpoint!.schemaVersion === 2) {
     if (!runWorker) throw invalid();
-    if (repairHash(checkpoint!.dispatch!.issues) !== repairHash(repairIssues(source))) throw invalid();
-    const paths = repairIssues(source).flatMap(issue => issue.paths);
+    const assigned = repairIssues(source, fidelity);
+    if (repairHash(checkpoint!.dispatch!.issues) !== repairHash(assigned)) throw invalid();
+    const paths = assigned.flatMap(issue => issue.paths);
     const validateMerged = (value: unknown, final: boolean) => {
       const result = validateCandidate(value, final);
       for (const [index, row] of base.acceptance.entries()) {
@@ -436,7 +451,7 @@ export async function runArchitectureReviewRevision({ record, source: sourceInpu
       || acceptanceRetry || referenceRetry);
   if (checkpoint!.modelCalls >= (formatResume ? ARCHITECTURE_FORMAT_SUBMISSION_LIMIT : ARCHITECTURE_REVIEW_REVISION_CALL_LIMIT))
     throw new InputError("本次评审修订额度已用完，原候选及已保存材料保留。");
-  const issues: RevisionIssue[] = (isArray(source.issues) ? source.issues : []).filter((item): item is RevisionIssue => {
+  const issues: RevisionIssue[] = (fidelity?.issues ?? (isArray(source.issues) ? source.issues : [])).map(objectFields).filter((item): item is RevisionIssue => {
     const issue = objectFields(item);
     if ([issue.candidatePaths, issue.candidateFields].some(value => value !== undefined && (!isArray(value) || value.some(field => typeof field !== "string")))) throw invalid();
     return Boolean(issue.blocking);

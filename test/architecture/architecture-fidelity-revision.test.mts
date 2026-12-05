@@ -11,6 +11,8 @@ import { createMainReviewCheckpoint } from "../../src/architecture/architecture-
 import { createReviewProgressCheckpoint } from "../../src/architecture/architecture-review-progress.mjs";
 import { createArchitectureFidelityProgress } from "../../src/architecture/architecture-fidelity-progress.mjs";
 import { readArchitectureFidelityRevision } from "../../src/architecture/architecture-fidelity-revision.mjs";
+import { judgeArchitectureFidelity } from "../../src/architecture/architecture-fidelity-judgment.mjs";
+import type { FidelityReport, FidelityJudgmentCheckpoint } from "../../src/contracts/architecture.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE } from "../../src/verification/acceptance-contract.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { fidelityResult } from "../helpers/fidelity.mjs";
@@ -45,6 +47,102 @@ function fixture(verdict = "narrowed", contextVersion?: string, extraRequirement
   record.mainReviewCheckpoint = createMainReviewCheckpoint(record, review, 3, { fidelityStatus: "not_preserved", fidelityEvidence: decision });
   return { record, context, decision, review };
 }
+
+function scopeJudgment() {
+  const f = fixture("narrowed", "full-v2"), paths = ["/instructions", "/acceptance/0/expected"];
+  const original: FidelityReport = { ...f.decision, verdict: "narrowed",
+    checks: f.decision.checks.map((row, i) => ({ ...row, admissionPreserved: i >= 2, newUnconfirmedRestriction: i < 2 })),
+    restrictions: paths.map((candidatePath, i) => ({ candidatePath, requirementId: f.record.requirements[i]!.id, source: "requirements",
+      path: `/${i}/text`, reason: "候选增加受理前提", quote: f.record.requirements[i]!.text })) };
+  const saves: FidelityJudgmentCheckpoint[] = [];
+  const options = { original, parent: f.record.mainReviewCheckpoint!, context: f.context, config: {},
+    save: async (value: FidelityJudgmentCheckpoint) => { saves.push(structuredClone(value)); } };
+  return { ...f, paths, original, saves, options };
+}
+
+function scopeScore(necessity: number, strictness: number) {
+  const score = (level: number) => ({ type: "score", score: level, confidence: 1,
+    probabilities: Object.fromEntries([0, 1, 2, 3, 4].map(i => [i, Number(i === level)])) });
+  return { answers: { necessity: score(necessity), strictness: score(strictness) } };
+}
+
+test("范围裁决逐条撤销过严异议，局部修订只接收已证实的限制", async () => {
+  const f = scopeJudgment();
+  let index = 0;
+  const effective = await judgeArchitectureFidelity({ ...f.options, request: async ({ state, onAttempt }) => {
+    const packet = objectFields(state);
+    assert.equal(objectFields(packet.requirement).id, f.original.restrictions[index]!.requirementId);
+    assert.deepEqual(packet.materials, [{ source: "candidate", path: f.paths[index],
+      value: index ? f.record.design.acceptance[0]!.expected : f.record.design.instructions }]);
+    assert.equal(Object.hasOwn(packet, "candidate"), false); assert.equal(Object.hasOwn(packet, "requirements"), false);
+    await onAttempt(1);
+    return index++ === 0 ? scopeScore(4, 2) : scopeScore(3, 1);
+  } });
+  assert.deepEqual(effective.restrictions, f.original.restrictions.slice(1));
+  assert.equal(effective.checks[0]!.admissionPreserved, true); assert.equal(effective.checks[1]!.admissionPreserved, false);
+  const saved = f.saves.at(-1)!;
+  assert.deepEqual(saved.original, f.original); assert.deepEqual(saved.effective, effective);
+  f.record.fidelityJudgmentCheckpoint = saved;
+  f.record.mainReviewCheckpoint = createMainReviewCheckpoint(f.record, f.review, 3, { fidelityStatus: "not_preserved", fidelityEvidence: effective });
+  assert.deepEqual(readArchitectureFidelityRevision(f.record, f.context)?.issues.map(row => row.candidatePaths), [[f.paths[1]]]);
+  const tampered = structuredClone(saved); tampered.receipts[1]!.assessment!.route = "pass";
+  const { hash, ...body } = tampered; tampered.hash = designHash(body);
+  f.record.fidelityJudgmentCheckpoint = tampered;
+  assert.equal(readArchitectureFidelityRevision(f.record, f.context), null);
+});
+
+test("范围裁决中断后只补未判异议，保存格式退回、请求次数及最终通过结论", async () => {
+  const f = scopeJudgment(); let calls = 0;
+  await assert.rejects(judgeArchitectureFidelity({ ...f.options, request: async ({ onAttempt }) => {
+    await onAttempt(1);
+    if (++calls === 1) return scopeScore(2, 0);
+    if (calls === 2) return { answers: {} };
+    throw new Error("connection interrupted");
+  } }), /请求未完成/);
+  const partial = f.saves.at(-1)!;
+  assert.equal(partial.effective, null);
+  assert.deepEqual(partial.receipts.map(row => [row.attempts, row.formatFailures]), [[1, 0], [2, 1]]);
+  const result = await judgeArchitectureFidelity({ ...f.options, checkpoint: JSON.parse(JSON.stringify(partial)), request: async ({ state, onAttempt }) => {
+    assert.equal(objectFields(objectFields(state).objection).candidatePath, f.paths[1]);
+    await onAttempt(1); return scopeScore(4, 4);
+  } });
+  assert.equal(result.verdict, "preserved"); assert.deepEqual(result.restrictions, []);
+  assert.ok(result.checks.every(row => row.admissionPreserved && row.deliveryPreserved && !row.newUnconfirmedRestriction));
+  const done = f.saves.at(-1)!; assert.deepEqual(done.receipts[0], partial.receipts[0]);
+  assert.equal(done.receipts[1]!.attempts, 3); assert.deepEqual(done.receipts[1]!.responses.map(row => row.attempt), [1, 3]);
+  const unexpected = async () => assert.fail("已完成的裁决不再请求或写入");
+  assert.deepEqual(await judgeArchitectureFidelity({ ...f.options, checkpoint: done, request: unexpected, save: unexpected }), result);
+});
+
+test("范围异议按单条原文预检容量，无关确认资料留在来源中", async () => {
+  const f = scopeJudgment(), target = f.original.restrictions[0]!.requirementId, huge = "材".repeat(40_000);
+  const context = { ...f.context, confirmedRequirementContext: {
+    taskSources: [{ requirementId: target, quoteIds: ["q1"] }, { requirementId: "unrelated", quoteIds: ["q2"] }],
+    sourceQuotes: [{ id: "q1", quote: "已确认的交付" }, { id: "q2", quote: huge }] },
+    deferredVerifications: { issues: [{ id: "d1", requirementId: target }, { id: "d2", requirementId: "unrelated", question: huge }] } };
+  await judgeArchitectureFidelity({ ...f.options, context, request: async ({ state, onAttempt }) => {
+    assert.ok(!JSON.stringify(state).includes(huge));
+    if (objectFields(objectFields(state).requirement).id === target) {
+      assert.match(JSON.stringify(state), /已确认的交付/); assert.match(JSON.stringify(state), /"id":"d1"/);
+    }
+    await onAttempt(1); return scopeScore(0, 4);
+  } });
+  await assert.rejects(judgeArchitectureFidelity({ ...f.options, context: { ...context, candidate: { ...f.record.design, instructions: huge } },
+    request: async () => assert.fail("超容量不得发送") }), error => objectFields(objectFields(error).diagnostic).reason === "fidelity_judgment_material_capacity");
+  assert.deepEqual(f.saves.at(-1)!.receipts, []);
+});
+
+test("三份无效范围评分锁定原条目，重启也不增加请求次数", async () => {
+  const f = scopeJudgment(), invalid = (error: unknown) => objectFields(objectFields(error).diagnostic).reason === "fidelity_judgment_format";
+  await assert.rejects(judgeArchitectureFidelity({ ...f.options, request: async ({ onAttempt }) => {
+    await onAttempt(1); return { answers: { necessity: 75, strictness: 0 } };
+  } }), invalid);
+  const checkpoint = f.saves.at(-1)!;
+  assert.equal(checkpoint.receipts[0]!.attempts, 3);
+  assert.equal(checkpoint.receipts[0]!.formatFailures, 3);
+  assert.equal(checkpoint.effective, null);
+  await assert.rejects(judgeArchitectureFidelity({ ...f.options, checkpoint, request: async () => assert.fail("已用完格式纠正机会") }), invalid);
+});
 
 test("有效否定只提供绑定的技术修改依据，保留原文与实际花费，不伪造主评审", () => {
   for (const verdict of ["narrowed", "unproven"]) {
