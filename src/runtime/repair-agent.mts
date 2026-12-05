@@ -22,7 +22,8 @@ const schema: ToolSchema = { type: "object", additionalProperties: false, requir
     type: "object", additionalProperties: false, required: ["path", "value"], properties: { path: { type: "string", minLength: 1, maxLength: 1000 }, value: {} } } } } };
 const prompt = `你是本次修复调度中的独立子Agent，仅负责repairAssignment列出的几个问题。
 先核对事实和原需求，历史评语可能错误。preparedContext直接提供本组已有字段和必要材料，未内联材料才用read_repair_context读取；只修改本组allowedPaths及其子字段。
-以baseHash绑定的base为基底，用submit_repair_patch提交issueIds和summary；仅替换一个字段时直接给path和value，多项替换才给updates。
+以baseHash绑定的base为基底，用submit_repair_patch提交issueIds和summary，单项修改可直接给path和value，多项修改用updates。
+当allowedPaths含/-路径（如/cases/-或/activationCases/-）或对应的整个数组时，可在updates中按该数组的末尾路径提交一条或多条 {path:"/cases/-",value:<新用例>}，依序追加并保留原有项。
 必须覆盖本组每个问题，在summary解释修复或原意见不成立的依据。不能删减原需求、已有验收输入和断言、授权或编号。
 代码修复的base是{files:{相对路径:完整文本}}，路径中的斜杠须JSON Pointer转义。修改只作为提案，由宿主校验后写入；不能声称验收通过。
 原文可按requests批读，使用返回的nextRequest续读，未读取部分不能猜测。最后一次请求只用于正式提交。每组有独立会话和固定剩余额度，提交后结束；不递归创建Agent。`;
@@ -112,12 +113,13 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
     if (bytes + size > 64 * 1024) return false;
     bytes += size; target[key] = value; return true;
   };
-  for (const path of worker.group.paths) include(baseFields, path, modelContextValue(sources, "base", path));
+  const existingPaths = worker.group.paths.filter(path => !path.endsWith("/-"));
+  for (const path of existingPaths) include(baseFields, path, modelContextValue(sources, "base", path));
   preparedContext.baseFields = baseFields;
   for (const section of ["requirements", "candidateSchema", "task", "runtimeCapabilities", "acceptanceAdapterGuide", "rejectedRepair",
     ...(worker.callLimit === null ? ["unresolvedIssues", "feedback"] : [])])
     include(preparedContext, section, sources[section]);
-  const ready = worker.group.paths.every(path => Object.hasOwn(baseFields, path))
+  const ready = existingPaths.every(path => Object.hasOwn(baseFields, path))
     && ["requirements", "candidateSchema"].every(section => sources[section] === undefined || Object.hasOwn(preparedContext, section));
   if (!ready && worker.callLimit !== null && worker.callLimit - calls < 2) throw new InputError("本组必要原文未完整内联，剩余次数不足以读取并正式提交；未新增模型调用。");
   const reader = createModelContextReader(() => sources, { resolvePointer: fileDelivery?.resolvePointer });

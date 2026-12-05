@@ -43,7 +43,8 @@ function ownerDependencies(tasks: DevelopmentPlan["tasks"], assignments: { owner
     ranks.get(a)!.first - ranks.get(b)!.first || ranks.get(a)!.last - ranks.get(b)!.last || (a < b ? -1 : a > b ? 1 : 0));
 }
 
-export function developmentRepairIssues(plan: DevelopmentPlan, feedback: Feedback, kind: "plan" | "code", allowedFiles: string[], combineFailures = false): RepairIssue[] {
+export function developmentRepairIssues(plan: DevelopmentPlan, feedback: Feedback, kind: "plan" | "code", allowedFiles: string[],
+  combineFailures = false, appendPlanCases = true): RepairIssue[] {
   const rows: { id: string; description: string; remedy: string; taskIds?: string[]; files?: string[]; candidatePaths?: string[] }[] = feedback.review.issues
     .filter(issue => issue.blocking && !["architecture", "environment"].includes(issue.kind));
   const issues = rows.map(issue => ({ ...issue }));
@@ -81,6 +82,15 @@ export function developmentRepairIssues(plan: DevelopmentPlan, feedback: Feedbac
     } else {
       paths = issue.candidatePaths?.length ? issue.candidatePaths : tasks.length
         ? tasks.map(task => `/tasks/${plan.tasks.indexOf(task)}`) : Object.keys(plan).map(key => `/${key}`);
+      if (appendPlanCases) {
+        const appends: string[] = [];
+        if (!paths.includes("/cases") && paths.some(path => path.startsWith("/cases/") || path.startsWith("/tasks/")))
+          appends.push("/cases/-");
+        if (Array.isArray(plan.activationCases) && !paths.includes("/activationCases")
+          && paths.some(path => path.startsWith("/activationCases/") || path.startsWith("/activationChecks/")))
+          appends.push("/activationCases/-");
+        paths = paths.concat(appends.filter(path => !paths.includes(path)));
+      }
     }
     return { id: `finding_${index + 1}_${issue.id}`, description: issue.description, remedy: issue.remedy, paths,
       owner, afterOwners: dependencies.get(owner)! };
@@ -156,7 +166,10 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
 
 export async function repairDevelopmentPlan(controller: DevelopmentController, ctx: DevelopmentContext, plan: DevelopmentPlan, feedback: Feedback) {
   const binding = { runId: ctx.record.id, architectureRef: ctx.record.architectureRef, kind: "plan", planHash: repairHash(plan), feedbackHash: repairHash(feedback) };
-  const key = repairHash(binding), issues = developmentRepairIssues(plan, feedback, "plan", [], ctx.record.repairDispatchVersion === 2);
+  const key = repairHash(binding), saved = ctx.record.repairBatches?.[key]?.checkpoint;
+  // Recompute a sealed batch under its original grants so its issue, wave and session bindings still match.
+  const appendPlanCases = !saved || saved.groups.some(group => group.paths.includes("/cases/-") || group.paths.includes("/activationCases/-"));
+  const issues = developmentRepairIssues(plan, feedback, "plan", [], ctx.record.repairDispatchVersion === 2, appendPlanCases);
   const validate = (value: unknown) => validatePlan(value, {
     architecture: ctx.record.architecture, previousPlan: ctx.record.plan ?? undefined, freshWorkspace: ctx.planningWorkspace?.empty === true });
   const candidate = validate(await dispatch(controller, ctx, key, binding, plan, issues, feedback, undefined, validate));

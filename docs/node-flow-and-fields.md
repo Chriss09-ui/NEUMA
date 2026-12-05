@@ -384,7 +384,9 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 规划、任务及整体验收进入分组修复时，研发控制器从冻结计划生成问题的 `owner` 和 `afterOwners`。调度器将上游归属转换为 `groups[].dependsOn` 的组编号。互等的归属按所含任务的首末拓扑序及归属名定序，跨分量依赖沿用原方向。检测到环路时，控制器保存 `diagnostic.reason="repair_dependency_cycle"`、`cycleGroups` 和 `waitingEdges`。例如 `{groupId:"repair_3",dependsOn:"repair_4"}` 表示第 3 组等待第 4 组。仅被环路阻塞的下游不计入 `cycleGroups`。
 
-继续旧研发批次时，若未启动组之间存在环路且仅依赖关系需要修正，`repairBatches[key].checkpoint.previousSchedule` 保存原封印检查点。调度器在派发前保存新依赖，并完整保留已启动组的原问题、会话、结果和计数。[研发层设计](development-layer-design.md) · [控制器诊断测试](../test/development/development-recovery-routing.test.mts)
+规划评审用 `candidatePaths` 指向已有字段。例如问题指向 `/cases/4` 时，新修复组收到的 `repairAssignment.allowedPaths` 包含 `/cases/4` 和 `/cases/-`。任务项问题同样可补研发用例。问题指向激活检查或激活用例的子路径，且计划已有激活用例数组时，组内可用 `/activationCases/-`。末尾位置没有原文，`preparedContext.baseFields` 只内联已有字段，`materialReady` 核对这些字段及必要材料。同一份 `submit_repair_patch.updates` 可包含多条相同的末尾路径，每条的 `value` 是一个完整用例，按顺序追加。两个组的追加授权重叠时分波执行。
+
+继续旧研发批次时，问题沿用封存的路径授权。若未启动组之间存在环路且仅依赖关系需要修正，`repairBatches[key].checkpoint.previousSchedule` 保存原封印检查点。调度器在派发前保存新依赖，并完整保留已启动组的原问题、会话、结果和计数。[研发层设计](development-layer-design.md) · [控制器诊断测试](../test/development/development-recovery-routing.test.mts)
 
 ### 4.1 阶段节点：intake 接收设计
 
@@ -558,6 +560,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 3 范围复核 | 同候选的主评审、原需求、平台与范围报告 | 生效范围结论，具体阻塞位置交局部修订 | →requirementFidelity，可选 fidelityJudgmentCheckpoint |
 | 4.1 intake | PassedDevelopmentArchitecture | running/intake 记录 + 工作区 | development/records/ |
 | 4.2 planning | 冻结架构、需求、托管页面桥契约（有页面时），分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
+| 4.2 规划分组修复 | 评审问题、本组授权路径、基底摘要 | 原位替换或数组末尾追加，合并后校验计划 | 研发记录的 `repairBatches` |
 | 4.3 implementing | 任务 + 授权 + 交接 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
 | 4.4 verifying | 固定快照 + 冻结用例 | `DevelopmentEvidence` + `AcceptanceLedger` | 研发记录 |
 | 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |

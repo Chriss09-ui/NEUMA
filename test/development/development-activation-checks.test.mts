@@ -12,7 +12,10 @@ import { createServer } from "node:http";
 import { chmod, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { activationCheckIssues, hashValue, PLAN_V3_SCHEMA, validatePlan } from "../../src/development/development-contract.mjs";
+import { activationCheckIssues, hashValue, PLAN_V3_SCHEMA, validatePlan, validateReview } from "../../src/development/development-contract.mjs";
+import { developmentRepairIssues } from "../../src/development/development-repair.mjs";
+import { createDevelopmentTaskCheckpoint, runDevelopmentTaskSchedule } from "../../src/runtime/repair-scheduler.mjs";
+import { developmentIssue, developmentReview } from "../helpers/development.mjs";
 import { diagnosePlanningPlan } from "../../src/development/development-plan-diagnostics.mjs";
 import { DevelopmentArtifacts } from "../../src/development/development-artifacts.mjs";
 import { submissionIssues } from "../../src/development/development-diagnostics.mjs";
@@ -53,6 +56,51 @@ function dedicatedFixture() {
   value.plan!.activationChecks[0]!.caseIds.push("activation_valid");
   return { ...value, plan };
 }
+
+test("规划修复从用例、任务与激活检查授权末尾追加，三条配套用例通过冻结计划校验", async () => {
+  const { architecture, plan } = dedicatedFixture();
+  const positive = [2, 8, 16].map(value => ({ ...plan.cases[0]!, id: `positive_${value}`,
+    input: JSON.stringify({ value }), assertions: [{ path: "value", expectedJson: String(value) }] }));
+  plan.cases.push(...positive);
+  const paired = [2, 8, 16].map(value => ({ ...plan.cases[1]!, id: `negative_${value}`, input: JSON.stringify({ value: -value }) }));
+  const activation = { ...plan.activationCases[0]!, id: "activation_zero", input: '{"value":0}', assertions: [{ path: "value", expectedJson: "0" }] };
+  const subjectHash = hashValue(plan);
+  const review = validateReview(developmentReview(subjectHash, { verdict: "revise", issues: [
+    { ...developmentIssue("plan", "case"), taskIds: ["core"], candidatePaths: ["/cases/4"] },
+    { ...developmentIssue("plan", "task"), taskIds: ["core"] },
+    { ...developmentIssue("plan", "activation"), taskIds: ["core"], candidatePaths: ["/activationChecks/0/caseIds"] },
+  ] }), { subjectHash, plan });
+  const issues = developmentRepairIssues(plan, { review }, "plan", []);
+  assert.deepEqual(issues.map(issue => issue.paths), [
+    ["/cases/4", "/cases/-"], ["/tasks/0", "/cases/-"], ["/activationChecks/0/caseIds", "/activationCases/-"]]);
+  const checkpoint = createDevelopmentTaskCheckpoint(subjectHash, plan, issues);
+  const validate = (value: unknown) => validatePlan(value, { architecture, previousPlan: plan });
+  const repaired = validate(await runDevelopmentTaskSchedule({ checkpoint, binding: subjectHash, base: plan,
+    save: async () => {}, validateCandidate: validate, run: async worker => {
+      await worker.onSession("plan-repair.jsonl"); await worker.onCall();
+      await worker.submit({ baseHash: worker.baseHash, issueIds: worker.group.issueIds, summary: "补齐三个负值场景及零值激活检查",
+        updates: [...paired.map(value => ({ path: "/cases/-", value })), { path: "/activationCases/-", value: activation },
+          { path: "/activationChecks/0/caseIds/-", value: activation.id }] });
+    } }));
+  assert.deepEqual(repaired.cases, [...plan.cases, ...paired]);
+  assert.deepEqual(repaired.activationCases, [...plan.activationCases, activation]);
+  assert.deepEqual(repaired.activationChecks![0]!.caseIds, [...plan.activationChecks[0]!.caseIds, activation.id]);
+});
+
+test("规划仅为已有用例数组补充末尾授权，代码修复沿用文件授权", () => {
+  const { plan } = dedicatedFixture();
+  const review = developmentReview("plan", { issues: [
+    { ...developmentIssue("plan", "dedicated"), candidatePaths: ["/activationCases/0"] },
+    { ...developmentIssue("plan", "whole"), candidatePaths: ["/cases", "/tasks/0", "/activationCases", "/activationChecks/0"] },
+  ] });
+  const issues = developmentRepairIssues(plan, { review }, "plan", []);
+  assert.deepEqual(issues[0]!.paths, ["/activationCases/0", "/activationCases/-"]);
+  assert.deepEqual(issues[1]!.paths, review.issues[1]!.candidatePaths);
+  const checkOnly = developmentReview("plan", { issues: [{ ...developmentIssue("plan"), candidatePaths: ["/activationChecks/0"] }] });
+  assert.deepEqual(developmentRepairIssues(fixture().plan, { review: checkOnly }, "plan", [])[0]!.paths, ["/activationChecks/0"]);
+  assert.deepEqual(developmentRepairIssues(plan, { review }, "code", ["actions.mjs"]).map(issue => issue.paths),
+    [["/files/actions.mjs"], ["/files/actions.mjs"]]);
+});
 
 test("激活专属义务由独立冻结用例保留原阶段，不强迫复制到研发映射", () => {
   const { architecture, plan } = dedicatedFixture();

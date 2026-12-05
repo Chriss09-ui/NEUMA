@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRepairCheckpoint, runRepairSchedule, readReviewTaskCheckpoint, runReviewTaskSchedule, readRepairCheckpoint,
+import { applyRepairUpdates, validateRepairResult, createRepairCheckpoint, runRepairSchedule, readReviewTaskCheckpoint, runReviewTaskSchedule, readRepairCheckpoint,
   readDevelopmentTaskCheckpoint, runDevelopmentTaskSchedule, createDevelopmentTaskCheckpoint, findDependencyCycle,
   reconcileDevelopmentTaskSchedule, repairHash } from "../../src/runtime/repair-scheduler.mjs";
 import type { RepairCheckpoint, RepairIssue, RepairWorker } from "../../src/runtime/repair-scheduler.mjs";
@@ -8,6 +8,52 @@ import { createFormatRecovery, noteFormatRejection } from "../../src/runtime/for
 import { InputError } from "../../src/requirements/core.mjs";
 
 const issue = (id: string, path: string, owner = id): RepairIssue => ({ id, paths: [path], owner, description: `修复${id}`, remedy: "保留原要求" });
+
+test("同一补丁按顺序追加用例，独立替换仍指向原索引", () => {
+  const base = { cases: [{ id: "old" }, { id: "keep" }] };
+  const group = createDevelopmentTaskCheckpoint("plan", base, [
+    { ...issue("pair", "/cases/-"), paths: ["/cases/-", "/cases/0"] }]).groups[0]!;
+  const updates = [{ path: "/cases/-", value: { id: "first" } }, { path: "/cases/0", value: { id: "revised" } },
+    { path: "/cases/-", value: { id: "second" } }, { path: "/cases/-", value: { id: "third" } }];
+  const patch = validateRepairResult({ baseHash: repairHash(base), issueIds: ["pair"], summary: "补齐配套用例", updates }, group, base);
+  const result = applyRepairUpdates(base, patch.updates) as typeof base;
+  assert.deepEqual(result.cases.map(item => item.id), ["revised", "keep", "first", "second", "third"]);
+  result.cases[2]!.id = "changed";
+  assert.deepEqual(patch.updates[0]!.value, { id: "first" });
+  assert.deepEqual(base.cases, [{ id: "old" }, { id: "keep" }]);
+});
+
+test("追加只认数组或末尾的明确授权，整数组及父子字段不能在同一补丁中重叠", () => {
+  const base = { cases: [{ id: "old" }], plan: { cases: [] }, object: { "-": "existing" } };
+  const reject = (allowed: string, paths: string[], error: RegExp) => {
+    const group = createDevelopmentTaskCheckpoint("plan", base, [issue("fix", allowed)]).groups[0]!;
+    assert.throws(() => validateRepairResult({ baseHash: repairHash(base), issueIds: ["fix"], summary: "修复",
+      updates: paths.map(path => ({ path, value: [] })) }, group, base), error);
+  };
+  reject("/cases/0", ["/cases/-"], /授权/);
+  reject("/plan", ["/plan/cases/-"], /授权/);
+  reject("/object/-", ["/object/-"], /修复路径不存在/);
+  reject("/cases", ["/cases", "/cases/-"], /覆盖/);
+  reject("/cases", ["/cases/0", "/cases"], /覆盖/);
+  reject("/cases", ["/cases/0", "/cases/0"], /覆盖/);
+  reject("/cases/0", ["/cases/0/id", "/cases/0"], /覆盖/);
+});
+
+test("同一数组的末尾和整数组授权跨波追加，重放已收补丁时每项只出现一次", async () => {
+  const base = { cases: ["old"] }, binding = "plan";
+  let checkpoint = createDevelopmentTaskCheckpoint(binding, base, [
+    issue("first", "/cases/-"), issue("second", "/cases/-"), issue("third", "/cases")]);
+  const options = { binding, base, save: async (value: typeof checkpoint) => { checkpoint = readDevelopmentTaskCheckpoint(value); } };
+  const result = await runDevelopmentTaskSchedule({ ...options, checkpoint, run: async worker => {
+    await worker.onSession(`${worker.group.id}.jsonl`); await worker.onCall();
+    await worker.submit({ baseHash: worker.baseHash, issueIds: worker.group.issueIds, summary: "追加一例",
+      updates: [{ path: "/cases/-", value: worker.group.issueIds[0] }] });
+  } });
+  assert.deepEqual(checkpoint.groups.map(group => group.wave), [1, 2, 3]);
+  assert.deepEqual(result, { cases: ["old", "first", "second", "third"] });
+  assert.deepEqual(await runDevelopmentTaskSchedule({ ...options, checkpoint,
+    run: async () => assert.fail("已提交的组应直接重放") }), result);
+});
 
 test("无限请求调度在结果已提交后明确拒绝续请求，不误报额度也不增加用量", async () => {
   const base = { value: null }, binding = "submitted-result";

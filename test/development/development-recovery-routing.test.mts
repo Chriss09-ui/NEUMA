@@ -123,7 +123,10 @@ async function storedPlanningRepair(t: test.TestContext, overlapping: boolean) {
   const review = developmentReview(planHash, { verdict: "revise", issues: owners.map((taskIds, index) => ({
     ...developmentIssue("plan", `issue_${index}`), taskIds })) });
   const binding = { runId: stopped.id, architectureRef: stopped.architectureRef, kind: "plan", planHash, feedbackHash: repairHash({ review }) };
-  const checkpoint = createDevelopmentTaskCheckpoint(binding, plan, developmentRepairIssues(plan, { review }, "plan", []));
+  // These sealed groups predate array append grants.
+  const issues = developmentRepairIssues(plan, { review }, "plan", []).map(issue => ({
+    ...issue, paths: issue.paths.filter(path => path !== "/cases/-") }));
+  const checkpoint = createDevelopmentTaskCheckpoint(binding, plan, issues);
   if (overlapping) {
     checkpoint.issues[1]!.afterOwners = ["guard"];
     checkpoint.groups[1]!.dependsOn = ["repair_1"];

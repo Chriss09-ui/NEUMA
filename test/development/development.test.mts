@@ -190,11 +190,15 @@ for (const repairNode of ["plan", "task", "integration"] as const) test(`${repai
       async prompt(text) {
         const input = JSON.parse(text), assignment = input.repairAssignment;
         assert.equal(input.preparedContext.unresolvedIssues.length, 10, "子组保留全部未解决问题，仍只修改本组授权范围");
+        if (repairNode === "plan") {
+          assert.ok(assignment.allowedPaths.includes("/cases/-"));
+          assert.equal(input.materialReady, true, "数组末尾没有旧值需要补读");
+        }
         assignments.push({ count: assignment.issues.length, binding: options.sessionStorage!.binding });
         const page = JSON.parse(toolText(await tools.read_repair_context!.execute("read", { section: "base", limit: 24000 })));
         assert.equal(page.nextOffset, null); const base = JSON.parse(page.text);
         const marker = assignment.issues.map((issue: { remedy: string }) => issue.remedy).join(" ");
-        const updates = assignment.allowedPaths.map((path: string) => {
+        const updates = assignment.allowedPaths.filter((path: string) => !path.endsWith("/-")).map((path: string) => {
           const keys = path.slice(1).split("/").map(key => key.replaceAll("~1", "/").replaceAll("~0", "~"));
           const value = keys.reduce((value: Record<string, unknown>, key: string) => value[key] as Record<string, unknown>, base);
           return { path, value: String(value) + "\n// " + marker };

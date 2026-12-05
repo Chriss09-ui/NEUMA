@@ -47,7 +47,7 @@ const keys = (pointer: string) => {
   return result;
 };
 
-/** Only existing values can be replaced; array insertions cannot invalidate other groups' pointers. */
+/** Replace existing values or append at the array end so existing indices stay stable. */
 export function applyRepairUpdates(base: unknown, updates: RepairUpdate[]): unknown {
   const result = clone(base);
   for (const update of updates) {
@@ -56,6 +56,11 @@ export function applyRepairUpdates(base: unknown, updates: RepairUpdate[]): unkn
     for (const key of parts) {
       if (!parent || typeof parent !== "object" || !Object.hasOwn(parent, key)) fail("修复路径不存在。");
       parent = (parent as Record<string, unknown>)[key];
+    }
+    if (last === "-") {
+      if (!Array.isArray(parent)) return fail("修复路径不存在。");
+      parent.push(clone(update.value));
+      continue;
     }
     if (!parent || typeof parent !== "object" || !Object.hasOwn(parent, last)) fail("修复路径不存在。");
     (parent as Record<string, unknown>)[last] = clone(update.value);
@@ -70,12 +75,15 @@ export function validateRepairResult(input: unknown, group: RepairGroup, base: u
     || typeof value.summary !== "string" || !value.summary.trim() || value.summary.length > 4000
     || !Array.isArray(value.updates) || value.updates.length > 24) fail("请提交本组全部问题编号、当前基底摘要和最多24处局部修复。");
   const paths: string[] = [];
+  const authorized = (path: string) => path.endsWith("/-")
+    ? group.paths.includes(path) || group.paths.includes(path.slice(0, -2))
+    : group.paths.some(allowed => path === allowed || path.startsWith(allowed + "/"));
   for (const raw of value.updates as unknown[]) {
-    const item = objectFields(raw);
-    if (Object.keys(item).sort().join() !== "path,value" || typeof item.path !== "string"
-      || !group.paths.some(path => item.path === path || String(item.path).startsWith(path + "/"))
-      || paths.some(path => overlaps(path, item.path as string))) fail("修复越过本组授权字段，或提交了互相覆盖的修改。");
-    keys(item.path as string); paths.push(item.path as string);
+    const item = objectFields(raw), path = item.path;
+    if (Object.keys(item).sort().join() !== "path,value" || typeof path !== "string" || !authorized(path)
+      || paths.some(other => other === path ? !path.endsWith("/-") : overlaps(other, path)))
+      return fail("修复越过本组授权字段，或提交了互相覆盖的修改。");
+    keys(path); paths.push(path);
   }
   const result = clone(value) as unknown as RepairResult;
   applyRepairUpdates(base, result.updates);
