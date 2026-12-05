@@ -45,6 +45,7 @@ import { ARCHITECTURE_VERSION, ARCHITECTURE_ROLE_TURN_LIMIT, ARCHITECTURE_STORED
   completeDecisionNotes } from "./architecture-contract.mjs";
 import { DESIGN_PROMPT, renderArchitectureReviewPrompt, SPECIALIST_PROMPT, PLATFORM_CLAIMS_PROMPT,
   ARCHITECTURE_DESIGN_SCOPE, ARCHITECTURE_REVIEW_SCOPE, BLUEPRINT_ASSIGNMENT_RULE, CAPABILITY_VERIFICATION_RULE, REVIEW_REVISION_PROMPT } from "./architecture-prompts.mjs";
+import { PAGE_ASSISTANT_RULE } from "./architecture-stage-semantics.mjs";
 import { createTechnicalResearch, RESEARCH_PARAMETERS } from "./architecture-research.mjs";
 import { AgentStorage, agentId } from "../agents/agent-storage.mjs";
 import { WebCapabilities, createWebTools, networkAllowed, WEB_RUNTIME_PROMPT } from "../runtime/web-capabilities.mjs";
@@ -622,7 +623,7 @@ export class ArchitectureDesigner {
       const basis = parameters.properties?.global?.properties?.selectionBasis?.properties?.requirementIds;
       if (basis) basis.description = "仅列出支持全局选型的需求编号；这些编号仍须在modules[*].requirementIds中各分配一个主责模块，此处引用不算模块覆盖。";
       const global = parameters.properties?.global?.properties;
-      if (global?.interaction?.properties?.assistant) global.interaction.properties.assistant.description = "仅指已确认启用的托管页面浮窗助手，必须有page=true及具体用途；普通对话入口不添加此开关。";
+      if (global?.interaction?.properties?.assistant) global.interaction.properties.assistant.description = PAGE_ASSISTANT_RULE;
       if (global?.profile) global.profile.description = "workflow用于需要持久检查点的流程，须managed或docker；单次专属代码动作按实际需要选custom，可使用javascript/builtin。";
     }
     if (payload.pipelineStage === "module") {

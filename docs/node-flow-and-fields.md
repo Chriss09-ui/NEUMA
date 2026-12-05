@@ -144,6 +144,8 @@
 
 v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `global.rationale`。下表所列 `global.*` 是程序持久化后的路径，完整 `global` 输入也可使用。
 
+本例需求显式关闭页面助手，蓝图省略了 `global.interaction.assistant`。无论需求省略助手还是显式关闭，蓝图和完整候选都可以省略该字段或提交 `{enabled:false,purpose:""}`，不得启用或填写非空用途。需求确认启用时，必须保留 `page=true`、`enabled=true` 和逐字相同的 `purpose`。
+
 本例三个模块：`contract-ingest`（解析）、`clause-analysis`（风险分析，依赖 ingest）、`report-compose`（报告组装，依赖两者）。
 
 需求已确认专属操作时，蓝图可省略 `global.interaction.operations`，宿主绑定为 `true`。新专项派单为 `{topic,requirementIds,handoffText}`，顾问回复 `{handoffText,references}`。例如顾问建议“给每条风险附上页码，扫描件识别准确度留待验证”，再引用本组实际收到的需求或平台材料。v4/v5 咨询按原格式恢复，旧模块分工仍读取 `purpose/inputs/outputs`。
@@ -206,7 +208,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `coverage[]` | 需求覆盖 | 覆盖全部正式需求 | `{ requirementId:"req-003", componentIds:["m2-risk-classifier"], verification:… }` |
 | `acceptance[]` | ≥3 项验收 | 必含 success/missing_input/boundary，用工具另含 tool_failure | `[{ id:"acc-01", kind:"success",… },{ id:"acc-02", kind:"missing_input",… },{ id:"acc-03", kind:"boundary",… },{ id:"acc-04", kind:"tool_failure",… }]` |
 | `unknowns[]` | 未知项 | `{ question:"扫描件占比", blocking:false, resolution:"运行期统计" }` | — |
-| `interaction` | 交互交付 | `{ defaultEntry:"application", page:true, operations:true, inputs:…, results:…, persistentData:…, assistant:{enabled:false,purpose:""} }` | — |
+| `interaction` | 对象 | 沿用蓝图的交互交付 | `{ defaultEntry:"application", page:true, operations:true, inputs:…, results:…, persistentData:… }` |
 | `connections[]` | 连接（0–40） | 本例为空 | `[]` |
 | `execution` | 执行选择 | `{ language:"javascript", hosting:"managed", reason:"…" }` | — |
 | `selectionBasis` | 选型依据 | `{ capacity:…, process:…, quality:…, requirementIds:[…], assumptions:[…] }` | — |

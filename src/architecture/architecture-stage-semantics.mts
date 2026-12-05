@@ -1,5 +1,5 @@
 import type { ArchitectureGlobal } from "../contracts/architecture-stages.mjs";
-import type { ArchitectureAcceptance, Capability, RequirementItem } from "../contracts/architecture.mjs";
+import type { ArchitectureAcceptance, ArchitectureInteraction, Capability, RequirementItem } from "../contracts/architecture.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { validateConnectionDefinition } from "../connections/connection-contract.mjs";
 
@@ -51,6 +51,14 @@ export function requiredArchitectureAcceptanceKinds(capabilities: readonly { id:
   return ["success", "missing_input", "boundary", ...(dependencies.toolIds.length || dependencies.connectionIds.length ? ["tool_failure" as const] : [])];
 }
 
+export const PAGE_ASSISTANT_RULE = 'interaction.assistant 仅用于托管页面的浮窗助手。需求确认启用时必须提交 page=true 和 enabled=true，purpose 与已确认用途逐字一致。需求未启用时省略 assistant 或提交 {enabled:false,purpose:""}，不得启用或填写用途。';
+
+export function matchesConfirmedAssistant(confirmed: unknown, candidate: ArchitectureInteraction["assistant"]) {
+  const { enabled, purpose } = objectFields(confirmed);
+  if (enabled === true) return candidate?.enabled === true && candidate.purpose === purpose;
+  return candidate === undefined || (candidate.enabled === false && candidate.purpose === "");
+}
+
 /** These checks need only global choices, so they can run before any module is designed. */
 export function architectureGlobalIssues(value: Pick<ArchitectureGlobal, "profile" | "schemaVersion" | "interaction" | "execution" | "selectionBasis"> & { connections?: readonly unknown[] }, context: { draft?: unknown; requirements?: RequirementItem[]; deferredVerifications?: unknown } = {}, root = "design", confirmed = false): StageSemanticIssue[] {
   const issues: StageSemanticIssue[] = [];
@@ -67,7 +75,7 @@ export function architectureGlobalIssues(value: Pick<ArchitectureGlobal, "profil
   if ((value.schemaVersion === 2 || value.schemaVersion === 3) && interaction) {
     if (interaction.defaultEntry === "application" && !interaction.page) add("interaction.page", "应用入口必须交付页面");
     if (interaction.assistant?.enabled && (!interaction.page || !interaction.assistant.purpose.trim()))
-      add("interaction.assistant", "页面助手必须有托管页面及具体用途；普通对话入口不启用页面助手");
+      add("interaction.assistant", "启用页面助手必须有 page=true 的托管页面和非空白的具体用途。");
   }
   if (value.schemaVersion === 3 && value.execution) {
     if (value.execution.language === "none" && value.execution.hosting !== "builtin") add("execution.language", "独立服务必须选择实际运行语言");
@@ -76,15 +84,14 @@ export function architectureGlobalIssues(value: Pick<ArchitectureGlobal, "profil
   }
   if (confirmed) {
     issues.push(...architectureDeliveryIssues(value, root, { deferredVerifications: context.deferredVerifications }));
-    const source = objectFields(objectFields(context.draft).interaction), assistant = objectFields(source.assistant);
+    const source = objectFields(objectFields(context.draft).interaction);
     if (interaction && context.draft !== undefined) {
       if (typeof source.defaultEntry === "string" && source.defaultEntry !== interaction.defaultEntry)
         add("interaction.defaultEntry", "必须保留已确认的默认入口");
       if (typeof source.page === "boolean" && source.page !== interaction.page) add("interaction.page", "不能擅自增加或删除已确认的页面交付");
       if (Array.isArray(source.operations) && source.operations.length && !interaction.operations)
         add("interaction.operations", "必须保留已确认的专属后台操作");
-      if (source.assistant !== undefined ? assistant.enabled !== interaction.assistant?.enabled || assistant.purpose !== interaction.assistant?.purpose
-        : interaction.assistant?.enabled) add("interaction.assistant", "必须保留已确认的页面助手选择与用途；需求未启用时不得自行添加");
+      if (!matchesConfirmedAssistant(source.assistant, interaction.assistant)) add("interaction.assistant", PAGE_ASSISTANT_RULE);
     }
     if (value.schemaVersion === 3 && value.execution) {
       if (requiresDevelopment(value) !== (value.execution.language !== "none")) add("execution.language", "代码运行语言必须与实际交付的页面、操作或流程一致");

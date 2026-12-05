@@ -764,7 +764,7 @@ test("原生模块响应停滞保留超时收包诊断与蓝图检查点，重�
   assert.deepEqual(f.errors, []);
 });
 
-test("必读提示与工具区分全局引用和模块主责，原生反馈能指导只补编号清单", { timeout: 30000 }, async t => {
+test("蓝图必读提示与工具说明页面助手和模块主责，原生反馈能指导只补编号清单", { timeout: 30000 }, async t => {
   const f = await fixture(t, { omitBlueprintRequirement: true });
   const result = await f.run();
   assert.equal(result.status, "passed");
@@ -791,6 +791,9 @@ test("必读提示与工具区分全局引用和模块主责，原生反馈能�
   const moduleFields = objectFields(objectFields(objectFields(properties.modules).items).properties);
   assert.match(String(objectFields(moduleFields.requirementIds).description), /恰好出现一次/);
   const globalFields = objectFields(objectFields(properties.global).properties);
+  const assistantGuides = [properties, globalFields].map(fields =>
+    objectFields(objectFields(objectFields(fields.interaction).properties).assistant).description);
+  for (const guide of [system, ...assistantGuides]) assert.match(String(guide), /省略[^。]*\{enabled:\s*false,\s*purpose:\s*""\}/);
   const basisFields = objectFields(objectFields(globalFields.selectionBasis).properties);
   assert.match(String(objectFields(basisFields.requirementIds).description), /不算模块覆盖/);
   assert.deepEqual(f.errors, []);

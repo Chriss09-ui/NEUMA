@@ -203,6 +203,27 @@ test("结构合法模块一次报告版本、未用组件、覆盖、验收和�
   });
 });
 
+test("蓝图按已确认的页面助手开关和用途校验", () => {
+  const f = boundaryFixture();
+  const interaction = { ...f.blueprint.global.interaction!, page: true };
+  f.blueprint.global.execution = { language: "javascript", hosting: "builtin", reason: "交付托管页面" };
+  const disabled = { enabled: false, purpose: "" }, enabled = { enabled: true, purpose: "解释工作摘要。" };
+  const path = "blueprint.global.interaction.assistant";
+  function submit(confirmed: typeof interaction.assistant, assistant: typeof interaction.assistant) {
+    const blueprint = { ...f.blueprint, global: { ...f.blueprint.global,
+      interaction: { ...interaction, ...(assistant && { assistant }) } } };
+    const draft = { interaction: { ...interaction, operations: [], ...(confirmed && { assistant: confirmed }) } };
+    return validateArchitectureBlueprint(blueprint, { ...f, draft });
+  }
+  for (const confirmed of [disabled, undefined]) {
+    for (const candidate of [undefined, disabled]) assert.doesNotThrow(() => submit(confirmed, candidate));
+    for (const candidate of [enabled, { enabled: false, purpose: " " }]) rejected(() => submit(confirmed, candidate), path);
+  }
+  assert.doesNotThrow(() => submit(enabled, enabled));
+  for (const candidate of [undefined, disabled, { ...enabled, enabled: false }, { ...enabled, purpose: "解释工作摘要" }])
+    rejected(() => submit(enabled, candidate), path);
+});
+
 test("蓝图在派模块前同时拒绝交互与运行组合矛盾，模块在整合前拒绝全部伪可用编号", () => {
   const f = boundaryFixture();
   const schemaHash = designHash(createArchitectureStageSchemas(f));

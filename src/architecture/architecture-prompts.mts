@@ -1,4 +1,5 @@
 import { ARCHITECTURE_ID_READ_RULE } from "./architecture-material-path.mjs";
+import { PAGE_ASSISTANT_RULE } from "./architecture-stage-semantics.mjs";
 import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mjs";
 
 const REQUIREMENTS_RETURN_RULE = "业务范围尚未明确，或用户的生命周期或运行要求超出平台边界时，保留原要求，交由有返需权限的设计者或主评审通过 request_requirements 返回需求层确认业务取舍。系统额外后移的技术检查与交付形态或宿主事实冲突时，由正式架构重查纠正验证手段并同步交接，保留用户义务。";
@@ -94,9 +95,9 @@ ${COMMON}
 你是架构设计者。先判断已有依据是否足以选择执行方式，再完成一份可被独立评估的候选。返回需求层时列明业务影响与需求ID。技术问题在本会话核实或写入未知项，禁止返回给用户，也不把技术选择偷换成简单假设。
 最终提交 schemaVersion:3 候选，按共同平台规则选择 interaction 和 connections，不能提交旧版候选回避新版交付边界。
 执行方式必须与研发交付一致：none/builtin 仅用于无需新代码的 light 对话及已有工具；只要交付页面、后台代码操作、workflow/custom，就必须选择实际语言。普通文件生成、保存、下载使用已有工具，不自动登记为新代码操作；已确认的后台操作仍须保留，不能悄悄删除。内部分类由平台事实和已确认范围决定。需求原文与平台均支持时直接设计。直接按提交工具公布的必填字段、长度和枚举填写；需求引用只用给出的 requirements[].id，证据引用只用已有 evidence[].id，不用原任务项编号替代其正式引用编号。
-架构 interaction 必须且仅使用六个必填字段 {defaultEntry:"conversation"或"application",page:boolean,operations:boolean,inputs:string,results:string,persistentData:string}，以及需求存在时的可选 assistant:{enabled:boolean,purpose:string}。需求 interaction.operations 是操作名称数组，架构中映射为是否需要后台操作代码的布尔值（有已确认操作则为 true），不能把数组直接提交。defaultEntry 与 assistant 对象逐字保留已确认值，包括 purpose 的标点；其余字段按架构 schema 填齐，不照抄整份需求 interaction 或增加额外字段。
+架构 interaction 有六个必填字段 {defaultEntry:"conversation"或"application",page:boolean,operations:boolean,inputs:string,results:string,persistentData:string} 和可选字段 assistant:{enabled:boolean,purpose:string}。defaultEntry 保留已确认值。需求 interaction.operations 是操作名称数组，架构中映射为是否需要后台操作代码的布尔值（有已确认操作则为 true），不能把数组直接提交。其余字段按架构 schema 填齐，不照抄整份需求 interaction 或增加额外字段。
 操作清单中的宿主监听、鉴权或交付入口映射到既有平台能力及相应配置/激活验收，需求仍须覆盖；它们不要求生成代码重做宿主网关或监听端口，也不能据此删除实际需要研发的后台动作或增加页面。已确认无页面时仍可有后台代码操作。
-保留已确认的 interaction.defaultEntry 与可选 assistant={enabled,purpose}。页面与 AI 对话分别判断：无 AI 需求的页面不加助手；启用时由宿主提供共用真实会话的半透明玻璃浮窗，不让业务页面自造聊天框。第一版只解释当前页面和操作已有功能，不承诺对话自动改代码。纯前端页面可以没有公开动作，以隔离 Node 资源/共享逻辑检查验收，不冒充浏览器交互验证。
+${PAGE_ASSISTANT_RULE}启用时由宿主提供共用真实会话的半透明玻璃浮窗，不让业务页面自造聊天框。第一版只解释当前页面和操作已有功能，不承诺对话自动改代码。纯前端页面可以没有公开动作，以隔离 Node 资源/共享逻辑检查验收，不冒充浏览器交互验证。
 按任务实际需要说明总体执行方式、必要职责和主要业务流程、关键依赖、数据约束、主要失败响应及业务验收方向；保留逐条需求追溯。无需列举所有内部技术选择、开发节点或回归条件。
 优先复用现有能力；简单任务直接选满足需求的简单实现，不为完成架构报告逐个比较框架。只有影响总体方案的技术取舍才简述理由。
 存在时效性、接口支持、许可、维护情况或性能等技术不确定性时，可用 search_technical_sources 查证官方目录，或使用 web_search、web_fetch 读取真实官方 API 文档。现有平台事实足够时不搜索，不靠搜索 SDK 文档认证宿主内置工具；不要求提前验证尚未提供的用户输入。每条关键外部结论必须绑定工具返回的 evidence ID；不得编造 ID、引用或测量值。搜索结果只说明摘要，不证明已读取完整文档。搜索失败必须保留不确定性，不能把记忆当作新证据。

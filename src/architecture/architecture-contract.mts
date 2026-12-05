@@ -16,7 +16,8 @@ import { hostDeliveryCapabilityCatalog, runtimeCapabilityContract } from "../run
 import { PLATFORM_CLAIMS_SCHEMA, validateArchitecturePlatformClaims } from "./architecture-platform-claims.mjs";
 import { REQUIREMENT_LIMITS } from "../requirements/requirement-limits.mjs";
 import { SCHEMA_PATTERN_MAX_CHARS, schemaPatternMatches, textLength } from "../runtime/text-length.mjs";
-import { architectureGlobalIssues, architectureCapabilityIssues, architectureDeliveryIssues, requiredArchitectureAcceptanceKinds, requiresDevelopment } from "./architecture-stage-semantics.mjs";
+import { architectureGlobalIssues, architectureCapabilityIssues, architectureDeliveryIssues, matchesConfirmedAssistant,
+  PAGE_ASSISTANT_RULE, requiredArchitectureAcceptanceKinds, requiresDevelopment } from "./architecture-stage-semantics.mjs";
 import type { StageSemanticIssue } from "./architecture-stage-semantics.mjs";
 
 export const ARCHITECTURE_VERSION = 1;
@@ -482,12 +483,10 @@ export function checkDesign(value: unknown, context: ArchitectureContext = {}, o
     remedy: `提交 schemaVersion:${context?.draft?.taskSpec ? 3 : 2}，按已确认需求设置 interaction.page/operations，并通过现有研发通道交付；同步核对步骤、需求覆盖和验收，不能降为普通对话或下载文件。`,
   });
   if ((design.schemaVersion === 2 || design.schemaVersion === 3) && (confirmed?.defaultEntry && confirmed.defaultEntry !== design.interaction.defaultEntry
-    || confirmed?.assistant && (confirmed.assistant.enabled !== design.interaction.assistant?.enabled
-      || confirmed.assistant.purpose !== design.interaction.assistant?.purpose)
-    || design.interaction.assistant?.enabled && !confirmed?.assistant?.enabled)) issues.push({
+    || !matchesConfirmedAssistant(confirmed?.assistant, design.interaction.assistant))) issues.push({
     id: "confirmed_presentation", blocking: true, source: "program", candidateFields: ["interaction", "coverage", "acceptance"],
     description: "候选没有保留已确认的默认入口或页面助手用途，不能擅自添加助手或改写交互选择。",
-    remedy: "按已确认需求原样保留 interaction.defaultEntry 和 assistant；未要求 AI 对话的页面不启用助手。",
+    remedy: "保留已确认的 interaction.defaultEntry。" + PAGE_ASSISTANT_RULE,
   });
   design.unknowns.forEach((item, index) => issues.push({
     id: `unknown_${index + 1}`, blocking: item.blocking,

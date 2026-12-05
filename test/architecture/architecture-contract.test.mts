@@ -155,29 +155,34 @@ function interactionFixture(interaction: { defaultEntry?: string; page?: boolean
 }
 
 test("已确认页面默认入口和助手用途不能被降级或擅自扩张", () => {
-  const assistant = { enabled: true, purpose: "解释当前图形并操作已有参数" };
+  const assistant = { enabled: true, purpose: "解释当前图形并操作已有参数。" };
   const fixture = interactionFixture({ defaultEntry: "application", page: true, assistant }, { schemaVersion: 2, page: true });
   fixture.value.interaction!.assistant = assistant;
   assert.equal(checkDesign(fixture.value, fixture.context).issues.some((issue) => issue.blocking), false);
   for (const mutate of [
     (value: { interaction: { defaultEntry: string; }; }) => { value.interaction.defaultEntry = "conversation"; },
     (value:ReturnType<typeof design>) => { delete value.interaction!.assistant; },
-    (value: { interaction: { assistant: { enabled: boolean; purpose: string; }; }; }) => { value.interaction.assistant = { enabled: false, purpose: "" }; },
-    (value: { interaction: { assistant: { purpose: string; }; }; }) => { value.interaction.assistant.purpose = "自动修改页面代码"; },
+    (value: { interaction: { assistant: { enabled: boolean; }; }; }) => { value.interaction.assistant.enabled = false; },
+    (value: { interaction: { assistant: { purpose: string; }; }; }) => { value.interaction.assistant.purpose = "解释当前图形并操作已有参数"; },
   ]) {
     const changed = structuredClone(fixture.value); callFixture(mutate, undefined, [changed]);
     assert.ok(checkDesign(changed, fixture.context).issues.some((issue) => issue.id === "confirmed_presentation" && issue.blocking));
   }
-  fixture.context.draft.interaction!.assistant = { enabled: false, purpose: "" };
-  assert.ok(checkDesign(fixture.value, fixture.context).issues.some((issue) => issue.id === "confirmed_presentation"));
-  fixture.value.interaction!.assistant = { enabled: false, purpose: "" };
-  assert.equal(checkDesign(fixture.value, fixture.context).issues.some((issue) => issue.blocking), false);
-  delete fixture.context.draft.interaction!.assistant;
-  fixture.value.interaction!.assistant = assistant;
-  assert.ok(checkDesign(fixture.value, fixture.context).issues.some((issue) => issue.id === "confirmed_presentation"));
   assert.ok(checkDesign(fixture.value, { requirements: fixture.context.requirements }).issues.some((issue) => issue.id === "confirmed_presentation"));
-  delete fixture.value.interaction!.assistant;
-  assert.equal(checkDesign(fixture.value, fixture.context).issues.some((issue) => issue.blocking), false);
+});
+
+test("完整候选接受省略或显式关闭的页面助手，拒绝擅自启用或填写用途", () => {
+  const disabled = { enabled: false, purpose: "" };
+  for (const confirmed of [{ assistant: disabled }, {}]) {
+    const { value, context } = interactionFixture({ defaultEntry: "application", page: true, ...confirmed }, { schemaVersion: 2, page: true });
+    assert.deepEqual(checkDesign(value, context).issues, []);
+    value.interaction!.assistant = disabled;
+    assert.deepEqual(checkDesign(value, context).issues, []);
+    for (const candidate of [{ enabled: true, purpose: "解释会议摘要" }, { enabled: false, purpose: " " }]) {
+      value.interaction!.assistant = candidate;
+      assert.ok(checkDesign(value, context).issues.some(issue => issue.id === "confirmed_presentation" && issue.blocking));
+    }
+  }
 });
 
 test("需求交接使用现有 ready 门禁，保留约束、触发与外部边界", () => {
