@@ -17,6 +17,20 @@ export const ACCEPTANCE_ADAPTERS: Readonly<Record<AcceptanceAdapterId, Readonly<
 
 export const HOSTED_PAGE_ADAPTER_SCOPE = "page-resources（node-check）仅适用于工作台托管页面（interaction.page=true）";
 
+export const HOSTED_PAGE_VERIFICATION = `development 的 ${HOSTED_PAGE_ADAPTER_SCOPE}，在隔离 Node 中检查页面资源和共享逻辑（纯 ESM）。启用助手时检查快照及完整信封的构造（UTF-8 ≤ 16384 字节）、revision 与过期事件处理。有后台动作用 action 验证执行、input-contract 验证入参。纯页面允许 actions: []，page=false 不使用页面适配器。
+activation 由宿主自动用 validateApplicationManifest 核对页面清单及 page.resources 每项的 SHA-256。host-runtime 验证隔离运行健康及交付版本绑定。激活不启动浏览器 iframe，也不实测 window.neuma.assistant。
+runtime/conversation 在用户实际打开工作台托管页面时观察浏览器渲染、DOM 交互和滑块手感。有浮窗时在真实 iframe 中验证上下文与对话。`;
+
+const HOSTED_PAGE_BRIDGE = `interaction.page=true 时，宿主在业务脚本前注入冻结、只读的 window.neuma，桥随即发送 document.ready 清除上个文档的上下文，再由业务脚本发布首个快照。固定接口名仅供代码使用，用户界面用业务名称。
+除同步订阅外，以下方法均返回 Promise，失败以 Error 拒绝，可含 reason、status，桥超时 130 秒。
+window.neuma.actions.run(actionId, input, {mutationId}) → {taskId, task}。一次提交用 crypto.randomUUID() 生成 mutationId，重试复用。window.neuma.tasks.list() → {tasks}，tasks.get(id) / tasks.cancel(id) → {task}，tasks.events(id, after) → {events, lastSequence, latestSequence}。
+window.neuma.tasks.subscribe(handler) 同步返回 unsubscribe()。handler 收到冻结的 {taskId, actionId, status, sequence, deliveryVersion, contextRevision, stale}。桥按任务滤掉重复和旧 sequence，页面仅在 event.contextRevision === currentRevision && !event.stale 时更新当前视图。
+window.neuma.state.get() / state.save(state, expectedVersion) → {state, version, stateVersion}。页面草稿用 draft 命名空间，后台 ctx.state 使用独立的 business 命名空间。每次打开页面的 origin 独立，跨次恢复使用状态桥。localStorage/sessionStorage 无法保证恢复。宿主还提供 materials.list() / materials.select()、artifacts.open()、settings.open()。
+仅 interaction.assistant.enabled=true 时使用浮窗桥。window.neuma.assistant.setContext(snapshot) → Promise<{revision}>，保存宿主为本实例单调递增分配的整数 revision。snapshot 只允许 {viewId:string, title:string, summary:string, selection?:JsonValue, values?:JsonValue}，仅传当前视图业务数据。宿主补齐缺省的 selection=null、values={} 后，JSON.stringify({instanceId, deliveryVersion, revision, snapshot}) 的 UTF-8 字节数 ≤ 16384，须给信封留余量。整个信封限 4096 个 JSON 节点、深度 ≤ 12，使用有限 JSON 值，排除 NUL 和 Symbol。
+window.neuma.assistant.clearContext() → Promise<{revision}>，将 snapshot 置 null 并递增 revision。window.neuma.assistant.open() → Promise<{opened:boolean}>。`;
+
+export const HOSTED_PAGE_GUIDE = HOSTED_PAGE_BRIDGE + "\n" + HOSTED_PAGE_VERIFICATION;
+
 export const PLATFORM_BOUNDARIES = Object.freeze({
   page: HOSTED_PAGE_ADAPTER_SCOPE + "，只检查资源和共享逻辑。下载文件或纯对话（page=false）不能使用。浏览器 DOM、渲染和交互留给 " + ACCEPTANCE_ADAPTERS.conversation.stage + "/conversation 实际观察。",
   storage: `工作目录 files.write 原子整文件替换，每次最多${WORKSPACE_TEXT_WRITE_CODE_UNITS}个 UTF-16 单元，没有追加或删除（无 files.delete）、排他新建或会话结束自动过期。files.read 分页返回脱敏文本，每页${WORKSPACE_TEXT_READ_CODE_UNITS}个 UTF-16 单元，integrity.sha256/bytes 对应原始字节。state.set业务状态上限${APPLICATION_STATE_VALUE_BYTES / 1024}KiB，按 expectedVersion 比较并写入（CAS），独立于页面草稿。任务记录总限${APPLICATION_TASK_RECORD_BYTES / 1024 ** 2}MiB，现有任务记录不自动清理。`,
@@ -28,7 +42,8 @@ export const PLATFORM_BOUNDARIES = Object.freeze({
   obligations: "owner=system 后移 development/activation/runtime 只写可观察验证目标，须符合交付形态和宿主能力，不指定不适用的适配器、清理机制或外部审计。",
 });
 
-export function renderPlatformBoundaries({ includeDelivery = true } = {}) {
+// The default page text is part of the frozen development judgment guide.
+export function renderPlatformBoundaries({ includeDelivery = true, page = PLATFORM_BOUNDARIES.page } = {}) {
   const { workspaceReceipt, fallback, ...other } = PLATFORM_BOUNDARIES;
-  return [...Object.values(other), ...(includeDelivery ? [workspaceReceipt, fallback] : [])].join("\n");
+  return [...Object.values({ ...other, page }), ...(includeDelivery ? [workspaceReceipt, fallback] : [])].join("\n");
 }

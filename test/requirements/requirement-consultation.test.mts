@@ -18,6 +18,7 @@ import { contentHash, emptyTaskSpec, mergeEvidence, substantiveRequirementHash, 
 import { authorizeConfirmedRequirement, claimRequirementHandoff, consultationGate, evaluateConsultation, issueConfirmation, newConsultation, validateRequirementReceipt, validatePreflight, currentDeferredIssues, preflightRequirementIds, preflightSchema } from "../../src/requirements/consultation.mjs";
 import { makeProviders } from "../../src/requirements/providers.mjs";
 import { safePreflightDiagnostic } from "../../src/requirements/preflight-diagnostics.mjs";
+import { HOSTED_PAGE_VERIFICATION } from "../../src/runtime/platform-boundaries.mjs";
 import { MainMaterials } from "../../src/main/main-materials.mjs";
 import { prepareRequirement } from "../../src/main/main-requirements.mjs";
 import { validDraft } from "../helpers/architecture.mjs";
@@ -1045,12 +1046,51 @@ test("预检在新提交中按页面形态纠正系统后移适配器，历史�
   const result = await real.preflight!({ draft: file, platform: createPlatformSnapshot() });
   assert.equal(real.requests.length, 2); assert.match(real.requests[1]!.messages.at(-1)!.content, repair);
   assert.deepEqual(recordArray(objectFields(result.preflightDiagnostic).events).find(event => event.reason === "page_adapter_incompatible")?.paths, ["issues[].impact"]);
-  const verification = verificationFor(required.id, required.checks);
-  const stageDecision = { stage: required.stage, reason: "核对交付结果", checks: required.checks, assessmentId: "existing" };
-  const saved: Consultation = { ...newConsultation(), assessments: [{ id: "existing", requestId: "previous", createdAt: "2026-12-01",
-    requirementHash: substantiveRequirementHash(file), platformHash: contentHash({}), evidenceHash: contentHash([]), systemReviewVersion: 1,
-    ...assessment, deferredIssues: [{ ...required, stageDecision, verification: [verification] }] }] };
-  const before = structuredClone(saved);
-  assert.equal(currentDeferredIssues(file, saved, {})?.issues[0]?.impact, required.impact);
-  assert.deepEqual(saved, before);
+  const legacyBridge = { ...activation, checks: ["platform.deliveryRoutes.hostedApplication"], question: "激活时实测 window.neuma.assistant" };
+  for (const [delivery, obligation] of [[file, required], [hosted, legacyBridge]] as const) {
+    const verification = verificationFor(obligation.id, obligation.checks);
+    const stageDecision = { stage: obligation.stage, reason: obligation.question, checks: obligation.checks, assessmentId: "existing" };
+    const saved: Consultation = { ...newConsultation(), assessments: [{ id: "existing", requestId: "previous", createdAt: "2026-12-01",
+      requirementHash: substantiveRequirementHash(delivery), platformHash: contentHash({}), evidenceHash: contentHash([]), systemReviewVersion: 1,
+      ...await assessmentWith([obligation]), deferredIssues: [{ ...obligation, stageDecision, verification: [verification] }] }] };
+    const before = structuredClone(saved);
+    assert.equal(currentDeferredIssues(delivery, saved, {})?.issues[0]?.stageDecision.reason, obligation.question);
+    assert.deepEqual(saved, before);
+  }
+});
+
+test("托管页面预审纠正激活期实机义务，保留合法清单探针与运行期交互", async () => {
+  const hosted: RequirementDraft = { ...draft(), interaction: { defaultEntry: "application", page: true, operations: [],
+    inputs: "参数", results: "画面", persistentData: "无" } };
+  const checks = ["platform.deliveryRoutes.hostedApplication"];
+  const manifest = issue({ owner: "system" as const, stage: "activation" as const, blocking: false, checks,
+    question: "核对页面清单及 iframe 入口资源的 SHA-256", impact: "host-runtime 检查隔离运行健康和交付版本绑定" });
+  const assessment = await assessmentWith([manifest]);
+  for (const question of ["激活时验证浏览器画面", "Verify the live iframe renders without errors", "验证浮窗上下文接口是否可用",
+    "检查清单与浮窗上下文接口是否可用"]) {
+    assert.throws(() => validatePreflight({ ...assessment, issues: [{ ...manifest, question }] }, hosted),
+      { reason: "activation_live_page_check", path: "issues[].question" });
+  }
+  for (const impact of ["不启动浏览器和 iframe，真实画面留到运行时观察", "浮窗上下文接口在 runtime 验证", "核对 iframe 渲染脚本的资源清单和 SHA-256",
+    "Check the manifest without launching a browser", "仅核对交付绑定，浮窗交互由用户打开页面时验证"]) {
+    assert.doesNotThrow(() => validatePreflight({ ...assessment, issues: [{ ...manifest, impact }] }, hosted));
+  }
+  const visual = { ...manifest, question: "激活时调用 window.neuma.assistant.setContext 检查回执" };
+  const runtime = { ...visual, stage: "runtime" as const, question: "用户打开页面时验证浮窗上下文与当前选择一致" };
+  assert.deepEqual(validatePreflight({ ...assessment, issues: [runtime] }, hosted).issues, [runtime]);
+
+  hosted.interaction!.assistant = { enabled: true, purpose: "解释当前选择" };
+  const decision = { issueId: manifest.id, owner: manifest.owner, stage: manifest.stage, status: "open", checks, reason: manifest.impact, evidence: [] };
+  const real = scriptedPreflight([await assessmentWith([{ ...manifest, impact: visual.question }]), assessment, assessment,
+    { decisions: [{ ...decision, reason: "在真实 iframe 中探测浮窗上下文接口" }] }, { decisions: [decision] }], {
+    verifySystemIssues: async () => [verificationFor(manifest.id, checks)],
+  });
+  const result = await real.preflight!({ draft: hosted, platform: createPlatformSnapshot() });
+  assert.equal(result.deferredIssues?.[0]?.stageDecision.reason, manifest.impact);
+  const events = recordArray(objectFields(result.preflightDiagnostic).events).filter(event => event.reason === "activation_live_page_check");
+  assert.deepEqual(events.map(event => [event.role, event.paths]), [["assessment", ["issues[].impact"]], ["issue_review", ["decisions[].reason"]]]);
+  for (const request of [real.requests[1]!, real.requests.at(-1)!]) {
+    assert.ok(request.messages[0]!.content.includes(HOSTED_PAGE_VERIFICATION));
+    assert.ok(request.messages.at(-1)!.content.includes(HOSTED_PAGE_VERIFICATION));
+  }
 });

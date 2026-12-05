@@ -37,7 +37,7 @@ const OWNER_STAGE_RULES = `owner、stage、blocking必须同时符合以下矩�
 1) user只能stage=requirements；blocking按是否仍阻断当前业务选择填写。
 2) runtime只能stage=runtime且blocking=false；不能写activation或development。
 3) system必须显式填写stage，不能省略；stage=requirements时可blocking=true（当前真实缺口）或false（不影响当前承诺）；stage=development、activation、runtime时必须blocking=false，仍保留待验收事项。
-激活前的环境、授权、接口测试属于system/activation；未来具体输入检查才属于runtime/runtime。若当前平台能力仍未知或缺失，应保留system/requirements/blocking=true，不能为过格式检查删问题、改事实或强行后移。
+激活前的环境、授权和宿主探针属于system/activation。托管页面按交付事实分配验证阶段，真实页面交互属于runtime。未来具体输入的检查可由runtime负责。若当前平台能力仍未知或缺失，应保留system/requirements/blocking=true，不能为过格式检查删问题、改事实或强行后移。
 verdict关系：sufficient不允许任何blocking=true；needs_input至少有一条user且blocking=true；blocked至少有一条system且blocking=true。保留原问题id和真实缺口，只修正不一致的结构并返回完整JSON。`;
 
 const TASK_SPEC_PROMPT = `当前启用通用任务要求记录 taskSpec={version:1,items:[]}。每项格式：{id,dimension,content,applicability,critical,source:{kind,evidence:[{messageId,quote}],reason?}}。
@@ -72,7 +72,7 @@ ${REQUIREMENT_STAGE_GUIDANCE}
 最终评估严格按本轮preflightSchema返回；当前requirementIds只允许allowedRequirementIds枚举中的编号，不是需求内容或平台路径。dimensionChecks 必须覆盖 ${TASK_DIMENSIONS.join("、")} 每项一次。sufficient 的维度需引用依据，unknown 可以不阻断但应说明为何不影响当前决定。总体 sufficient 不能含 blocking 问题，needs_input 至少有用户阻断项，blocked 至少有系统阻断项。runtime 项不得 blocking。${OWNER_STAGE_RULES}根据当前证据移除已经解决的问题，保留仍有影响的问题 id。
 owner=system 的问题必须增加checks字符串数组，例如["platform.deliveryRoutes.managedService","platform.runtime"]，不得使用{check,support}对象；支持说明写入impact或adequacy。选出需要宿主读取的平台事实或本机环境；仅允许 ${SYSTEM_REQUIREMENT_CHECKS.join("、")}。这些ID不是自由属性路径或代码，不可编造检查。平台网关交付查 platform.deliveryRoutes.managedService；生成代码隔离权限查 platform.runtime；运行通道查 platform.managedRuntime，机器准备情况再查对应 runtime。业务服务账号、未知第三方功能与真实业务效果不在该只读事实目录中，应保留系统未知，不拿无关检查冒充可用；确无可用检查时保留 system 阻断并省略 checks。用户问题和运行时问题不填 checks。
 previousIssues 中 status=resolved 是带依据的既定业务决定，不能改个问题 id 重问，也不能反复要求接受已拒绝的方案。只有相关新事实改变原决定时才能重新打开。用户关于技术实现的猜测不是系统能力事实。
-每个问题可标 stage:requirements|development|activation|runtime。requirements 只阻断当前尚无法作出的业务承诺或真实平台缺口；开发代码及其容量/完整性测试属于development，交付后具体环境、接口授权及真实启动测试属于activation，未来输入检查属于runtime，后续阶段 blocking=false 且继续记录未验证义务。后移必须由独立复核基于可信平台事实证明存在合法实现路径，不把未知平台能力、未知第三方授权或明显超限需求说成未来总能解决；现有事实只给出原生上限，不证明尚未写出的程序或任意无限长度输入已通过。不要要求待开发功能先通过真实业务测试才能进入研发。
+每个问题可标 stage:requirements|development|activation|runtime。requirements 只阻断当前尚无法作出的业务承诺或真实平台缺口；开发代码及其容量/完整性测试属于development，交付后环境、接口授权及隔离启动测试属于activation，真实页面交互和未来输入检查属于runtime，后续阶段 blocking=false 且继续记录未验证义务。后移必须由独立复核基于可信平台事实证明存在合法实现路径，不把未知平台能力、未知第三方授权或明显超限需求说成未来总能解决；现有事实只给出原生上限，不证明尚未写出的程序或任意无限长度输入已通过。不要要求待开发功能先通过真实业务测试才能进入研发。
 核对整个draft的inputSource/task/deliverable/constraints/interaction与完整用户原话、taskSpec是否一致，不能只检查taskSpec引用存在。用户尚未接受的新输入类型、附加答疑、后台任务等不能伪装source=user；重要假设应澄清，未经同意且非必要的扩展应去除，不替用户扩大业务范围。普通文档保存优先已有文件能力，不能仅因此认定需要代码研发。`;
 
 
@@ -94,7 +94,7 @@ ${CAPACITY_PROOF_GUIDANCE}
 ${REQUIREMENT_STAGE_GUIDANCE}
 输出 JSON {decisions:[{issueId,status:"open|resolved|reopened",owner:"user|system|runtime",stage?:"requirements|development|activation|runtime",checks?:["platform.deliveryRoutes.managedService"],reason,evidence:[{messageId,quote}]}]}，每个knownIssue恰好一条。checks若出现，只能是字符串数组，例如["platform.deliveryRoutes.managedService","platform.runtime"]；不允许对象数组，不使用{check,support}或其他对象包裹引用。解释、支持理由写入reason字符串。checks仅owner=system使用，允许字符串完整目录：${SYSTEM_REQUIREMENT_CHECKS.join("、")}。
 user的resolved必须引用用户/实际测量逐字原文，不能拿建议冒充接受。已解决业务只有相关新原文改变条件才reopened。open可evidence=[]。
-system必须判断阶段：真实平台能力缺口、未知外部依赖或尚缺业务承诺依据为requirements+open；有合法平台承载方式、但代码尚未实现和验收的检查为development+open；交付后环境准备、启用授权和真实接口验证为activation+open；具体未来输入检查为runtime+open。后续阶段保持未验证，不声称执行通过。必须列出支持合法路径的受控checks，程序会核对同问题可信verified平台证据；不能拿无关平台事实掩盖缺失能力，不假定原生无限请求、无限字段或已实现文件上传接口。事实不够保留requirements+open，不把系统故障改成用户问题。
+system必须判断阶段：真实平台能力缺口、未知外部依赖或尚缺业务承诺依据为requirements+open；有合法平台承载方式、但代码尚未实现和验收的检查为development+open；交付后环境准备、启用授权和宿主运行探针为activation+open。实际打开页面和具体未来输入检查为runtime+open。后续阶段保持未验证，不声称执行通过。必须列出支持合法路径的受控checks，程序会核对同问题可信verified平台证据；不能拿无关平台事实掩盖缺失能力，不假定原生无限请求、无限字段或已实现文件上传接口。事实不够保留requirements+open，不把系统故障改成用户问题。
 只有原问题是当前requirements阶段的平台事实缺口，且确实由systemChecks同id、所列checks的verified证据解决，才可system+stage=requirements+resolved，evidence为空。已标development/activation/runtime的验收义务不能改为requirements/resolved来关闭；未来代码/激活测试保持原义务open，系统读取事实不是业务验收。
 复核判断不代替方案充分性证明，将结果交回预评估；原生限制、可研发承载路径与未来验收义务必须分开。
 ${OWNER_STAGE_RULES} 独立decisions本身不填blocking，由候选按同一矩阵保留事项；系统后续阶段只可open，不能声称测试已执行。`;

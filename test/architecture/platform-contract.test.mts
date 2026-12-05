@@ -7,6 +7,7 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import { FAILURE_ACCEPTANCE_GUIDE } from "../../src/verification/acceptance-contract.mjs";
 import { architectureNodePrompt } from "../../src/architecture/architecture-model-context.mjs";
+import { HOSTED_PAGE_GUIDE, HOSTED_PAGE_VERIFICATION } from "../../src/runtime/platform-boundaries.mjs";
 import { developmentTestCapabilities } from "../../src/development/development-test-capabilities.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -377,7 +378,7 @@ test("三层的交付、数据周期、执行、替身和验收边界与冻结�
     architectureNodePrompt({ role: "designer", platformVersion: 4, submitName: "submit_architecture" }),
     developmentTestCapabilities().guide];
   for (const guide of facts) for (const pattern of [
-    /page-resources.*node-check.*interaction.page=true.*page=false.*DOM.*runtime\/conversation/,
+    /page-resources.*node-check.*interaction.page=true/, /page=false/, /DOM/, /runtime\/conversation/,
     /files.write.*120000.*UTF-16.*files.delete.*排他.*会话.*files.read.*24000.*integrity.sha256\/bytes.*900KiB.*CAS.*16MiB.*不自动清理/,
     /write_workspace_file.*read_workspace_file.*ctx\.files\.write.*ctx\.files\.read.*sha256, bytes, utf16Units.*sha256 与 bytes 均相同.*redacted.*true.*可正常交付/,
     /无法解析、含糊或无法求解.*当轮生成并交付.*必需输入完全缺失.*需求明确要求先询问/,
@@ -394,6 +395,35 @@ test("三层的交付、数据周期、执行、替身和验收边界与冻结�
   ];
   for (const [i, expected] of digests.entries())
     assert.deepEqual([true, false].map(allowNetwork => designHash(createPlatformSnapshot({ version: i + 1, allowNetwork }))), expected);
+  const snapshots = [1, 2, 3, 4].flatMap(version => [true, false].map(allowNetwork => createPlatformSnapshot({ version, allowNetwork })));
+  assert.equal(createHash("sha256").update(JSON.stringify(snapshots)).digest("hex"), "464903b032bcc73944a641fab1759aa0f839deb9807e5605bebfac781e8d4a06");
   assert.equal(runtimeCapabilityContract().hash, "517aa3cc236aed4e4af07d1b0cf5c9479e965247400dbacf8056e0d73b428943");
   assert.equal(createHash("sha256").update(FAILURE_ACCEPTANCE_GUIDE).digest("hex"), "c76c1a6596aa9ef928d624555bb40d13817d100424905298d24024e5675d9447");
+});
+
+test("v4 架构的页面桥签名、上下文及三阶段证据与需求交付事实一致", () => {
+  const snapshot = fixturePlatform();
+  const rules = renderPlatformRules(snapshot);
+  const node = architectureNodePrompt({ role: "designer", pipelineStage: "blueprint", platformVersion: 4, submitName: "submit_architecture_blueprint" });
+  for (const guide of [rules, node]) assert.equal(guide.split(HOSTED_PAGE_GUIDE).length, 2);
+  assert.ok(renderRequirementDeliveryFacts(snapshot).includes(HOSTED_PAGE_VERIFICATION));
+  for (const expected of [
+    /冻结.*只读.*window\.neuma.*document\.ready.*首个快照/,
+    /Promise.*Error.*reason.*status.*130 秒/,
+    "actions.run(actionId, input, {mutationId}) → {taskId, task}", /crypto\.randomUUID\(\).*重试复用/,
+    "tasks.list() → {tasks}", "tasks.get(id) / tasks.cancel(id) → {task}", "tasks.events(id, after) → {events, lastSequence, latestSequence}",
+    /tasks\.subscribe\(handler\).*同步返回 unsubscribe\(\).*冻结.*taskId, actionId, status, sequence, deliveryVersion, contextRevision, stale/,
+    "event.contextRevision === currentRevision && !event.stale", "state.get() / state.save(state, expectedVersion) → {state, version, stateVersion}",
+    /draft.*ctx\.state.*business.*localStorage\/sessionStorage/, "materials.list()", "materials.select()", "artifacts.open()", "settings.open()",
+    /interaction\.assistant\.enabled=true.*setContext\(snapshot\) → Promise<\{revision\}>.*单调递增/,
+    "{viewId:string, title:string, summary:string, selection?:JsonValue, values?:JsonValue}",
+    /JSON\.stringify\(\{instanceId, deliveryVersion, revision, snapshot\}\).*UTF-8.*≤ 16384.*余量.*4096.*深度 ≤ 12.*有限 JSON.*NUL.*Symbol/,
+    /clearContext\(\) → Promise<\{revision\}>.*null.*递增/, "assistant.open() → Promise<{opened:boolean}>",
+    /development.*page-resources.*node-check.*隔离 Node.*纯 ESM.*信封.*16384.*revision.*过期.*action.*input-contract.*actions: \[\]/,
+    /activation.*validateApplicationManifest.*page\.resources.*SHA-256.*host-runtime.*隔离运行健康.*交付版本绑定.*不启动浏览器 iframe/,
+    /runtime\/conversation.*打开.*渲染.*滑块.*浮窗.*iframe/,
+  ]) {
+    if (typeof expected === "string") assert.ok(rules.includes(expected), expected);
+    else assert.match(rules, expected);
+  }
 });

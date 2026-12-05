@@ -57,7 +57,7 @@ export const CAPACITY_PROOF_EXAMPLE = {
   ],
 };
 
-export const REQUIREMENT_STAGE_GUIDANCE = `阶段正反例：可信证据说明所需运行通道已实现、目标受支持，权限和容量有合法路径，仅缺尚未编写的业务代码/边界测试，应保留system/development/open；本交付的环境准备、隔离启动探测、显式开启入口/客户端授权和真实接口检查，保留system/activation/open。都尚未通过，但“本交付未验收”不能反推“平台没有实现通道”。后移仍须独立复核对应可信checks，义务继续进入后续验收。
+export const REQUIREMENT_STAGE_GUIDANCE = `阶段正反例：可信证据说明所需运行通道已实现、目标受支持，权限和容量有合法路径，仅缺尚未编写的业务代码/边界测试，应保留system/development/open；本交付的环境准备、隔离启动探测、显式开启入口/客户端授权和网关协议检查，保留system/activation/open。都尚未通过，但“本交付未验收”不能反推“平台没有实现通道”。后移仍须独立复核对应可信checks，义务继续进入后续验收。
 反之，冻结平台没有所需通道、目标不支持、已观测隔离探测失败且无合法替代，或真实外部依赖/权限未知，应保留system/requirements阻断。目标受支持≠隔离探测通过，通道已实现≠依赖已安装、本交付已运行、业务已正确。
 生成进程不监听≠宿主无本机入口；allowNetwork=false约束业务出站，不自动禁止宿主受控且显式开启的本机入站网关，也不允许外部访问。不能把未知能力标verified或后续验收标resolved。
 交互可视化：用户要在工作台里看公式或概念的动态图形时可交付托管页面，也可按原需求生成可下载图形文件。按已确认的交付形态安排验证；缺少现成几何引擎不妨碍自写图形。没有其他真实缺口时 verdict=sufficient。`;

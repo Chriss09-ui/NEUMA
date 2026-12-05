@@ -8,6 +8,7 @@ const member = <T extends string>(values: readonly T[] | Set<T>, value: unknown)
 import { contentHash, substantiveRequirementHash, TASK_DIMENSIONS, mergeEvidence, validateTaskEvidence } from "./task-spec.mjs";
 import { textWithinLimit } from "../runtime/text-length.mjs";
 
+import { HOSTED_PAGE_VERIFICATION } from "../runtime/platform-boundaries.mjs";
 import { PAGE_ADAPTER_REMEDY, preflightRejection, safePreflightDiagnostic } from "./preflight-diagnostics.mjs";
 import { SYSTEM_REQUIREMENT_CHECKS } from "../agents/requirement-verification.mjs";
 import { validateRequirementDerivations } from "./requirement-calculations.mjs";
@@ -152,10 +153,36 @@ function prescribesPageAdapter(text: string) {
   return false;
 }
 
-function checkDeferredPageAdapter(draft: RequirementDraft | undefined,
+function requiresLivePageCheck(text: string) {
+  const surface = /window\s*\.\s*neuma\b(?:\.\w+)*|\b(?:iframe|browser|DOM)\b|浏览器(?:画面|渲染|交互)?|(?:页面|滑块)(?:画面|渲染|视觉|手感|交互)|(?:页面|助手)上下文(?:接口|桥)|(?:浮窗|浮动助手|悬浮助手|悬浮窗)(?:助手)?(?:的)?(?:上下文)?(?:接口|桥|交互|聊天|对话)?|floating[- ](?:assistant|chat)/iu;
+  const probe = /验证|检[查验测]|核[实对验]|验收|确认|测试|实测|探测|观察|启动|打开|渲染|加载|调用|可用|能否|是否|\b(?:verif(?:y|ication)|validate|checks?|probes?|tests?|launch|open|render(?:ing)?|exercise|available|works?)\b/iu;
+  const laterStage = /runtime\/conversation|(?:留[到待给]|交[由给]|推迟至|在|由|defer(?:red)? to|\bat|\bduring)\s*(?:runtime\b|运行(?:时|期|阶段))|(?:运行时|运行期|运行阶段|\bruntime\b)\s*(?:再|才|由|观察|验证)|(?:在|待|等|当|由)用户(?:实际)?打开/iu;
+  const excluded = /(?:不(?:会|必|用|需要|要求|负责|应|得)?|无[须需]|禁止|避免|跳过)(?:在?激活(?:时|阶段)?)?(?:实际|现场|实时)?(?:验证|核验|检查|实测|探测|执行|启动|打开|调用|渲染)|\b(?:without|skip|never|no need to|(?:do(?:es)?|must|will|should) not)\s+(?:(?:a|the|live)\s+)*(?:browser|iframe|verif|check|test|prob|launch|open|render|invok)/iu;
+  const artifact = /清单|哈希|摘要|静态资源|版本绑定|manifest|sha-?256|resource hash|delivery binding/iu;
+  return text.split(/[。；;，,！？!?\n]|\.\s+|并且?|同时|但(?:仍)?|\b(?:but|then)\b|\band\s+(?=verify|check|probe|test|open|launch)/iu).some(clause => {
+    const target = surface.exec(clause);
+    if (!target) return false;
+    // A stage decision may also explain what activation excludes or defers to the user.
+    if (excluded.test(clause) || laterStage.test(clause) || /(?:旧报告|历史记录)(?:提到|记载)/u.test(clause)) return false;
+    // A browser asset or a declaration in the manifest can be verified without executing it.
+    if (artifact.test(clause) && !/实际(?:渲染|调用)|打开|启动|调用|实测|\b(?:live|launch|open|invoke)\b/iu.test(clause)) {
+      const before = clause.slice(0, target.index), after = clause.slice(target.index + target[0].length);
+      if (!artifact.test(before) || !/(?:和|与|及|\band)\s*$/iu.test(before) || artifact.test(after)) return false;
+    }
+    return probe.test(clause) || clause.trim() === target[0];
+  });
+}
+
+function checkDeferredPageObligation(draft: RequirementDraft | undefined,
   issue: { id: string; owner: unknown; stage?: unknown; question: string; impact: string; checks?: unknown }, reason?: string) {
-  if (draft?.interaction?.page !== false || issue.owner !== "system" || issue.stage !== "development" && issue.stage !== "activation") return;
+  if (!draft?.interaction || issue.owner !== "system") return;
   const fields = [["issues[].question", issue.question], ["issues[].impact", issue.impact], ["decisions[].reason", reason ?? ""]] as const;
+  if (draft.interaction.page && issue.stage === "activation") {
+    const path = fields.find(([, text]) => typeof text === "string" && requiresLivePageCheck(text))?.[0];
+    if (path) throw Object.assign(new Error(`${issue.id} ${path}：请按托管页面的实际验证阶段拆分义务并保留业务目标。\n${HOSTED_PAGE_VERIFICATION}`),
+      { reason: "activation_live_page_check", path });
+  }
+  if (draft.interaction.page !== false || issue.stage !== "development" && issue.stage !== "activation") return;
   const path = fields.find(([, text]) => prescribesPageAdapter(text))?.[0]
     ?? (Array.isArray(issue.checks) && issue.checks.length <= SYSTEM_REQUIREMENT_CHECKS.length && issue.checks.some(ref => ref === "node-check" || ref === "page-resources") ? "issues[].checks" : null);
   if (path) throw Object.assign(new Error(`${issue.id} ${path}：${PAGE_ADAPTER_REMEDY}`), { reason: "page_adapter_incompatible", path });
@@ -194,7 +221,7 @@ function readPreflight(input: unknown, draft: RequirementDraft, { allowLegacySys
     if (issue.stage !== undefined && (!member(stages, issue.stage) || issue.stage !== "requirements" && issue.blocking
       || issue.owner === "user" && issue.stage !== "requirements" || issue.owner === "runtime" && issue.stage !== "runtime"))
       throw new Error("问题阶段或当前阻断状态不一致");
-    if (submission) checkDeferredPageAdapter(draft, { id: issue.id, owner: issue.owner, stage: issue.stage,
+    if (submission) checkDeferredPageObligation(draft, { id: issue.id, owner: issue.owner, stage: issue.stage,
       question: issue.question, impact: issue.impact, checks: issue.checks });
     if (issue.checks !== undefined && (issue.owner !== "system" || !Array.isArray(issue.checks)
       || !issue.checks.length || issue.checks.length > SYSTEM_REQUIREMENT_CHECKS.length || new Set(issue.checks).size !== issue.checks.length
@@ -263,7 +290,7 @@ export function validateIssueDecisions(input: unknown = [], { issues = [], evide
       throw new Error("后续验收事项不能以平台事实核实关闭");
     if (decision.stage !== undefined && (!member(stages, decision.stage) || owner === "user" && decision.stage !== "requirements"
       || owner === "runtime" && decision.stage !== "runtime")) throw new Error("问题阶段归属无效");
-    checkDeferredPageAdapter(draft, { ...previous, owner, stage: decision.stage }, decision.reason);
+    checkDeferredPageObligation(draft, { ...previous, owner, stage: decision.stage }, decision.reason);
     if (decision.checks !== undefined && (owner !== "system" || !Array.isArray(decision.checks) || !decision.checks.length
       || new Set(decision.checks).size !== decision.checks.length || decision.checks.some((reference) => !systemChecks.has(reference))))
       throw new Error("阶段核实只能引用受控平台检查");
@@ -363,7 +390,7 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
     const evaluatedEvidenceHash = consultationEvidenceHash(next);
     const deferredIssues = (response.deferredIssues ?? []).map((issue) => ({ ...copy(issue),
       stageDecision: { ...copy(issue.stageDecision), assessmentId: id } }));
-    for (const issue of deferredIssues) checkDeferredPageAdapter(draft, issue, issue.stageDecision.reason);
+    for (const issue of deferredIssues) checkDeferredPageObligation(draft, issue, issue.stageDecision.reason);
     validateDeferredAssessment({ id, ...result, deferredIssues, ...(derivations.length ? { derivations, issueDecisions: decisions, systemChecks: response.systemChecks ?? [] } : {}) },
       draft, { platform, issues: [...knownIssues, ...reviewedIssues], evidenceMessages: next.evidenceMessages });
     assessment = { id, requestId, requirementHash, platformHash, evidenceHash: evaluatedEvidenceHash, ...result, systemReviewVersion: 1,

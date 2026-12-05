@@ -3,7 +3,7 @@ import type { RequirementIssue, SystemCheck } from "../contracts/requirements.mj
 import { objectFields } from "../runtime/type-boundary.mjs";
 interface SystemVerifierPorts { services?: { environment?(): unknown | Promise<unknown> } | undefined; connections?: { snapshot?(agentId: string): Promise<unknown> } | undefined }
 interface SystemVerificationInput { issues?: { id: string; owner?: string; checks?: string[] | undefined }[]; platform?: unknown; verificationContext?: unknown; signal?: AbortSignal | undefined }
-import { PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
+import { HOSTED_PAGE_VERIFICATION, PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
 import { INPUT_FRAMING_FACTS, measureConnectionFraming, normalizeVerificationContext } from "../applications/input-framing.mjs";
 
 export const SYSTEM_REQUIREMENT_CHECKS = Object.freeze([
@@ -51,7 +51,7 @@ function platformCheck(reference: string, snapshot: UnknownRecord) {
         : reference === "platform.deliveryRoutes.downloadableFiles"
           ? "已授权的专属目录可保存文件供下载，文件生成与保存本身不自动成为专属后台代码功能，也不证明文件中的脚本已执行。" + (snapshot.version === 4 ? PLATFORM_BOUNDARIES.page : "")
           : reference === "platform.deliveryRoutes.developedWorkflow" && snapshot.version === 4 ? PLATFORM_BOUNDARIES.proof + PLATFORM_BOUNDARIES.mocks
-          : reference === "platform.deliveryRoutes.hostedApplication" && snapshot.version === 4 ? PLATFORM_BOUNDARIES.page
+          : reference === "platform.deliveryRoutes.hostedApplication" && snapshot.version === 4 ? HOSTED_PAGE_VERIFICATION
           : reference === "platform.network" ? "冻结联网政策同时约束代码、连接和材料工具，不能因选择 Python、MCP 或 Docker 而扩大授权。"
             : "这里只核实平台提供的契约和边界，不证明用户具体服务、资料、配置或业务结果可用。";
   const numeric = reference === "platform.runtime" && snapshot.version === 4

@@ -6,7 +6,7 @@ import { HOSTED_PAGE_ADAPTER_SCOPE } from "../runtime/platform-boundaries.mjs";
 export const PAGE_ADAPTER_REMEDY = HOSTED_PAGE_ADAPTER_SCOPE + "。当前 page=false，请保留原需求和验证目标，移除指定的页面适配器";
 
 const reasons = new Set([
-  "page_adapter_incompatible", "candidate_shape", "dimension_check_invalid", "issue_shape", "runtime_blocking", "system_stage_missing", "system_review_missing", "stage_blocking_conflict", "check_reference_invalid", "verdict_conflict",
+  "page_adapter_incompatible", "activation_live_page_check", "candidate_shape", "dimension_check_invalid", "issue_shape", "runtime_blocking", "system_stage_missing", "system_review_missing", "stage_blocking_conflict", "check_reference_invalid", "verdict_conflict",
   "decision_shape", "decision_reference_invalid", "decision_evidence_channel_invalid", "decision_owner_invalid", "decision_stage_invalid", "decision_evidence_invalid", "decision_evidence_missing",
   "decision_reopen_without_change", "decision_coverage_missing", "stage_requirement_missing", "stage_evidence_missing", "stage_binding_invalid", "system_resolution_invalid",
   "model_invalid_json", "model_api_failed", "system_verification_completed", "system_verification_failed", "system_verification_cancelled", "system_verifier_unavailable", "read_budget_exhausted",
@@ -49,7 +49,7 @@ const fields = new Map<string, [string, string[]]>([
 ]);
 export function preflightRejection(input: unknown, fallback = "validation_rejected") {
   const error = objectFields(input);
-  if (error.reason === "page_adapter_incompatible" && typeof error.path === "string" && paths.has(error.path))
+  if ((error.reason === "page_adapter_incompatible" || error.reason === "activation_live_page_check") && typeof error.path === "string" && paths.has(error.path))
     return { reason: error.reason, paths: [error.path] };
   const calculation = typeof error.reason === "string" && reasons.has(error.reason) && error.reason.startsWith("calculation_") ? safeCalculationRejection(error.reject) : null;
   const [reason, rejectedPaths] = fields.get(typeof error.message === "string" ? error.message : "") ?? (typeof error.reason === "string" && reasons.has(error.reason) && error.reason.startsWith("calculation_")

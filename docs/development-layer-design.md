@@ -158,7 +158,7 @@ Pi 负责单角色模型/工具循环、原生文件编辑、会话历史和压�
 | 证据类型 | 实际能证明的内容 |
 |---|---|
 | `action` | 在选定输入、精确匹配并逐次消费的能力替身下，实际隔离执行代码与输出断言；不证明真实外部连接 |
-| `node-check` | 独立 Node 入口实际检查资源或纯逻辑；不进入用户动作，也不证明浏览器交互或视觉效果 |
+| `node-check` | 隔离 Node 通过私有入口检查托管页面资源及共享纯 ESM。已启用助手时，检查完整信封的 UTF-8 字节数、revision 与过期事件处理。 |
 | `input-rejection` | 同源准入校验器确实拒绝动作值或任务信封；不运行代码、能力或流程，明确 `actionExecuted:false` |
 | `host-business` | 按冻结启用用例在真实宿主能力及隔离 Node/Python 环境执行选定业务；未执行部分仍待验证 |
 | `delivery-review` | 与当前计划、代码和真实报告绑定的独立评审；不能替代业务执行 |
@@ -191,7 +191,9 @@ Node 动作和 `node-check` 使用真实操作系统隔离，只读代码快照�
 
 流程控制器保存冻结步骤、依赖、尝试次数、检查点和结果引用。等待用户输入时释放工作进程。继续时核对版本及幂等编号，把答案或核实决定和等待步骤一起持久化。重启后显式继续可恢复排队中的输入，已完成流程可直接核验本地输出。非幂等步骤在失败或重启后无法确认副作用时进入 `needs_review`，需要核实完成结果或明确授权重试，不自动重放或扩大动作权限。新记录保存唯一尝试编号、分派阶段与结果引用；新核实请求须携带当前 attemptId。网络回执丢失后，同一次动作内再次分派也会被阻止。实现见 [workflow-controller.mts](../src/services/workflow-controller.mts)。
 
-页面由 application 清单列出入口与资源并绑定快照，可调用 `window.neuma.actions/tasks/state/materials/artifacts/settings`。页面需要 AI 助手时复用宿主助手桥，不另造模型凭据通道。`setContext` 的页面上下文信封最多 16 KiB；任务订阅需核对上下文 revision、交付版本和真实任务结果，迟到结果不能覆盖新选择。页面重开通过宿主 `state/tasks` 恢复，独立 origin 的 localStorage/sessionStorage 不作为跨次权威存储。前端协议源码见 [application-frame-bridge.ts](../public/application-frame-bridge.ts)。
+已批准 `interaction.page=true` 时，规划（含骨架和用例组）、开发与独立评审的系统提示都带同一份页面桥契约与验证分工。纯前端可提交空动作清单。有后台动作时用 `action` 运行并核对结果，用 `input-contract` 检查入参。打包绑定页面资源，激活自动核对清单和各资源的 SHA-256，`host-runtime` 检查隔离运行与交付绑定。浏览器渲染、滑块手感和浮窗对话交给用户打开页面后的 `runtime/conversation`。[三阶段验证分工](../ARCHITECTURE.md#42-平台契约与能力目录)
+
+页面通过宿主 `state` 恢复草稿，后台业务数据由独立的 `ctx.state` 管理。启用助手时，页面等待 `setContext` 或 `clearContext` 返回 `{revision}`，仅采用修订号相符且 `stale=false` 的任务事件。计算 16,384 字节上限时要计入宿主补齐的字段及外层实例、交付版本和修订号。完整方法签名与错误回执由同一来源投递。[页面桥契约](../src/runtime/platform-boundaries.mts) · [iframe 实现](../public/application-frame-bridge.ts)
 
 页面、Node 动作与检查可以相对导入同一快照内自写的纯 ESM 模块，浏览器模块列入资源清单；共享模块不能混入 DOM、Node 专属 API 或凭据。页面 CSP 禁止 eval、Function 和远程脚本。资源与 Node 逻辑检查必须明确 `browserVerified:false`，不能宣称已经做过真实浏览器或视觉验收。
 

@@ -26,7 +26,7 @@
 
 > 收：用户消息 + 材料 + 每轮服务端评估 → 出：需求草稿 `RequirementDraft` + 任务规格 `TaskSpecV1` + 确认回执 `RequirementReceipt`。持久化：`.neuma/agents/<id>/requirements.json`。流向：确认后把 `draft` + `requirements[]` + `deferredVerifications` 交给架构层。
 
-需求草拟首轮、实现预审和独立复核接收同源的交付与验证边界。系统后移事项保留阶段和可观察目标。新草稿 `interaction.page=false` 时，研发或激活义务指定 `page-resources` 或 `node-check` 会收到 `page_adapter_incompatible`、字段位置和改写说明。历史评估、确认回执和交接按冻结版本读取。[三层能力边界](../ARCHITECTURE.md#42-平台契约与能力目录)
+需求草拟首轮、实现预审和独立复核接收同源的交付与验证边界。系统后移事项保留阶段和可观察目标。新草稿 `interaction.page=false` 时，研发或激活义务指定 `page-resources` 或 `node-check` 会收到 `page_adapter_incompatible`、字段位置和改写说明。对 `page=true`，新的系统激活义务若要求实测浏览器或浮窗桥，程序返回 `activation_live_page_check`，指向 `issues[].question`、`issues[].impact` 或 `decisions[].reason`，并给出三个阶段的修正依据。历史评估、确认回执和交接按冻结版本读取。[三层能力边界](../ARCHITECTURE.md#42-平台契约与能力目录)
 
 ### 1.1 输入（最全形态）
 
@@ -107,7 +107,7 @@
 
 架构节点等待主模型超时时，运行时把阶段与收包统计交给宿主，宿主写入失败记录的 `diagnostic.modelTransport`。`phase` 的 `auth` 表示 Vertex 正在取 Google 本机凭据，`headers` 表示已调用模型 HTTP 传输并在等响应头，`body` 表示已收到响应头并在等正文。默认连续等待上限为 300 秒（5 分钟）。旧记录保留原阶段与数值，早期 Vertex 记录的 `headers` 也可能包含取凭据等待。[字段与计时口径](../ARCHITECTURE.md#41-角色与预算)
 
-蓝图、模块与整合共用平台的文件回执和降级交付规则。轻量文件工具与 `ctx.files` 均按原文件返回 `integrity.sha256/bytes/utf16Units`。同一文件读写摘要及字节数匹配即可交付，即使读取预览标记为脱敏。输入已提供但无法解析、含糊或无法求解时，当轮交付需求已约定的降级产物。必需输入完全缺失或需求明确要求先问时先澄清。[平台边界](../src/runtime/platform-boundaries.mts)
+架构 v4 的托管页面节点收到浏览器桥契约和三阶段分工，按实际打开页面安排浮窗验证。蓝图、模块与整合共用平台的文件回执和降级交付规则。轻量文件工具与 `ctx.files` 均按原文件返回 `integrity.sha256/bytes/utf16Units`。同一文件读写摘要及字节数匹配即可交付，即使读取预览标记为脱敏。输入已提供但无法解析、含糊或无法求解时，当轮交付需求已约定的降级产物。必需输入完全缺失或需求明确要求先问时先澄清。[平台边界](../src/runtime/platform-boundaries.mts)
 
 ### 2.1 子节点：蓝图（blueprint）
 
@@ -393,7 +393,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 ### 4.2 阶段节点：planning 规划
 
-**输入**包括冻结架构、正式需求和已有的历史规划失败参考。分组规划者收到 `caseAssignments`、本组任务与验收、当前接口及已有的 `testFixtureLimits`、`jsonValueSchemaGuide`、`testFixtureSchema`。`fullDesign`、`fullRequirements`、`acceptanceAdapterGuide` 通过 `read_development_context` 按需分页。
+**输入**包括冻结架构、正式需求和已有的历史规划失败参考。已批准托管页面时，规划、用例组、开发与评审在系统提示中直接收到同一份 `window.neuma` 签名、回执、信封限额和验证分工。规划将资源与共享逻辑交给 `page-resources`，纯页面可用空动作数组。分组规划者收到 `caseAssignments`、本组任务与验收、当前接口及已有的 `testFixtureLimits`、`jsonValueSchemaGuide`、`testFixtureSchema`。`fullDesign`、`fullRequirements`、`acceptanceAdapterGuide` 通过 `read_development_context` 按需分页。
 
 `caseAssignments.rows` 指定任务、验收和必须实际执行的动作。新组的 `capacity` 按最低覆盖量分配，最低 1、2、3、4、5 项分别最多 3、4、6、8、10 例，6 项及以上最多 12 例。全部组共用 200 例。`expandedBytes`、`materialBytes` 是按实际容量计算的份额。必要边界可使用计划余量，分组材料总限 8 MiB，夹具展开与文本工作量各限 16 MiB。已派发的旧组沿原份额恢复。
 
@@ -508,6 +508,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 ## 七、节点 6：运行交付（`src/applications/`、`src/services/`）
 
+用户打开托管页面后，才能实际观察渲染、滑块等控件以及已启用的助手浮窗，交互验收保留在 `runtime/conversation`。
+
 > 收：任务请求 `ApplicationTaskInput` → 出：`ApplicationTask`（result + artifacts）。符合上述无代码轻量条件的助手直接生成工作指令，随后进入工作对话。
 
 ### 输入（最全形态）`ApplicationTaskInput`（`src/contracts/application.d.mts:23`）
@@ -555,9 +557,9 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 3 独立评审 | CandidateDraft + requirements + evidence + 平台 | `ArchitectureReview`，当前已完成分组判定可供同一候选修订 | →review/attempts，配置 JEV 时另存 reviewJudgmentCheckpoint |
 | 3 范围复核 | 同候选的主评审、原需求、平台与范围报告 | 生效范围结论，具体阻塞位置交局部修订 | →requirementFidelity，可选 fidelityJudgmentCheckpoint |
 | 4.1 intake | PassedDevelopmentArchitecture | running/intake 记录 + 工作区 | development/records/ |
-| 4.2 planning | 冻结架构、需求，分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
+| 4.2 planning | 冻结架构、需求、托管页面桥契约（有页面时），分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.3 implementing | 任务 + 授权 + 交接 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
 | 4.4 verifying | 固定快照 + 冻结用例 | `DevelopmentEvidence` + `AcceptanceLedger` | 研发记录 |
 | 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
-| 5 激活 | package + activationChecks + 激活证据 | `AgentDefinition`（designed）+ 事务 | definition.json |
+| 5 激活 | package（含页面时核对清单与资源 SHA-256）+ activationChecks + 激活证据 | `AgentDefinition`（designed）+ 事务 | definition.json |
 | 6 运行交付 | `ApplicationTaskInput` | `ApplicationTask`（result + artifacts） | 任务存储（`TaskRecord`） |

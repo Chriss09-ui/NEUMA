@@ -573,7 +573,7 @@ export class DevelopmentController {
     handle.session = await this.sessionFactory({ config: this.config, cwd: await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id),
       reasoningMode: kind === "reviewer" ? "off" : "auto",
       dataDir: await this.storage.directory(ctx.record.agentId, "", { create: true }),
-      systemPrompt: developmentNodePrompt(kind)
+      systemPrompt: developmentNodePrompt(kind, ctx.record.architecture.design?.interaction?.page === true)
         + "\n" + developmentExecutionGuide(executionConfig)
         + (submission ? "\n本次分派优先规则：" + submission.instruction : "")
         + (webTools.length ? "\n" + WEB_RUNTIME_PROMPT : "")

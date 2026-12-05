@@ -1378,7 +1378,7 @@ export class ArchitectureDesigner {
           return roundContext.preparePrompt();
         },
         systemPrompt: architectureNodePrompt({ role, platformVersion: payload.platformContractVersion ?? objectFields(payload.platformSnapshot).version, pipelineStage: payload.pipelineStage, submitName, blueprintProtocol: payload.blueprintProtocol,
-          flatHandoffs: Boolean(parameters.properties?.handoffText) })
+          hostedPage: objectFields(objectFields(payload.draft).interaction).page !== false, flatHandoffs: Boolean(parameters.properties?.handoffText) })
           + (meteredStage ? "\n本设计任务使用两套计数：格式、字段类型等输出或工具参数错误按formatRecovery连续三次停止，前两次修正重交；缺少需求、方案不成立等内容问题按submissionRecovery累计五次停止，前四次修改方案。格式错误不占用五次内容退回。换字段、换工具或重启不能清零；有效正式提交结束格式纠错，正常读取及模型请求只记用量。" : "")
           + (validationRepair ? "\n这是历史阶段局部修复。validationRepair.previousResult是待修原稿；repairPreparation存在时提供已核验的平台事实。保留有效内容，优先用editableSubmission的submissionHash调用局部修订工具，仍须完整校验。按当前modelBudget执行：task_rejections允许按需读取，只按正式退回轮数停止；数字调用额度的旧模式在末次请求仅开放正式提交。确有不能解决的问题须在结果中如实保留，不能声称已通过。" : "")
           + (platformContractTool && role === "designer" ? "\n" + PLATFORM_CLAIMS_PROMPT : "") + "\n" + renderPiSubmissionContract({ role, submitName, tools: roleTools,

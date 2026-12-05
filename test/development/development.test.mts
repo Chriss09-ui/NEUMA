@@ -24,6 +24,7 @@ import { hashValue } from "../../src/development/development-contract.mjs";
 import { InputError, ProviderError } from "../../src/requirements/core.mjs";
 import { createPlatformSnapshot, platformCapabilityCatalog, renderPlatformRules } from "../../src/architecture/platform-contract.mjs";
 import { WebCapabilities } from "../../src/runtime/web-capabilities.mjs";
+import { HOSTED_PAGE_GUIDE } from "../../src/runtime/platform-boundaries.mjs";
 import { developmentArchitecture, developmentPlan, developmentReview, developmentIssue, developmentWork, developmentJevResponse } from "../helpers/development.mjs";
 import type { DevelopmentPlan } from "../../src/contracts/development.mjs";
 import type { PathLike } from "fs";
@@ -274,7 +275,7 @@ test("纯页面研发保留私有 Node 检查与空动作清单，按现有评�
   bindPlatform(architecture, createPlatformSnapshot());
   const files = { "actions.mjs": "export const actions={};", "ui/index.html": "<!doctype html><title>Tool</title>",
     "checks/page.mjs": "import {readFile} from 'node:fs/promises';console.log(JSON.stringify({ok:(await readFile(new URL('../ui/index.html',import.meta.url),'utf8')).includes('<title>Tool</title>')}));" };
-  const { controller, executor } = await fixture(t, { architecture,
+  const { controller, executor, sessions } = await fixture(t, { architecture,
     onVerify: async (options, report) => ({ ...report, browserVerified: false, evidenceMode: "node_checks" }),
     onPrompt: async ({ record, payload, submit, respond }) => {
       if (record.role === "planner") {
@@ -295,6 +296,8 @@ test("纯页面研发保留私有 Node 检查与空动作清单，按现有评�
     } });
   const result = await controller.run(architecture);
   assert.equal(result.status, "completed", result.summary);
+  assert.deepEqual(new Set(sessions.map(session => session.role)), new Set(["planner", "developer", "reviewer"]));
+  for (const session of sessions) assert.equal(session.options.systemPrompt?.split(HOSTED_PAGE_GUIDE).length, 2, session.role);
   assert.deepEqual(result.package!.application!.actions, []);
   assert.deepEqual(result.package!.application!.page!.resources.map((item) => item.path), ["ui/index.html"]);
   assert.ok(result.package!.snapshot.files.some((item) => item.path === "checks/page.mjs"));
