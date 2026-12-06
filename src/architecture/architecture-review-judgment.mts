@@ -3,7 +3,7 @@ import type { ModelConfig } from "../contracts/model.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ReviewDiagnostic } from "../contracts/architecture.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { jevHttpDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
+import { jevRequestDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { containsPath, jevMaterialOverflow, stringIds } from "../runtime/jev-material.mjs";
 import { judgmentMaterials, judgmentRequirementContext, relatedJudgmentDesign, type JudgmentReference } from "./architecture-judgment-materials.mjs";
@@ -448,10 +448,11 @@ export async function judgeArchitectureReviewGroups(options: JudgmentOptions) {
               await persist();
             } });
         } catch (error) {
+          if (objectFields(error).name === "AbortError") throw error;
+          signal?.throwIfAborted();
           const diagnostic = objectFields(objectFields(error).diagnostic);
           if (diagnostic.reason !== "invalid_json") stop("review_judgment_request", error instanceof Error ? error.message : "JEV 请求未完成。",
-            { groupId: group.id, objection: item.key, providerReason: diagnostic.reason ?? "request_failed", attempts: receipt.attempts,
-              ...jevHttpDiagnostic(diagnostic, state) });
+            { groupId: group.id, objection: item.key, ...jevRequestDiagnostic(diagnostic, state, receipt.attempts) });
           response = { error: "invalid_json" };
         }
         receipt.responses.push(response);

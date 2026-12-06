@@ -16,6 +16,7 @@ export interface ModelIdleTimeoutOptions {
 }
 const nativeResponse = (value: unknown): boolean => value instanceof Response;
 export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 300_000;
+export const MODEL_IDLE_TIMEOUT_CODE = "NEUMA_MODEL_IDLE_TIMEOUT";
 
 export function isModelTransportPhase(value: unknown): value is IdleTimeoutDiagnostic["phase"] {
   return value === "auth" || value === "headers" || value === "body";
@@ -25,8 +26,8 @@ export function modelIdleTimeoutMessage(phase?: unknown) {
   return phase === "auth" ? "等待 Google Cloud 本机凭据超时，模型请求尚未发出" : "模型连续未返回响应数据，已停止等待；已有进度保留";
 }
 
-export function modelIdleTimeoutFailure(source: ProviderDiagnostic | undefined) {
-  if (source?.stage !== "llm" || source.reason !== "api_idle_timeout") return;
+export function safeModelTransport(input: unknown) {
+  const source = objectFields(input);
   const modelTransport: Partial<IdleTimeoutDiagnostic> = {};
   if (isModelTransportPhase(source.phase)) modelTransport.phase = source.phase;
   for (const key of ["idleTimeoutMs", "elapsedMs", "firstResponseMs", "lastDataMs", "chunkCount", "receivedBytes"] as const) {
@@ -34,8 +35,14 @@ export function modelIdleTimeoutFailure(source: ProviderDiagnostic | undefined) 
     if (isInteger(entry) && entry >= (key === "idleTimeoutMs" ? 1 : 0)) modelTransport[key] = entry;
     else if (entry === null && (key === "firstResponseMs" || key === "lastDataMs")) modelTransport[key] = null;
   }
-  return { reason: source.reason, message: modelIdleTimeoutMessage(modelTransport.phase),
-    ...(Object.keys(modelTransport).length ? { modelTransport } : {}) };
+  return Object.keys(modelTransport).length ? modelTransport : undefined;
+}
+
+export function modelIdleTimeoutFailure(source: ProviderDiagnostic | undefined) {
+  if (source?.stage !== "llm" || source.reason !== "api_idle_timeout") return;
+  const modelTransport = safeModelTransport(source);
+  return { reason: source.reason, message: modelIdleTimeoutMessage(modelTransport?.phase),
+    ...(modelTransport && { modelTransport }) };
 }
 
 export function modelIdleTimeoutMs(config: ModelConfig = {}) {
@@ -72,8 +79,8 @@ export function withModelIdleTimeout<R extends ModelResponseTransport>(fetchImpl
         const diagnostic: IdleTimeoutDiagnostic = { phase, idleTimeoutMs,
           elapsedMs: Math.round(performance.now() - started), firstResponseMs, lastDataMs, chunkCount, receivedBytes };
         const message = phase === "auth" ? modelIdleTimeoutMessage(phase) : `连续 ${idleTimeoutMs} 毫秒未收到模型响应数据`;
-        const error = Object.assign(new Error(`NEUMA_MODEL_IDLE_TIMEOUT: ${message}`), {
-          name: "TimeoutError", code: "NEUMA_MODEL_IDLE_TIMEOUT", reason: "idle_timeout", idleTimeoutMs, diagnostic,
+        const error = Object.assign(new Error(`${MODEL_IDLE_TIMEOUT_CODE}: ${message}`), {
+          name: "TimeoutError", code: MODEL_IDLE_TIMEOUT_CODE, reason: "idle_timeout", idleTimeoutMs, diagnostic,
         });
         try { void Promise.resolve(onDiagnostic?.(diagnostic)).catch(() => {}); } catch { /* Diagnostics do not control the request. */ }
         stop(error);

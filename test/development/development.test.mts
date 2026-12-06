@@ -15,7 +15,8 @@ import { chmod, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { judgeDevelopmentReview, readDevelopmentJudgment, type DevelopmentJudgmentCheckpoint } from "../../src/development/development-review-judgment.mjs";
-import { DevelopmentController } from "../../src/development/development.mjs";
+import { DevelopmentController, developmentSummary } from "../../src/development/development.mjs";
+import { agentDevelopmentState } from "../../public/agent-runtime.js";
 import { createAcceptanceLedger } from "../../src/verification/acceptance-contract.mjs";
 import { readDevelopmentRunRecord } from "../../src/development/development-record.mjs";
 import { DevelopmentStore } from "../../src/development/development-store.mjs";
@@ -1170,9 +1171,65 @@ test("研发 JEV 的 HTTP 错误摘要进入结算诊断，保留原评分次数
   assert.equal(receipt.longContextRetry, undefined);
 });
 
+test("研发 JEV 非 HTTP 故障按意见保留诊断与累计回执，取消单独结算", async t => {
+  const transport = { phase: "body", idleTimeoutMs: 45_000, elapsedMs: 45_012,
+    firstResponseMs: 12, lastDataMs: null, chunkCount: 0, receivedBytes: 0 };
+  const cancellation = new AbortController();
+  let outcome: "idle" | "refused" | "cancel" = "idle", sends = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    sends++;
+    if (outcome === "idle") throw Object.assign(new Error("fixture detail"), {
+      name: "TimeoutError", reason: "idle_timeout", code: "NEUMA_MODEL_IDLE_TIMEOUT", diagnostic: { ...transport, extra: "fixture detail" } });
+    if (outcome === "refused") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    cancellation.abort();
+    return new Promise<Response>(() => {});
+  });
+  const f = await fixture(t, { onPrompt: async ({ record, payload, submit, respond }) => {
+    if (record.role === "reviewer") return submit(developmentReview(payload.subjectHash!, { verdict: "revise", issues: [developmentIssue("plan")] }));
+    return respond();
+  } });
+  f.controller.config.jevApiKey = "fixture-only";
+  const idle = await f.controller.run(f.architecture);
+  const issue = { stage: "development", phase: "planning", role: "jev", reason: "review_judgment_request",
+    groupId: "single", issueId: "missing_behavior" };
+  assert.equal(idle.status, "failed");
+  assert.deepEqual(idle.diagnostic, { ...issue, providerReason: "idle_timeout", attempts: 3,
+    code: "NEUMA_MODEL_IDLE_TIMEOUT", modelTransport: transport });
+  assert.deepEqual((await f.controller.get(f.architecture.agentId))?.diagnostic, idle.diagnostic);
+  const legacy = { ...idle, diagnostic: { stage: "development", phase: idle.phase, reason: "execution_failed" } };
+  const before = structuredClone(legacy);
+  const historical = developmentSummary(readDevelopmentRunRecord(legacy));
+  const requirement = { id: f.architecture.agentId, name: f.architecture.name, draft: f.architecture.draft };
+  assert.equal(callFixture(agentDevelopmentState, undefined, [requirement, { architecture: f.architecture, development: historical }]).canResume, true);
+  assert.deepEqual(legacy, before);
+  outcome = "refused";
+  const resume = () => f.controller.run(f.architecture, { resume: true, signal: cancellation.signal });
+  const refused = await resume();
+  assert.deepEqual(refused.diagnostic, { ...issue, providerReason: "connection_failed", attempts: 4, code: "ECONNREFUSED" });
+  f.controller.config.jevApiKey = "";
+  const unconfigured = await resume();
+  assert.deepEqual(unconfigured.diagnostic, { ...issue, providerReason: "not_configured", attempts: 4 });
+  assert.deepEqual(unconfigured.reviewJudgments, refused.reviewJudgments);
+  f.controller.config.jevApiKey = "fixture-only";
+  outcome = "cancel";
+  const cancelled = await resume();
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.diagnostic?.reason, "cancelled");
+  assert.equal(sends, 5);
+  for (const [record, attempts] of [[idle, 3], [refused, 4], [cancelled, 5]] as const) {
+    const judgment = Object.values(record.reviewJudgments!)[0]!, receipt = judgment.receipts.missing_behavior!;
+    assert.equal(judgment.original.verdict, "revise");
+    assert.equal(judgment.effective, null);
+    assert.equal(receipt.attempts, attempts);
+    assert.equal(receipt.formatFailures, 0);
+    assert.deepEqual(receipt.responses, []);
+    assert.deepEqual(record.retryPolicy!.content, {});
+  }
+});
+
 test("JEV连续三次格式错误独立停止，恢复不清空评分计数或占用内容退回", async t => {
   let requests = 0;
-  t.mock.method(globalThis, "fetch", async () => { requests++; return Response.json({ answers: {} }); });
+  t.mock.method(globalThis, "fetch", async () => ++requests === 1 ? new Response("{") : Response.json({ answers: {} }));
   const f = await fixture(t, { onPrompt: async ({ record, payload, submit, respond }) => {
     if (record.role === "reviewer") return submit(developmentReview(payload.subjectHash!, { verdict: "revise", issues: [developmentIssue("plan")] }));
     return respond();

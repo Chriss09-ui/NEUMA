@@ -2,7 +2,7 @@ import type { FidelityJudgmentCheckpoint, FidelityJudgmentReceipt, FidelityRepor
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { jevHttpDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
+import { jevRequestDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
 import { jevMaterialOverflow, recordRows } from "../runtime/jev-material.mjs";
 import { PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
 import { repairHash } from "../runtime/repair-scheduler.mjs";
@@ -119,11 +119,12 @@ export async function judgeArchitectureFidelity(options: Options): Promise<Fidel
           onAttempt: async () => { signal?.throwIfAborted(); receipt.attempts++; await persist(); },
           onTransportFailure: async failure => { receipt.transportFailures.push({ attempt: receipt.attempts, ...failure }); await persist(); } });
       } catch (error) {
+        if (objectFields(error).name === "AbortError") throw error;
         signal?.throwIfAborted();
         const diagnostic = objectFields(objectFields(error).diagnostic);
         if (diagnostic.reason === "fidelity_judgment_storage") throw error;
         if (diagnostic.reason !== "invalid_json") stop("fidelity_judgment_request", "本条范围裁决请求未完成，已保存原报告与实际请求次数。",
-          { index, providerReason: diagnostic.reason ?? "request_failed", ...jevHttpDiagnostic(diagnostic, state) });
+          { index, ...jevRequestDiagnostic(diagnostic, state, receipt.attempts) });
         response = { error: "invalid_json" };
       }
       receipt.responses.push({ attempt: receipt.attempts, response });

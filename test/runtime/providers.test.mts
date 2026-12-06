@@ -170,7 +170,7 @@ test("MiMo 连续连接失败最多请求三次，每次独立计时并给出具
   }]), (error) => {
     assert.match(failureFields(error).message!, /域名暂时无法解析（已自动重试 2 次），本轮输入已保留/);
     assert.deepEqual(failureFields(error).diagnostic, { stage: "llm", reason: "dns",
-      attempts: 3, causeCode: "ENOTFOUND" });
+      attempts: 3, causeCode: "ENOTFOUND", code: "ENOTFOUND" });
     assert.equal(JSON.stringify(failureFields(error).diagnostic).includes("test-key"), false);
     return true;
   });
@@ -897,6 +897,102 @@ test("普通 JEV 超限只发送并记账一次，机器码优先于通用文案
   }
 });
 
+test("逐项 JEV 首次空闲超时后退避重试，发送前逐次记账", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events: string[] = [];
+  const reply = { answers: {} };
+  let sends = 0;
+  const result = requestJevDecision({ config, state: {}, questions: {},
+    onAttempt: async attempt => { events.push(`record ${attempt}`); },
+    fetchImpl: async () => {
+      events.push("send");
+      return ++sends === 1 ? new Promise<Response>(() => {}) : Response.json(reply);
+    } }).catch((error: unknown) => error);
+  await settle();
+  t.mock.timers.tick(45_000);
+  await settle();
+  t.mock.timers.tick(299);
+  await settle();
+  assert.deepEqual(events, ["record 1", "send"]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await result, reply);
+  assert.deepEqual(events, ["record 1", "send", "record 2", "send"]);
+});
+
+test("逐项 JEV 正文连续三次空闲超时，最后一次诊断保留安全传输统计", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const attempts: number[] = [], failures: string[] = [];
+  let sends = 0;
+  const result = requestJevDecision({ config, state: {}, questions: {},
+    onAttempt: async attempt => { attempts.push(attempt); },
+    onTransportFailure: async failure => { failures.push(failure.reason); },
+    fetchImpl: async () => {
+      sends++;
+      assert.equal(attempts.at(-1), sends);
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(Uint8Array.of(123)); } }));
+    } }).catch((error: unknown) => error);
+  for (const backoff of [300, 900, 0]) {
+    await settle();
+    t.mock.timers.tick(45_000);
+    await settle();
+    if (backoff) {
+      const before = sends;
+      t.mock.timers.tick(backoff - 1);
+      await settle();
+      assert.equal(sends, before);
+      t.mock.timers.tick(1);
+    }
+  }
+  const error = await result;
+  assert.ok(error instanceof ProviderError);
+  assert.deepEqual(attempts, [1, 2, 3]);
+  assert.deepEqual(failures, ["response_read", "response_read", "response_read"]);
+  assert.equal(error.diagnostic.attempts, 3);
+  assert.equal(error.diagnostic.reason, "idle_timeout");
+  assert.equal(error.diagnostic.code, "NEUMA_MODEL_IDLE_TIMEOUT");
+  const transport = objectFields(error.diagnostic.modelTransport);
+  assert.equal(transport.phase, "body");
+  assert.equal(transport.idleTimeoutMs, 45_000);
+  assert.equal(transport.chunkCount, 1);
+  assert.equal(transport.receivedBytes, 1);
+  for (const field of ["elapsedMs", "firstResponseMs", "lastDataMs"]) assert.ok(Number.isSafeInteger(transport[field]));
+});
+
+test("逐项 JEV 不透传未知错误码与传输诊断中的额外字段", async () => {
+  await assert.rejects(requestJevDecision({ config, state: {}, questions: {}, onAttempt: async () => {},
+    fetchImpl: async () => { throw Object.assign(new Error("fixture detail"), {
+      code: "untrusted upstream detail", diagnostic: { phase: "headers", elapsedMs: -1, extra: "fixture detail" } }); },
+  }), error => {
+    assert.ok(error instanceof ProviderError);
+    assert.deepEqual(error.diagnostic, { stage: "jev", reason: "connection_failed", attempts: 1, modelTransport: { phase: "headers" } });
+    assert.doesNotMatch(error.message, /fixture|untrusted/);
+    return true;
+  });
+});
+
+test("逐项 JEV 在发送前、等待响应或超时退避时取消都立即停止", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const when of ["before", "in_flight", "backoff"]) {
+    const controller = new AbortController();
+    if (when === "before") controller.abort();
+    const attempts: number[] = [], failures: string[] = [];
+    let sends = 0;
+    const result = requestJevDecision({ config, state: {}, questions: {}, signal: controller.signal,
+      onAttempt: async attempt => { attempts.push(attempt); },
+      onTransportFailure: async failure => { failures.push(failure.reason); },
+      fetchImpl: async () => { sends++; return new Promise<Response>(() => {}); } }).catch((error: unknown) => error);
+    await settle();
+    if (when === "backoff") { t.mock.timers.tick(45_000); await settle(); }
+    controller.abort();
+    assert.equal(failureFields(await result).name, "AbortError");
+    t.mock.timers.tick(1_200);
+    await settle();
+    assert.deepEqual(attempts, when === "before" ? [] : [1]);
+    assert.equal(sends, attempts.length);
+    assert.deepEqual(failures, when === "backoff" ? ["connection"] : []);
+  }
+});
+
 test("未知 JSON 错误只返回有界脱敏摘要，回显的输入不能变成超限原因", async () => {
   const marker = "private-fixture";
   const providers = makeProviders(config, async () => Response.json({ fault: { category: "bad_schema",
@@ -1042,20 +1138,20 @@ test("需求 JSON、短流及 Jev 持续收到字节时，累计处理超过空�
 
 test("等待首响应和兼容正文读取的空闲超时均只请求一次", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 2_000_000_000_000 });
-  for (const name of ["generateDraft", "streamReply"] as const) {
+  for (const name of ["generateDraft", "streamReply", "judgeJev"] as const) {
     for (const phase of ["headers", "body"] as const) {
       let calls = 0;
       const provider = makeProviders({ ...config, llmIdleTimeoutMs: 40 }, async () => {
         calls++;
         if (phase === "headers") return new Promise(() => {});
-        if (name === "generateDraft") return { ok: true, text: () => new Promise(() => {}) };
+        if (name !== "streamReply") return { ok: true, text: () => new Promise(() => {}) };
         return new Response(new ReadableStream<Uint8Array>({}), { headers: { "content-type": "text/event-stream" } });
       });
-      const result = assert.rejects(callFixture(provider[name]!, undefined, [turnInput]), (error) => error instanceof ProviderError
+      const result = assert.rejects(callFixture(provider[name]!, undefined, [{ ...turnInput, answeredPoint: "source" }]), (error) => error instanceof ProviderError
         && error.diagnostic.reason === "idle_timeout" && error.diagnostic.attempts === 1
-        && /连续 1 秒未收到模型响应/.test(error.message));
+        && error.message.includes(`连续 ${name === "judgeJev" ? 3 : 1} 秒未收到模型响应`));
       await settle();
-      t.mock.timers.tick(40);
+      t.mock.timers.tick(name === "judgeJev" ? 3000 : 40);
       await result;
       assert.equal(calls, 1);
     }

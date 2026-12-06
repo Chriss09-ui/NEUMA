@@ -17,7 +17,7 @@ import timers from "node:timers/promises";
 import { readModelReply } from "./requirement-stream.mjs";
 import { modelOutputBudget } from "../runtime/model-limits.mjs";
 import { OPENAI_TERRA, readModelProfile, resolvedModelProfile } from "../runtime/model-profile.mjs";
-import { DEFAULT_MODEL_IDLE_TIMEOUT_MS, isModelTransportPhase, modelIdleTimeoutMessage, modelIdleTimeoutMs, withModelIdleTimeout } from "../runtime/model-idle-timeout.mjs";
+import { DEFAULT_MODEL_IDLE_TIMEOUT_MS, MODEL_IDLE_TIMEOUT_CODE, modelIdleTimeoutMessage, modelIdleTimeoutMs, safeModelTransport, withModelIdleTimeout } from "../runtime/model-idle-timeout.mjs";
 import { renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
 import { createPlatformSnapshot, renderRequirementDeliveryFacts } from "../architecture/platform-contract.mjs";
 import { contentHash, normalizeTaskSpec, taskSpecDiagnostic, taskSpecSchema, TASK_DIMENSIONS, validateTaskEvidence } from "./task-spec.mjs";
@@ -322,44 +322,57 @@ function providerError(message: string, label: string, reason: string, details: 
   });
 }
 
-function requestFailure(input: unknown, label: string, timeoutMs: number, signal: AbortSignal, attempt = 1, externalSignal?: AbortSignal) {
-  if (externalSignal?.aborted) return new DOMException("操作已取消", "AbortError");
+const transientTransportCodes = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "EPIPE", "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+const diagnosticTransportCodes = new Set([...transientTransportCodes, MODEL_IDLE_TIMEOUT_CODE, "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH"]);
+
+function transportDiagnostic(code: unknown, input: unknown) {
+  const modelTransport = safeModelTransport(input);
+  return { ...(typeof code === "string" && diagnosticTransportCodes.has(code) && { code }), ...(modelTransport && { modelTransport }) };
+}
+
+function throwIfRequestCancelled(signal?: AbortSignal) {
+  if (signal?.aborted) throw new DOMException("操作已取消", "AbortError");
+}
+
+function requestFailure(input: unknown, label: string, timeoutMs: number, signal: AbortSignal, attempt: number) {
+  throwIfRequestCancelled(signal);
   if (input instanceof VertexLoginError) return providerError(input.message, label, "authentication");
   const error = objectFields(input);
+  const transport = transportDiagnostic(objectFields(error.cause).code ?? error.code, error.diagnostic);
+  const { code } = transport, details = { attempts: attempt, ...transport };
   const note = retryNote(attempt);
-  if (error?.reason === "idle_timeout" || error?.name === "TimeoutError") {
-    const phase = objectFields(error.diagnostic).phase;
+  if (code === MODEL_IDLE_TIMEOUT_CODE || error.reason === "idle_timeout" || error.name === "TimeoutError") {
+    const phase = transport.modelTransport?.phase;
     const message = phase === "auth" ? modelIdleTimeoutMessage(phase)
       : `${label}连续 ${Math.ceil(timeoutMs / 1000)} 秒未收到模型响应`;
     return providerError(`${message}${note}，本轮输入已保留，请重试`,
-      label, "idle_timeout", { attempts: attempt, ...(isModelTransportPhase(phase) && { phase }) });
+      label, "idle_timeout", { ...details, ...(phase && { phase }) });
   }
-  const code = objectFields(error.cause).code ?? error?.code;
   if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
     return providerError(`${label}的域名暂时无法解析${note}，本轮输入已保留，请稍后重试`,
-      label, "dns", { attempts: attempt, causeCode: code });
+      label, "dns", { ...details, causeCode: code });
   }
   if (code === "UND_ERR_CONNECT_TIMEOUT" || code === "ETIMEDOUT") {
     return providerError(`${label}连接超时${note}，本轮输入已保留，请重试`,
-      label, "connect_timeout", { attempts: attempt, causeCode: code });
+      label, "connect_timeout", { ...details, causeCode: code });
   }
   if (["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"].includes(String(code)) || errorField(error, "name") === "AbortError") {
     return providerError(`${label}连接中断${note}，本轮输入已保留，请重试`,
-      label, "connection_reset", { attempts: attempt,
-        causeCode: typeof code === "string" ? code : null });
+      label, "connection_reset", { ...details, causeCode: code ?? null });
   }
   return providerError(`${label}连接失败${note}，本轮输入已保留，请重试`,
-    label, "connection_failed", { attempts: attempt });
+    label, "connection_failed", details);
 }
 
-function retryableTransport(input: unknown, signal: AbortSignal) {
+function retryableTransport(input: unknown, signal: AbortSignal, retryIdleTimeout = true) {
+  if (signal.aborted) return false;
   const error = objectFields(input);
-  if (signal.aborted || error?.reason === "idle_timeout" || error?.name === "TimeoutError") return false;
+  const code = objectFields(error.cause).code ?? error.code;
+  if (code === MODEL_IDLE_TIMEOUT_CODE) return retryIdleTimeout;
+  if (error.reason === "idle_timeout" || error.name === "TimeoutError") return false;
   if (errorField(error, "name") === "AbortError") return true;
-  const code = objectFields(error.cause).code ?? error?.code;
-  return ["ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "EPIPE", "ETIMEDOUT",
-    "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET", "UND_ERR_HEADERS_TIMEOUT",
-    "UND_ERR_BODY_TIMEOUT"].includes(String(code))
+  return (typeof code === "string" && transientTransportCodes.has(code))
     || (error?.name === "TypeError" && error.message === "fetch failed" && !code);
 }
 
@@ -536,16 +549,17 @@ interface JevDecisionAttempts {
   onTransportFailure?(failure: { reason: "connection" | "http" | "response_read"; httpStatus?: number }): Promise<void>;
 }
 
-async function postJson(url: string, body: unknown, apiKey: string, options: ModelIdleTimeoutOptions, fetchImpl: FetchPort<ModelResponseTransport>, label: string, retryTransient = false, externalSignal?: AbortSignal, decision?: JevDecisionAttempts): Promise<unknown> {
+async function postJson(url: string, body: unknown, apiKey: string, options: ModelIdleTimeoutOptions & { retryIdleTimeout?: boolean }, fetchImpl: FetchPort<ModelResponseTransport>, label: string, retryTransient = false, externalSignal?: AbortSignal, decision?: JevDecisionAttempts): Promise<unknown> {
   const signal = externalSignal ?? new AbortController().signal;
+  throwIfRequestCancelled(signal);
   const timeoutMs = options.idleTimeoutMs;
   const request = withModelIdleTimeout(fetchImpl, options);
-  if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
   const maxAttempts = retryTransient ? 3 : 1;
   const requestBody = JSON.stringify(body);
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    signal.throwIfAborted();
+    throwIfRequestCancelled(signal);
     await decision?.onAttempt(attempt);
+    throwIfRequestCancelled(signal);
     let response;
     try {
       response = await request(url, {
@@ -555,34 +569,36 @@ async function postJson(url: string, body: unknown, apiKey: string, options: Mod
         signal,
       });
     } catch (error) {
+      throwIfRequestCancelled(signal);
       await decision?.onTransportFailure?.({ reason: "connection" });
-      if (attempt < maxAttempts && retryableTransport(error, signal)
+      if (attempt < maxAttempts && retryableTransport(error, signal, options.retryIdleTimeout)
         && await pauseBeforeRetry(attempt, signal)) {
         continue;
       }
-      throw requestFailure(error, label, timeoutMs, signal, attempt, externalSignal);
+      throw requestFailure(error, label, timeoutMs, signal, attempt);
     }
-    if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
+    throwIfRequestCancelled(signal);
     if (!response.ok) {
       await decision?.onTransportFailure?.({ reason: "http", httpStatus: response.status! });
       if (attempt < maxAttempts && retryableStatus(response.status!)
         && await pauseBeforeRetry(attempt, signal, response, () => discardErrorBody(response.body))) continue;
       const detail = await readHttpErrorDetail(response, apiKey);
-      if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
+      throwIfRequestCancelled(signal);
       throw httpFailure(response.status!, label, attempt, detail);
     }
     let content;
     try {
       content = await response.text!();
     } catch (error) {
+      throwIfRequestCancelled(signal);
       await decision?.onTransportFailure?.({ reason: "response_read" });
-      if (attempt < maxAttempts && retryableTransport(error, signal)
+      if (attempt < maxAttempts && retryableTransport(error, signal, options.retryIdleTimeout)
         && await pauseBeforeRetry(attempt, signal)) {
         continue;
       }
-      throw requestFailure(error, label, timeoutMs, signal, attempt, externalSignal);
+      throw requestFailure(error, label, timeoutMs, signal, attempt);
     }
-    if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
+    throwIfRequestCancelled(signal);
     try {
       return JSON.parse(content);
     } catch {
@@ -601,9 +617,15 @@ export function jevHttpDiagnostic(diagnostic: UnknownRecord, state: UnknownRecor
         .map(([key, value]) => [key, Array.isArray(value) ? `array[${value.length}]` : value === null ? "null" : typeof value])) }) };
 }
 
+export function jevRequestDiagnostic(diagnostic: UnknownRecord, state: UnknownRecord, attempts: number) {
+  return { providerReason: typeof diagnostic.reason === "string" ? diagnostic.reason : "request_failed", attempts,
+    ...transportDiagnostic(diagnostic.code ?? diagnostic.causeCode, diagnostic.modelTransport), ...jevHttpDiagnostic(diagnostic, state) };
+}
+
 /** Typed decisions share the existing transport; each actual request is recorded before sending. */
 export async function requestJevDecision(options: JevDecisionAttempts & { config: { jevApiKey?: unknown; jevModel?: unknown }; state: unknown; questions: unknown;
   signal?: AbortSignal | undefined; fetchImpl?: FetchPort<ModelResponseTransport> }) {
+  throwIfRequestCancelled(options.signal);
   const key = typeof options.config.jevApiKey === "string" ? options.config.jevApiKey.trim() : "";
   if (!key) throw providerError("架构小组的 JEV 尚未连接，请配置 TypeSafe API Key 后继续原任务。", "Jev", "not_configured");
   return postJson("https://api.typesafe.ai/v1/systemone", { model: options.config.jevModel || "jev-1.14.0", state: options.state,
@@ -823,7 +845,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
       ...(mimo && { thinking: { type: "disabled" }, ...(json && { response_format: { type: "json_object" } }) }) };
   }
   const requestModelJson = async (body: ChatBody, signal?: AbortSignal) => parseModelContent(await postJson(config.chatUrl!, body,
-    config.apiKey!, { idleTimeoutMs: modelIdleTimeoutMs(config), authorize }, fetchImpl, "兼容模型", true, signal));
+    config.apiKey!, { idleTimeoutMs: modelIdleTimeoutMs(config), authorize, retryIdleTimeout: false }, fetchImpl, "兼容模型", true, signal));
   const generateDraft = async ({ message, previousDraft, lastQuestion, userMessages = [], signal,
     evidenceMessages, consultation, platform, taskSpecVersion }: TurnInput) => {
     if (!config.llmConfigured) {
@@ -979,9 +1001,9 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
       } catch (error) {
         if (externalSignal?.aborted) throw new DOMException("操作已取消", "AbortError");
         if (error instanceof ProviderError) throw error;
-        if (!delivered && attempt < 3 && retryableTransport(error, signal)
+        if (!delivered && attempt < 3 && retryableTransport(error, signal, false)
           && await pauseBeforeRetry(attempt, signal)) continue;
-        throw requestFailure(error, "兼容模型", timeoutMs, signal, attempt, externalSignal);
+        throw requestFailure(error, "兼容模型", timeoutMs, signal, attempt);
       }
     }
   };

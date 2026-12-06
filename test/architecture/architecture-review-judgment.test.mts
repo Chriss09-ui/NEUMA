@@ -14,7 +14,7 @@ import { validDraft, validDesign, passingReview } from "../helpers/architecture.
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureMaterialSources } from "../helpers/model-context.mjs";
 import { prepareExecutionHistory } from "../../src/runtime/execution-history.mjs";
-import { InputError } from "../../src/requirements/core.mjs";
+import { InputError, ProviderError } from "../../src/requirements/core.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -431,6 +431,28 @@ test("架构 JEV 的 HTTP 错误摘要与实际发送的状态对应", async () 
   const receipt = f.saved().groups.interfaces!.rounds[0]!.receipts["issues/0"]!;
   assert.equal(receipt.attempts, 1); assert.equal(receipt.formatFailures, 0);
   assert.equal(receipt.longContextRetry, undefined);
+});
+
+test("架构 JEV 非 HTTP 故障保留安全字段，取消沿原异常返回", async () => {
+  const f = fixture();
+  const fault = new ProviderError("JEV 连接失败", { stage: "jev", reason: "connection_failed",
+    code: "ECONNREFUSED", modelTransport: { phase: "headers", firstResponseMs: null, receivedBytes: -1, extra: "fixture detail" } });
+  await assert.rejects(judgeArchitectureReviewGroups({ ...f.options, request: async ({ onAttempt }) => {
+    await onAttempt(1); throw fault;
+  } }), error => {
+    assert.deepEqual(failureFields(error).diagnostic, { stage: "architecture", phase: "evaluating", role: "reviewer",
+      reason: "review_judgment_request", groupId: "interfaces", objection: "issues/0", providerReason: "connection_failed",
+      attempts: 1, code: "ECONNREFUSED", modelTransport: { phase: "headers", firstResponseMs: null } });
+    return true;
+  });
+  const abort = new DOMException("操作已取消", "AbortError");
+  await assert.rejects(judgeArchitectureReviewGroups({ ...f.options, checkpoint: f.saved(), request: async ({ onAttempt }) => {
+    await onAttempt(1); throw abort;
+  } }), error => error === abort);
+  const receipt = f.saved().groups.interfaces!.rounds[0]!.receipts["issues/0"]!;
+  assert.equal(receipt.attempts, 2);
+  assert.equal(receipt.formatFailures, 0);
+  assert.deepEqual(receipt.responses, []);
 });
 
 test("JEV连接失败使用既有传输重试，每次真实请求先记账；凭据不进入业务状态", async () => {

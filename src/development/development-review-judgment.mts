@@ -1,5 +1,5 @@
-import { InputError } from "../requirements/core.mjs";
-import { jevHttpDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
+import { InputError, ProviderError } from "../requirements/core.mjs";
+import { jevRequestDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { hashValue, validateReview } from "./development-contract.mjs";
 import { inspectDevelopmentCode } from "./development-workspace.mjs";
@@ -180,11 +180,13 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
             await persist();
           } });
       } catch (error) {
+        if (objectFields(error).name === "AbortError") throw error;
+        ctx.signal.throwIfAborted();
         const diagnostic = objectFields(objectFields(error).diagnostic);
-        if (typeof diagnostic.httpStatus === "number") throw Object.assign(new InputError(error instanceof Error ? error.message : "研发 JEV 请求未完成。"),
+        if (!(error instanceof ProviderError) && typeof diagnostic.reason !== "string" && typeof diagnostic.httpStatus !== "number") throw error;
+        if (diagnostic.reason !== "invalid_json") throw Object.assign(new InputError(error instanceof Error ? error.message : "研发 JEV 请求未完成。"),
           { diagnostic: { stage: "development", phase: ctx.record.phase, role: "jev", reason: "review_judgment_request",
-            groupId, issueId: issue.id, providerReason: diagnostic.reason, attempts: receipt.attempts, ...jevHttpDiagnostic(diagnostic, state) } });
-        if (diagnostic.reason !== "invalid_json") throw error;
+            groupId, issueId: issue.id, ...jevRequestDiagnostic(diagnostic, state, receipt.attempts) } });
         response = { error: "invalid_json" };
       }
       receipt.responses.push(response);

@@ -12,6 +12,7 @@ import { createReviewProgressCheckpoint } from "../../src/architecture/architect
 import { createArchitectureFidelityProgress } from "../../src/architecture/architecture-fidelity-progress.mjs";
 import { readArchitectureFidelityRevision } from "../../src/architecture/architecture-fidelity-revision.mjs";
 import { judgeArchitectureFidelity } from "../../src/architecture/architecture-fidelity-judgment.mjs";
+import { requestJevDecision } from "../../src/requirements/providers.mjs";
 import type { FidelityReport, FidelityJudgmentCheckpoint } from "../../src/contracts/architecture.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE } from "../../src/verification/acceptance-contract.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
@@ -93,15 +94,17 @@ test("范围裁决逐条撤销过严异议，局部修订只接收已证实的�
 
 test("范围裁决中断后只补未判异议，保存格式退回、请求次数及最终通过结论", async () => {
   const f = scopeJudgment(); let calls = 0;
-  await assert.rejects(judgeArchitectureFidelity({ ...f.options, request: async ({ onAttempt }) => {
-    await onAttempt(1);
-    if (++calls === 1) return scopeScore(2, 0);
-    if (calls === 2) return { answers: {} };
-    throw new Error("connection interrupted");
-  } }), /请求未完成/);
+  await assert.rejects(judgeArchitectureFidelity({ ...f.options, config: { jevApiKey: "fixture-only" },
+    request: args => requestJevDecision({ ...args, fetchImpl: async () => {
+      if (++calls === 1) return Response.json(scopeScore(2, 0));
+      if (calls === 2) return Response.json({ answers: {} });
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    } }) }), { diagnostic: { stage: "architecture", phase: "evaluating", role: "reviewer", reason: "fidelity_judgment_request",
+      index: 1, attempts: 2, providerReason: "connection_failed", code: "ECONNREFUSED" } });
   const partial = f.saves.at(-1)!;
   assert.equal(partial.effective, null);
   assert.deepEqual(partial.receipts.map(row => [row.attempts, row.formatFailures]), [[1, 0], [2, 1]]);
+  assert.deepEqual(partial.receipts[1]!.transportFailures, [{ attempt: 2, reason: "connection" }]);
   const result = await judgeArchitectureFidelity({ ...f.options, checkpoint: JSON.parse(JSON.stringify(partial)), request: async ({ state, onAttempt }) => {
     assert.equal(objectFields(objectFields(state).objection).candidatePath, f.paths[1]);
     await onAttempt(1); return scopeScore(4, 4);
@@ -112,6 +115,11 @@ test("范围裁决中断后只补未判异议，保存格式退回、请求次�
   assert.equal(done.receipts[1]!.attempts, 3); assert.deepEqual(done.receipts[1]!.responses.map(row => row.attempt), [1, 3]);
   const unexpected = async () => assert.fail("已完成的裁决不再请求或写入");
   assert.deepEqual(await judgeArchitectureFidelity({ ...f.options, checkpoint: done, request: unexpected, save: unexpected }), result);
+});
+
+test("范围 JEV 原样传递取消异常", async () => {
+  const f = scopeJudgment(), abort = new DOMException("操作已取消", "AbortError");
+  await assert.rejects(judgeArchitectureFidelity({ ...f.options, request: async () => { throw abort; } }), error => error === abort);
 });
 
 test("范围异议按单条原文预检容量，无关确认资料留在来源中", async () => {

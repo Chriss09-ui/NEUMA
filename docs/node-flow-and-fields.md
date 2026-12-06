@@ -284,7 +284,15 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 继续未完成的研发 v1/v2/v3/v4 时，控制器逐层重建历史材料哈希，已完成评分保留原回执，其余意见按 v5 逐题预检。[架构逐条取材](../src/architecture/architecture-judgment-materials.mts) · [研发逐条取材](../src/development/development-judgment-materials.mts)
 
-普通 JEV 的 `state` 加任一单题超过估算 28,000 tokens 或 64 KiB 时，在发送前返回 `review_judgment_material_capacity`。服务商的超限 HTTP 400 直接返回 `review_judgment_request`，其中 `providerReason=max_tokens_exceeded`。HTTP 回执保留 `httpStatus`、脱敏摘要或跳过原因，400 另附 `judgmentStateBytes` 与 `judgmentStateShape`。架构用 `groupId,objection` 定位，分组外层 `causeReason` 保留实际原因。研发用 `groupId,issueId` 定位。
+架构和研发分组的普通 JEV 输入超过估算 28,000 tokens 或 64 KiB 时，逐题预检在发送前返回 `review_judgment_material_capacity`。服务商报告超限的 HTTP 400 保留 `providerReason=max_tokens_exceeded`。HTTP 回执保存 `httpStatus`、脱敏摘要或跳过原因，400 另附 `judgmentStateBytes` 与 `judgmentStateShape`。
+
+等待响应头或正文连续 45 秒没有数据时，逐项评分至多再发送两次。每次发送前累计本条回执的 `attempts`。最终请求失败保存 `providerReason`、累计次数及可用的白名单 `code`、`modelTransport`。传输失败保留原报告与格式计数，用户取消立即结束。
+
+| 节点 | 请求失败原因 | 待判位置 |
+| --- | --- | --- |
+| 架构分组评审 | `review_judgment_request`，分组外层通过 `causeReason` 保留 | `groupId`、`objection` |
+| 架构范围裁决 | `fidelity_judgment_request` | `index`，从 0 起算的限制条目 |
+| 研发评审 | `review_judgment_request` | `groupId`、`issueId` |
 
 #### 2026-12-04 规划复审的 14 条阻断意见
 
