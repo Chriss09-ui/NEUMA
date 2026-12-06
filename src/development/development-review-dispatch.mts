@@ -7,6 +7,8 @@ import { REVIEW_SCHEMA, hashValue, validateReview } from "./development-contract
 import { developmentCaseFacts } from "./development-case-facts.mjs";
 import { runDevelopmentParts, type DevelopmentPart } from "./development-dispatch.mjs";
 import { judgeDevelopmentReview } from "./development-review-judgment.mjs";
+import type { DevelopmentReviewRound } from "./development-review-round.mjs";
+import { developmentReviewTools } from "./development-review-probe.mjs";
 
 interface ReviewPayload { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; codeHash?: string;
   task?: TaskProgress | null; admissionFacts?: unknown; caseFacts?: unknown }
@@ -19,7 +21,7 @@ export function shouldDistributeDevelopmentReview(ctx: DevelopmentContext, paylo
 }
 
 export async function reviewDevelopmentParts(controller: DevelopmentController, ctx: DevelopmentContext, mode: string,
-  subjectHash: string, payload: ReviewPayload, snapshot?: DevelopmentSnapshot): Promise<DevelopmentReview> {
+  subjectHash: string, payload: ReviewPayload, snapshot?: DevelopmentSnapshot, reviewRound?: DevelopmentReviewRound): Promise<DevelopmentReview> {
   const architecture = ctx.record.architecture;
   const taskIds = new Set(ctx.record.tasks.filter(task => task.status === "verified" || task.id === payload.task?.id).map(task => task.id));
   const taskScope = mode === "task" && !payload.task?.integration;
@@ -52,6 +54,7 @@ export async function reviewDevelopmentParts(controller: DevelopmentController, 
     return { id: partId, role: "reviewer", schema: partSchema,
       instruction: `这是独立评审分组，mode=${mode}。只负责reviewScope列出的${scope.kind}。requirements组逐条核对需求承接；cases组核对真实输入、断言与报告；files组实际读取指定快照代码；interfaces组核对任务依赖、接口、执行选择和跨组一致性。task模式仅要求当前及已完成任务的实现，未来任务尚未开发不算缺陷。全量原文按需读取fullPlan/fullDesign/fullRequirements/fullReport。最多${issueLimit}条意见，同责任同因问题可合并但必须保留具体依据和全部未解决项。本组通过只表示本组完成，所有分组通过后程序才汇总通过。`,
       payload: { ...controller.base(ctx), mode, subjectHash: partHash, reviewScope: scope, planHash: payload.planHash,
+        ...(reviewRound?.isReReview ? { reviewRound } : {}),
         plan: { ...index, cases, representation: "scoped-view", fullSource: "fullPlan" }, requirements,
         design: scope.kind === "interfaces" ? architecture.design : { execution: architecture.design.execution,
           state: architecture.design.state, interaction: architecture.design.interaction,
@@ -72,13 +75,13 @@ export async function reviewDevelopmentParts(controller: DevelopmentController, 
         return checked;
       } };
   });
-  // Snapshot readers are independently bound and validated on each actual file read.
-  if (snapshot) for (const part of parts) part.tools = await controller.workspace.snapshotTools(snapshot, ctx.record.agentId);
+  if (snapshot) for (const part of parts)
+    part.tools = await developmentReviewTools(controller, ctx, mode, String(part.payload.subjectHash), part.id, payload.plan, snapshot);
   const originals = await runDevelopmentParts(controller, ctx, `review_${subjectHash}`, { mode, subjectHash, planHash: payload.planHash,
     codeHash: snapshot?.hash ?? null, reportId: payload.report?.id ?? null }, parts, 6);
   const results: DevelopmentReview[] = [];
   for (const [index, original] of originals.entries())
-    results.push(await judgeDevelopmentReview(controller, ctx, parts[index]!.id, mode, original, payload, snapshot, scopes[index]));
+    results.push(await judgeDevelopmentReview(controller, ctx, parts[index]!.id, mode, original, payload, snapshot, scopes[index], reviewRound));
   const issues = results.flatMap((result, index) => result.issues.map(issue => ({ ...issue, id: `r${index}_${hashValue(issue.id).slice(0, 20)}` })));
   const verdict = results.some(result => result.verdict === "blocked") ? "blocked" : issues.some(issue => issue.blocking) ? "revise" : "pass";
   return validateReview({ subjectHash, verdict, issues,

@@ -12,7 +12,8 @@ import type { NeumaTool, SessionFactory, SessionMessage } from "../../src/runtim
 import { DevelopmentController } from "../../src/development/development.mjs";
 import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
 import { designHash } from "../../src/architecture/architecture-contract.mjs";
-import { developmentArchitecture, developmentReview, developmentWork, developmentJevResponse } from "../helpers/development.mjs";
+import { developmentArchitecture, developmentReview, developmentWork, developmentJevResponse, developmentIssue } from "../helpers/development.mjs";
+import { noteDevelopmentRejection } from "../../src/development/development-policy.mjs";
 import { validDesign, passingReview } from "../helpers/architecture.mjs";
 import { fixtureTools, toolText, listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureChatRequest, type FixtureChatRequest } from "../helpers/http-model.mjs";
@@ -66,7 +67,7 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
       dependsOn: index ? ["task_0"] : [], files: ["main.mjs"] })) },
     actionOwners: [{ actionId: "echo", taskId: "task_0", acceptanceId: "acceptance_0" }],
     activationScopes: activation ? [{ acceptanceId: "activation_check", executionScope: "shared" as const }] : [] };
-  const calls: { id: string; mode?: string; scope?: { kind: string; ids: string[] } }[] = [], failures: string[] = [];
+  const calls: { id: string; mode?: string; subjectHash?: string; reviewRound?: unknown; scope?: { kind: string; ids: string[] } }[] = [], failures: string[] = [];
   const caseAllowances: { capacity: number; expandedBytes: number; materialBytes: number }[] = [];
   let interrupted = false, active = 0, maxActive = 0, legacyEnabled = Boolean(legacy);
   const factory: SessionFactory = async options => {
@@ -84,7 +85,8 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
         const payload = objectFields(JSON.parse(message)), assignment = objectFields(payload.workAssignment), id = String(assignment.id ?? "developer");
         if (legacy?.current) assert.deepEqual(payload.executionConfig, { schemaVersion: activation ? 3 : 2,
           runtime: "node-action", protocolVersion: 2, language: "javascript", hosting: "builtin" }, "用例、开发和评审使用同一已批准配置");
-        calls.push({ id, ...(typeof payload.mode === "string" ? { mode: payload.mode } : {}), ...(payload.reviewScope ? { scope: payload.reviewScope as { kind: string; ids: string[] } } : {}) });
+        calls.push({ id, ...(typeof payload.mode === "string" ? { mode: payload.mode, subjectHash: String(payload.subjectHash) } : {}),
+          ...(payload.reviewRound ? { reviewRound: payload.reviewRound } : {}), ...(payload.reviewScope ? { scope: payload.reviewScope as { kind: string; ids: string[] } } : {}) });
         active++; maxActive = Math.max(maxActive, active);
         try {
           await new Promise<void>(resolve => setImmediate(resolve));
@@ -133,6 +135,17 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
           } else if (tools.submit_development_review_part) {
             const scope = payload.reviewScope as { kind: string; ids: string[] };
             if (scope.kind === "files") for (const path of scope.ids) await tools.read_code_file!.execute("read", { path });
+            if (objection && scope.kind === "files") {
+              const probe = async (actionId: string, input: unknown) => JSON.parse(toolText(await tools.probe_action!.execute("probe", { actionId, input })));
+              assert.equal((await probe("undeclared", {})).reason, "undeclared_action");
+              assert.equal((await probe("echo", { n: "界".repeat(5500) })).reason, "input_byte_limit");
+              for (const n of [19, 20, 21]) {
+                const observed = await probe("echo", { n });
+                assert.equal(observed.formalAcceptance, false); assert.equal(observed.ok, true);
+                assert.deepEqual(JSON.parse(observed.outputExcerpt), { n });
+              }
+              assert.equal((await probe("echo", { n: 22 })).reason, "probe_limit");
+            }
             await tools.submit_development_review_part.execute("review", developmentReview(String(payload.subjectHash), objection ? {
               verdict: "revise", issues: [{ id: "style", kind: "code", blocking: true, description: "建议按评审个人偏好换一种代码写法",
                 remedy: "改成另一套命名", taskIds: ["task_0"], files: ["main.mjs"] }] } : {}));
@@ -424,12 +437,16 @@ test("用例组的输入错误用冻结接口定位具体用例，不再误报�
     /^plan\.cases\[\d+\]\.input$/.test(issue.path) && issue.reason === "action_input_invalid")), JSON.stringify(failures));
 });
 
-test("每个研发评审小组分别由JEV放行，真实代码通过后汇总，评分中断不重做已收分组", async t => {
-  let unavailable = true, attempts = 0;
+test("每组 JEV 只收到本组冻结探针，评分中断恢复同一材料且不重做已收评审", async t => {
+  let unavailable = true, interruptProbeJudgment = true, returned = false, attempts = 0;
   const states: Record<string, unknown>[] = [];
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
     const state = objectFields(JSON.parse(String(init.body)).state); states.push(state); attempts++;
-    if (unavailable && attempts > 1) throw new TypeError("fetch failed");
+    if (unavailable && attempts > 1 || interruptProbeJudgment && Array.isArray(state.reviewerProbes) && state.reviewerProbes.length)
+      throw new TypeError("fetch failed");
+    if (!returned && state.stage === "研发独立评审：task" && objectFields(state.scope).kind === "interfaces") {
+      returned = true; return Response.json(developmentJevResponse(4, 0));
+    }
     return Response.json(developmentJevResponse(1, 4));
   });
   const f = await fixture(t, false, false, true); if (!f) return;
@@ -440,15 +457,37 @@ test("每个研发评审小组分别由JEV放行，真实代码通过后汇总�
   assert.ok(completed); const archived = structuredClone(completed), callsBefore = f.calls.length;
   const originalReports = structuredClone(stopped.workDispatches);
   unavailable = false;
+  const interrupted = await f.restart().run(f.architecture, { resume: true });
+  assert.equal(interrupted.diagnostic?.reason, "review_judgment_request");
+  const probeState = states.at(-1)!, callsAtProbe = f.calls.length;
+  const frozen = Object.values(interrupted.reviewProbes!)[0]!;
+  assert.equal(frozen.groupId, probeState.groupId);
+  assert.deepEqual(frozen.receipts.map(row => JSON.parse(row.outputExcerpt!)), [{ n: 19 }, { n: 20 }, { n: 21 }]);
+  const probeJudgment = Object.values(interrupted.reviewJudgments!).find(row => row.original.subjectHash === frozen.subjectHash)!;
+  assert.equal(probeJudgment.version, 6); assert.equal(probeJudgment.receipts.style!.stateHash, repairHash(probeState));
+  const stateIndex = states.length;
+  interruptProbeJudgment = false;
   const result = await f.restart().run(f.architecture, { resume: true });
   assert.equal(result.status, "completed", result.summary);
+  assert.deepEqual(states[stateIndex], probeState);
+  assert.deepEqual(result.reviewProbes![repairHash({ subjectHash: frozen.subjectHash, groupId: frozen.groupId, codeHash: frozen.codeHash })], frozen);
+  const accepted = new Set(f.calls.slice(0, callsAtProbe).filter(row => row.mode === "task").map(row => row.subjectHash));
+  assert.ok(!f.calls.slice(callsAtProbe).some(row => accepted.has(row.subjectHash)), "原评审及其探针没有重跑");
+  assert.ok(states.every(state => (state.reviewerProbes as unknown[]).length === (objectFields(state.scope).kind === "files" ? 3 : 0)));
+  assert.ok(result.reports.every(row => !row.results.some(item => item.caseId === "review_probe")));
   assert.ok(result.reports.every(row => row.status === "passed"));
-  assert.ok(result.tasks.every(row => row.repairs === 0));
+  assert.equal(result.tasks[0]!.repairs, 1);
+  const rereview = states.find(state => objectFields(state.reviewRound).isReReview)!;
+  assert.deepEqual(objectFields(rereview.reviewRound).changedFiles, []);
+  assert.equal((objectFields(rereview.reviewRound).priorBlockingIssues as unknown[]).length, 1);
+  const groups = f.calls.filter(call => call.reviewRound);
+  assert.deepEqual(new Set(groups.map(call => call.scope!.kind)), new Set(["requirements", "cases", "files", "interfaces"]));
+  assert.ok(groups.every(call => call.mode === "task" && repairHash(call.reviewRound) === repairHash(rereview.reviewRound)));
   assert.deepEqual(Object.values(result.reviewJudgments!).find(row => row.bindingHash === completed.bindingHash), archived);
   for (const [key, checkpoint] of Object.entries(originalReports!)) assert.deepEqual(result.workDispatches![key], checkpoint);
   assert.equal(f.calls.slice(callsBefore).filter(call => call.mode === "plan" || call.id === "outline" || call.id.startsWith("cases_")).length, 0);
   const judged = Object.values(result.reviewJudgments!).filter(row => row.original.issues.length);
-  assert.ok(judged.length > 4); assert.ok(judged.every(row => row.original.verdict === "revise" && row.effective!.verdict === "pass"));
+  assert.ok(judged.length > 4); assert.equal(judged.filter(row => row.effective!.verdict === "revise").length, 1);
   assert.deepEqual(new Set(states.map(state => objectFields(state.scope).kind)), new Set(["requirements", "cases", "files", "interfaces"]));
   assert.ok(judged.some(row => row.receipts.style!.attempts > 1), "连接重试累计保存，恢复不清零");
 });
@@ -498,9 +537,12 @@ test("旧分组从绑定原生开场核验历史计数，保留旧绑定；真�
     onProgress() {}, handles: new Set(), writes: Promise.resolve(), done: Promise.resolve(), finish() {} };
   f.controller.active.set(record.agentId, ctx);
   t.after(() => { f.controller.active.delete(record.agentId); });
+  const owner = "task:task_0", older = developmentIssue("code", "closed"), current = developmentIssue("code", "open");
+  noteDevelopmentRejection(record, owner, { old: true }, developmentReview("legacy", { verdict: "revise", issues: [older, current] }));
   const key = "legacy_binding", binding = { architectureRef: record.architectureRef }, part: DevelopmentPart<unknown> = {
-    id: "legacy_outline", role: "planner", instruction: "固定历史骨架", schema: { type: "object", properties: {}, required: [], additionalProperties: false },
-    payload: { design: { source: "approved" }, remaining: { contentRejections: {} } }, validate: value => value,
+    id: "legacy_review", role: "reviewer", instruction: "固定历史评审", schema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    payload: { design: { source: "approved" }, unresolvedIssues: [older, current].map(issue => ({ owner, ...issue })),
+      remaining: { contentRejections: {} } }, validate: value => value,
   };
   const identity = { binding, assignments: [{ id: part.id, role: part.role, schema: part.schema, instruction: part.instruction,
     payload: part.payload, allowBlocker: false }], callLimit: 6 }, bindingHash = repairHash(identity), base = { parts: { [part.id]: null } };
@@ -526,6 +568,8 @@ test("旧分组从绑定原生开场核验历史计数，保留旧绑定；真�
     } }), /controlled legacy interruption/);
   const legacy = structuredClone(record.workDispatches![key]!), before = await readFile(nativeFile), accounting = structuredClone(record.retryPolicy);
   part.payload.remaining = { contentRejections: { plan: 1 } };
+  part.payload.unresolvedIssues = [{ owner, ...current }];
+  part.payload.reviewRound = { round: 2, isReReview: true, priorBlockingIssues: [current], changedFiles: [] };
   const reached = new Error("reached original role");
   t.mock.method(f.controller, "role", async (_ctx: DevelopmentContext, options: Parameters<DevelopmentController["role"]>[1]) => {
     assert.deepEqual(options.scope, { work: key, bindingHash, partId: part.id, baseHash: legacy.dispatch.baseHash });

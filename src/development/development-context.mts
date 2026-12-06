@@ -121,6 +121,7 @@ function summaries(payload: DevelopmentContextPayload, limit: number, count: num
   };
   if (typeof payload.summary === "string") result.summary = shortText(payload.summary, limit);
   if (payload.report) result.report = summarizeReport(payload.report, limit, count);
+  if (payload.reviewRound) result.reviewRound = brief(payload.reviewRound, ["round", "isReReview"], limit);
   if (payload.feedback && typeof payload.feedback === "object") {
     result.feedback = { ...brief(payload.feedback, ["codeHash"], 160), ...brief(payload.feedback, ["reason"], limit) };
     if (objectFields(payload.feedback).report) objectFields(result.feedback).report = summarizeReport(objectFields(payload.feedback).report, limit, count);
@@ -155,7 +156,7 @@ function summaries(payload: DevelopmentContextPayload, limit: number, count: num
 }
 
 /** Keep durable evidence separate from the initial prompt; all excerpts are explicitly incomplete. */
-export function compactDevelopmentContext(input: unknown, maxChars = 16_000): ProjectedContext {
+export function compactDevelopmentContext(input: unknown, maxChars = 16_000, kind?: string): ProjectedContext {
   const payload = checkedPayload(input);
   if (!Number.isSafeInteger(maxChars) || maxChars < 256) throw new InputError("上下文长度上限必须为至少 256 的安全整数");
   const source = encoded(payload);
@@ -187,7 +188,8 @@ export function compactDevelopmentContext(input: unknown, maxChars = 16_000): Pr
     let result = describeDelivery({ ...base, ...summaries(payload, limit, count) });
     if (encoded(result).length <= maxChars) {
       // For case groups, reserve space for the small fixture rules before expanding optional plan details.
-      for (const field of new Set(["task", "caseAssignments", "testCapabilities", "reviewScope", "feedback", "unresolvedIssues", "historyPolicy",
+      for (const field of new Set(["task", "caseAssignments", "reviewRound", ...(kind === "developer" ? ["feedback", "unresolvedIssues", "requirements"] : []),
+        "testCapabilities", "reviewScope", "feedback", "unresolvedIssues", "historyPolicy",
         ...(payload.caseAssignments ? caseFixtureFields : []), "report", "plan", "previousPlan", "historicalPlanningDraft", "requirements", "deferredObligations", "platformOverview", "design", "runtimeCapabilities", "verificationAssignments", "deferredVerifications", "runtime", "entrypoint", "application", "checkpoint", "admissionFacts", "caseFacts", "planningWorkspace", "acceptanceAdapterGuide", "developmentRevision", "planningFiles", "valueSchemaGuide", "jsonValueSchemaGuide", "planSchema", "serviceManifestSchema", "testFixtureSchema", "testFixtureLimits"])) {
         if (!Object.hasOwn(payload, field)) continue;
         const candidate = describeDelivery({ ...result, [field]: payload[field] });
@@ -206,7 +208,7 @@ export function developmentNodeContext(payload: DevelopmentContextPayload, kind:
   if (kind === "planner" && payload.caseAssignments) fields.push(...caseFixtureFields);
   if (payload.workAssignment) fields.push("plan");
   if (kind === "developer") fields.push("cases", "activationCases", "activationChecks");
-  if (kind === "reviewer") fields.push("plan", "planHash", "report", "codeHash", "caseFacts", "admissionFacts");
+  if (kind === "reviewer") fields.push("plan", "planHash", "report", "codeHash", "caseFacts", "admissionFacts", "reviewRound");
   const result: DevelopmentContextPayload = Object.fromEntries(fields.filter(key => payload[key] !== undefined).map(key => [key, payload[key]]));
   if (payload.caseAssignments && result.design) {
     const rows = objectFields(payload.caseAssignments).rows;
@@ -261,7 +263,7 @@ function initialDevelopmentContext(payload: DevelopmentContextPayload, maxChars:
   const sections = Object.keys(payload).filter(section => encoded(payload[section]) !== undefined).map(section => ({ section, path: `/${section}`,
     totalChars: encoded(payload[section]).length, delivery: "summary" }));
   const overhead = encoded({ contextTruncated: true, contextNotice, contextSections: sections }).length + 2;
-  const initial = compactDevelopmentContext(projected, maxChars - overhead);
+  const initial = compactDevelopmentContext(projected, maxChars - overhead, kind);
   return { ...initial, contextTruncated: true, contextNotice, contextSections: sections.map(item => ({ ...item,
     delivery: !Object.hasOwn(initial, item.section) ? "paged"
       : encoded(initial[item.section]) === encoded(payload[item.section]) ? "full" : "summary" })) };

@@ -343,7 +343,7 @@ subprocessDenied:['EPERM','EACCES'].includes(child.error?.code)}));`;
     finally { calls.abort(); signal?.removeEventListener("abort", abort); if (scratch) await rm(scratch, { recursive: true, force: true }); }
   }
 
-  async verify({ snapshot, entrypoint, cases, stateful = false, signal, runtime = "node-json", application, validateResources = true }: { snapshot: Pick<DevelopmentSnapshot, "path" | "hash" | "files">; entrypoint: string; cases: DevelopmentCase[]; stateful?: boolean; signal?: AbortSignal | undefined; runtime?: string; application?: DevelopmentApplication | undefined; validateResources?: boolean }): Promise<ExecutionReport> {
+  async verify({ snapshot, entrypoint, cases, stateful = false, signal, runtime = "node-json", application, validateResources = true, reviewProbe }: { snapshot: Pick<DevelopmentSnapshot, "path" | "hash" | "files">; entrypoint: string; cases: DevelopmentCase[]; stateful?: boolean; signal?: AbortSignal | undefined; runtime?: string; application?: DevelopmentApplication | undefined; validateResources?: boolean; reviewProbe?: true }): Promise<ExecutionReport> {
     const report: ExecutionReport = { status: "not_run", codeHash: snapshot?.hash ?? null, results: [], summary: "没有实际执行验收", stateful };
     if (!["node-json", "node-action"].includes(runtime)) return { ...report, status: "error", summary: "验收运行协议无效" };
     if (runtime === "node-action") {
@@ -365,7 +365,7 @@ subprocessDenied:['EPERM','EACCES'].includes(child.error?.code)}));`;
     for (const item of cases) {
       if (!item || typeof item.id !== "string" || !item.id || ids.has(item.id)
         || (runtime !== "node-action" || item.kind === "node-check") && typeof item.input !== "string"
-        || !Array.isArray(item.assertions) || item.assertions.length === 0 || item.assertions.length > 100
+        || !Array.isArray(item.assertions) || (!reviewProbe && item.assertions.length === 0) || item.assertions.length > 100
         || item.assertions.some((assertion) => !assertion || typeof assertion.path !== "string"
           || (runtime !== "node-action" || item.kind === "node-check") && typeof assertion.expectedJson !== "string"))
         return { ...report, status: "error", summary: "验收用例必须有唯一标识和具体值断言" };
@@ -441,6 +441,7 @@ subprocessDenied:['EPERM','EACCES'].includes(child.error?.code)}));`;
           ...(item.acceptanceId === undefined ? {} : { acceptanceId: item.acceptanceId }), status: run.status,
           input: item.input, exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr, reason: run.reason ?? "",
           expected: resolved.assertions };
+        if (reviewProbe && run.output !== undefined) result.actual = run.output;
         if (run.status === "passed") {
           result.actual = run.output;
           const failures = result.expected!.filter(({ path, value }) => {

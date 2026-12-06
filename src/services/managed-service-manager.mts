@@ -316,10 +316,10 @@ export class ManagedServiceManager {
     const capabilityHandler: CapabilityHandler | undefined = handler ? (name, args, context) => handler(name, args, { ...context, agentId: options.agentId, deliveryVersion: options.deliveryVersion, scopeId: options.scopeId ?? "private" }) : undefined;
     return worker.run({ ...options, capabilityHandler });
   }
-  async stop({ agentId, deliveryVersion, scopeId, reason = "service_stopped" }: { agentId: string; deliveryVersion?: string; scopeId?: string | undefined; reason?: string }) {
+  async stop({ agentId, deliveryVersion, scopeId, reason = "service_stopped", persist = true }: { agentId: string; deliveryVersion?: string; scopeId?: string | undefined; reason?: string; persist?: boolean }) {
     const matches = (identity: ServiceIdentity) => identity.agentId === agentId && (deliveryVersion === undefined || identity.deliveryVersion === deliveryVersion) && (scopeId === undefined || identity.scopeId === scopeId);
     const failures: unknown[] = [];
-    try { await this.updateCatalog((catalog) => { for (const [key, identity] of Object.entries(catalog.desired)) if (matches(identity)) delete catalog.desired[key]; }); }
+    try { if (persist) await this.updateCatalog((catalog) => { for (const [key, identity] of Object.entries(catalog.desired)) if (matches(identity)) delete catalog.desired[key]; }); }
     catch (error) { failures.push(error); }
     const stopped = await Promise.allSettled([...this.workers.values()].filter((worker) => matches(worker.identity)).map(async (worker) => worker.stop(reason)));
     for (const result of stopped) if (result.status === "rejected") failures.push(result.reason);

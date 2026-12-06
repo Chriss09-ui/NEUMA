@@ -11,6 +11,7 @@ import type { ToolSchema } from "../contracts/tools.mjs";
 import type { DevelopmentRunRecord, DevelopmentDeliveryRecord } from "./development-controller-types.mjs";
 import { readDevelopmentPolicy } from "./development-policy.mjs";
 import { readDevelopmentJudgment } from "./development-review-judgment.mjs";
+import { readReviewProbeCheckpoint } from "./development-review-probe.mjs";
 import { readFormatRecovery } from "../runtime/format-recovery.mjs";
 
 const string = { type: "string" }, integer = { type: "integer" }, boolean = { type: "boolean" };
@@ -29,7 +30,7 @@ const snapshot = object({ agentId: string, path: string, hash: string, files: ar
 const planningSnapshot = object({ ...snapshot.properties, runId: string, indexPath: string, version: integer, kind: string }, [...snapshot.required!, "runId", "indexPath"]);
 const plan = { anyOf: [LEGACY_PLAN_SCHEMA, PLAN_V2_SCHEMA, PLAN_V3_SCHEMA] };
 const review = { ...REVIEW_SCHEMA, additionalProperties: true, properties: { ...REVIEW_SCHEMA.properties,
-  subjectVersion: integer, mode: string, codeHash: nullable(string), planHash: nullable(string) } };
+  subjectVersion: integer, mode: string, owner: string, codeHash: nullable(string), planHash: nullable(string) } };
 const report = object({ id: string, status: string, codeHash: nullable(string), summary: string, mode: string, taskId: nullable(string), planHash: nullable(string), architectureRef: reference,
   results: array(object({ caseId: string, status: string }, ["caseId", "status"])) }, ["id", "status", "codeHash", "results"]);
 const blockerSourceFields = { agentId: string, runId: string, architectureRef: nullable(reference), architectureHash: string,
@@ -97,7 +98,8 @@ const properties = {
   diagnostic: nullable(object({ stage: string, phase: string, reason: string, role: string, modelTransport }, ["stage", "phase", "reason"])), acceptanceLedger: ledger,
   sessions: { type: "object", additionalProperties: session }, needsReplan: boolean,
   pendingPlan: nullable(object({ plan, planHash: string }, ["plan", "planHash"])),
-  pendingReview: nullable(object({ mode: string, subjectHash: string, planHash: nullable(string), codeHash: nullable(string), reportId: nullable(string) }, ["mode", "subjectHash", "planHash", "codeHash", "reportId"])),
+  pendingReview: nullable(object({ mode: string, subjectHash: string, planHash: nullable(string), codeHash: nullable(string), reportId: nullable(string),
+    probeHashes: { type: "object", additionalProperties: { type: "string", pattern: "^[a-f0-9]{64}$" } } }, ["mode", "subjectHash", "planHash", "codeHash", "reportId"])),
   planningArtifact: planningSnapshot, planningDraft: draft, planningDraftSource: draft, planningIndexPath: string,
   argumentDiagnostics: array(object({})), planDraftChecks: array(object({ turn: integer, status: string, hash: nullable(string) }, ["hash"])),
   submissionCounts: { type: "object", additionalProperties: object({ attempts: integer, accepted: integer, rejected: integer }, ["attempts", "accepted", "rejected"]) },
@@ -116,6 +118,15 @@ export function readDevelopmentRunRecord(value: unknown): DevelopmentRunRecord {
       { reason: "development_record_invalid", diagnostic: { path: error?.instancePath || "/", keyword: error?.keyword ?? "schema" } });
   }
   if (value.retryPolicy !== undefined) readDevelopmentPolicy(value.retryPolicy);
+  if (value.reviewProbes !== undefined) {
+    if (!value.reviewProbes || typeof value.reviewProbes !== "object" || Array.isArray(value.reviewProbes)) throw new InputError("研发评审探针记录无效。");
+    for (const [key, checkpoint] of Object.entries(value.reviewProbes)) readReviewProbeCheckpoint(key, checkpoint);
+  }
+  for (const [key, hash] of Object.entries(value.pendingReview?.probeHashes ?? {})) {
+    const group = value.reviewProbes?.[key];
+    if (!group || group.hash !== hash || group.codeHash !== value.pendingReview?.codeHash)
+      throw new InputError("待完成评审绑定的探针回执缺失或已改变。");
+  }
   for (const session of Object.values(value.sessions ?? {})) if (session.formatRecovery !== undefined) readFormatRecovery(session.formatRecovery);
   if (value.reviewJudgments !== undefined) {
     if (!value.reviewJudgments || typeof value.reviewJudgments !== "object" || Array.isArray(value.reviewJudgments)) throw new InputError("研发 JEV 记录无效。");

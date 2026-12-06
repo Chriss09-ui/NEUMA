@@ -68,7 +68,7 @@ export class DockerServiceRuntime {
   }
   launchArguments({ record, name }: { record: DockerRecord; name: string }) {
     const { memoryMiB, scratchMiB } = record.manifest.resources;
-    return ["run", "--rm", "--interactive", "--name", name, "--label", `neuma.owner=${this.ownerId}`, "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", `--security-opt=seccomp=${record.docker!.seccompPath}`, "--pids-limit=64", `--memory=${memoryMiB}m`, `--memory-swap=${memoryMiB}m`, "--cpus=1", `--tmpfs=/scratch:rw,nosuid,nodev,size=${scratchMiB}m,uid=10001,gid=10001,mode=700`, "--log-driver=local", "--log-opt=max-size=1m", "--log-opt=max-file=1", record.docker!.imageId];
+    return ["run", "--pull=never", "--rm", "--interactive", "--name", name, "--label", `neuma.owner=${this.ownerId}`, "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", `--security-opt=seccomp=${record.docker!.seccompPath}`, "--pids-limit=64", `--memory=${memoryMiB}m`, `--memory-swap=${memoryMiB}m`, "--cpus=1", `--tmpfs=/scratch:rw,nosuid,nodev,size=${scratchMiB}m,uid=10001,gid=10001,mode=700`, "--log-driver=local", "--log-opt=max-size=1m", "--log-opt=max-file=1", record.docker!.imageId];
   }
   async verifyImage({ manifest, docker, signal }: { manifest: ServiceManifest; docker: DockerDelivery; signal?: AbortSignal | undefined }) {
     const name = `neuma-probe-${serviceHash([docker.imageId, Date.now()]).slice(0, 24)}`;

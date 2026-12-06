@@ -41,6 +41,7 @@ export interface HistoricalReview { sourceRunId: string; reviewedPlanHash: strin
 export interface PlanningDraft { bindingHash: string; snapshot: PlanningDraftSnapshot; historicalReview?: HistoricalReview }
 export interface DevelopmentRunRecord extends SubmissionRecord {
   retryPolicy?: import("./development-policy.mjs").DevelopmentRetryPolicy;
+  reviewProbes?: Record<string, import("./development-review-probe.mjs").ReviewProbeCheckpoint>;
   reviewJudgments?: Record<string, import("./development-review-judgment.mjs").DevelopmentJudgmentCheckpoint>;
   workloadPolicyVersion?: 1;
   dispatchedWork?: string[];
@@ -50,13 +51,14 @@ export interface DevelopmentRunRecord extends SubmissionRecord {
   architectureRef: ArchitectureReference; architecture: PassedDevelopmentArchitecture; status: string; phase: string; delivery: string; summary: string;
   budgets: { corrections: number; planRevisions: number; integrationRepairs: number }; planning: { turns: number }; tasks: TaskProgress[];
   plan: DevelopmentPlan | null; planHash: string | null; planAttempts: { plan: DevelopmentPlan; planHash: string; review: DevelopmentReview & { subjectVersion?: number } }[];
-  reviews: (DevelopmentReview & { subjectVersion?: number; mode: string; codeHash: string | null; planHash: string | null })[]; reports: DevelopmentEvidence[];
+  reviews: SavedDevelopmentReview[]; reports: DevelopmentEvidence[];
   handoffs: (DevelopmentWork & { taskId: string; codeHash: string; files: DevelopmentSnapshot["files"] })[];
   currentTaskId: string | null; snapshot?: DevelopmentSnapshot | null; verifiedSnapshot?: DevelopmentSnapshot | null; package: DevelopmentPackage | null;
   deliveries: { package: DevelopmentPackage; status: string; failureReportId?: string; runtimeCheck?: unknown }[]; feedback: DevelopmentFeedback | null;
   diagnostic?: DevelopmentDiagnostic | null; acceptanceLedger?: AcceptanceLedger; sessions?: Record<string, DevelopmentSessionReference>;
   needsReplan?: boolean; pendingPlan?: { plan: DevelopmentPlan; planHash: string } | null;
-  pendingReview?: { mode: string; subjectHash: string; planHash: string | null; codeHash: string | null; reportId: string | null } | null;
+  pendingReview?: { mode: string; subjectHash: string; planHash: string | null; codeHash: string | null; reportId: string | null;
+    probeHashes?: Record<string, string> } | null;
   planningArtifact?: PlanningSnapshot; planningDraft?: PlanningDraft; planningDraftSource?: PlanningDraft; planningIndexPath?: string;
   planningDraftRecovery?: unknown; planningDraftCapture?: unknown; argumentDiagnostics?: UnknownRecord[];
   planDraftChecks?: ({ turn?: number; status?: string; hash: string | null } & UnknownRecord)[]; execution?: unknown; runtimeCheck?: unknown;

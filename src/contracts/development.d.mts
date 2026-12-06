@@ -49,4 +49,4 @@ export interface DevelopmentCaseResult { caseId: string; status: string; accepta
   actionExecuted?: boolean; evidenceMode?: string; [key: string]: unknown }
 export interface DevelopmentReport { id?: string; codeHash: string | null; status: string; results: DevelopmentCaseResult[];
   planHash?: string | null; architectureRef?: { version: number; candidateHash: string }; mode?: string }
-export interface SavedDevelopmentReview extends DevelopmentReview { mode: string; planHash: string | null; codeHash: string | null; subjectVersion?: number }
+export interface SavedDevelopmentReview extends DevelopmentReview { mode: string; planHash: string | null; codeHash: string | null; owner?: string }

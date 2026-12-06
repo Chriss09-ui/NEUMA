@@ -7,6 +7,8 @@ import { objectFields } from "../runtime/type-boundary.mjs";
 import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mjs";
 import { historicalDevelopmentTestCapabilities as developmentTestCapabilities, developmentTestCapabilities as currentTestCapabilities } from "./development-test-capabilities.mjs";
 import { hashValue } from "./development-contract.mjs";
+import { probeExcerpt, type ReviewProbeReceipt } from "./development-review-probe.mjs";
+import type { DevelopmentReviewRound } from "./development-review-round.mjs";
 
 export interface JudgmentPayload { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; task?: TaskProgress | null;
   admissionFacts?: unknown; caseFacts?: unknown }
@@ -464,4 +466,30 @@ export function developmentJudgmentStateV5(ctx: DevelopmentContext, groupId: str
     testCapabilities: currentTestCapabilities({ frozenJudgmentV5: true }),
     programFacts: { ...base.programFacts, caseFacts }, ...(Object.keys(repeatedValues).length ? { repeatedValues } : {}),
     instruction: "只判本条争议。用例索引按原组原下标列出编号。repeatedValues 将 plan 或 caseFacts 中标记位置的 null 指回本包内完全相同的值，按路径还原。用例输入省略的同摘要来源或规范文本与 input 字节相同，省略的数组计数为零、信封未测量。原文和实测按争议选取，未附正文不能作为缺失或通过的证据。" };
+}
+
+function judgmentReviewRound(round: DevelopmentReviewRound | undefined, issue: Issue) {
+  if (!round) return null;
+  if (Buffer.byteLength(JSON.stringify(round)) <= 4096) return round;
+  const files = new Set(issue.files), tasks = new Set(issue.taskIds);
+  const relevance = (row: DevelopmentReviewRound["priorBlockingIssues"][number]) =>
+    Number(row.id === issue.id) * 4 + Number(row.files.some(path => files.has(path))) * 2 + Number(row.taskIds.some(id => tasks.has(id)));
+  const prior = [...round.priorBlockingIssues].sort((a, b) => relevance(b) - relevance(a)).slice(0, 4);
+  const within = <T,>(rows: T[], bytes: number) => rows.filter(row => {
+    const size = Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (size > bytes) return false;
+    bytes -= size; return true;
+  });
+  return { round: round.round, isReReview: round.isReReview, excerpted: true,
+    priorIssueCount: round.priorBlockingIssues.length, changedFileCount: round.changedFiles?.length ?? null,
+    changedFiles: round.changedFiles && within(round.changedFiles.filter(path => files.has(path)), 768),
+    priorBlockingIssues: within(prior.map(row => ({ id: row.id, kind: row.kind, taskIds: within(row.taskIds.filter(id => tasks.has(id)), 160),
+      files: within(row.files.filter(path => files.has(path)), 256), description: probeExcerpt(row.description, 256), remedy: probeExcerpt(row.remedy, 192) })), 3000) };
+}
+
+export function developmentJudgmentStateV6(ctx: DevelopmentContext, groupId: string, mode: string, issue: Issue, payload: JudgmentPayload,
+  code: JudgmentCode, scope: JudgmentScope | undefined, probes: ReviewProbeReceipt[], round?: DevelopmentReviewRound) {
+  const base = developmentJudgmentStateV5(ctx, groupId, mode, issue, payload, code, scope);
+  return { ...base, reviewerProbes: probes.map(row => ({ ...row, codeHash: code?.hash ?? null,
+    outputExcerpt: row.outputExcerpt === null ? null : probeExcerpt(row.outputExcerpt, 768) })), reviewRound: judgmentReviewRound(round, issue) };
 }

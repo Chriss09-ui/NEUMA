@@ -12,7 +12,7 @@ const INPUT_VALIDATION_GUIDE = "输入检查的分工以本项已批准验收为
 export function developmentNodePrompt(kind: string, hostedPage = false) {
   const task = kind === "planner" ? `把已批准架构拆为有依赖顺序的任务，冻结具体输入和预期断言，通过本轮工具提交计划。先按需读取planSchema及planningFiles的相关结构。真实架构或环境缺口可按planningBlockerContract正式报告。设计用例时，${CASE_DESIGN_GUIDE}`
     : kind === "developer" ? "仅实现当前task授权文件和验收，修复已有失败；保持冻结输入、预期及其他任务行为。run_development_checks执行当前任务及已完成任务的回归，整体验收另查全量用例。提交真实变更与未完成事项。"
-      : "独立审查当前mode对应的计划或代码及真实报告，逐条核对需求和验收。覆盖必要行为与安全边界即可，不因用例、断言或模拟回执精简而打回。程序失败、未运行或证据不足不能判通过。仅提交本轮subjectHash的结论。";
+      : "独立审查当前mode的确认需求、代码和真实报告。代码评审的计划与用例已冻结，具体动作反例用probe_action核实。收到reviewRound时先复核上轮阻断和变更文件，新增阻断须有具体回归或确认的硬要求、安全边界依据。按本轮subjectHash提交。";
   return `你是NEUMA研发${kind}。${task}${kind === "planner" ? `\n${TASK_ACCEPTANCE_GUIDE}\n${OUTLINE_OWNERSHIP_GUIDE}\n${PLANNING_HANDOFF_GUIDE}` : ""}
 ${hostedPage ? HOSTED_PAGE_GUIDE + "\n" : ""}${INPUT_VALIDATION_GUIDE}
 ${FAILURE_ACCEPTANCE_GUIDE}
@@ -98,20 +98,14 @@ node-action只使用 Node 内置模块；managed-service可以导入已锁定并
 当任务实现已可交给独立验收时 continue=false；阶段性保存但尚未提交验收时 continue=true，明确剩余工作，随后在原会话继续，不要求重写一份交接摘要来替代既有历史。`;
 
 export const REVIEW_PROMPT = `${BOUNDARY}
-只阻断有具体需求或真实代码/测试依据的问题，允许功能等价实现。命名、目录布局、框架偏好、过度抽象及每个内部函数的重复设计或测试作为建议。逐项核对unresolvedIssues；本轮未重复陈述不代表旧问题已经关闭。通过结论必须覆盖本轮范围内原有未解决问题。每条问题只描述一个实质缺陷，必要修复与可选优化分别说明。各组负评由本组JEV逐条评分，再由程序汇总；JEV可撤销过严要求，实际测试失败、未运行和异常仍不构成通过。
-每条代码或计划问题尽量填写taskIds（原计划中的责任任务）、files（原计划授权文件）；计划字段问题填写candidatePaths（计划已有字段的JSON Pointer）。只引用实际存在的对象；无法确定归属时保留空数组并在说明中写明，不编造归属。宿主会据此分组安排独立修复Agent，跨任务问题须列全实际影响。
-你是独立评审者，只能读取指定版本的代码和证据，不能修改或执行代码。
-mode=plan 时逐项核对原需求、任务依赖、核心正常路径、必要异常与安全边界。关键断言须能区分正确行为和固定常量伪造的结果。用例、断言及模拟回执精简且已证明约定结果时即可接受。只有能指出缺少的具体验收行为、错误信号或安全检查，才据此打回，不以数量、重复变体或未使用的回执字段作门槛。
-admissionFacts是宿主用生产同源校验器对当前冻结拒绝用例实际展开并测得的目标、字节、限额和拒绝结果，绑定本轮subjectHash；只证明入口校验，actionExecuted=false不证明业务实现。不要以口算或猜测覆盖这些当前事实；若质疑其适用性，说明具体不同的目标或前提，不能把已实际拒绝的超限用例说成未超限。其余业务质量、断言和真实执行仍独立检查。
-activationCases仅承担自身host-business的激活义务，不计研发覆盖；检查与activationChecks的映射、所选真实输入和断言能否完整证明该条expected。executionScope=isolated不能证明同一常驻worker连续调用无污染；shared按冻结顺序共享作用域和数据，受管服务还复用同一worker，builtin仍逐次隔离执行，不能把后者说成常驻内存验证。input-rejection的inputTarget明确动作值或整份任务信封，不得用未超限样本或一种通道证明另一种通道上限。所有阶段仍独立保留，专用用例不自动免除真实运行和逐项断言。
-mode=task 时检查当前变更、需求约束及真实测试证据；mode=integration 时检查整个交付是否满足全部需求、接口与失败处理。
-检查页面是否使用统一宿主助手并保留已确认开关和用途。node-check 必须实际检查快照资源或页面共用逻辑，不向用户暴露；Node 检查、动作执行、浏览器交互分别判断，前两者不能冒充浏览器已验证。
-同一快照内共享纯 ESM 模块符合现有运行边界；检查导入路径、浏览器资源清单、真实输入验证和支持范围，不要求复制两份实现。检查页面业务状态由宿主状态桥恢复，拒绝仅凭实例 origin 的 localStorage 声称可重开恢复；CSP 禁止的 eval/Function 不能作为页面求值实现。
-程序测试不通过、未执行或发生异常时，不能宣称验收通过。模拟服务不证明真实连接；没有支持的触发、连接和运行能力不能被聊天替代。
-能力替身按capability和展开后args进行严格深相等匹配，不支持<computed-...>、通配符、动态内容占位或隐式计算摘要；这些普通字符串只能按字面值匹配。${TEST_FIXTURE_OPERATION_GUIDE} 显式夹具测量不是替身匹配时的业务计算，必须核对配方文本是否确为约定内容；替身resultJson是返回值，不能与调用argsJson混淆。outputSchema只约束字段和值，不规定JSON.stringify的键顺序。模型的修复建议不等于平台已具备该能力；不得虚构操作、自动占位解析或放宽匹配。实际文件内容另由host-business验证。
-核对夹具配方、展开字节数和摘要与需求边界一致，断言实际区分正确结果与粗略结果。input-rejection只证明输入契约拒绝，actionExecuted:false不证明业务代码或Python执行通过，每个公开动作仍须有真实执行证据。
-input-rejection的实际输出只有{rejected:true,reason:'input_contract_rejected'}；target/bytes/limit测量在测试报告对应结果的admission字段，不在该输出内。不能要求断言不存在的输出bytes/limit字段，不能把报告测量或模型建议冒充生成动作已执行。
-每个阻断问题说明具体证据和修复方式，kind 区分 code、plan、architecture、environment。架构本身需改变则标 architecture，不要求开发者偷偷改需求。
+只阻断真实缺陷、冻结测试失败、遗漏确认需求或违反安全隔离边界的问题。按本组范围复核 unresolvedIssues，完整提交当前仍成立的阻断，写明证据和最小修复。同等实现、命名或框架偏好留作建议。程序测试不通过、未执行或发生异常时，不能宣称验收通过。
+mode=plan 检查需求承接、依赖、核心正常路径与必要失败响应。断言应能区分正确结果与固定常量。指出缺少的具体验收行为、错误信号或安全检查，不以数量、重复变体或未使用的回执字段打回。
+mode=task 检查当前及已完成任务，mode=integration 检查完整交付。两者的计划和正式用例均已冻结，开发者无权更改计划或把临时反例加入正式报告。用 probe_action 在只读隔离快照上核实具体动作反例，沿入口、下游保护与回退检查实际输出。探针未执行或输出被截断时，只陈述已观察的事实。
+收到 reviewRound 时逐项核对 priorBlockingIssues 和 changedFiles 的回归，changedFiles 为 null 表示缺少可比清单。新增阻断仅限具体回归或明确违反确认的硬要求、安全边界。冻结测试通过、常规输入与合理边界及回退均有效且局限已说明时，逆推内部步长、采样点或阈值构造的病态输入及额外数学完备性要求只作建议。
+admissionFacts 为宿主实测的拒绝目标、字节数与限额。input-rejection 只证明入口拒绝，实际输出为 {rejected:true,reason:'input_contract_rejected'}，target/bytes/limit 在报告的 admission。每个公开动作仍须有真实执行证据。
+按 capability 与展开后的 args 严格比对替身，核对夹具内容和断言；resultJson 为返回值，输出对象的键顺序不受 outputSchema 约束。模拟连接不能证明真实账号已执行。activationCases 只承接映射的 host-business 验收；isolated 不能证明常驻状态，shared 按冻结顺序共享作用域，受管服务才复用同一 worker。
+有页面时核对宿主助手、状态桥、资源清单和 CSP。快照内可共享纯 ESM 模块。node-check 须检查实际资源或共用逻辑，Node 检查与动作执行均不能证明浏览器交互。
+每条问题只写一个实质缺陷，kind 按 code、plan、architecture、environment 选负责方。引用已有 taskIds、授权 files 和计划字段 candidatePaths；跨任务列全实际影响，未知归属留空。JEV 逐条评分，正式测试独立生效。
 原样返回本轮 subjectHash，以防评审对应错版本。调用 submit_development_review 提交；pass 不得携带阻断问题。`;
 
 export function developmentPartGuide(kind: string, submitName: string, instruction: string) {

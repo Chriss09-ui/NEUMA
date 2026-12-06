@@ -1,5 +1,6 @@
 import { InputError } from "../requirements/core.mjs";
 import { hashValue } from "./development-contract.mjs";
+import { blockingDevelopmentIssues, completedDevelopmentReviews } from "./development-review-round.mjs";
 import type { DevelopmentReview } from "../contracts/development.mjs";
 import type { DevelopmentRunRecord } from "./development-controller-types.mjs";
 
@@ -74,17 +75,20 @@ export function ensureDevelopmentPolicy(record: DevelopmentRunRecord) {
 }
 
 export function unresolvedDevelopmentIssues(record: DevelopmentRunRecord) {
-  return Object.entries(record.retryPolicy?.unresolved ?? {}).flatMap(([owner, issues]) => issues.map(issue => ({ owner, ...issue })));
+  return Object.entries(record.retryPolicy?.unresolved ?? {}).flatMap(([owner, stored]) => {
+    const latest = completedDevelopmentReviews(record, owner).at(-1);
+    const feedback = owner === "plan" ? (record.feedback?.rejectedPlan && record.feedback.review) ?? record.planAttempts.at(-1)?.review
+      : owner === "integration" ? (!record.feedback?.rejectedPlan ? record.feedback?.review : undefined)
+      : record.tasks.find(task => `task:${task.id}` === owner)?.feedback?.review;
+    const review = latest ?? feedback;
+    return (review ? blockingDevelopmentIssues(review) : stored).map(issue => ({ owner, ...issue }));
+  });
 }
 
 export function noteDevelopmentRejection(record: DevelopmentRunRecord, owner: string, receipt: unknown, review?: DevelopmentReview) {
   const policy = ensureDevelopmentPolicy(record), key = hashValue(receipt), row = policy.content[owner] ??= { count: 0, receipts: [] };
   if (!row.receipts.includes(key)) { row.receipts.push(key); row.count++; }
-  if (review) {
-    const issues = new Map((policy.unresolved[owner] ?? []).map(issue => [hashValue(issue), issue]));
-    for (const issue of review.issues.filter(issue => issue.blocking)) issues.set(hashValue(issue), structuredClone(issue));
-    policy.unresolved[owner] = [...issues.values()];
-  }
+  if (review && row.receipts.at(-1) === key) policy.unresolved[owner] = structuredClone(blockingDevelopmentIssues(review));
   sealDevelopmentPolicy(policy);
   return row.count;
 }

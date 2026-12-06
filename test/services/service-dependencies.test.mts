@@ -59,7 +59,7 @@ test("Docker build pins image, uses isolated runtime limits and requires real ca
   const image = await docker.build({ directory: root, codeDir, dependencies: { path: packages }, manifest });
   assert.equal(image.imageId, imageId); assert.equal(image.isolation!.available, true);
   const build = calls.find((args) => args[0] === "build"), run = calls.find((args) => args[0] === "run");
-  assert.ok(build!.includes("--network=none")); assert.ok(run!.includes("--read-only")); assert.ok(run!.includes("--memory=512m")); assert.ok(run!.includes("--cap-drop=ALL")); assert.ok(!run!.some((part) => part.includes("docker.sock")));
+  assert.ok(build!.includes("--network=none")); assert.ok(run!.includes("--pull=never")); assert.ok(run!.includes("--read-only")); assert.ok(run!.includes("--memory=512m")); assert.ok(run!.includes("--cap-drop=ALL")); assert.ok(!run!.some((part) => part.includes("docker.sock")));
   const config = JSON.parse(await readFile(image.seccompPath, "utf8")); assert.ok(config.syscalls.some((item: { names: string[] }) => item.names.includes("fork")));
   const unavailable = new DockerServiceRuntime({ command: async () => ({ code: 1 }) }); assert.equal((await unavailable.probe()).reason, "docker_not_running");
 });

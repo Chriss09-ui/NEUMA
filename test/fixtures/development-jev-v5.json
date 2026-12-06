@@ -1,0 +1,240 @@
+[
+  {
+    "version": 5,
+    "bindingHash": "867f7bfc0591dc7e4af1bdf876f11f003d409cadda01934e3c0eebf76b53ed09",
+    "original": {
+      "subjectHash": "befd4361ec832f371b94e77f99139106ae23c66cb8009e9d1627b3c0ca493143",
+      "verdict": "revise",
+      "summary": "模拟评审通过",
+      "issues": [
+        {
+          "id": "first",
+          "blocking": true,
+          "kind": "plan",
+          "description": "需补齐当前场景的处理",
+          "remedy": "按失败用例修复并重新验证"
+        },
+        {
+          "id": "second",
+          "blocking": true,
+          "kind": "plan",
+          "description": "需补齐当前场景的处理",
+          "remedy": "按失败用例修复并重新验证"
+        }
+      ]
+    },
+    "receipts": {
+      "first": {
+        "stateHash": "715fd791165cfc87e60ebe4eb787c7b707763ef72efc9f7a9a06fd101b96ae17",
+        "attempts": 1,
+        "formatFailures": 0,
+        "responses": [
+          {
+            "answers": {
+              "necessity": {
+                "type": "score",
+                "score": 3,
+                "confidence": 0.1,
+                "probabilities": {
+                  "0": 0,
+                  "1": 0,
+                  "2": 0,
+                  "3": 1,
+                  "4": 0
+                }
+              },
+              "strictness": {
+                "type": "score",
+                "score": 1,
+                "confidence": 0.1,
+                "probabilities": {
+                  "0": 0,
+                  "1": 1,
+                  "2": 0,
+                  "3": 0,
+                  "4": 0
+                }
+              },
+              "basis": {
+                "type": "choice",
+                "choice": "unproven",
+                "probabilities": {
+                  "supported": 0,
+                  "contradicted": 0,
+                  "unproven": 1
+                }
+              }
+            }
+          }
+        ],
+        "assessment": {
+          "necessity": 75,
+          "strictness": 25,
+          "basis": "unproven",
+          "route": "revise"
+        }
+      },
+      "second": {
+        "stateHash": "091e593f4606275cbfb046afd5216061d4ad0a9910470b85fc9d6d60cdeda551",
+        "attempts": 1,
+        "formatFailures": 1,
+        "responses": [
+          {}
+        ],
+        "assessment": null
+      }
+    },
+    "effective": null,
+    "hash": "3f0d66ea4b8a3470a9e4498481408af7bae584114c46a4e8d288fc4fe0b89d3c"
+  },
+  {
+    "version": 5,
+    "bindingHash": "867f7bfc0591dc7e4af1bdf876f11f003d409cadda01934e3c0eebf76b53ed09",
+    "original": {
+      "subjectHash": "befd4361ec832f371b94e77f99139106ae23c66cb8009e9d1627b3c0ca493143",
+      "verdict": "revise",
+      "summary": "模拟评审通过",
+      "issues": [
+        {
+          "id": "first",
+          "blocking": true,
+          "kind": "plan",
+          "description": "需补齐当前场景的处理",
+          "remedy": "按失败用例修复并重新验证"
+        },
+        {
+          "id": "second",
+          "blocking": true,
+          "kind": "plan",
+          "description": "需补齐当前场景的处理",
+          "remedy": "按失败用例修复并重新验证"
+        }
+      ]
+    },
+    "receipts": {
+      "first": {
+        "stateHash": "715fd791165cfc87e60ebe4eb787c7b707763ef72efc9f7a9a06fd101b96ae17",
+        "attempts": 1,
+        "formatFailures": 0,
+        "responses": [
+          {
+            "answers": {
+              "necessity": {
+                "type": "score",
+                "score": 3,
+                "confidence": 0.1,
+                "probabilities": {
+                  "0": 0,
+                  "1": 0,
+                  "2": 0,
+                  "3": 1,
+                  "4": 0
+                }
+              },
+              "strictness": {
+                "type": "score",
+                "score": 1,
+                "confidence": 0.1,
+                "probabilities": {
+                  "0": 0,
+                  "1": 1,
+                  "2": 0,
+                  "3": 0,
+                  "4": 0
+                }
+              },
+              "basis": {
+                "type": "choice",
+                "choice": "unproven",
+                "probabilities": {
+                  "supported": 0,
+                  "contradicted": 0,
+                  "unproven": 1
+                }
+              }
+            }
+          }
+        ],
+        "assessment": {
+          "necessity": 75,
+          "strictness": 25,
+          "basis": "unproven",
+          "route": "revise"
+        }
+      },
+      "second": {
+        "stateHash": "091e593f4606275cbfb046afd5216061d4ad0a9910470b85fc9d6d60cdeda551",
+        "attempts": 2,
+        "formatFailures": 1,
+        "responses": [
+          {},
+          {
+            "answers": {
+              "necessity": {
+                "type": "score",
+                "score": 3,
+                "confidence": 0.1,
+                "probabilities": {
+                  "0": 0,
+                  "1": 0,
+                  "2": 0,
+                  "3": 1,
+                  "4": 0
+                }
+              },
+              "strictness": {
+                "type": "score",
+                "score": 1,
+                "confidence": 0.1,
+                "probabilities": {
+                  "0": 0,
+                  "1": 1,
+                  "2": 0,
+                  "3": 0,
+                  "4": 0
+                }
+              },
+              "basis": {
+                "type": "choice",
+                "choice": "unproven",
+                "probabilities": {
+                  "supported": 0,
+                  "contradicted": 0,
+                  "unproven": 1
+                }
+              }
+            }
+          }
+        ],
+        "assessment": {
+          "necessity": 75,
+          "strictness": 25,
+          "basis": "unproven",
+          "route": "revise"
+        }
+      }
+    },
+    "effective": {
+      "subjectHash": "befd4361ec832f371b94e77f99139106ae23c66cb8009e9d1627b3c0ca493143",
+      "verdict": "revise",
+      "summary": "本组需要修改；保留 2 项必要修改，JEV 原始评分已保存。",
+      "issues": [
+        {
+          "id": "first",
+          "blocking": true,
+          "kind": "plan",
+          "description": "需补齐当前场景的处理",
+          "remedy": "按失败用例修复并重新验证"
+        },
+        {
+          "id": "second",
+          "blocking": true,
+          "kind": "plan",
+          "description": "需补齐当前场景的处理",
+          "remedy": "按失败用例修复并重新验证"
+        }
+      ]
+    },
+    "hash": "325d522dcea6e17e67258f5b57e9c13da70d2fda16fa1877f9e3125234d12eaf"
+  }
+]

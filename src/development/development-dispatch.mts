@@ -99,14 +99,25 @@ async function historicalIdentity(controller: DevelopmentController, ctx: Develo
 export async function runDevelopmentParts<T, Budget = undefined>(controller: DevelopmentController, ctx: DevelopmentContext, key: string,
   binding: unknown, parts: DevelopmentPart<T, Budget>[], callLimit = 6, validateCombined?: (results: T[]) => unknown,
   createBudget?: () => Budget): Promise<T[]> {
-  const supplied: WorkIdentity = JSON.parse(JSON.stringify({ binding, assignments: parts.map(part => ({ id: part.id, role: part.role, schema: part.schema,
+  let supplied: WorkIdentity = JSON.parse(JSON.stringify({ binding, assignments: parts.map(part => ({ id: part.id, role: part.role, schema: part.schema,
     instruction: part.instruction, payload: part.payload, allowBlocker: part.allowBlocker === true })), callLimit }));
-  const material = materialIdentity(supplied), materialHash = repairHash(material);
+  const saved = ctx.record.workDispatches?.[key];
+  let material = materialIdentity(supplied), materialHash = repairHash(material);
+  if (saved && (saved.version === 1 || materialHash !== saved.materialHash)) {
+    // Reconstruct the exact pre-convergence identity for verification only. Workers receive today's live view.
+    const historical = structuredClone(supplied);
+    const storedIssues = Object.entries(ctx.record.retryPolicy?.unresolved ?? {}).flatMap(([owner, issues]) => issues.map(issue => ({ owner, ...issue })));
+    for (const part of historical.assignments) {
+      delete part.payload.reviewRound;
+      if (Object.hasOwn(part.payload, "unresolvedIssues")) part.payload.unresolvedIssues = storedIssues;
+    }
+    const oldMaterial = materialIdentity(historical), oldHash = repairHash(oldMaterial);
+    if (saved.version === 1 || oldHash === saved.materialHash) { supplied = historical; material = oldMaterial; materialHash = oldHash; }
+  }
   let identity = material;
   const base = { parts: Object.fromEntries(parts.map(part => [part.id, null])) };
   const issues = parts.map(part => ({ id: part.id, owner: part.id, paths: [`/parts/${part.id}`],
     description: part.instruction, remedy: "只提交本组结果，其他分组由独立会话处理。" }));
-  const saved = ctx.record.workDispatches?.[key];
   let checkpoint: DevelopmentWorkCheckpoint;
   if (saved) {
     checkpoint = readDevelopmentWorkCheckpoint(saved, ctx.record.sessions);

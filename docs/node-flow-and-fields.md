@@ -268,7 +268,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 普通制作共用三轮自动技术修订。每轮从已保存的 `needs_changes` 评审授权或 `scope_not_preserved` 生效限制建立下一版。修订后的候选重走完整程序检查、独立评审和范围复核。相同候选与原因重复、来源无效、需用户输入、不可行、证据不足、取消、连接失败或额度用尽时保留停点。模型会话与各责任节点的内容、格式退回独立累计。[范围裁决](../src/architecture/architecture-fidelity-judgment.mts) · [修订与恢复](../ARCHITECTURE.md#45-修订路径)
 
-### 研发 JEV v5 逐条取材
+### 研发 JEV v6 逐条取材
 
 每条研发阻断意见的 `state` 含以下字段。
 
@@ -279,10 +279,12 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `requirements`、`deferredVerifications`、`confirmedRequirementContext` | 架构类意见携带全部确认需求与全部后移义务的阶段、问题、影响和责任。其他意见按义务号或关联需求投递。确认来源与引文按直接编号选取，摘录及省略行数带标记。 |
 | `design.related`、`acceptanceIndex` | 所有意见按引用与点名保留设计原文和相关验收，每条均附全部验收的路径、编号与类型。间接组件和步骤各至多一项摘要。 |
 | `programFacts`、`report`、`code` | 选中用例的准入事实、计划测量及对应报告结果。测量文本与输入的字节数、SHA-256 相同时合并并保留 UTF-16 长度，空数组计数及未测量的信封省略。代码取自冻结快照，带文件位置和指纹。 |
+| `reviewerProbes` | 本组冻结快照的执行回执。每项含动作或文本入口、输入摘要、输入与输出的原始字节数、摘录、状态和原因。JEV 的输入和输出摘录分别最多 512 和 768 字节。仅可用实际可见的同一输入和输出作为反证。 |
+| `reviewRound` | 代码评审的责任轮次、上一轮阻断与变更文件。规划为 `null`。较大轮次材料按本条意见摘录并标出原数量。 |
 
 `repeatedValues` 以原位置指向本包中第一次出现的完全相同的值。例如 `plan/cases/17/mocks` 可以引用 `plan/cases/14/mocks`。测量路径以 `caseFacts/cases/` 开头。仅映射表中的位置使用 `null` 占位，原始计划、测量及引用位置均可核对。
 
-继续未完成的研发 v1/v2/v3/v4 时，控制器逐层重建历史材料哈希，已完成评分保留原回执，其余意见按 v5 逐题预检。[架构逐条取材](../src/architecture/architecture-judgment-materials.mts) · [研发逐条取材](../src/development/development-judgment-materials.mts)
+新判定把本组探针和完整轮次材料的摘要纳入绑定。继续未完成的研发 v1–v5 时，控制器逐层重建历史材料哈希，完整来源存于 `previousPolicy`。已结算分项保留原回执，其余按 v6 逐题预检。[架构逐条取材](../src/architecture/architecture-judgment-materials.mts) · [研发逐条取材](../src/development/development-judgment-materials.mts)
 
 架构和研发分组的普通 JEV 输入超过估算 28,000 tokens 或 64 KiB 时，逐题预检在发送前返回 `review_judgment_material_capacity`。服务商报告超限的 HTTP 400 保留 `providerReason=max_tokens_exceeded`。HTTP 回执保存 `httpStatus`、脱敏摘要或跳过原因，400 另附 `judgmentStateBytes` 与 `judgmentStateShape`。
 
@@ -293,6 +295,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 架构分组评审 | `review_judgment_request`，分组外层通过 `causeReason` 保留 | `groupId`、`objection` |
 | 架构范围裁决 | `fidelity_judgment_request` | `index`，从 0 起算的限制条目 |
 | 研发评审 | `review_judgment_request` | `groupId`、`issueId` |
+
+<a id="研发-jev-v5-逐条取材"></a>
 
 #### 2026-12-04 规划复审的 14 条阻断意见
 
@@ -452,6 +456,14 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 ### 4.4 阶段节点：verifying 验收
 
 **输入**：固定代码快照 + 冻结用例（任务回归；全部完成后整体验收）。
+
+| 代码评审交接 | 字段与用途 |
+| --- | --- |
+| 控制器 → 单组或分组评审 | 同一 `task:<id>` 或 `integration` 的第二轮起投递 `reviewRound:{round,isReReview,priorBlockingIssues,changedFiles}`。上一轮阻断保留 `id,kind,taskIds,files,description,remedy`。按路径排序的增删改清单来自两份快照文件哈希，空数组表示没有变化，`null` 表示缺少可比元数据。 |
+| 评审 → 隔离验证器 | `probe_action({actionId,input})` 探测已声明的 Node 动作或受管服务，旧 node-json 使用 `probe_action({input:"文本"})`。限 16 KiB UTF-8，分组 3 次、单组 6 次，只使用空替身、独立临时范围和冻结入口。 |
+| 验证器 → 本组评审和 JEV | 工具返回 `readOnly,formalAcceptance:false,ok,status,codeHash` 以及观察摘要或拒绝原因。运行记录 `reviewProbes` 按 `subjectHash,groupId,codeHash` 校验。`pendingReview.probeHashes` 同次保存各组摘要，恢复可检出整组回执丢失。先占额后运行，同一动作和相同序列化输入读回既有结果。中途退出保留 `not_run/probe_interrupted`。 |
+| 生效评审 → 开发或修复 | `unresolvedIssues` 取各活动责任方最近完整评审的去重阻断。历史 `reviews[]`、退回次数与凭据保留，正式测试失败独立交接。 |
+
 **输出（最全形态）**：
 
 | 字段 | 类型 | 含义 | 示例 |
@@ -569,8 +581,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 4.1 intake | PassedDevelopmentArchitecture | running/intake 记录 + 工作区 | development/records/ |
 | 4.2 planning | 冻结架构、需求、托管页面桥契约（有页面时），分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.2 规划分组修复 | 评审问题、本组授权路径、基底摘要 | 原位替换或数组末尾追加，合并后校验计划 | 研发记录的 `repairBatches` |
-| 4.3 implementing | 任务 + 授权 + 交接 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
-| 4.4 verifying | 固定快照 + 冻结用例 | `DevelopmentEvidence` + `AcceptanceLedger` | 研发记录 |
+| 4.3 implementing | 任务、授权、当前需求和最近完整评审的阻断 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
+| 4.4 verifying | 固定快照、冻结用例，代码复审另收 `reviewRound` | 正式测试、独立评审及适用的验收台账 | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
 | 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
 | 5 激活 | package（含页面时核对清单与资源 SHA-256）+ activationChecks + 激活证据 | `AgentDefinition`（designed）+ 事务 | definition.json |
 | 6 运行交付 | `ApplicationTaskInput` | `ApplicationTask`（result + artifacts） | 任务存储（`TaskRecord`） |

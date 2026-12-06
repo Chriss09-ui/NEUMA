@@ -38,6 +38,27 @@ test("managed verification executes internal batch steps and explicit user repli
   assert.deepEqual(objectFields(report.results[0]!.workflow).completedSteps, ["batch", "report"]);
   assert.equal(objectFields(report.results[0]!.workflow).batchItems, 3); assert.equal(report.connectionVerified, false); assert.equal(setup.services.workers.size, 0);
 });
+test("受管只读探针复用本地验证工件，缺少缓存即停止，空断言不能进入正式验收", { skip: !supported }, async t => {
+  const setup = await fixture(t);
+  const action = { ...setup.application.actions[0]!, id: "finish", inputSchema: setup.application.actions[0]!.outputSchema, connectionIds: [] };
+  const { workflow: _workflow, ...service } = setup.application.service;
+  const application = { ...setup.application, actions: [action], service: { ...service, operations: [action] } };
+  const input = { values: [3], title: "本次临时输入" };
+  const sample: DevelopmentCase = { id: "review_probe", acceptanceId: "review_probe", input: JSON.stringify(input), actionId: "finish", mocks: [], assertions: [] };
+  const options = { ...setup, application, cases: [sample], validateResources: false, stateful: false };
+  const prepare = t.mock.method(setup.services, "prepare");
+  const cold = await verifyManagedApplication({ ...options, reviewProbe: true });
+  assert.equal(cold.status, "not_run"); assert.equal(prepare.mock.callCount(), 0);
+  assert.equal((await verifyManagedApplication(options)).status, "error");
+  const warm = await verifyManagedApplication({ ...options, cases: [{ ...sample, assertions: [{ path: "", expectedJson: JSON.stringify(input) }] }] });
+  assert.equal(warm.status, "passed", warm.summary);
+  const preparations = prepare.mock.callCount(), catalog = t.mock.method(setup.services, "updateCatalog");
+  const measured = await verifyManagedApplication({ ...options, reviewProbe: true });
+  assert.equal(measured.status, "passed"); assert.deepEqual(measured.results[0]!.actual, input);
+  assert.equal(prepare.mock.callCount(), preparations); assert.equal(catalog.mock.callCount(), 0);
+  assert.equal(setup.services.workers.size, 0);
+});
+
 test("workflow verification never invents user approval or ignores unused capability fixtures", { skip: !supported }, async (t) => {
   const setup = await fixture(t);
   const missing = await verifyManagedApplication({ ...setup, cases: [{ ...setup.item, workflowInputs: [] }] });

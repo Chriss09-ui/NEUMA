@@ -10,6 +10,8 @@ import { repairableDevelopmentReport } from "./development-failures.mjs";
 import { planDevelopmentParts, shouldDistributeDevelopmentPlanning, planningResolverTools } from "./development-planning-dispatch.mjs";
 import { reviewDevelopmentParts, shouldDistributeDevelopmentReview } from "./development-review-dispatch.mjs";
 import { judgeDevelopmentReview } from "./development-review-judgment.mjs";
+import { codeReviewOwner, developmentReviewRound } from "./development-review-round.mjs";
+import { developmentReviewTools } from "./development-review-probe.mjs";
 import { createWorkRoundProjection } from "../runtime/work-round-context.mjs";
 import { createDevelopmentHistoryTool } from "./development-history.mjs";
 import { ensureDevelopmentPolicy, noteDevelopmentRejection, closeDevelopmentFindings, unresolvedDevelopmentIssues,
@@ -807,27 +809,30 @@ export class DevelopmentController {
     const completed = pending?.subjectHash === subjectHash ? ctx.record.reviews.findLast(review => review.mode === mode && review.subjectHash === subjectHash
       && review.planHash === payload.planHash && review.codeHash === (snapshot?.hash ?? null)) : undefined;
     ctx.record.pendingReview = { mode, subjectHash, planHash: payload.planHash ?? null, codeHash: snapshot?.hash ?? null,
-      reportId: payload.report?.id ?? null };
+      reportId: payload.report?.id ?? null, ...(pending?.subjectHash === subjectHash && pending.probeHashes ? { probeHashes: pending.probeHashes } : {}) };
     await this.save(ctx);
     if (completed) {
-      const { mode: _mode, planHash: _planHash, codeHash: _codeHash, ...review } = completed;
+      const { mode: _mode, planHash: _planHash, codeHash: _codeHash, owner: _owner, ...review } = completed;
       return review;
     }
+    const owner = codeReviewOwner(mode, payload.task);
+    const reviewRound = owner ? developmentReviewRound(ctx.record, owner, snapshot) : undefined;
+    const metadata = { mode, codeHash: snapshot?.hash ?? null, planHash: payload.planHash ?? null, ...(owner ? { owner } : {}) };
     if (shouldDistributeDevelopmentReview(ctx, payload, snapshot)) {
-      const result = await reviewDevelopmentParts(this, ctx, mode, subjectHash, payload, snapshot);
+      const result = await reviewDevelopmentParts(this, ctx, mode, subjectHash, payload, snapshot, reviewRound);
       const checked = subjectVersion === 2 ? { ...result, subjectVersion } : result;
-      ctx.record.reviews.push({ ...checked, mode, codeHash: snapshot?.hash ?? null, planHash: payload.planHash ?? null });
+      ctx.record.reviews.push({ ...checked, ...metadata });
       await this.save(ctx); return checked;
     }
     const counter = { turns: 0 };
     const handle = await this.role(ctx, { kind: "reviewer", counter, limit: this.limits.reviewerTurns,
       scope: { subjectHash },
-      tools: snapshot ? await this.workspace.snapshotTools(snapshot, ctx.record.agentId) : [], validate: (value) => validateReview(value, { subjectHash, plan: payload.plan }) });
+      tools: await developmentReviewTools(this, ctx, mode, subjectHash, "single", payload.plan, snapshot), validate: (value) => validateReview(value, { subjectHash, plan: payload.plan }) });
     try {
-      const original = await this.ask(ctx, handle, { ...this.base(ctx), mode, subjectHash, ...payload });
-      let result = await judgeDevelopmentReview(this, ctx, "single", mode, original, payload, snapshot);
+      const original = await this.ask(ctx, handle, { ...this.base(ctx), mode, subjectHash, ...payload, ...(reviewRound?.isReReview ? { reviewRound } : {}) });
+      let result = await judgeDevelopmentReview(this, ctx, "single", mode, original, payload, snapshot, undefined, reviewRound);
       if (subjectVersion === 2) result = { ...result, subjectVersion };
-      ctx.record.reviews.push({ ...result, mode, codeHash: snapshot?.hash ?? null, planHash: payload.planHash ?? null });
+      ctx.record.reviews.push({ ...result, ...metadata });
       delete handle.reference.pendingResult;
       await this.save(ctx); return result;
     } finally { await this.dispose(ctx, handle); }

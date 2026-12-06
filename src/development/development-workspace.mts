@@ -37,6 +37,7 @@ export function validateDevelopmentCodeFiles(files: Record<string, unknown>, { c
   if (checkTotal && total > DEVELOPMENT_LIMITS.totalBytes) throw new InputError("代码超过 10 MB 总量限制");
 }
 const digest = (value: BinaryLike) => createHash("sha256").update(value).digest("hex");
+export const developmentSnapshotHash = (files: DevelopmentSnapshot["files"]) => digest(JSON.stringify(files.map(({ path, hash, size }) => ({ path, hash, size }))));
 const forbidden = /^(?:\..*|metadata|node_modules|credentials?(?:\..*)?|secrets?(?:\..*)?|auth(?:\..*)?|tokens?(?:\..*)?|passwords?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|key|p12|pfx|keystore))$/i;
 const schema = (properties: Record<string, ToolSchema>, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const pathSchema = { type: "string", minLength: 1, maxLength: 500, description: "代码根目录内的相对文件路径" };
@@ -112,7 +113,7 @@ export async function inspectDevelopmentCode(root: string) {
   };
   await walk(root);
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  return { path: root, hash: digest(JSON.stringify(files)), files, contents };
+  return { path: root, hash: developmentSnapshotHash(files), files, contents };
 }
 
 export async function validateRuntimeWorkspace(root: string, { signal }: { signal?: AbortSignal | undefined } = {}) {

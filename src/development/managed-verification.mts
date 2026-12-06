@@ -8,8 +8,9 @@ import { repairableDevelopmentResult } from "./development-failures.mjs";
 export interface ManagedVerificationRunner {
   probe(options: { language: string; host: string; signal?: AbortSignal | undefined }): Promise<IsolationProbe>;
   prepare(options: { agentId: string; deliveryVersion: string; manifest: DevelopmentService; codeDir: string; signal?: AbortSignal | undefined }): Promise<unknown>;
+  getRecord?(options: { agentId: string; deliveryVersion: string }): Promise<{ sourceHash: string; manifestHash: string }>;
   run(options: ServiceRunOptions): Promise<{ status: string; output?: unknown; reason?: string | undefined }>;
-  stop(options: { agentId: string; deliveryVersion: string; scopeId: string }): Promise<unknown>;
+  stop(options: { agentId: string; deliveryVersion: string; scopeId: string; persist?: boolean }): Promise<unknown>;
 }
 interface ManagedCaseResult { caseId: string; status: string; reason: string | undefined; [key: string]: unknown }
 interface ManagedVerificationReport { status: string; codeHash: string | null; results: ManagedCaseResult[]; stateful: boolean; evidenceMode: string;
@@ -37,7 +38,7 @@ const matches = (actual: unknown, assertion: { path: string; value: unknown }) =
 export { matches as matchesDevelopmentAssertion };
 
 export async function verifyManagedApplication({ services, executor, agentId, snapshot, application: applicationInput, cases,
-  validateResources = true, stateful = false, signal }: { services: ManagedVerificationRunner; executor?: Partial<Pick<DevelopmentExecutor, "run">>; agentId: string; snapshot: Pick<DevelopmentSnapshot, "path" | "hash" | "files">; application?: unknown; cases: DevelopmentCase[]; validateResources?: boolean; stateful?: boolean; signal?: AbortSignal | undefined }): Promise<ManagedVerificationReport> {
+  validateResources = true, stateful = false, signal, reviewProbe }: { services: ManagedVerificationRunner; executor?: Partial<Pick<DevelopmentExecutor, "run">>; agentId: string; snapshot: Pick<DevelopmentSnapshot, "path" | "hash" | "files">; application?: unknown; cases: DevelopmentCase[]; validateResources?: boolean; stateful?: boolean; signal?: AbortSignal | undefined; reviewProbe?: true }): Promise<ManagedVerificationReport> {
   let application: DevelopmentApplication & { service: DevelopmentService };
   const report: ManagedVerificationReport = { status: "not_run", codeHash: snapshot?.hash ?? null, results: [], stateful,
     evidenceMode: "mock_capabilities", connectionVerified: false, browserVerified: false,
@@ -55,7 +56,7 @@ export async function verifyManagedApplication({ services, executor, agentId, sn
     const resolvedCases = new Map<string, { input?: unknown; mocks?: { capability: string; args: JsonValue; value: JsonValue }[]; assertions: { path: string; value: JsonValue }[]; fixtures?: (FixtureMetadata & { field: string })[] }>(), fixtureBudget = { bytes: 0 };
     for (const item of cases) {
       if (item.kind !== undefined && !["action", "node-check", "input-rejection"].includes(item.kind)) throw new Error("invalid_case_kind");
-      if (!Array.isArray(item.assertions) || !item.assertions.length || item.assertions.length > 100) throw new Error("invalid_assertions");
+      if (!Array.isArray(item.assertions) || (!reviewProbe && !item.assertions.length) || item.assertions.length > 100) throw new Error("invalid_assertions");
       for (const assertion of item.assertions) {
         if (typeof assertion.path !== "string" || assertion.path.split(".").some((part) => ["__proto__", "prototype", "constructor"].includes(part)))
           throw new Error("invalid_assertion_path");
@@ -77,7 +78,14 @@ export async function verifyManagedApplication({ services, executor, agentId, sn
       const availability = await services.probe({ language: application.service.language, host: application.service.host, signal });
       if (!availability.available) return { ...report, summary: availability.reason,
         results: cases.map((item) => ({ caseId: item.id, status: "not_run", reason: availability.reason })) };
-      await services.prepare({ agentId, deliveryVersion, manifest: application.service, codeDir: snapshot.path, signal });
+      if (reviewProbe) {
+        const prepared = await services.getRecord?.({ agentId, deliveryVersion }).catch((error: unknown) => {
+          if (errorField(error, "reason") === "service_not_prepared") return undefined;
+          throw error;
+        });
+        if (prepared?.sourceHash !== snapshot.hash || prepared.manifestHash !== hashServiceManifest(application.service))
+          return { ...report, reason: "probe_service_not_prepared", summary: "缺少与冻结快照匹配的本地验证工件" };
+      } else await services.prepare({ agentId, deliveryVersion, manifest: application.service, codeDir: snapshot.path, signal });
       report.servicePrepared = true;
     }
     const sharedScope = "verification:" + randomUUID();
@@ -175,7 +183,7 @@ export async function verifyManagedApplication({ services, executor, agentId, sn
     for (const result of closed) if (result.status === "rejected") failures.push(result.reason);
     if (deliveryVersion) {
       const version = deliveryVersion;
-      const stopped = await Promise.allSettled([...scopes].map(async (scopeId) => services.stop({ agentId, deliveryVersion: version, scopeId })));
+      const stopped = await Promise.allSettled([...scopes].map(async (scopeId) => services.stop({ agentId, deliveryVersion: version, scopeId, ...(reviewProbe ? { persist: false } : {}) })));
       for (const result of stopped) if (result.status === "rejected") failures.push(result.reason);
     }
     try { if (workflowDirectory) await rm(workflowDirectory, { recursive: true, force: true }); }

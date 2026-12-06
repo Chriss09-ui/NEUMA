@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { DevelopmentPlan, DevelopmentReview } from "../../src/contracts/development.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { developmentCaseFacts } from "../../src/development/development-case-facts.mjs";
-import { developmentJudgmentStateV4, developmentJudgmentStateV5, type JudgmentPayload, type JudgmentScope } from "../../src/development/development-judgment-materials.mjs";
+import { developmentJudgmentStateV4, developmentJudgmentStateV5, developmentJudgmentStateV6, type JudgmentPayload, type JudgmentScope } from "../../src/development/development-judgment-materials.mjs";
 import { judgeDevelopmentReview, type DevelopmentJudgmentCheckpoint } from "../../src/development/development-review-judgment.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { jevMaterialOverflow } from "../../src/runtime/jev-material.mjs";
@@ -118,7 +118,7 @@ test("开发争议保留直接设计行、验收和验证义务，限制间接�
   assert.deepEqual(acceptance.materials.find(row => row.source === "design" && row.path === "/acceptance/0")?.value, architecture.design.acceptance[0]);
 });
 
-test("v5 对直接引用的大用例在任何发送和扣次前执行逐题容量检查", async t => {
+test("v6 对直接引用的大用例在任何发送和扣次前执行逐题容量检查", async t => {
   const { plan, architecture } = materialsFixture();
   plan.cases[0]!.input = JSON.stringify("x".repeat(65536));
   const planHash = hashValue(plan), issue = { ...developmentIssue("plan"), candidatePaths: ["/cases/0"] };
@@ -134,7 +134,7 @@ test("v5 对直接引用的大用例在任何发送和扣次前执行逐题容�
     return true;
   });
   const saved = Object.values(record.reviewJudgments)[0]!;
-  assert.equal(saved.version, 5); assert.equal(saved.effective, null); assert.deepEqual(saved.receipts, {});
+  assert.equal(saved.version, 6); assert.equal(saved.effective, null); assert.deepEqual(saved.receipts, {});
   assert.equal(fetch.mock.callCount(), 0);
 });
 
@@ -169,6 +169,20 @@ test("架构类意见引用六条计划用例时完整交付直接证据，间�
       for (const field of ["sourceText", "canonicalJson", "arrayLengths", "taskEnvelope"]) assert.ok(!Object.hasOwn(row.input, field));
     }
     assert.equal(jevMaterialOverflow({ ...state, headroom: "!".repeat(6000) }, questions), null);
+    // Exercise all six single-review slots and a long prior review using the actual v6 questions.
+    const probes = Array.from({ length: 6 }, (_, n) => ({ actionId: "parse_value", inputHash: hashValue(n), inputBytes: 512,
+      inputExcerpt: "x".repeat(512), outputBytes: 4096, outputExcerpt: "!".repeat(4096), reason: "", status: "passed" as const }));
+    const round = { round: 2, isReReview: true, changedFiles: ["worker.mjs", ...Array.from({ length: 180 }, (_, i) => "file" + i + ".mjs")],
+      priorBlockingIssues: Array.from({ length: 100 }, (_, i) => ({ id: "prior_" + i, kind: "code", files: [i === 99 ? "worker.mjs" : "other.mjs"],
+        taskIds: [], description: "已有阻断".repeat(400), remedy: "修复".repeat(400) })) };
+    const codeIssue = { ...developmentIssue("code"), files: ["worker.mjs"] };
+    const rereview = callFixture(developmentJudgmentStateV6, undefined, [{ record }, "single", "task", codeIssue, { plan, planHash }, null, undefined, probes, round]);
+    assert.equal(rereview.reviewerProbes.length, 6); assert.equal(rereview.reviewerProbes[0]!.outputBytes, 4096);
+    assert.deepEqual(rereview.reviewRound!.changedFiles, ["worker.mjs"]); assert.equal(rereview.reviewRound!.priorBlockingIssues[0]!.id, "prior_99");
+    assert.ok(Buffer.byteLength(JSON.stringify(rereview.reviewRound)) <= 4096);
+    assert.equal(jevMaterialOverflow({ ...rereview, headroom: "!".repeat(6000) }, questions), null);
+    assert.match(questions.necessity.instructions, /reviewerProbes.*contradicted/);
+    assert.match(questions.strictness.instructions, /冻结.*采样点.*至少50/);
     return Response.json(developmentJevResponse(3, 1));
   });
   await callFixture(judgeDevelopmentReview, undefined, [{ config: { jevApiKey: "fixture-only" }, guard() {}, async save() {} },

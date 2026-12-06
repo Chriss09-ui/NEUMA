@@ -111,7 +111,7 @@ async function sdkFixture(t: test.TestContext, { invalidPlan = false, sdkInvalid
       const filesPlan = (plan.schemaVersion ?? 0) >= 2;
       const expected = role === "planner" ? filesPlan ? ["read", "write", "edit", "save_plan_cases", "edit_plan_cases", "save_plan_json", "update_plan_json", "list_plan_files", "read_plan_diagnostics", "read_plan_file", "submit_development_blocker", "submit_development_plan"] : ["list_code_files", "read_code_file", "submit_development_blocker", "submit_development_plan"]
         : role === "developer" ? ["list_code_files", "read_code_file", "run_development_checks", "submit_development_work", ...(filesPlan ? ["read", "write", "edit"] : ["write_code_file"])]
-          : payload.mode === "plan" ? ["submit_development_review"] : ["list_code_files", "read_code_file", "submit_development_review"];
+          : payload.mode === "plan" ? ["submit_development_review"] : ["list_code_files", "read_code_file", "probe_action", "submit_development_review"];
       assert.deepEqual(names, [...expected, "read_development_context", "read_development_history", ...(role === "reviewer" ? [] : ["web_search", "web_fetch"])].sort());
       if (opening) {
         assert.equal(body.messages.some((message) => ["assistant", "tool"].includes(message.role)), false);

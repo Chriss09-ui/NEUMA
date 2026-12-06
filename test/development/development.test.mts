@@ -21,6 +21,9 @@ import { createAcceptanceLedger } from "../../src/verification/acceptance-contra
 import { readDevelopmentRunRecord } from "../../src/development/development-record.mjs";
 import { DevelopmentStore } from "../../src/development/development-store.mjs";
 import { DevelopmentWorkspace } from "../../src/development/development-workspace.mjs";
+import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
+import { developmentReviewRound } from "../../src/development/development-review-round.mjs";
+import { readDevelopmentPolicy, sealDevelopmentPolicy, noteDevelopmentRejection } from "../../src/development/development-policy.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { InputError, ProviderError } from "../../src/requirements/core.mjs";
 import { createPlatformSnapshot, platformCapabilityCatalog, renderPlatformRules } from "../../src/architecture/platform-contract.mjs";
@@ -577,6 +580,9 @@ test("整体验收失败创建新修复任务与新会话，携带完整失败�
   assert.equal(developers[2]!.payload!.task!.integration, true);
   assert.deepEqual(developers[2]!.payload!.feedback!.report, result.reports[2]);
   assert.equal(developers[2]!.payload!.feedback!.report!.mode, "integration");
+  const integration = sessions.filter(row => row.role === "reviewer" && (row.payload?.mode === "integration" || row.payload?.task?.integration));
+  assert.deepEqual(integration.map(row => objectFields(row.payload?.reviewRound).round), [undefined, 2, 3]);
+  assert.deepEqual(objectFields(integration[2]!.payload!.reviewRound).changedFiles, []);
   assert.equal(result.tasks.length, 3); assert.ok(result.tasks.every((item) => item.status === "verified"));
   assert.equal(result.budgets.integrationRepairs, 1); assert.equal(result.budgets.corrections, 5);
   assert.equal(executor.calls.verify.length, 5); assert.equal(result.reports!.at(-1)!.mode, "integration");
@@ -914,6 +920,129 @@ test("开发退回规划五次时原子保留最新反馈与未解决问题，�
   assert.equal(executor.calls.probe.length, probes); assert.equal(rejections, 5);
 });
 
+test("同一责任的复审只交接上轮阻断，旧合并清单只读恢复且保留全部退回凭据", async t => {
+  let reviews = 0;
+  const rounds: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    rounds.push(JSON.parse(String(init.body)).state.reviewRound); return Response.json(developmentJevResponse(4, 0));
+  });
+  const f = await fixture(t, { onPrompt: async ({ record, payload, submit, respond }) => {
+    if (record.role === "developer" && reviews === 2) throw new Error("停在下一次修改前以核对持久状态");
+    if (record.role !== "reviewer" || payload.mode !== "task") {
+      assert.equal(payload.reviewRound, undefined); return respond();
+    }
+    const issue = { ...developmentIssue("code", ++reviews === 1 ? "old" : "current"), taskIds: ["core"], files: ["main.mjs"] };
+    if (reviews === 1) assert.equal(payload.reviewRound, undefined);
+    else assert.deepEqual(payload.reviewRound, { round: 2, isReReview: true, changedFiles: ["main.mjs"], priorBlockingIssues: [
+      { id: "old", kind: "code", taskIds: ["core"], files: ["main.mjs"], description: issue.description, remedy: issue.remedy }] });
+    return submit(developmentReview(payload.subjectHash!, { verdict: "revise", issues: [issue] }));
+  } });
+  f.controller.config.jevApiKey = "fixture-only";
+  const stopped = await f.controller.run(f.architecture), owner = "task:core";
+  assert.equal(objectFields(rounds[0]).isReReview, false);
+  assert.deepEqual(rounds[1], f.sessions.filter(session => session.role === "reviewer").at(-1)!.payload!.reviewRound);
+  assert.equal(reviews, 2); assert.equal(stopped.status, "failed");
+  const rows = stopped.reviews.filter(row => row.mode === "task"), policy = stopped.retryPolicy!;
+  assert.deepEqual(rows.map(row => row.issues[0]!.id), ["old", "current"]);
+  assert.deepEqual(policy.unresolved[owner], rows[1]!.issues);
+  assert.equal(policy.content[owner]!.count, 2); assert.equal(new Set(policy.content[owner]!.receipts).size, 2);
+  const priorReceipts = [...policy.content[owner]!.receipts];
+  // Recreate the pre-upgrade wire shape, including a valid seal over the accumulated list.
+  for (const row of rows) delete row.owner;
+  policy.unresolved[owner] = rows.flatMap(row => row.issues); sealDevelopmentPolicy(policy);
+  const historical = structuredClone(stopped);
+  assert.deepEqual(readDevelopmentPolicy(policy), historical.retryPolicy);
+  const live = callFixture(f.controller.base, f.controller, [{ record: readDevelopmentRunRecord(stopped) }]);
+  assert.deepEqual(live.unresolvedIssues.map(row => row.id), ["current"]);
+  assert.deepEqual(stopped, historical);
+
+  const workspace = await f.workspace.workspacePath(stopped.agentId, stopped.id);
+  await rm(join(workspace, "main.mjs"));
+  for (const file of ["z.mjs", "a.mjs"]) await writeFile(join(workspace, file), "export {}");
+  const snapshot = await f.workspace.snapshot(stopped.agentId, stopped.id);
+  assert.deepEqual(developmentReviewRound(stopped, owner, snapshot).changedFiles, ["a.mjs", "main.mjs", "z.mjs"]);
+  assert.equal(developmentReviewRound(stopped, "task:guard", snapshot).round, 1);
+  assert.equal(developmentReviewRound(stopped, owner).changedFiles, null);
+  const current = rows[1]!.issues[0]!;
+  const receipt = { owner, formal: 3 };
+  for (let i = 0; i < 2; i++) noteDevelopmentRejection(stopped, owner, receipt, { ...rows[1]!, issues: [current, current] });
+  assert.deepEqual(policy.unresolved[owner], [current]);
+  assert.deepEqual(policy.content[owner]!.receipts, [...priorReceipts, hashValue(receipt)]);
+  noteDevelopmentRejection(stopped, owner, { formal: 4 });
+  assert.deepEqual(policy.unresolved[owner], [current]); assert.equal(policy.content[owner]!.count, 4);
+  assert.deepEqual(stopped.reviews, historical.reviews);
+});
+
+test("单组文本探针按 UTF-8 限量，冻结代码只读，隔离失败没有替代执行", async t => {
+  const native = new DevelopmentExecutor(), unavailable = new DevelopmentExecutor({ platform: "aix" });
+  const availability = await native.probe();
+  if (!availability.available) { t.skip(availability.reason); return; }
+  let executions = 0;
+  const f = await fixture(t, { onPrompt: async ({ record, payload, submit, respond }) => {
+    if (record.role === "developer" && payload.task?.id === "core") {
+      await record.tools.write_code_file!.execute("source", { path: "main.mjs", content:
+        'import fs from "node:fs"; let writable=true; try{fs.writeFileSync(new URL("mutated.mjs",import.meta.url),"x")}catch{writable=false} console.log(JSON.stringify({writable,input:process.argv[2]}))' });
+      return submit(developmentWork(payload.task));
+    }
+    if (record.role !== "reviewer" || payload.mode === "plan") assert.equal(record.tools.probe_action, undefined);
+    if (record.role === "reviewer" && payload.mode === "task" && payload.task?.id === "core") {
+      const probe = async (input: string) => JSON.parse(toolText(await record.tools.probe_action!.execute("test", { input })));
+      const limitInput = "😀".repeat(4096);
+      assert.equal((await probe(limitInput + "!")).reason, "input_byte_limit");
+      const large = await probe(limitInput);
+      assert.equal(large.inputBytes, 16384); assert.equal(large.ok, true); assert.equal(large.formalAcceptance, false);
+      assert.ok(large.outputBytes > 16384 && Buffer.byteLength(large.outputExcerpt) <= 4096);
+      assert.ok(!large.outputExcerpt.includes("�")); assert.match(large.outputExcerpt, /"writable":false/);
+      assert.deepEqual(await probe(limitInput), large);
+      const denied = await probe("unavailable"); assert.equal(denied.status, "not_run"); assert.equal(denied.outputExcerpt, null);
+      for (const input of ["one", "two", "three", "four"]) assert.deepEqual(JSON.parse((await probe(input)).outputExcerpt), { writable: false, input });
+      assert.equal((await probe("seventh")).reason, "probe_limit");
+    }
+    return respond();
+  } });
+  f.controller.executor = { ...f.executor, verify: async options => {
+    if (!options.reviewProbe) return f.executor.verify(options);
+    executions++;
+    assert.deepEqual(options.cases[0]!.mocks, []); assert.equal(options.stateful, false); assert.equal(options.validateResources, false);
+    return (options.cases[0]!.input === "unavailable" ? unavailable : native).verify(options);
+  } };
+  const result = await f.controller.run(f.architecture);
+  assert.equal(result.status, "completed", result.summary); assert.equal(executions, 6);
+  assert.ok(!result.package!.snapshot.files.some(file => file.path === "mutated.mjs"));
+  assert.ok(result.reports.every(report => !report.results.some(row => row.caseId === "review_probe")));
+  const list = Object.values(result.reviewProbes!)[0]!;
+  assert.equal(list.receipts.length, 6); assert.equal(list.codeHash, result.handoffs[0]!.codeHash);
+  list.receipts[0]!.outputExcerpt = "different";
+  assert.throws(() => readDevelopmentRunRecord(result), /探针回执/);
+});
+
+test("探针占额后中断，恢复同一输入只返回未知结果，额度和冻结报告不重跑", async t => {
+  const observations: string[] = [];
+  const options: FixtureOptions = { onPrompt: async ({ record, payload, respond }) => {
+    if (record.role === "reviewer" && payload.mode === "task" && payload.task?.id === "core") {
+      const reply = await record.tools.probe_action!.execute("probe", { input: "interrupted" });
+      observations.push(JSON.parse(toolText(reply)).reason);
+    }
+    return respond();
+  } };
+  const f = await fixture(t, options);
+  const verify = f.controller.verifyExecution.bind(f.controller);
+  t.mock.method(f.controller, "verifyExecution", async (ctx: Parameters<typeof verify>[0], options: VerifyInput) => {
+    if (!options.reviewProbe) return verify(ctx, options);
+    ctx.controller.abort(); throw new Error("fixture interruption after reservation");
+  });
+  const stopped = await f.controller.run(f.architecture), report = stopped.reports[0]!;
+  assert.equal(stopped.status, "cancelled");
+  const missing = structuredClone(stopped); delete missing.reviewProbes;
+  assert.throws(() => readDevelopmentRunRecord(missing), /探针回执缺失/);
+  const restarted = new DevelopmentController(f.config); f.controllers.push(restarted);
+  const result = await restarted.run(f.architecture, { resume: true });
+  assert.equal(result.status, "completed", result.summary); assert.deepEqual(observations, ["probe_interrupted"]);
+  assert.deepEqual(result.reviewProbes, stopped.reviewProbes);
+  assert.equal(result.reports.filter(row => row.id === report.id).length, 1);
+  assert.ok(f.executor.calls.verify.every(row => !row.reviewProbe));
+});
+
 test("测试证据绑定错误代码版本直接失败，不能进入评审或打包", async (t) => {
   const { controller, architecture, sessions } = await fixture(t, { onVerify: (_options, report) => ({ ...report, codeHash: "0".repeat(64) }) });
   const result = await controller.run(architecture);
@@ -986,12 +1115,15 @@ test("研发单组JEV逐条保留必要修改、撤销过严意见，低置信�
   const states: Record<string, unknown>[] = [];
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
     const body = JSON.parse(String(init.body)), state = objectFields(body.state); states.push(state);
-    return Response.json(developmentJevResponse(objectFields(state.objection).id === "necessary" ? 3 : 1, objectFields(state.objection).id === "necessary" ? 1 : 4));
+    const id = objectFields(state.objection).id;
+    const response = developmentJevResponse(id === "style" ? 1 : 3, id === "style" ? 4 : 1);
+    if (id === "refuted") response.answers.basis = { type: "choice", choice: "contradicted", probabilities: { supported: 0, contradicted: 1, unproven: 0 } };
+    return Response.json(response);
   });
   const f = await fixture(t, { onPrompt: async ({ record, payload, submit, respond }) => {
     if (record.role === "reviewer" && payload.mode === "plan" && !rejected) {
       rejected = true;
-      return submit(developmentReview(payload.subjectHash!, { verdict: "revise", issues: ["necessary", "style"].map(id => ({
+      return submit(developmentReview(payload.subjectHash!, { verdict: "revise", issues: ["necessary", "style", "refuted"].map(id => ({
         ...developmentIssue("plan", id), taskIds: ["core"], candidatePaths: ["/summary"] })) }));
     }
     return respond();
@@ -999,9 +1131,10 @@ test("研发单组JEV逐条保留必要修改、撤销过严意见，低置信�
   f.controller.config.jevApiKey = "local-jev-fixture";
   const result = await f.controller.run(f.architecture);
   assert.equal(result.status, "completed", result.summary); assert.equal(result.planAttempts.length, 2);
-  assert.equal(result.retryPolicy!.content.plan!.count, 1); assert.equal(states.length, 2);
-  const judgment = Object.values(result.reviewJudgments!).find(row => row.original.issues.length === 2)!;
-  assert.deepEqual(judgment.effective!.issues.map(row => [row.id, row.blocking]), [["necessary", true], ["style", false]]);
+  assert.equal(result.retryPolicy!.content.plan!.count, 1); assert.equal(states.length, 3);
+  const judgment = Object.values(result.reviewJudgments!).find(row => row.original.issues.length === 3)!;
+  assert.deepEqual(judgment.effective!.issues.map(row => [row.id, row.blocking]), [["necessary", true], ["style", false], ["refuted", false]]);
+  assert.equal(judgment.receipts.refuted!.assessment!.necessity, 0);
   assert.ok(judgment.original.issues.every(row => row.blocking)); assert.equal(judgment.receipts.necessary!.assessment!.route, "revise");
   assert.equal(judgment.receipts.style!.assessment!.route, "pass");
 });
@@ -1099,12 +1232,12 @@ test("大型研发架构只投递本条的任务、用例、实测与相关代�
   assert.equal(effective.verdict, "revise"); assert.equal(requests, 1);
 });
 
-test("研发 v5 校验 v1/v2/v3/v4 原材料与整条升级链，沿用已结算评分和未结算用量", async t => {
+test("研发 v6 校验 v1/v2/v3/v4/v5 原材料与整条升级链，沿用已结算评分和未结算用量", async t => {
   const architecture = developmentArchitecture(), plan = developmentPlan(architecture), planHash = hashValue(plan);
   const architectureRef = { version: architecture.version, candidateHash: architecture.candidateHash };
   // Controller output frozen at 2993499 includes native v3 receipts and both v1/v2 → v3 upgrade paths.
   const samples: DevelopmentJudgmentCheckpoint[] = [];
-  for (const file of ["development-jev-migration.json", "development-jev-v3.json", "development-jev-v4.json"])
+  for (const file of ["development-jev-migration.json", "development-jev-v3.json", "development-jev-v4.json", "development-jev-v5.json"])
     samples.push(...JSON.parse(await readFile(new URL("../fixtures/" + file, import.meta.url), "utf8")));
   let calls = 0;
   t.mock.method(globalThis, "fetch", async () => { calls++; return Response.json(developmentJevResponse(3, 1)); });
@@ -1117,7 +1250,7 @@ test("研发 v5 校验 v1/v2/v3/v4 原材料与整条升级链，沿用已结算
     const before = calls;
     await run(); const checkpoint = record.reviewJudgments[key]!;
     if (sample.effective) { assert.deepEqual(checkpoint, sample); assert.equal(calls, before); continue; }
-    assert.equal(checkpoint.version, 5); assert.deepEqual(checkpoint.previousPolicy, sample);
+    assert.equal(checkpoint.version, 6); assert.deepEqual(checkpoint.previousPolicy, sample);
     assert.deepEqual(checkpoint.receipts.first, sample.receipts.first);
     assert.equal(checkpoint.receipts.second!.attempts, sample.receipts.second!.attempts + 1);
     assert.equal(checkpoint.receipts.second!.formatFailures, 1);
@@ -1145,7 +1278,8 @@ test("研发 v5 校验 v1/v2/v3/v4 原材料与整条升级链，沿用已结算
     }
     record.reviewJudgments[key] = structuredClone(sample);
     record.architecture = structuredClone(architecture);
-    record.architecture.design.acceptance[0]!.input = "changed historical source".repeat(6000);
+    const reboundDesign: PassedDevelopmentArchitecture["design"] = record.architecture.design;
+    reboundDesign.profile = "custom";
     await assert.rejects(run(), /材料版本不一致/);
     assert.deepEqual(record.reviewJudgments[key], sample); assert.equal(calls, before + 1);
   }
