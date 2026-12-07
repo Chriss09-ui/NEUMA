@@ -10,7 +10,8 @@ import { MainAgent } from "../../src/main/main-agent.mjs";
 import { classifyRequirementInput } from "../../src/main/requirement-routing.mjs";
 import { InputError, ProviderError } from "../../src/requirements/core.mjs";
 import { validDraft } from "../helpers/architecture.mjs";
-import { sufficientPreflight } from "../helpers/consultation.mjs";
+import { assessedDraft, sufficientPreflight } from "../helpers/consultation.mjs";
+import { checkedConsultation } from "../../src/requirements/consultation-storage.mjs";
 import { WebCapabilities } from "../../src/runtime/web-capabilities.mjs";
 import { REQUIREMENT_DRAFT_MAX_BYTES, REQUIREMENT_CONVERSATION_MAX_BYTES } from "../../src/requirements/requirement-limits.mjs";
 import type { UnknownRecord } from "../../src/contracts/json.mjs";
@@ -64,13 +65,17 @@ function model(records: MainModelRecord[], onPrompt: MainModelPrompt = async () 
 
 async function fixture(t: test.TestContext, onPrompt?: MainModelPrompt, options: Partial<ConstructorParameters<typeof MainAgent>[0]> = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-main-")), records: MainModelRecord[] = [], calls: { type: string; input?: Record<string, unknown>; metadata?: PromptOptions & { mutationId?: string; callId?: string; source?: string }; requirement?: MainSavedRequirement; agentId?: string; groupId?: string; taskId?: string; sessionId?: string; cid?: string; ids?: string[] }[] = [], privateRecords = new Map<string, { agentId: string; id: string; messages: {role:string;content:string;status?:unknown}[]; saveVersion: number }>(), requirements = new Map<string, Omit<MainSavedRequirement, "draft"> & { draft: RequirementDraft }>();
-  requirements.set("worker", { id: "worker", name: "整理助手", draft: validDraft("整理用户记录"), updatedAt: new Date().toISOString() });
+  const worker = await assessedDraft(validDraft("整理用户记录"));
+  const consultations = new Map([["worker", worker.consultation]]);
+  requirements.set("worker", { id: "worker", name: "整理助手", draft: worker.draft, updatedAt: new Date().toISOString() });
   const group = { id: "group_one", name: "报告组", purpose: "整理报告", version: 1, memberIds: ["worker"], archived: false };
-  const agents: Required<Pick<MainAgentAgents, "capabilityCards" | "getRequirements" | "saveRequirements" | "listConversations" | "getConversationRecord" | "saveConversationRecord" | "prompt" | "cancel">> & { activitySnapshot(): Promise<{ activities: unknown[] }> } = {
+  const agents: Required<Pick<MainAgentAgents, "capabilityCards" | "getRequirements" | "getRequirementConsultation" | "saveRequirements" | "listConversations" | "getConversationRecord" | "saveConversationRecord" | "prompt" | "cancel">> & { activitySnapshot(): Promise<{ activities: unknown[] }> } = {
     async capabilityCards() { return { agents: [{ id: "worker", name: "整理助手", status: "ready", ready: true }, { id: "pending", name: "未就绪助手", status: "needs_architecture" }] }; },
     async activitySnapshot() { return { activities: [] }; },
     async getRequirements() { return { requirements: [...requirements.values()].map((value) => structuredClone(value)) }; },
-    async saveRequirements(id: string, input: { name: string; draft: RequirementDraft }) {
+    async getRequirementConsultation(id) { return consultations.get(id) ?? null; },
+    async saveRequirements(id: string, input: { name: string; draft: RequirementDraft }, options) {
+      if (options?.consultation) consultations.set(id, checkedConsultation(options.consultation));
       const requirement = { id, ...structuredClone(input), updatedAt: new Date().toISOString() }; requirements.set(id, requirement);
       calls.push({ type: "requirements", requirement }); return { requirement };
     },
@@ -109,7 +114,7 @@ async function fixture(t: test.TestContext, onPrompt?: MainModelPrompt, options:
   await main.ready; t.after(async () => { await main.close(); await rm(root, { recursive: true, force: true }); });
   const { conversation } = await main.createConversation({ mutationId: "create_once" });
   const input = (message = "你好", mutationId = "turn_once") => ({ conversationId: conversation.id, message, mutationId });
-  return { main, root, dataDir, records, calls, requirements, providers, privateRecords, agents, collaboration, mainMaterials, config, conversation, input };
+  return { main, root, dataDir, records, calls, requirements, consultations, providers, privateRecords, agents, collaboration, mainMaterials, config, conversation, input };
 }
 
 test("主 Agent 长期对话自动保存、成功历史恢复，创建和发送幂等", async (t) => {
@@ -624,7 +629,9 @@ test("旧主对话重新迭代读取其他会话确认的新需求，快捷确�
   const f = await fixture(t);
   await f.main.activateRequirements({ conversationId: f.conversation.id, agentId: "worker", mutationId: "first_edit" });
   await f.main.prompt(f.input("确认需求", "confirm_original"));
-  const updated = { id: "worker", name: "新版整理助手", draft: validDraft("另一会话保存的新目标"), updatedAt: new Date().toISOString() };
+  const revision = await assessedDraft(validDraft("另一会话保存的新目标"));
+  const updated = { id: "worker", name: "新版整理助手", draft: revision.draft, updatedAt: new Date().toISOString() };
+  f.consultations.set("worker", revision.consultation);
   f.requirements.set("worker", updated);
   const editing = await f.main.activateRequirements({ conversationId: f.conversation.id, agentId: "worker", mutationId: "latest_edit" });
   assert.deepEqual(editing.context!.draft, updated.draft); assert.deepEqual(editing.context!.savedRequirement, updated);
@@ -810,11 +817,34 @@ test("未完成需求中的简短确认不能由模型切换到另一个已保�
   const opened = await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "incomplete_requirement" });
   const before = structuredClone(opened.conversation.requirement);
   assert.equal(opened.context!.status, "needs_input");
-  await assert.rejects(f.main.prompt(f.input("确认需求", "wrong_target_confirmation")), /只能确认当前展示/);
+  const confirm = f.input("确认需求", "wrong_target_confirmation");
+  await assert.rejects(f.main.prompt(confirm), { reason: "requirement_not_ready" });
+  const rejection = (await f.main.operation(f.conversation.id, confirm.mutationId)).snapshot!;
+  assert.equal(rejection.reason, "requirement_not_ready"); assert.match(rejection.error!, /草稿.*确认未生效/);
+  await assert.rejects(f.main.prompt(confirm), { reason: rejection.reason, message: rejection.error });
   const after = (await f.main.getConversation(f.conversation.id)).conversation;
   assert.deepEqual(after.requirement, before); assert.equal(after.context!.agentId, before!.agentId);
   assert.equal(after.messages.at(-1)!.status, "failed"); assert.equal(f.calls.length, 0);
   assert.deepEqual(after.messages.at(-1)!.actions, []);
+  assert.equal(after.messages.at(-2)?.content, confirm.message);
+  assert.equal(after.messages.at(-1)?.diagnostic?.message, rejection.error);
+});
+
+test("按请求回执排除被拒消息，保留同文成功原话、本轮证据和原始审计", async t => {
+  const f = await fixture(t);
+  const acknowledged = await f.main.prompt(f.input("确认", "ordinary_ack"));
+  const first = acknowledged.conversation.requests.at(-1)!.userId;
+  await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "open_draft" });
+  await assert.rejects(f.main.prompt(f.input("确认", "premature")), InputError);
+  const saved = await f.main.store.get(f.conversation.id), rejected = saved.requests.at(-1)!.userId;
+  // Older versions could already have copied the rejected message into the working evidence.
+  await f.main.store.update(f.conversation.id, record => {
+    record.requirement!.consultation!.evidenceMessages.push({ id: rejected, role: "user", content: "确认" });
+  });
+  const next = (await f.main.prompt(f.input("在页面的浮窗中输入公式", "clarification"))).conversation;
+  const ids = next.requirement!.consultation!.evidenceMessages.map(entry => entry.id);
+  assert.ok(ids.includes(first)); assert.ok(ids.includes(next.requests.at(-1)!.userId)); assert.ok(!ids.includes(rejected));
+  assert.deepEqual(next.messages.slice(0, saved.messages.length), saved.messages);
 });
 
 test("确认工具拒绝新建和不同目标，当前待确认需求继续确认仍走无模型快路径", async (t) => {

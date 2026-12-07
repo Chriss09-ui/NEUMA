@@ -45,5 +45,5 @@ export interface RequirementDerivation extends CalculationRequest { id: string; 
   factBindings?: { version: 1; scopeHash: string; requirements: { reference: string; hash: string }[]; platform: { reference: string; hash: string }[]; verification: { reference: string; hash: string }[] } }
 export interface RequirementState { draft: RequirementDraft; consultation?: Consultation | undefined; status: string; confirmed: boolean; version: number; question: string | null; lastQuestion: string | null; confirmationQuestion: string | null;
   agentId?: string; id?: string; summary?: string | undefined; confirmation?: RequirementReceipt | undefined }
-export interface PreflightResponse extends PreflightAssessment { reviewedIssues?: RequirementIssue[]; issueDecisions?: IssueDecision[]; systemChecks?: SystemCheck[]; deferredIssues?: DeferredIssue[];
+export interface PreflightResponse extends PreflightAssessment { reviewedIssues?: RequirementIssue[]; candidateRevisions?: RequirementIssue[]; issueDecisions?: IssueDecision[]; systemChecks?: SystemCheck[]; deferredIssues?: DeferredIssue[];
   derivations?: RequirementDerivation[]; systemProgress?: SystemProgress[]; preflightDiagnostic?: unknown }

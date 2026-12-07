@@ -79,6 +79,10 @@ test("未解决旧阻断可使用当前有效引用继续追问，非当前或�
   const continued = await assess({ ...await sufficientPreflight(), verdict: "needs_input" as PreflightResponse["verdict"], issues: [current], reviewedIssues: [historicalIssue()], issueDecisions: [] });
   assert.equal(continued.assessments.at(-1)!.failure, undefined);
   assert.equal(continued.handoff!.resolved, false); assert.equal(consultationGate(currentDraft(), continued, {}).reason, "needs_input");
+  const replay = await evaluateConsultation({ draft: currentDraft(), consultation: continued, platform: {}, requestId: "clarification",
+    preflight: async () => assert.fail("同一请求不应启动新预评估") });
+  assert.deepEqual(replay.issues, continued.issues);
+  assert.deepEqual(replay.handoff!.issues, [historicalIssue()]);
   for (const historical of [{ ...historicalIssue(), current: false, status: "open" as IssueDecision["status"] }, { ...historicalIssue(), current: true, status: "resolved" as IssueDecision["status"] }]) {
     const result = await assess(await sufficientPreflight(), { ...newConsultation(), evidenceMessages: [answer], issues: [historical] });
     assert.equal(result.assessments.at(-1)!.failure, undefined); assert.equal(consultationGate(currentDraft(), result, {}).allowed, true);

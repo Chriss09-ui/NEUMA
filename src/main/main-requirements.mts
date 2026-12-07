@@ -12,9 +12,9 @@ export interface MainRequirementAgents {
 type TurnOptions = NonNullable<Parameters<typeof processTurn>[2]>;
 type AdvanceOptions = Pick<TurnOptions, "signal" | "onProgress" | "requestId" | "platform" | "research"> & { agents?: MainRequirementAgents; evidenceMessages?: Parameters<typeof processTurn>[0]["evidenceMessages"] };
 import { createHash } from "node:crypto";
-import { CHANGE_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, InputError, decideNext, emptyDraft, normalizeDraft, processTurn } from "../requirements/core.mjs";
+import { CHANGE_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, InputError, ProviderError, decideNext, emptyDraft, normalizeDraft, processTurn } from "../requirements/core.mjs";
 import { requirementChanges } from "./main-requirement-changes.mjs";
-import { claimRequirementHandoff, newConsultation } from "../requirements/consultation.mjs";
+import { claimRequirementHandoff, consultationGate, newConsultation } from "../requirements/consultation.mjs";
 import { substantiveRequirementHash } from "../requirements/task-spec.mjs";
 import { textLength } from "../runtime/text-length.mjs";
 import { errorField } from "../runtime/type-boundary.mjs";
@@ -66,6 +66,13 @@ export async function prepareRequirement({ record, conversationId, mutationId, a
     const restored = structuredClone(existing);
     if (mode === "edit" || restored.savedRequirement?.id === restored.agentId) restored.mode = "edit";
     restored.consultation ??= newConsultation();
+    if (restored.status === "ready") {
+      const decision = decideNext(restored.draft), gate = consultationGate(restored.draft, restored.consultation);
+      if (decision.question || !gate.allowed) {
+        restored.status = "needs_input"; restored.confirmationQuestion = null;
+        restored.question = restored.lastQuestion = decision.question ?? gate.message!;
+      }
+    }
     const handoff = await agents.getRequirementHandoff?.(restored.agentId);
     return handoff && restored.consultation.handoff?.id !== handoff.id
       ? claimRequirementHandoff(restored, handoff) : restored;
@@ -82,13 +89,16 @@ export async function prepareRequirement({ record, conversationId, mutationId, a
     }
     draft = normalizeDraft(savedRequirement.draft);
   }
-  const decision = decideNext(draft), ready = decision.status === "ready";
   const savedConsultation = targetId ? await agents.getRequirementConsultation?.(targetId) : null;
   const samePriorDraft = existing && substantiveRequirementHash(existing.draft) === substantiveRequirementHash(draft);
+  const consultation = structuredClone(checkedConsultation(savedConsultation ?? (samePriorDraft ? existing.consultation : null) ?? newConsultation()));
+  const decision = decideNext(draft), gate = decision.status === "ready" ? consultationGate(draft, consultation) : null;
+  const ready = gate?.allowed === true;
+  const question = decision.question ?? (gate && !gate.allowed ? gate.message : null);
   const requirement: MainRequirement = { agentId: targetId ?? stableId(conversationId, mutationId), mode: targetId ? "edit" : "create", draft,
-    status: decision.status, confirmed: false, lastQuestion: ready ? CONFIRMATION_QUESTION : decision.question ?? null,
-    question: ready ? null : decision.question ?? null, confirmationQuestion: ready ? CONFIRMATION_QUESTION : null, summary: "",
-    userMessages: [], consultation: structuredClone(checkedConsultation(savedConsultation ?? (samePriorDraft ? existing.consultation : null) ?? newConsultation())),
+    status: ready ? "ready" : "needs_input", confirmed: false, lastQuestion: ready ? CONFIRMATION_QUESTION : question,
+    question, confirmationQuestion: ready ? CONFIRMATION_QUESTION : null, summary: "",
+    userMessages: [], consultation,
     version: refresh ? existing.version + 1 : 1, createdAt: refresh ? existing.createdAt : new Date().toISOString(), updatedAt: new Date().toISOString(),
     ...(savedRequirement ? { savedRequirement: structuredClone(savedRequirement) } : {}) };
   const handoff = targetId && await agents.getRequirementHandoff?.(targetId);
@@ -97,6 +107,8 @@ export async function prepareRequirement({ record, conversationId, mutationId, a
 
 export async function advanceRequirement(requirement: MainRequirement, message: string, providers: Providers, { signal, onProgress, agents, requestId, evidenceMessages, platform, research }: AdvanceOptions = {}) {
   signal?.throwIfAborted();
+  if (isMainConfirmation(message) && requirement.status !== "ready")
+    throw Object.assign(new InputError("草稿已保存，仍有待澄清或核实的事项，本次确认未生效。"), { reason: "requirement_not_ready" });
   const userMessages = recentMessages([...(requirement.userMessages ?? []), message]);
   const result = await processTurn({ message, draft: requirement.draft, lastQuestion: requirement.lastQuestion, userMessages,
     consultation: requirement.consultation, evidenceMessages }, providers, { signal, onProgress, enforceConsultation: true,
@@ -112,7 +124,7 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
     try {
       const saved = await agents!.saveRequirements!(next.agentId, { name: next.draft.name.value || "我的 Agent", draft: next.draft },
         { confirmation: result.confirmation, requestId: result.confirmation!.requestId, consultation: result.consultation, expectedDraft: requirement.savedRequirement?.draft });
-      if (!saved?.requirement || saved.requirement.id !== next.agentId) throw new InputError("需求未能保存到对应 Agent，请重试；不会创建重复 Agent");
+      if (!saved?.requirement || saved.requirement.id !== next.agentId) throw new ProviderError("需求未能保存到对应 Agent，请重试。", { stage: "main", reason: "requirement_save_failed" });
       next.savedRequirement = structuredClone(saved.requirement);
     } catch (error) {
       if (errorField(error, "reason") !== "requirement_version_conflict") throw error;

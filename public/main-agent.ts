@@ -332,6 +332,12 @@ async function send({ message: shortcutMessage, expectedReplyId }: { message?: s
     if (stopped || error.reason) retryRequest = null;
     selected.context = previousContext; contextPanel.restore(previousPanel);
     selected!.messages!.splice(previous);
+    if (!stopped && (error.status === 400 || error.status === 409)) {
+      selected.messages!.push(user, { role: "assistant", content: "", status: "failed",
+        diagnostic: { stage: "input", message: error.message || "这条请求未生效，请核对输入。" } });
+      retryRequest = null;
+      return;
+    }
     if (running.reply.content) selected!.messages!.push(user, { ...running.reply, status: stopped ? "cancelled" : "error" });
     if (!shortcut && !byId("main-message").value.trim()) byId("main-message").value = message;
     showRecovery(stopped ? "本轮已停止，已保存的内容可重新加载查看。" : `${error.message} 当前输入已保留，可重试或重新加载。`, !stopped);

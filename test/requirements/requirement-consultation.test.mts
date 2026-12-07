@@ -222,11 +222,14 @@ test("独立复核根据完整原话消除已回答问题，并把拒绝降级�
   const decisions = [{ issueId: "choice", status: "resolved" as IssueDecision["status"], reason: "用户已明确全量覆盖，并拒绝抽样方案",
     evidence: [{ messageId: "full", quote: "必须逐项覆盖全部材料，不接受只检查样本" }] }];
   const real = scriptedPreflight([await assessmentWith([issue()]), { decisions }, await sufficientPreflight()]);
-  const consultation = { ...newConsultation(), evidenceMessages: evidence };
+  const prior = issue({ question: "是否允许抽样？", impact: "旧覆盖范围" });
+  const consultation = { ...newConsultation(), evidenceMessages: evidence, issues: [prior] };
   const result = await evaluateConsultation({ draft: draft(), consultation, platform: {}, requestId: "resolved", preflight: real.preflight });
   assert.equal(result.assessments!.at(-1)!.verdict, "sufficient"); assert.equal(real.requests.length, 3);
   const recorded = result.issues.find((entry) => entry.id === "choice");
   assert.equal(recorded!.status!, "resolved"); assert.deepEqual(recorded!.resolution!.evidence, decisions[0]!.evidence);
+  assert.equal(recorded!.question, issue().question); assert.equal(recorded!.impact, issue().impact);
+  assert.equal(consultation.issues[0]!.impact, "旧覆盖范围");
   assert.equal(recorded!.resolution!.assessmentId, result.assessments!.at(-1)!.id);
   assert.equal(consultationGate(draft(), result, {}).allowed, true);
   assert.match(real.requests[1]!.messages[0]!.content, /需求实现审查中的问题、证据与阶段复核者/);
@@ -324,12 +327,23 @@ test("模型不能移除核实为未知的阻断，运行时检查也不能被�
   assert.equal(result.status, "ready"); assert.equal(result.confirmationGate!.allowed, true);
 });
 
-test("充分预评估可消除草稿模型臆造的额外问题，系统故障覆盖错误业务问句", async () => {
-  const generated = { ...providers(), generateDraft: async () => ({ draft: draft(), proposedGap: "boundary", question: "还要额外增加什么偏好吗？" }) };
-  const result = await processTurn(input(), generated, strict);
-  assert.equal(result.status, "ready"); assert.equal(result.question, null); assert.equal(result.confirmationQuestion, CONFIRMATION_QUESTION);
-  const failed = await processTurn(input(), { ...generated, preflight: async () => { throw new Error("model failed"); } }, strict);
-  assert.equal(failed.status, "needs_input"); assert.match(failed.question!, /预评估未完成/); assert.doesNotMatch(failed.question!, /偏好/);
+test("已有任务轮廓时先问当前业务选择，得到回答才预评估，失败仍不能确认", async () => {
+  const question = "要在主对话输入公式，还是在页面浮窗输入？";
+  let calls = 0;
+  for (const unresolved of [[], ["task"]]) {
+    const value = { ...draft(), unresolved };
+    const result = await processTurn(input(value), {
+      generateDraft: async () => ({ draft: value, proposedGap: "task", question }),
+      preflight: async () => { calls++; return sufficientPreflight(); },
+    }, strict);
+    assert.equal(result.question, question); assert.equal(result.status, "needs_input");
+    assert.equal(result.confirmationGate?.allowed, false); assert.equal(result.consultation?.assessments.length, 0);
+  }
+  assert.equal(calls, 0);
+  const clarified = await processTurn({ ...input(), message: "在页面浮窗输入" }, { ...providers(),
+    preflight: async () => { calls++; throw new Error("model failed"); } }, strict);
+  assert.equal(calls, 1); assert.equal(clarified.status, "needs_input");
+  assert.equal(clarified.confirmation, undefined); assert.match(clarified.question!, /预评估未完成/);
 });
 
 test("关键未知与系统阻断并存时显示系统核实状态，可信核实记录成为独立测量依据", async () => {
@@ -395,7 +409,7 @@ test("首次创建尚未形成任务轮廓时保留具体业务追问，不显�
     preflight: async () => { evaluations++; return sufficientPreflight(); },
   }, strict);
   assert.equal(evaluations, 0); assert.equal(result.question, "你会提供哪种材料？");
-  assert.equal(result.confirmationGate!.reason, "assessment_missing");
+  assert.equal(result.confirmationGate!.reason, "needs_input");
   assert.equal(result.status, "needs_input"); assert.equal(result.confirmed, false);
 });
 
@@ -524,8 +538,8 @@ test("真实缺失或未知平台能力不能靠未来阶段、无关问题核�
       verifySystemIssues: async () => [{ id: technical.id, status, message: "当前没有足够平台依据", evidence: [] }],
     });
     const result = await evaluateConsultation({ draft: draft(), consultation: newConsultation(), platform: {}, requestId: status, preflight: real.preflight });
-    assert.equal(result.assessments!.at(-1)!.failure, "budget_exhausted"); assert.equal(consultationGate(draft(), result, {}).allowed, false);
-    assert.equal(real.requests.length, 6);
+    assert.equal(result.assessments!.at(-1)!.failure, "preflight_field_uneditable"); assert.equal(consultationGate(draft(), result, {}).allowed, false);
+    assert.equal(real.requests.length, 3);
   }
   for (const proof of [verificationFor("unrelated", technical.checks), { id: technical.id, status: "verified", message: "只知道机器环境", evidence: [
     { source: "runtime", reference: "platform.connections", detail: "机器状态不证明平台连接路径" },
@@ -554,8 +568,8 @@ test("外部资料核实与宿主事实检查共享两次总预算，不靠追�
     verifySystemIssues: async ({ issues }) => { system++; return issues.map((entry) => ({ id: entry.id,
       status: "unknown", message: "尚未核实具体承载能力", evidence: [] })); },
   });
-  await assert.rejects(real.preflight!({ draft: draft(), platform: {}, evidenceMessages: [], previousIssues: [] }), /预算/);
-  assert.equal(research, 1); assert.equal(system, 1); assert.equal(research + system, 2); assert.equal(real.requests.length, 6);
+  await assert.rejects(real.preflight!({ draft: draft(), platform: {}, evidenceMessages: [], previousIssues: [] }), { reason: "preflight_field_uneditable" });
+  assert.equal(research, 1); assert.equal(system, 1); assert.equal(research + system, 2); assert.equal(real.requests.length, 4);
 });
 
 test("预评估失败保留受控回合与拒绝点诊断，不保存原始输出或污染用户问题", async () => {
@@ -579,7 +593,7 @@ test("阶段核实与问题证据拒绝点有可观察的固定原因和字段�
   });
   const result = await evaluateConsultation({ draft: draft(), consultation: newConsultation(), platform: {}, requestId: "diagnostic", preflight: real.preflight });
   const diagnostic = result.assessments!.at(-1)!.diagnostic;
-  assert.equal(objectFields(diagnostic).modelTurns, 6); assert.equal(objectFields(diagnostic).readOnlyCalls, 1); assert.equal(objectFields(diagnostic).systemVerificationCalls, 1);
+  assert.equal(objectFields(diagnostic).modelTurns, 3); assert.equal(objectFields(diagnostic).readOnlyCalls, 1); assert.equal(objectFields(diagnostic).systemVerificationCalls, 1);
   const rejection = recordArray(objectFields(diagnostic).events).find((event) => event.reason === "stage_evidence_missing");
   assert.deepEqual(rejection!.paths, ["decisions[].checks", "systemChecks"]); assert.deepEqual(rejection!.issueIds, ["proof"]);
   assert.equal(JSON.stringify(diagnostic).includes("internal details"), false);
@@ -1040,6 +1054,8 @@ test("预检在新提交中按页面形态纠正系统后移适配器，历史�
   assert.throws(() => validatePreflight({ ...assessment, issues: [{ ...required, impact: "Run an isolated node-check case" }] }, file), repair);
   const neutral = { ...required, impact: "核对下载结果，不使用 page-resources（node-check）" };
   assert.deepEqual(validatePreflight({ ...assessment, issues: [neutral] }, file).issues, [neutral]);
+  assert.doesNotThrow(() => validatePreflight({ ...assessment, issues: [{ ...required, impact: "不要求使用 node-check 验收" }] }, file));
+  assert.throws(() => validatePreflight({ ...assessment, issues: [{ ...required, impact: "不要求 page-resources，但必须运行 node-check" }] }, file), repair);
   const historicalNote = { ...required, impact: "旧报告提到 node-check，当前核对下载结果" };
   assert.deepEqual(validatePreflight({ ...assessment, issues: [historicalNote] }, file).issues, [historicalNote]);
   const real = scriptedPreflight([assessment, await sufficientPreflight()]);
@@ -1067,12 +1083,15 @@ test("托管页面预审纠正激活期实机义务，保留合法清单探针�
     question: "核对页面清单及 iframe 入口资源的 SHA-256", impact: "host-runtime 检查隔离运行健康和交付版本绑定" });
   const assessment = await assessmentWith([manifest]);
   for (const question of ["激活时验证浏览器画面", "Verify the live iframe renders without errors", "验证浮窗上下文接口是否可用",
-    "检查清单与浮窗上下文接口是否可用"]) {
+    "检查清单与浮窗上下文接口是否可用", "不要求验证视觉，但激活时必须实测滑块交互",
+    "不但要核对清单，还必须打开浏览器检查交互", "不能跳过浏览器交互验收", "激活时打开浏览器核实是否无需登录"]) {
     assert.throws(() => validatePreflight({ ...assessment, issues: [{ ...manifest, question }] }, hosted),
       { reason: "activation_live_page_check", path: "issues[].question" });
   }
   for (const impact of ["不启动浏览器和 iframe，真实画面留到运行时观察", "浮窗上下文接口在 runtime 验证", "核对 iframe 渲染脚本的资源清单和 SHA-256",
-    "Check the manifest without launching a browser", "仅核对交付绑定，浮窗交互由用户打开页面时验证"]) {
+    "Check the manifest without launching a browser", "仅核对交付绑定，浮窗交互由用户打开页面时验证",
+    "尚不代表浏览器视觉和交互已验收", "不要求浏览器视觉和交互验收", "清单探针不替代浏览器现场验收",
+    "浏览器交互验收属于非激活阶段", "浏览器交互不是激活阶段的验收义务"]) {
     assert.doesNotThrow(() => validatePreflight({ ...assessment, issues: [{ ...manifest, impact }] }, hosted));
   }
   const visual = { ...manifest, question: "激活时调用 window.neuma.assistant.setContext 检查回执" };
@@ -1092,5 +1111,51 @@ test("托管页面预审纠正激活期实机义务，保留合法清单探针�
   for (const request of [real.requests[1]!, real.requests.at(-1)!]) {
     assert.ok(request.messages[0]!.content.includes(HOSTED_PAGE_VERIFICATION));
     assert.ok(request.messages.at(-1)!.content.includes(HOSTED_PAGE_VERIFICATION));
+  }
+});
+
+test("同编号旧正文被拒后只退给候选，独立复核和交接使用同一份修订及引用", async () => {
+  const value: RequirementDraft = { ...draft(), interaction: { defaultEntry: "application", page: true, operations: [],
+    inputs: "公式", results: "图形", persistentData: "" } };
+  const old = issue({ id: "activation_probe", owner: "system" as const, stage: "activation" as const, blocking: false,
+    question: "激活时核实浮窗上下文接口是否可用", impact: "尚不代表浏览器视觉和交互已验收",
+    checks: ["platform.deliveryRoutes.hostedApplication"], requirementIds: ["interaction", "deliverable"] });
+  const sibling = { ...old, id: "resource_probe", question: "检查清单中资源完整性", impact: "保持入口绑定" };
+  const revised = { ...old, question: "检查交付清单和资源哈希", impact: "不替代浏览器现场验收" };
+  const runtime = { ...revised, id: "runtime_interaction", stage: "runtime" as const, question: "用户打开页面时核对浮窗上下文交互" };
+  const previous = { ...newConsultation(), issues: [old, sibling] }, before = structuredClone(previous);
+  const decision = (entry: typeof old | typeof runtime) => ({ issueId: entry.id, owner: entry.owner, stage: entry.stage,
+    status: "open", evidence: [], checks: entry.checks, reason: "平台有托管入口，保留各阶段实际验收" });
+  const review = { decisions: [decision(old), decision(sibling)] };
+  const corrected = await assessmentWith([revised, sibling, runtime]);
+  const real = scriptedPreflight([await assessmentWith([sibling]), review, corrected, corrected,
+    { decisions: [decision(revised), decision(sibling), decision(runtime)] }], {
+    verifySystemIssues: async ({ issues }) => issues.map(i => verificationFor(i.id, i.checks!)),
+  });
+  const next = await evaluateConsultation({ draft: value, consultation: previous, platform: {}, preflight: real.preflight });
+  assert.equal(next.assessments.at(-1)?.verdict, "sufficient");
+  const inputs = real.requests.map(r => JSON.parse(r.messages[1]!.content));
+  assert.deepEqual(inputs.map(input => Boolean(input.decisionSchema)), [false, true, false, false, true]);
+  assert.equal(inputs.at(-1).knownIssues.find((i: RequirementIssue) => i.id === old.id).question, revised.question);
+  const deferred = currentDeferredIssues(value, next, {})!.issues;
+  for (const entries of [deferred, next.issues, next.assessments.at(-1)!.issues!]) {
+    const current = entries.find(i => i.id === old.id)!;
+    assert.equal(current.question, revised.question); assert.equal(current.impact, revised.impact);
+    assert.deepEqual(current.requirementIds, old.requirementIds);
+    assert.equal(entries.find(i => i.id === runtime.id)?.stage, "runtime");
+  }
+  const event = recordArray(objectFields(next.assessments.at(-1)!.diagnostic).events).find(e => e.reason === "activation_live_page_check")!;
+  assert.deepEqual(event.issueIds, [old.id]); assert.deepEqual(event.paths, ["issues[].question"]);
+  assert.ok(Number.isFinite(Date.parse(String(event.startedAt))) && Number(event.durationMs) >= 0);
+  assert.deepEqual(previous, before);
+  const response = { ...next.assessments.at(-1)!, ...corrected, deferredIssues: deferred };
+  for (const [issues, obligations, failure] of [
+    [corrected.issues.filter(i => i.id !== runtime.id), deferred, "runtime_obligation_missing"],
+    [corrected.issues.map(i => i.id === old.id ? { ...i, requirementIds: ["interaction"] } : i), deferred, "issue_reference_lost"],
+    [corrected.issues, deferred.map(i => i.id === old.id ? { ...i, impact: "静默更换交接目标" } : i), "stage_binding_invalid"],
+  ] as const) {
+    const rejected = await evaluateConsultation({ draft: value, consultation: previous, platform: {},
+      preflight: async () => ({ ...response, issues, deferredIssues: obligations }) });
+    assert.equal(rejected.assessments.at(-1)?.failure, failure);
   }
 });

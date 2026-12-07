@@ -16,8 +16,9 @@ const reasons = new Set([
   "calculation_value_invalid", "calculation_integer_invalid", "calculation_complexity_limit", "calculation_operator_invalid", "calculation_division_by_zero",
   "calculation_integer_limit", "calculation_binding_invalid",
   "system_basis_stale", "calculation_history_reused", "calculation_history_invalidated",
+  "issue_reference_lost", "runtime_obligation_missing", "preflight_field_uneditable", "candidate_repair_exhausted",
 ]);
-const paths = new Set(["verdict", "direction", "adequacy", "dimensionChecks", "issues", "issues[].question", "issues[].impact", "decisions[].reason", "issues[].owner", "issues[].stage", "issues[].blocking", "issues[].checks",
+const paths = new Set(["verdict", "direction", "adequacy", "dimensionChecks", "issues", "issues[].question", "issues[].impact", "issues[].requirementIds", "decisions[].reason", "issues[].owner", "issues[].stage", "issues[].blocking", "issues[].checks",
   "decisions", "decisions[].issueId", "decisions[].owner", "decisions[].stage", "decisions[].checks", "decisions[].evidence", "decisions[].derivationIds",
   "deferredIssues", "systemChecks", "research", "calculate", "derivations"]);
 const fields = new Map<string, [string, string[]]>([
@@ -28,6 +29,7 @@ const fields = new Map<string, [string, string[]]>([
   ["系统问题必须明确当前或后续阶段", ["system_stage_missing", ["issues[].stage"]]],
   ["系统决定必须明确当前或后续阶段", ["system_stage_missing", ["decisions[].stage"]]],
   ["系统事项必须逐项独立复核并保留阶段交接", ["system_review_missing", ["issues", "decisions", "deferredIssues"]]],
+  ["未解决的当前阻断问题不能从评估中省略或静默降级", ["open_decision_omitted", ["issues"]]],
   ["问题阶段或当前阻断状态不一致", ["stage_blocking_conflict", ["issues[].stage", "issues[].blocking"]]],
   ["系统核实引用必须来自受控检查目录，且只用于系统问题", ["check_reference_invalid", ["issues[].checks"]]],
   ["架构预评估结论与待解决问题不一致", ["verdict_conflict", ["verdict", "issues[].blocking"]]],
@@ -49,7 +51,7 @@ const fields = new Map<string, [string, string[]]>([
 ]);
 export function preflightRejection(input: unknown, fallback = "validation_rejected") {
   const error = objectFields(input);
-  if ((error.reason === "page_adapter_incompatible" || error.reason === "activation_live_page_check") && typeof error.path === "string" && paths.has(error.path))
+  if (typeof error.reason === "string" && reasons.has(error.reason) && typeof error.path === "string" && paths.has(error.path))
     return { reason: error.reason, paths: [error.path] };
   const calculation = typeof error.reason === "string" && reasons.has(error.reason) && error.reason.startsWith("calculation_") ? safeCalculationRejection(error.reject) : null;
   const [reason, rejectedPaths] = fields.get(typeof error.message === "string" ? error.message : "") ?? (typeof error.reason === "string" && reasons.has(error.reason) && error.reason.startsWith("calculation_")
@@ -67,7 +69,7 @@ export function safePreflightDiagnostic(input: unknown) {
     ...(typeof value.correctiveContinuations === "number" && value.correctiveContinuations > 0 ? { correctiveContinuations: bounded(value.correctiveContinuations, 1) } : {}),
     ...(value.reusedDerivationIds ? { reusedDerivationIds: receipts(value.reusedDerivationIds) } : {}),
     ...(value.invalidatedDerivationIds ? { invalidatedDerivationIds: receipts(value.invalidatedDerivationIds) } : {}),
-    ...(["system_basis_stale", "capability_blocked", "needs_input", "sufficient", "budget_exhausted", "model_invalid_json", "model_api_failed", "cancelled"].some(reason => reason === value.stopReason) ? { stopReason: value.stopReason } : {}),
+    ...(["system_basis_stale", "capability_blocked", "needs_input", "sufficient", "budget_exhausted", "model_invalid_json", "model_api_failed", "cancelled", "preflight_field_uneditable", "candidate_repair_exhausted"].some(reason => reason === value.stopReason) ? { stopReason: value.stopReason } : {}),
     ...(isArray(value.pendingActions) ? { pendingActions: value.pendingActions.map(objectFields).filter((item) => item && typeof item.issueId === "string"
       && /^[A-Za-z0-9_.:-]{1,120}$/.test(item.issueId) && ["calculate", "verify_facts", "research", "review"].some(kind => kind === item.kind))
       .slice(0, 24).map(({ issueId, kind }) => ({ issueId, kind })) } : {}),
@@ -76,5 +78,8 @@ export function safePreflightDiagnostic(input: unknown) {
       reason: typeof event.reason === "string" && reasons.has(event.reason) ? event.reason : "validation_rejected",
       paths: (isArray(event.paths) ? event.paths : []).filter((path): path is string => typeof path === "string" && (paths.has(path) || Boolean(safeCalculationPath(path)))).slice(0, 8),
       issueIds: (isArray(event.issueIds) ? event.issueIds : []).filter((id) => typeof id === "string" && /^[A-Za-z0-9_.:-]{1,120}$/.test(id)).slice(0, 24),
+      ...(typeof event.startedAt === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(event.startedAt)
+        && Number.isFinite(Date.parse(event.startedAt)) ? { startedAt: event.startedAt } : {}),
+      ...(isInteger(event.durationMs) && event.durationMs >= 0 ? { durationMs: event.durationMs } : {}),
     })) };
 }

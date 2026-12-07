@@ -30,8 +30,8 @@
 
 | 要查的问题 | 从哪里看 | 对应测试 |
 | --- | --- | --- |
-| 主对话页面怎样打开历史、接收消息或进入助手迭代 | [主对话页面](public/main-agent.ts) → [HTTP 路由](src/server.mts) → [主助理控制器](src/main/main-agent.mts) | [协作界面](test/collaboration/collaboration-ui.test.mts)、[主助理](test/collaboration/main-agent.test.mts) |
-| 一份需求何时可以确认并交给架构层 | [主对话的需求处理](src/main/main-requirements.mts)、[预审与确认回执](src/requirements/consultation.mts) | [需求测试](test/requirements) |
+| 主对话历史、请求拦截与消息显示 | [主助理控制器](src/main/main-agent.mts) · [后台请求与回执](public/collaboration-api.ts) · [主对话页面](public/main-agent.ts) | [主对话](test/collaboration/main-agent.test.mts) · [消息渲染](test/collaboration/collaboration-ui.test.mts) |
+| 业务追问、技术预评估与需求确认 | [需求状态机](src/requirements/core.mts) · [候选与独立复核](src/requirements/providers.mts) · [预评估校验](src/requirements/consultation.mts) · [主对话交接](src/main/main-requirements.mts) | [预评估](test/requirements/requirement-consultation.test.mts) · [系统续查](test/requirements/requirement-system-resume.test.mts) · [需求交接](test/collaboration/main-requirements.test.mts) |
 | 蓝图如何派单、模块如何组装，评审模型能看到哪些材料 | [架构控制器](src/architecture/architecture.mts)、[设计管线](src/architecture/architecture-design-pipeline.mts)、[各角色的输入](src/architecture/architecture-model-context.mts) | [设计管线](test/architecture/architecture-design-pipeline.test.mts)、[模型实际收到的材料](test/architecture/architecture-model-context.test.mts) |
 | 哪些验收必须进入研发，构建复用和局部修订如何核对分流 | [构建入口](src/agents/agent-prototype.mts)、[交付路径校验](src/architecture/architecture-stage-semantics.mts)、[完整候选契约](src/architecture/architecture-contract.mts) | [旧版构建复用](test/architecture/architecture-deferred-verification.test.mts)、[阶段校验](test/architecture/architecture-design-stages.test.mts)、[评审修订](test/architecture/architecture-review-revision.test.mts) |
 | JEV 复核一条争议时收到哪些原文、如何检查普通上下文容量 | [架构取材](src/architecture/architecture-judgment-materials.mts)、[范围裁决](src/architecture/architecture-fidelity-judgment.mts)、[研发取材](src/development/development-judgment-materials.mts)、[逐题预算](src/runtime/jev-material.mts) | [架构判定](test/architecture/architecture-review-judgment.test.mts)、[研发取材](test/development/development-judgment-materials.test.mts)、[研发判定与恢复](test/development/development.test.mts) |
@@ -76,7 +76,7 @@
 
 **任务规格**（`taskSpec.version=1`）：每条任务要求保存稳定 ID、通用维度、内容、适用性、关键程度及来源。六个维度为输入规模、处理要求、交付标准、工作过程、数据生命周期、外部条件，不是固定问卷。来源分用户说明、接受建议、实际测量、直接推导和未知；原文证据以 `evidenceMessages` 引用服务端消息 ID 和逐字摘录，建议被接受必须同时引用建议及用户回复。关键要求未经本轮用户修改依据不能静默删除或降级，撤回用 `retired` 记录。
 
-**澄清与确认**：需求按"先证明足以交付，再选择最简实现"判断；领域名称、未说明规模、字段已填满不能成为选轻量实现的依据。形成基本轮廓、实质需求改变及确认前缺少有效结果时，由需求层审查当前工作台能否实现：每次用户消息最多一轮审查、六个模型回合、两次只读资料核实（格式修复计入预算），问题归属为用户选择、系统核实或运行时检查。确认凭据由服务端当前评估生成，普通 JSON 不能伪造；保存后的回执绑定请求编号、需求内容和评估。系统问题由可信只读检查提供平台事实，不交给用户回答平台实现；真实平台缺口或业务取舍仍阻断创建，尚未生成的测试/配置/输入检查可在独立复核后保留为后续义务（`verification_` 正式要求，进入架构覆盖与验收）。
+**澄清与确认**：需求按"先证明足以交付，再选择最简实现"判断；领域名称、未说明规模、字段已填满不能成为选轻量实现的依据。当前需要用户决定的业务缺口澄清后，实质需求改变或缺少有效评估时，由需求层审查当前工作台能否实现：每次用户消息最多一轮审查、六个模型回合、两次只读资料核实（格式修复计入预算），问题归属为用户选择、系统核实或运行时检查。确认凭据由服务端当前评估生成，普通 JSON 不能伪造；保存后的回执绑定请求编号、需求内容和评估。系统问题由可信只读检查提供平台事实，不交给用户回答平台实现；真实平台缺口或业务取舍仍阻断创建，尚未生成的测试/配置/输入检查可在独立复核后保留为后续义务（`verification_` 正式要求，进入架构覆盖与验收）。
 
 需求首轮遇到阅后删除、自动清理、只追加或排他写入时，先核对平台能力并说明可接受的业务取舍，原要求未解决时保持阻断。预审只将验证目标交给后续阶段。新提交在 `page=false` 时给研发或激活指定页面适配器，会收到 `page_adapter_incompatible` 和对应字段的修正说明。对托管页面，将浏览器画面、iframe 或浮窗上下文实测列为新的系统激活义务，会收到 `activation_live_page_check`、问题或决定理由的位置，以及三个阶段各自能取得的证据。保存的评估按原契约核验。
 

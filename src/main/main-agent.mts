@@ -19,6 +19,7 @@ function acceptance() {
 }
 interface MainTurn {
   conversationId: string; message: string; mutationId: string; fingerprint: string; attachmentIds: string[]; attachments: MainAttachment[];
+  expectedReplyId?: string | undefined;
   visibleAttachmentIds: Set<string>; onProgress: Progress; controller: AbortController; reply: string; sources: MainSource[]; actions: MainAction[]; operations: Map<string, unknown>;
   result?: Promise<MainPromptResult> | undefined; session?: PiSessionPort | undefined; timer?: ReturnType<typeof setTimeout> | null | undefined;
   persistenceError?: boolean | undefined; persisted?: boolean | undefined; forcedReply?: string | undefined;
@@ -59,16 +60,23 @@ const sourceSummary = ({ type, agentId, groupId, taskId, sessionId, conversation
   type, agentId, groupId, taskId, sessionId, conversationId, sourceLink, status, operation, name,
   ...(typeof reply === "string" ? { reply: reply.slice(0, 1200) } : {}), ...(typeof message === "string" ? { message: message.slice(0, 600) } : {}),
 });
-function requirementEvidence(record: MainRecord) {
-  const recent = record.messages.slice(-24);
-  const memoryReplies = new Set(recent.filter(message => message.sources.some(source => source.type === "agent_memory")).map(message => message.id));
-  const memoryMessages = new Set(record.requests.filter(request => memoryReplies.has(request.assistantId)).flatMap(request => [request.userId, request.assistantId]));
-  for (const message of recent) for (const source of message.sources) {
-    if (source.type === "agent_memory" && Array.isArray(source.supersededIds))
-      for (const id of source.supersededIds) if (typeof id === "string") memoryMessages.add(id);
+function requirementEvidence(record: MainRecord, mutationId: string) {
+  const eligible = new Set<string>(), excluded = new Set<string>();
+  for (const request of record.requests) {
+    if (request.status === "complete") { eligible.add(request.userId); eligible.add(request.assistantId); }
+    else if (request.status === "running" && request.mutationId === mutationId) eligible.add(request.userId);
+    else { excluded.add(request.userId); excluded.add(request.assistantId); }
   }
-  return recent.filter(message => !memoryMessages.has(message.id) && (message.role === "user" || message.status === "complete"))
-    .map(({ id, role, content }) => ({ id, role, content }));
+  const memoryReplies = new Set(record.messages.filter(message => message.sources.some(source => source.type === "agent_memory")).map(message => message.id));
+  for (const request of record.requests) if (memoryReplies.has(request.assistantId)) {
+    excluded.add(request.userId); excluded.add(request.assistantId);
+  }
+  for (const message of record.messages) for (const source of message.sources) {
+    if (source.type === "agent_memory" && Array.isArray(source.supersededIds))
+      for (const id of source.supersededIds) if (typeof id === "string") excluded.add(id);
+  }
+  const messages = record.messages.filter(message => eligible.has(message.id) && !excluded.has(message.id)).slice(-24);
+  return { messages: messages.map(({ id, role, content }) => ({ id, role, content })), excluded };
 }
 const intents = {
   create: /(?:创建|新建|建立|组建|拉|建).{0,12}(?:群|组)|(?:create|start).{0,20}(?:group|team)/i,
@@ -103,11 +111,28 @@ function failed(reason: string, message: string) {
   return new ProviderError(message, { stage: "main", reason });
 }
 
-function requestError(request: MainRequest) {
+const legacyInputRejection = (request: MainRequest) => request.diagnostic?.stage === "main" && request.diagnostic.reason === "invalid_request";
+function requestError(request: MainRequest, record: MainRecord) {
   const reason = request.diagnostic?.reason ?? request.status;
+  if (request.diagnostic?.stage === "input" || legacyInputRejection(request)) {
+    const confirmation = isMainConfirmation(record.messages.find(message => message.id === request.userId)?.content);
+    const message = request.diagnostic?.message;
+    return Object.assign(new InputError(typeof message === "string" && message.trim() ? message
+      : confirmation ? "这次确认未生效。请查看当前草稿，完成澄清后再确认。" : "这条请求未生效，请核对输入和当前操作状态。"),
+    { reason });
+  }
   const messages: Record<string, string> = { cancelled: "主 Agent 回复已停止，已执行的操作与已有结果保留", interrupted: "上次主 Agent 回复中断，已有操作与结果保留，请重新发起本轮要求",
     not_configured: "请先在设置中连接模型", missing_content: "模型未返回回复文字，已有操作与结果保留" };
   return failed(reason, messages[reason] ?? "本轮主 Agent 回复未完成，已有操作与结果保留，请重新发起要求");
+}
+
+// Decorate a detached view of old requests without rewriting their diagnostics on disk.
+function showLegacyInputFailures(record: MainRecord) {
+  for (const request of record.requests) if (request.status === "failed" && legacyInputRejection(request)) {
+    const reply = record.messages.find(message => message.id === request.assistantId);
+    if (reply) reply.diagnostic = { stage: "input", reason: "invalid_request", message: requestError(request, record).message };
+  }
+  return record;
 }
 
 function paging(offset: unknown = 0, limit: unknown = 20) {
@@ -169,7 +194,7 @@ export class MainAgent {
       const displayed = pending ? { ...r, draft: normalizeDraft(r.savedRequirement.draft) } : r;
       conversation.context = { ...requirementContext(displayed)!, ...(pending ? { pendingPreference: { text: pending.text, messageId: pending.messageId } } : {}) };
     }
-    return conversation;
+    return showLegacyInputFailures(conversation);
   }
   async getConversation(conversationId: string) {
     return { conversation: await this.conversationView(await this.store.get(conversationId)) };
@@ -285,7 +310,7 @@ export class MainAgent {
       ctx.onProgress({ type: "text-start" }); ctx.onProgress({ type: "text-delta", delta: ctx.reply });
     }
     const conversation = await this.flush(ctx, "complete"); this.guard(ctx);
-    return { reply: ctx.reply, conversation, context: conversation.context ?? null, actions: ctx.actions, sources: ctx.sources };
+    return { reply: ctx.reply, conversation: showLegacyInputFailures(conversation), context: conversation.context ?? null, actions: ctx.actions, sources: ctx.sources };
   }
 
   scheduleSave(ctx: MainTurn) {
@@ -469,20 +494,23 @@ export class MainAgent {
     const record = await this.store.get(ctx.conversationId);
     if (record.iterationAgentId && (mode === "new" || agentId && agentId !== record.iterationAgentId))
       throw new InputError("这份迭代对话只属于当前助手，请从目标助手的入口打开对话。");
-    if (isMainConfirmation(ctx.message) && (record.context?.type !== "requirements"
-      || record.context!.agentId !== record.requirement?.agentId)) throw new InputError("请先继续或选择要确认的 Agent 需求；群任务中的确认不会确认旧草稿");
-    if (isMainConfirmation(ctx.message) && (record.requirement!.status !== "ready" || record.requirement!.confirmed
-      || mode === "new" || agentId && agentId !== record.context!.agentId))
-      throw new InputError("只能确认当前展示且已待确认的 Agent 需求；请先完成需求或选择并查看要修改的 Agent");
+    if (isMainConfirmation(ctx.message)) {
+      if (!record.requirement || record.context?.type !== "requirements" || record.context.agentId !== record.requirement.agentId)
+        throw Object.assign(new InputError("请先选择要确认的需求。群任务中的确认不会确认旧草稿。"), { reason: "requirement_confirmation_context" });
+      if (mode === "new" || agentId && agentId !== record.context.agentId || record.requirement.confirmed)
+        throw Object.assign(new InputError("只能确认当前展示且待确认的需求，请查看目标助手的当前草稿。"), { reason: "requirement_confirmation_context" });
+    }
     const another = !agentId && record.requirement?.confirmed && /再.{0,6}(?:创建|做|建)|另一个|新建一个/i.test(ctx.message);
     const selectedMode = mode ?? (agentId ? "edit" : another || !record.requirement ? "new" : "continue");
     const current = await prepareRequirement({ record, conversationId: ctx.conversationId, mutationId: mutationId ?? ctx.mutationId, agentId, mode: selectedMode }, this.agents);
+    const evidence = requirementEvidence(record, ctx.mutationId);
+    if (current.consultation) current.consultation.evidenceMessages = current.consultation.evidenceMessages.filter(entry => !evidence.excluded.has(entry.id));
     const measurements = ctx.attachmentIds?.length ? await this.materials.measure?.(ctx.conversationId, ctx.attachmentIds, { signal }) ?? [] : [];
     this.guard(ctx, signal);
     let result;
     try { result = await advanceRequirement(current, ctx.message, await this.getRequirementProviders(), {
       signal, onProgress: ctx.onProgress, agents: this.agents, requestId: ctx.mutationId,
-      evidenceMessages: [...requirementEvidence(record), ...measurements],
+      evidenceMessages: [...evidence.messages, ...measurements],
       research: async ({ query, url }, { signal: researchSignal }: { signal?: AbortSignal | undefined } = {}) => {
         this.guard(ctx, researchSignal);
         const options = { agentId: "main", scope: `requirements:${ctx.conversationId}:${ctx.mutationId}`,
@@ -512,9 +540,11 @@ export class MainAgent {
     mainId(mutationId, "请求");
     const record = await this.store.get(conversationId), request = record.requests.find(item => item.mutationId === mutationId);
     if (!request) throw new InputError("主对话请求不存在");
+    const error = ["running", "complete"].includes(request.status) ? null : requestError(request, record);
+    const assistant = record.messages.find(item => item.id === request.assistantId)!;
     return operationView({ version: 1, domain: "main", ownerId: conversationId, operationId: mutationId, generation: request.assistantId },
-      record.version, { conversation: record, status: request.status, context: record.context ?? null, actions: record.messages.find(item => item.id === request.assistantId)!.actions, sources: record.messages.find(item => item.id === request.assistantId)!.sources,
-        reply: record.messages.find(item => item.id === request.assistantId)!.content, reason: request.diagnostic?.reason, error: !["running", "complete"].includes(request.status) ? requestError(request).message : null }, after);
+      record.version, { conversation: showLegacyInputFailures(record), status: request.status, context: record.context ?? null, actions: assistant.actions, sources: assistant.sources,
+        reply: assistant.content, reason: request.diagnostic?.reason, error: error?.message ?? null, ...(error instanceof InputError ? { inputRejected: true } : {}) }, after);
   }
 
   async prompt(input: Record<string, unknown> = {}, onProgress: Progress = () => {}, options: MainExecutionOptions = {}): Promise<MainPromptResult> {
@@ -543,14 +573,12 @@ export class MainAgent {
     if (previous) {
       if (previous.hash !== fingerprint) throw new InputError("这个请求标识已用于不同内容，请重新发送");
       onAccepted?.(record);
-      if (previous.status !== "complete") throw requestError(previous);
+      if (previous.status !== "complete") throw requestError(previous, record);
       const assistant = record.messages.find((item) => item.id === previous.assistantId)!;
-      return { reply: assistant.content, conversation: record, context: record.context ?? null, actions: assistant.actions, sources: assistant.sources };
+      return { reply: assistant.content, conversation: showLegacyInputFailures(record), context: record.context ?? null, actions: assistant.actions, sources: assistant.sources };
     }
     if (this.active.has(conversationId)) throw new InputError("当前主 Agent 对话正在处理，请等待完成或停止");
-    if (expectedReplyId && pendingIterationPreference(record)?.messageId !== expectedReplyId)
-      throw mainConversationFailure("conversation_conflict", "待保存的偏好已变化，请重新查看当前对话。");
-    const ctx: MainTurn = { conversationId, message, mutationId, fingerprint, attachmentIds, attachments: [],
+    const ctx: MainTurn = { conversationId, message, mutationId, fingerprint, expectedReplyId, attachmentIds, attachments: [],
       visibleAttachmentIds: new Set(record.messages.flatMap((item) => item.role === "user" ? (item.attachments ?? []).map((ref) => ref.id) : [])),
       onProgress, controller: new AbortController(), reply: "", sources: [], actions: [], operations: new Map() };
     this.active.set(conversationId, ctx);
@@ -583,6 +611,8 @@ export class MainAgent {
       if (background) signal?.removeEventListener("abort", abort);
       onAccepted?.(accepted);
       if (!background && signal?.aborted) abort(); this.guard(ctx);
+      if (ctx.expectedReplyId && pendingIterationPreference(record)?.messageId !== ctx.expectedReplyId)
+        throw mainConversationFailure("conversation_conflict", "待保存的偏好已变化，请重新查看当前对话。");
       const requirement = record.context?.type === "requirements" && record.context.agentId === record.requirement?.agentId ? record.requirement : null;
       const preference = requirement && !ctx.attachmentIds.length && this.agents.applyIterationPreference
         ? iterationPreference(ctx.message, requirement) : undefined;
@@ -671,7 +701,9 @@ export class MainAgent {
         : ctx.controller.signal.aborted ? failed("cancelled", "主 Agent 回复已停止，已执行的操作与已有结果保留")
         : error instanceof InputError || error instanceof ProviderError ? error : failed(classifyModelFailure(objectFields(error).message).reason, classifyModelFailure(objectFields(error).message).message);
       primaryFailure = safe;
-      if (ctx.persisted) await this.flush(ctx, objectFields(safe.diagnostic).reason === "cancelled" ? "cancelled" : "failed", (safe instanceof ProviderError ? safe.diagnostic : { stage: "main", reason: "invalid_request" }));
+      if (safe instanceof InputError) safe.reason ??= "input_rejected";
+      if (ctx.persisted) await this.flush(ctx, objectFields(safe.diagnostic).reason === "cancelled" ? "cancelled" : "failed", safe instanceof ProviderError
+        ? safe.diagnostic : { stage: "input", reason: safe.reason ?? "input_rejected", message: safe.message });
       throw safe;
     } finally {
       lifecycle.own("active-turn", () => { if (this.active.get(ctx.conversationId) === ctx) this.active.delete(ctx.conversationId); });

@@ -33,8 +33,9 @@ export function mergeConsultationIssues(previous: RequirementIssue[] = [], hando
   const issues = new Map(previous.map((issue) => [issue.id, copy(issue)]));
   if (handoff && !handoff.resolved) for (const issue of handoff.issues ?? []) {
     const prior = issues.get(issue.id);
+    if (prior?.handoffId === handoff.id) continue;
     issues.set(issue.id, { ...prior, ...copy(issue), owner: issue.owner ?? "user", blocking: issue.blocking !== false,
-      status: prior?.handoffId === handoff.id ? prior.status : "open", current: true, handoffId: handoff.id });
+      status: "open", current: true, handoffId: handoff.id });
   }
   return [...issues.values()];
 }
@@ -135,15 +136,21 @@ export function preflightSchema(draft: RequirementDraft) {
     ] };
 }
 
+const obligationClauses = (text: string) => text.split(/[。；;，,！？!?\n]|\.\s+|并且|并(?!不|非|未)|同时|但(?:仍)?|而是|(?=(?:仍|还|也)(?:须|需|要|应当|必须))|\b(?:but|then)\b|\band\s+(?=verify|check|probe|test|open|launch)/iu);
+function excludesPageObligation(before: string, after: string) {
+  return /(?:不代表|不意味着|不等于|不替代|不取代|不包括|不包含|不涵盖|不要求|无需|无须)(?!不)|非激活阶段|\bdoes not (?:imply|replace|require)\b/iu.test(before)
+    || /^(?:的|视觉|画面|交互|现场|渲染|实测|检查|验收|和|与|及|手感|测试|验证|可用性|\s)*(?:(?:并非|不属于|不是|不在|不作为|不纳入)(?:本次)?激活|属于非激活阶段|(?:尚未|未经)(?:实际)?(?:验收|验证|观察)|(?:is )?not required (?:at|during) activation)/iu.test(after);
+}
+
 function prescribesPageAdapter(text: string) {
-  for (const clause of text.split(/[。；，,;!?！？\n]/u)) {
+  for (const clause of obligationClauses(text)) {
     const aliases = clause.replace(/\b(page-resources|node-check)\s*[(（/]\s*(?:page-resources|node-check)\b[）)]?/giu, "$1");
     for (const match of aliases.matchAll(/(?<![a-z0-9_-])(?:page-resources|node-check)(?![a-z0-9_-])/giu)) {
       const before = aliases.slice(0, match.index).replace(/[`"'“「（( ]+$/u, "");
       const after = aliases.slice(match.index + match[0].length).replace(/^[`"'”」）) ]+/u, "");
       const excluded = /(?:不(?:得|可|能|需要|要求)?|无需|禁止|避免|排除)(?:再|强制|支持)?(?:使用|采用|安排|指定|运行|执行|通过)?$|(?:without|exclude|(?:not|never)(?: require| use| run)?)$/iu;
       const inapplicable = /^(?:不适用|不可用|不支持|不应使用|不能用于|无须使用|is (?:not (?:applicable|required|used|supported)|unavailable))/iu;
-      if (excluded.test(before) || inapplicable.test(after)) continue;
+      if (excludesPageObligation(before, after) || excluded.test(before) && !/不(?:能|得|可)不/u.test(before) || inapplicable.test(after)) continue;
       // An adapter name in a historical note is not a current prescription.
       if (!before.trim() && !after.trim()
         || /(?:须|需|用|以|通过|运行|执行|编写|提供|增加|选择|安排|进行|依赖|指定|冻结|纳入|独立|适配器|工具|验收|测试|检查|require[ds]?|run|use|using|via|with|adapter(?:Id)?|kind)(?:\s+(?:an?|isolated|independent|frozen|the)|(?:独立|隔离|只读)的?)*[\s:=："']*$/iu.test(before)
@@ -153,20 +160,21 @@ function prescribesPageAdapter(text: string) {
   return false;
 }
 
-function requiresLivePageCheck(text: string) {
-  const surface = /window\s*\.\s*neuma\b(?:\.\w+)*|\b(?:iframe|browser|DOM)\b|浏览器(?:画面|渲染|交互)?|(?:页面|滑块)(?:画面|渲染|视觉|手感|交互)|(?:页面|助手)上下文(?:接口|桥)|(?:浮窗|浮动助手|悬浮助手|悬浮窗)(?:助手)?(?:的)?(?:上下文)?(?:接口|桥|交互|聊天|对话)?|floating[- ](?:assistant|chat)/iu;
+const pageSurface = /window\s*\.\s*neuma\b(?:\.\w+)*|\b(?:iframe|browser|DOM)\b|浏览器(?:画面|渲染|交互)?|(?:页面|滑块)(?:画面|渲染|视觉|手感|交互)|(?:页面|助手)上下文(?:接口|桥)|(?:浮窗|浮动助手|悬浮助手|悬浮窗)(?:助手)?(?:的)?(?:上下文)?(?:接口|桥|交互|聊天|对话)?|floating[- ](?:assistant|chat)/iu;
+function requiresLivePageCheck(text: string, includeRuntime = false) {
   const probe = /验证|检[查验测]|核[实对验]|验收|确认|测试|实测|探测|观察|启动|打开|渲染|加载|调用|可用|能否|是否|\b(?:verif(?:y|ication)|validate|checks?|probes?|tests?|launch|open|render(?:ing)?|exercise|available|works?)\b/iu;
   const laterStage = /runtime\/conversation|(?:留[到待给]|交[由给]|推迟至|在|由|defer(?:red)? to|\bat|\bduring)\s*(?:runtime\b|运行(?:时|期|阶段))|(?:运行时|运行期|运行阶段|\bruntime\b)\s*(?:再|才|由|观察|验证)|(?:在|待|等|当|由)用户(?:实际)?打开/iu;
-  const excluded = /(?:不(?:会|必|用|需要|要求|负责|应|得)?|无[须需]|禁止|避免|跳过)(?:在?激活(?:时|阶段)?)?(?:实际|现场|实时)?(?:验证|核验|检查|实测|探测|执行|启动|打开|调用|渲染)|\b(?:without|skip|never|no need to|(?:do(?:es)?|must|will|should) not)\s+(?:(?:a|the|live)\s+)*(?:browser|iframe|verif|check|test|prob|launch|open|render|invok)/iu;
+  const excluded = /(?:不(?:会|必|用|需要|要求|负责|应|得)?|无[须需]|禁止|避免|跳过)(?:在?激活(?:时|阶段)?)?(?:实际|现场|实时)?(?:验证|验收|测试|观察|核验|检查|实测|探测|执行|启动|打开|调用|渲染)|\b(?:without|skip|never|no need to|(?:do(?:es)?|must|will|should) not)\s+(?:(?:a|the|live)\s+)*(?:browser|iframe|verif|check|test|prob|launch|open|render|invok)/iu;
   const artifact = /清单|哈希|摘要|静态资源|版本绑定|manifest|sha-?256|resource hash|delivery binding/iu;
-  return text.split(/[。；;，,！？!?\n]|\.\s+|并且?|同时|但(?:仍)?|\b(?:but|then)\b|\band\s+(?=verify|check|probe|test|open|launch)/iu).some(clause => {
-    const target = surface.exec(clause);
+  return obligationClauses(text).some(clause => {
+    const target = pageSurface.exec(clause);
     if (!target) return false;
+    const before = clause.slice(0, target.index), after = clause.slice(target.index + target[0].length);
     // A stage decision may also explain what activation excludes or defers to the user.
-    if (excluded.test(clause) || laterStage.test(clause) || /(?:旧报告|历史记录)(?:提到|记载)/u.test(clause)) return false;
+    if (excludesPageObligation(before, after) || excluded.test(before + target[0]) && !/不(?:能|得|可)不/u.test(before)
+      || !includeRuntime && laterStage.test(clause) || /(?:旧报告|历史记录)(?:提到|记载)/u.test(clause)) return false;
     // A browser asset or a declaration in the manifest can be verified without executing it.
     if (artifact.test(clause) && !/实际(?:渲染|调用)|打开|启动|调用|实测|\b(?:live|launch|open|invoke)\b/iu.test(clause)) {
-      const before = clause.slice(0, target.index), after = clause.slice(target.index + target[0].length);
       if (!artifact.test(before) || !/(?:和|与|及|\band)\s*$/iu.test(before) || artifact.test(after)) return false;
     }
     return probe.test(clause) || clause.trim() === target[0];
@@ -180,12 +188,37 @@ function checkDeferredPageObligation(draft: RequirementDraft | undefined,
   if (draft.interaction.page && issue.stage === "activation") {
     const path = fields.find(([, text]) => typeof text === "string" && requiresLivePageCheck(text))?.[0];
     if (path) throw Object.assign(new Error(`${issue.id} ${path}：请按托管页面的实际验证阶段拆分义务并保留业务目标。\n${HOSTED_PAGE_VERIFICATION}`),
-      { reason: "activation_live_page_check", path });
+      { reason: "activation_live_page_check", path, issueId: issue.id });
   }
   if (draft.interaction.page !== false || issue.stage !== "development" && issue.stage !== "activation") return;
   const path = fields.find(([, text]) => prescribesPageAdapter(text))?.[0]
     ?? (Array.isArray(issue.checks) && issue.checks.length <= SYSTEM_REQUIREMENT_CHECKS.length && issue.checks.some(ref => ref === "node-check" || ref === "page-resources") ? "issues[].checks" : null);
-  if (path) throw Object.assign(new Error(`${issue.id} ${path}：${PAGE_ADAPTER_REMEDY}`), { reason: "page_adapter_incompatible", path });
+  if (path) throw Object.assign(new Error(`${issue.id} ${path}：${PAGE_ADAPTER_REMEDY}`), { reason: "page_adapter_incompatible", path, issueId: issue.id });
+}
+
+// The ledger owns identity, resolution and the original obligation. Only the candidate submits new prose.
+export function currentPreflightIssues(previous: RequirementIssue[], submitted: RequirementIssue[], draft: RequirementDraft) {
+  const known = new Map(previous.map(issue => [issue.id, issue]));
+  const allowed = new Set(preflightRequirementIds(draft));
+  for (const issue of submitted) {
+    const prior = known.get(issue.id);
+    if (!prior) { known.set(issue.id, issue); continue; }
+    if (prior.requirementIds.some(id => allowed.has(id) && !issue.requirementIds.includes(id)))
+      throw Object.assign(new Error(`${issue.id} 修订正文时须保留仍有效的需求引用`),
+        { reason: "issue_reference_lost", path: "issues[].requirementIds", issueId: issue.id });
+    if (draft.interaction?.page && prior.owner === "system" && prior.stage === "activation"
+      && (prior.question !== issue.question || prior.impact !== issue.impact)
+      && requiresLivePageCheck(`${prior.question}\n${prior.impact}`)
+      && !submitted.some(item => (item.stage === "runtime" || item.owner === "runtime")
+        && item.requirementIds.some(ref => issue.requirementIds.includes(ref)) && requiresLivePageCheck(`${item.question}\n${item.impact}`, true)))
+      throw Object.assign(new Error(`${issue.id} 原有现场交互义务须交给引用相应需求的运行期检查`),
+        { reason: "runtime_obligation_missing", path: "issues", issueId: issue.id });
+    const current = { ...prior, ...issue };
+    if (!issue.stage) delete current.stage;
+    if (!issue.checks) delete current.checks;
+    known.set(issue.id, current);
+  }
+  return known;
 }
 
 export function validatePreflight(input: unknown, draft: RequirementDraft, options: { allowLegacySystemStage?: boolean } = {}): PreflightAssessment {
@@ -212,20 +245,21 @@ function readPreflight(input: unknown, draft: RequirementDraft, { allowLegacySys
   }
   const issues = (value.issues as unknown[]).map((input): RequirementIssue => {
     const issue = objectFields(input);
+    const reject = (message: string) => Object.assign(new Error(message), { issueId: issue.id });
     if (typeof issue.id !== "string" || !ID.test(issue.id) || issueIds.has(issue.id) || !member(owners, issue.owner)
       || typeof issue.blocking !== "boolean" || !message(issue.question, 1000) || !message(issue.impact)
-      || !references(issue.requirementIds)) throw new Error("架构预评估问题格式无效");
-    if (issue.owner === "runtime" && issue.blocking) throw new Error("运行时输入问题不能阻断创建");
+      || !references(issue.requirementIds)) throw reject("架构预评估问题格式无效");
+    if (issue.owner === "runtime" && issue.blocking) throw reject("运行时输入问题不能阻断创建");
     if (issue.owner === "system" && issue.stage === undefined && !allowLegacySystemStage)
-      throw new Error("系统问题必须明确当前或后续阶段");
+      throw reject("系统问题必须明确当前或后续阶段");
     if (issue.stage !== undefined && (!member(stages, issue.stage) || issue.stage !== "requirements" && issue.blocking
       || issue.owner === "user" && issue.stage !== "requirements" || issue.owner === "runtime" && issue.stage !== "runtime"))
-      throw new Error("问题阶段或当前阻断状态不一致");
+      throw reject("问题阶段或当前阻断状态不一致");
     if (submission) checkDeferredPageObligation(draft, { id: issue.id, owner: issue.owner, stage: issue.stage,
       question: issue.question, impact: issue.impact, checks: issue.checks });
     if (issue.checks !== undefined && (issue.owner !== "system" || !Array.isArray(issue.checks)
       || !issue.checks.length || issue.checks.length > SYSTEM_REQUIREMENT_CHECKS.length || new Set(issue.checks).size !== issue.checks.length
-      || issue.checks.some((reference) => !systemChecks.has(reference)))) throw new Error("系统核实引用必须来自受控检查目录，且只用于系统问题");
+      || issue.checks.some((reference) => !systemChecks.has(reference)))) throw reject("系统核实引用必须来自受控检查目录，且只用于系统问题");
     issueIds.add(issue.id);
     return { id: issue.id, owner: issue.owner as RequirementIssue["owner"], blocking: issue.blocking, question: issue.question.trim(), impact: issue.impact.trim(), requirementIds: [...issue.requirementIds],
       ...(issue.checks ? { checks: [...issue.checks as string[]] } : {}), ...(issue.stage ? { stage: issue.stage as NonNullable<RequirementIssue["stage"]> } : {}) };
@@ -263,7 +297,7 @@ export function consultationGate(draft: RequirementDraft, consultation: Consulta
   return { allowed: true, requirementHash, platformHash: assessment.platformHash, assessmentId: assessment.id };
 }
 
-export function validateIssueDecisions(input: unknown = [], { issues = [], evidenceMessages = [], verification = [], derivations = [], draft, allowPendingVerification = false }: { draft?: RequirementDraft; issues?: RequirementIssue[]; evidenceMessages?: EvidenceMessage[]; verification?: SystemCheck[]; derivations?: RequirementDerivation[]; allowPendingVerification?: boolean } = {}): IssueDecision[] {
+export function validateIssueDecisions(input: unknown = [], { issues = [], originalIssues, evidenceMessages = [], verification = [], derivations = [], draft, allowPendingVerification = false }: { draft?: RequirementDraft; issues?: RequirementIssue[]; originalIssues?: ReadonlyMap<string, RequirementIssue>; evidenceMessages?: EvidenceMessage[]; verification?: SystemCheck[]; derivations?: RequirementDerivation[]; allowPendingVerification?: boolean } = {}): IssueDecision[] {
   const decisions = input;
   if (!Array.isArray(decisions) || decisions.length > 120) throw new Error("问题解决记录格式无效");
   const known = new Map(issues.map((issue) => [issue.id, issue]));
@@ -272,48 +306,51 @@ export function validateIssueDecisions(input: unknown = [], { issues = [], evide
   return (decisions as unknown[]).map((input): IssueDecision => {
     const decision = objectFields(input);
     const previous = known.get(typeof decision.issueId === "string" ? decision.issueId : "");
+    const reject = (message: string) => Object.assign(new Error(message), { issueId: decision.issueId });
     if (!previous || seen.has(decision.issueId) || !member(["open", "resolved", "reopened"], decision.status)
       || !message(decision.reason) || !Array.isArray(decision.evidence) || decision.evidence.length > 12)
-      throw new Error("问题解决记录缺少对应问题或依据");
+      throw reject("问题解决记录缺少对应问题或依据");
     const owner = decision.owner ?? previous.owner;
     const calculated = derivations.filter((item) => item.issueId === decision.issueId);
     if (decision.derivationIds !== undefined && (owner !== "system" || !Array.isArray(decision.derivationIds) || !decision.derivationIds.length
       || decision.derivationIds.length > 2 || new Set(decision.derivationIds).size !== decision.derivationIds.length
       || decision.derivationIds.some((id) => !calculated.some((item) => item.id === id)))
       || owner === "system" && calculated.some((item) => !(isArray(decision.derivationIds) && decision.derivationIds.includes(item.id))))
-      throw new Error("计算复核必须引用同问题的有效推导编号");
-    if (owner === "system" && decision.stage === undefined) throw new Error("系统决定必须明确当前或后续阶段");
+      throw reject("计算复核必须引用同问题的有效推导编号");
+    if (owner === "system" && decision.stage === undefined) throw reject("系统决定必须明确当前或后续阶段");
     if (!member(["user", "system", "runtime"], owner) || owner === "runtime" && decision.status !== "open"
       || owner === "system" && decision.status !== "open" && !(decision.status === "resolved" && decision.stage === "requirements"))
-      throw new Error("技术事项关闭必须明确当前阶段并有可信核实，运行时事项不能冒充已执行");
-    if (owner === "system" && decision.status === "resolved" && previous.owner === "system" && deferredStage(previous.stage))
-      throw new Error("后续验收事项不能以平台事实核实关闭");
+      throw reject("技术事项关闭必须明确当前阶段并有可信核实，运行时事项不能冒充已执行");
+    const original = originalIssues?.get(previous.id) ?? previous;
+    if (decision.status === "resolved" && [original, previous].some(issue => issue.owner === "system" && deferredStage(issue.stage)))
+      throw reject("后续验收事项不能以平台事实核实关闭");
     if (decision.stage !== undefined && (!member(stages, decision.stage) || owner === "user" && decision.stage !== "requirements"
-      || owner === "runtime" && decision.stage !== "runtime")) throw new Error("问题阶段归属无效");
+      || owner === "runtime" && decision.stage !== "runtime")) throw reject("问题阶段归属无效");
     checkDeferredPageObligation(draft, { ...previous, owner, stage: decision.stage }, decision.reason);
     if (decision.checks !== undefined && (owner !== "system" || !Array.isArray(decision.checks) || !decision.checks.length
       || new Set(decision.checks).size !== decision.checks.length || decision.checks.some((reference) => !systemChecks.has(reference))))
-      throw new Error("阶段核实只能引用受控平台检查");
+      throw reject("阶段核实只能引用受控平台检查");
     if (owner === "system" && (deferredStage(decision.stage) || decision.status === "resolved")) {
-      if (!decision.checks?.length || !previous.requirementIds?.length) throw new Error("后续验收义务必须绑定需求和平台核实引用");
+      if (!decision.checks?.length || !previous.requirementIds?.length) throw Object.assign(new Error("后续验收义务必须绑定需求和平台核实引用"),
+        { reason: "stage_requirement_missing", path: !previous.requirementIds?.length ? "issues[].requirementIds" : "decisions[].checks", issueId: previous.id });
       const proof = verification.find((check) => check.id === decision.issueId && check.status === "verified");
       if (!allowPendingVerification && (!proof || !proof.evidence.some((entry) => entry.source === "platform")
         || decision.checks.some((reference) => !proof.evidence.some((entry) => entry.reference === reference))))
-        throw new Error("尚未核实当前平台可承载，不能把真实能力缺口后移到研发或激活");
+        throw reject("尚未核实当前平台可承载，不能把真实能力缺口后移到研发或激活");
     }
-    if (owner === "system" && decision.evidence.length) throw new Error("系统事实只能通过checks引用，evidence必须为空数组");
+    if (owner === "system" && decision.evidence.length) throw reject("系统事实只能通过checks引用，evidence必须为空数组");
     seen.add(decision.issueId);
     const evidence = (decision.evidence as unknown[]).map((input) => {
       const ref = objectFields(input);
       const entry = messages.get(typeof ref.messageId === "string" ? ref.messageId : "");
       if (!entry || !["user", "measurement"].includes(entry.role) || !message(ref.quote, 4000) || !entry.content.includes(ref.quote))
-        throw new Error("问题解决依据无法核对，不能把建议或虚构回答当作决定");
+        throw reject("问题解决依据无法核对，不能把建议或虚构回答当作决定");
       return { messageId: entry.id, quote: ref.quote };
     });
-    if (decision.status !== "open" && owner !== "system" && !evidence.length) throw new Error("关闭或重新打开问题必须保留实际依据");
-    if (previous.status === "resolved" && previous.owner === "user" && owner === "user" && decision.status !== "resolved") {
-      if (decision.status !== "reopened" || !evidence.some((ref) => !(previous.resolution?.evidenceIds ?? []).includes(ref.messageId)))
-        throw new Error("已解决问题只有出现相关新依据才能重新打开");
+    if (decision.status !== "open" && owner !== "system" && !evidence.length) throw reject("关闭或重新打开问题必须保留实际依据");
+    if (original.status === "resolved" && original.owner === "user" && owner === "user" && decision.status !== "resolved") {
+      if (decision.status !== "reopened" || !evidence.some((ref) => !(original.resolution?.evidenceIds ?? []).includes(ref.messageId)))
+        throw reject("已解决问题只有出现相关新依据才能重新打开");
     }
     return { issueId: previous.id, status: decision.status as IssueDecision["status"], reason: decision.reason.trim(), evidence,
       ...(decision.owner ? { owner: decision.owner as RequirementIssue["owner"] } : {}), ...(decision.stage ? { stage: decision.stage as NonNullable<RequirementIssue["stage"]> } : {}),
@@ -335,7 +372,7 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
     && currentGate.reason !== "assessment_invalid") return next;
   onProgress?.({ type: "status", phase: "preflight", label: "正在核对实现方式与交付要求…" });
   const id = `pre_${contentHash({ requirementHash, platformHash, requestId, revision: next.revision }).slice(0, 32)}`;
-  let assessment: SavedAssessment, observedDiagnostic: unknown;
+  let assessment: SavedAssessment, observedDiagnostic: unknown, validationStartedAt = Date.now();
   try {
     if (typeof preflight !== "function") throw Object.assign(new Error("需求预评估尚未配置，请重试或检查模型设置"), { reason: "preflight_unavailable" });
     const response = await preflight({ draft: copy(draft), platform: copy(platform ?? {}),
@@ -344,20 +381,29 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
       ...(next.notes?.length ? { consultationNotes: copy(next.notes) } : {}),
       ...(verificationContext ? { verificationContext: copy(verificationContext) } : {}),
       maxTurns: 6, maxResearch: 2, research, verifySystemIssues, signal });
+    validationStartedAt = Date.now();
     observedDiagnostic = safePreflightDiagnostic(response.preflightDiagnostic);
     const result = validatePreflight(response, draft);
     if (response.reviewedIssues !== undefined && (!Array.isArray(response.reviewedIssues) || response.reviewedIssues.length > 120))
       throw new Error("问题复核记录格式无效");
-    const historicalIds = new Set(next.issues.map((issue) => issue.id));
-    // Historical questions keep their original references; model copies cannot replace the trusted ledger.
-    const reviewedIssues = ((response.reviewedIssues ?? []) as unknown[]).filter((issue) => !historicalIds.has(String(objectFields(issue).id)))
-      .flatMap((input) => { const issue = objectFields(input); return validatePreflight({ ...result,
-        verdict: issue.blocking ? issue.owner === "user" ? "needs_input" : "blocked" : "sufficient", issues: [issue] }, draft).issues; });
-    const knownIssues = [...next.issues];
-    for (const issue of [...result.issues, ...reviewedIssues]) if (!knownIssues.some((old) => old.id === issue.id)) knownIssues.push(issue);
+    const historicalIds = new Set(next.issues.map(issue => issue.id));
+    const readIssue = (input: unknown) => { const issue = objectFields(input); return validatePreflight({ ...result,
+      verdict: issue.blocking ? issue.owner === "user" ? "needs_input" : "blocked" : "sufficient", issues: [issue] }, draft).issues[0]!; };
+    const revisions = response.candidateRevisions ?? [];
+    if (!Array.isArray(revisions) || revisions.length > 120) throw new Error("本轮候选修订格式无效");
+    const closedRevisions = revisions.map(readIssue);
+    if (new Set(closedRevisions.map(issue => issue.id)).size !== closedRevisions.length || closedRevisions.some(issue =>
+      !historicalIds.has(issue.id) || result.issues.some(item => item.id === issue.id)
+      || !response.issueDecisions?.some(item => item.issueId === issue.id && item.status === "resolved")))
+      throw new Error("收起的候选修订必须对应本轮独立关闭的原问题");
+    // A review copy alone cannot replace the original issue or its references.
+    const reviewedIssues = response.reviewedIssues?.filter(issue => !historicalIds.has(String(objectFields(issue).id))).map(readIssue) ?? [];
+    const currentById = currentPreflightIssues([...next.issues, ...reviewedIssues], [...result.issues, ...closedRevisions], draft);
+    const knownIssues = [...currentById.values()];
     const derivations = response.derivations === undefined ? [] : validateRequirementDerivations(response.derivations, {
-      draft, platform, issues: [...knownIssues, ...reviewedIssues], requirementIds: preflightRequirementIds(draft), verification: response.systemChecks ?? [], signal });
-    const decisions = validateIssueDecisions(response.issueDecisions, { draft, issues: knownIssues, evidenceMessages: next.evidenceMessages,
+      draft, platform, issues: knownIssues, requirementIds: preflightRequirementIds(draft), verification: response.systemChecks ?? [], signal });
+    const originalIssues = new Map(next.issues.map(issue => [issue.id, issue]));
+    const decisions = validateIssueDecisions(response.issueDecisions, { draft, issues: knownIssues, originalIssues, evidenceMessages: next.evidenceMessages,
       verification: response.systemChecks ?? [], derivations });
     for (const historical of next.issues.filter((issue) => issue.blocking && issue.status !== "resolved" && issue.current !== false)) {
       const current = result.issues.find((issue) => issue.id === historical.id);
@@ -366,19 +412,19 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
       const deferred = decision?.status === "open" && (owner === "runtime" || deferredStage(decision.stage))
         && current?.owner === owner && !current.blocking && current.stage === decision.stage;
       if (!current?.blocking && decision?.status !== "resolved" && !deferred)
-        throw new Error("未解决的当前阻断问题不能从评估中省略或静默降级");
+        throw Object.assign(new Error("未解决的当前阻断问题不能从评估中省略或静默降级"), { issueId: historical.id });
     }
-    for (const issue of knownIssues.filter((item) => item.owner === "system"
+    for (const issue of knownIssues.filter((item) => (item.owner === "system" || originalIssues.get(item.id)?.owner === "system")
       && (result.issues.some((current) => current.id === item.id) || item.status !== "resolved" && item.current !== false))) {
       const decision = decisions.find((item) => item.issueId === issue.id);
       const current = result.issues.find((item) => item.id === issue.id);
-      if (!decision || current?.owner === "system" && ((decision.owner ?? issue.owner) !== "system"
+      if (!decision || deferredStage(originalIssues.get(issue.id)?.stage ?? issue.stage) && !current || current?.owner === "system" && ((decision.owner ?? issue.owner) !== "system"
         || decision.stage !== current.stage || decision.status === "resolved"))
-        throw new Error("系统事项必须逐项独立复核并保留阶段交接");
+        throw Object.assign(new Error("系统事项必须逐项独立复核并保留阶段交接"), { issueId: issue.id });
     }
     for (const decision of decisions) {
       if (decision.status === "resolved" && result.issues.some((issue) => issue.id === decision.issueId && issue.blocking))
-        throw new Error("已解决问题不能同时作为阻断问题");
+        throw Object.assign(new Error("已解决问题不能同时作为阻断问题"), { issueId: decision.issueId });
     }
     signal?.throwIfAborted();
     const measurements = (response.systemChecks ?? []).filter((check) => check.status === "verified").flatMap((check) =>
@@ -390,9 +436,15 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
     const evaluatedEvidenceHash = consultationEvidenceHash(next);
     const deferredIssues = (response.deferredIssues ?? []).map((issue) => ({ ...copy(issue),
       stageDecision: { ...copy(issue.stageDecision), assessmentId: id } }));
-    for (const issue of deferredIssues) checkDeferredPageObligation(draft, issue, issue.stageDecision.reason);
+    for (const issue of deferredIssues) {
+      const current = result.issues.find(item => item.id === issue.id);
+      if (!current || current.question !== issue.question || current.impact !== issue.impact
+        || JSON.stringify(current.requirementIds) !== JSON.stringify(issue.requirementIds))
+        throw Object.assign(new Error("后续交接正文与本轮候选不一致"), { reason: "stage_binding_invalid", path: "deferredIssues", issueId: issue.id });
+      checkDeferredPageObligation(draft, issue, issue.stageDecision.reason);
+    }
     validateDeferredAssessment({ id, ...result, deferredIssues, ...(derivations.length ? { derivations, issueDecisions: decisions, systemChecks: response.systemChecks ?? [] } : {}) },
-      draft, { platform, issues: [...knownIssues, ...reviewedIssues], evidenceMessages: next.evidenceMessages });
+      draft, { platform, issues: knownIssues, evidenceMessages: next.evidenceMessages });
     assessment = { id, requestId, requirementHash, platformHash, evidenceHash: evaluatedEvidenceHash, ...result, systemReviewVersion: 1,
       ...(observedDiagnostic ? { diagnostic: observedDiagnostic } : {}),
       ...(response.systemProgress?.length ? { systemProgress: copy(response.systemProgress) } : {}),
@@ -400,7 +452,7 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
       ...(derivations.length ? { derivations } : {}),
       ...(decisions.length ? { issueDecisions: decisions } : {}),
       ...(response.systemChecks ? { systemChecks: copy(response.systemChecks) } : {}), createdAt: new Date().toISOString() };
-    const ledger = new Map<string, RequirementIssue>(next.issues.map((issue) => [issue.id, { ...issue, current: false }]));
+    const ledger = new Map<string, RequirementIssue>(next.issues.map(issue => [issue.id, { ...currentById.get(issue.id)!, current: false }]));
     for (const issue of result.issues) ledger.set(issue.id, { ...ledger.get(issue.id), ...issue, status: "open", current: true, requirementHash });
     for (const decision of decisions) {
       const issue = ledger.get(decision.issueId) ?? knownIssues.find((item) => item.id === decision.issueId)!;
@@ -423,10 +475,14 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
     signal?.throwIfAborted();
     const diagnostic = safePreflightDiagnostic(error.preflightDiagnostic ?? observedDiagnostic);
     if (diagnostic && !error.preflightDiagnostic) { const rejection = preflightRejection(error, "stage_binding_invalid");
-      diagnostic.events.push({ turn: diagnostic.modelTurns, role: "controller", ...rejection, issueIds: [] }); }
+      diagnostic.events.push({ turn: diagnostic.modelTurns, role: "controller", ...rejection,
+        issueIds: typeof error.issueId === "string" && ID.test(error.issueId) ? [error.issueId] : [],
+        startedAt: new Date(validationStartedAt).toISOString(), durationMs: Math.max(0, Date.now() - validationStartedAt) }); }
     assessment = { id, requestId, requirementHash, platformHash, evidenceHash,
       ...(diagnostic ? { diagnostic } : {}), failure: String(error.reason ?? objectFields(error.diagnostic).reason ?? "preflight_failed"),
-      message: "需求预评估未完成，请重试；已整理的需求保留。", createdAt: new Date().toISOString() };
+      message: error.reason === "preflight_field_uneditable" ? "需求预评估暂停，校验所需字段超出模型的提交权限，请检查宿主核实结果与校验归属。"
+        : error.reason === "candidate_repair_exhausted" ? "需求预评估暂停，候选正文仍需修订，本轮已没有完整修订和复核的额度。"
+        : "需求预评估未完成，请重试；已整理的需求保留。", createdAt: new Date().toISOString() };
   }
   next.assessments = [...next.assessments, assessment].slice(-30);
   next.revision++;

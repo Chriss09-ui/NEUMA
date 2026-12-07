@@ -41,8 +41,8 @@ interface FixtureEvent {
 }
 interface EventsTarget { dispatchEvent(event: FixtureEvent): Promise<unknown[]> }
 function setup(source: string, request: (path: string, options?: RequestInit) => unknown,
-  initialStorage: [string, string][] = [], { confirm = (_message: string) => false, panelMotion = false, reduceMotion = false, richText }:
-  { confirm?: (message: string) => boolean; panelMotion?: boolean; reduceMotion?: boolean;
+  initialStorage: [string, string][] = [], { confirm = (_message: string) => false, panelMotion = false, reduceMotion = false, richText, nativeOperations = false }:
+  { confirm?: (message: string) => boolean; panelMotion?: boolean; reduceMotion?: boolean; nativeOperations?: boolean;
     richText?: (container:RichElement, content:string, document:RichDocument)=>void } = {}) {
   class Events {
     declare parent: Element | null | undefined;
@@ -186,7 +186,7 @@ function setup(source: string, request: (path: string, options?: RequestInit) =>
     resolveAgentAvatar,
     renderGroupAvatar: (target: Element|null|undefined, group: { memberIds?: string[]|undefined; }|null|undefined, members: DisplayAgent[]|undefined) => renderGroup(target, group, members, { document }),
     createSelectMenu, createSidebarHistory, createGroupMentionComposer,
-    observeOperation, fetch: source.includes(mainSource) ? mainOperationFixture(async (path, options) => { const response = await request(path, options); assert.ok(response instanceof Response); return response; }) : request, Response, ReadableStream, TextDecoder, TextEncoder, AbortController, structuredClone, URL, Blob,
+    observeOperation, fetch: source.includes(mainSource) && !nativeOperations ? mainOperationFixture(async (path, options) => { const response = await request(path, options); assert.ok(response instanceof Response); return response; }) : request, Response, ReadableStream, TextDecoder, TextEncoder, AbortController, structuredClone, URL, Blob,
     setTimeout: panelMotion ? (callback: () => unknown) => timeouts.push(callback) : setTimeout,
     clearTimeout: panelMotion ? (id: number) => clearedTimeouts.add(id) : clearTimeout,
     localStorage: { getItem: (key: string) => stored.get(key) || null, setItem: (key: string, value: string) => stored.set(key, value) },
@@ -2998,6 +2998,35 @@ test("服务器已取消或明确失败后主动重发使用新请求，取消�
     await ui.submit("main-chat-form"); await settle();
     assert.equal(writes.length, 2); assert.notEqual(writes[0]!.mutationId, writes[1]!.mutationId);
     assert.equal(writes[0]!.message, writes[1]!.message); assert.match(ui.text("main-messages"), /新的请求已完成/);
+  }
+});
+
+test("确认被拦截时当轮与重载均在同一条用户消息之后显示原因", async () => {
+  const id = "main-one", hint = "草稿已保存，还有待澄清项，本次确认未生效。";
+  const previous = { id: "earlier", role: "assistant", content: "要在哪里输入公式？", status: "complete" };
+  const messages = [previous], diagnostic = { stage: "input", reason: "requirement_not_ready", message: hint };
+  const conversation = { id, version: 2, title: "公式需求", messages };
+  let mutationId = "";
+  const ui = setup(mainSource, async (path, options = {}) => {
+    if (path.endsWith("/operations")) {
+      mutationId = JSON.parse(String(options.body)).mutationId;
+      messages.push({ id: "u", role: "user", content: "确认", status: "sent" },
+        Object.assign({ id: "a", role: "assistant", content: "", status: "failed" }, { diagnostic }));
+    }
+    if (path.includes("/operations")) return Response.json({
+      operation: { version: 1, domain: "main", ownerId: id, operationId: mutationId, generation: "a" }, cursor: "done", changed: true,
+      snapshot: { status: "failed", reason: diagnostic.reason, inputRejected: true, error: hint,
+        conversation, reply: "", actions: [], sources: [], context: null },
+    });
+    return Response.json(path === "/api/main/conversations" ? { conversations: [conversation] } : { conversation });
+  }, [], { nativeOperations: true });
+  await ui.route({ page: "chat" }); await settle();
+  ui.get("main-message").value = "确认"; await ui.submit("main-chat-form"); await settle();
+  for (const reload of [false, true]) {
+    if (reload) { await ui.route({ page: "chat" }); await settle(); }
+    assert.deepEqual(ui.get("main-messages").children.map(row => row.dataset.messageId), ["earlier", "u", "a"]);
+    assert.match(ui.text("main-messages"), /要在哪里输入公式？.*确认.*草稿已保存/s);
+    assert.ok(ui.text("main-messages").includes(hint)); assert.equal(ui.text("main-error"), "");
   }
 });
 

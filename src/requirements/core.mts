@@ -440,19 +440,24 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
       validateTaskSpecTransition(previousDraft.taskSpec, result.draft.taskSpec, consultation.evidenceMessages, message);
     }
     catch (error) { throw new ProviderError(String(objectFields(error).message), { stage: "llm", reason: "invalid_evidence" }); }
+    const gap = result.diagnostic.decision.selectedGap;
+    if (result.status === "needs_input" && result.question && gap !== "none" && GAP_SET.has(gap)) {
+      result.consultation = consultation;
+      result.confirmationGate = { allowed: false, reason: "needs_input", message: result.question };
+      result.confirmed = false;
+      result.confirmationQuestion = null;
+      return result;
+    }
     const actualPlatform = platform ?? await getPlatform?.({ draft: result.draft, message }) ?? {};
-    const hasOutline = (["goal", "inputSource", "task", "deliverable"] as const).every((key) => result.draft[key]?.value);
-    result.consultation = hasOutline ? await evaluateConsultation({ draft: result.draft, consultation,
+    result.consultation = await evaluateConsultation({ draft: result.draft, consultation,
       platform: actualPlatform, requestId, preflight, research: research ?? providerResearch, verifySystemIssues,
-      verificationContext: normalizeVerificationContext(verificationContext), signal, onProgress }) : consultation;
+      verificationContext: normalizeVerificationContext(verificationContext), signal, onProgress });
     signal?.throwIfAborted();
     const gate = consultationGate(result.draft, result.consultation, actualPlatform);
     result.confirmationGate = gate;
     if (!gate.allowed) {
       result.confirmed = false; result.status = "needs_input"; result.confirmationQuestion = null;
-      result.question = !hasOutline && gate.reason === "assessment_missing"
-        ? result.question || decideNext(result.draft).question || gate.message
-        : ["needs_input", "critical_requirement_unknown"].includes(gate.reason)
+      result.question = ["needs_input", "critical_requirement_unknown"].includes(gate.reason)
           ? gate.issue?.question ?? result.question ?? gate.message : gate.message;
       result.summary = summaryFor(result.draft, "needs_input");
     } else if (result.confirmed) {

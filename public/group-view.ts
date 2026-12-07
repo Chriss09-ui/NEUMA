@@ -160,7 +160,10 @@ export function messageRow(message: GroupMessageView, { attachmentUrl, bubble = 
     body.classList.toggle("streaming", message.status === "running" && Boolean(content));
   }
   row.append(body);
-  if (["failed", "error", "cancelled", "interrupted"].includes(message.status!)) row.append(node("p", "muted-note small", taskLabels[message.status!] || "回复未完成"));
+  if (["failed", "error", "cancelled", "interrupted"].includes(message.status!)) {
+    const hint = message.diagnostic?.stage === "input" && typeof message.diagnostic.message === "string" && message.diagnostic.message;
+    row.append(node("p", "muted-note small", hint || taskLabels[message.status!] || "回复未完成"));
+  }
   row.append(internalLinks(message.content, [...(message.actions || []), ...(message.sources || [])]));
   return row;
 }

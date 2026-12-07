@@ -79,6 +79,9 @@ export function createCollaborationApi(request: BrowserRequest = fetch): Collabo
           return snapshot.status !== "running";
         },
       });
+      if (result.status === "failed" && result.inputRejected) {
+        return { reply: result.reply, conversation: result.conversation, context: result.context, actions: [], sources: [] };
+      }
       if (result.status !== "complete") {
         const error: FrontendError = new Error(result.error || "回复未完成，已保存的内容保留。"); error.reason = result.reason || result.status; throw error;
       }

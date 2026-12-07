@@ -24,9 +24,13 @@
 
 ## 二、节点 1：需求澄清与确认（`src/requirements/`）
 
-> 收：用户消息 + 材料 + 每轮服务端评估 → 出：需求草稿 `RequirementDraft` + 任务规格 `TaskSpecV1` + 确认回执 `RequirementReceipt`。持久化：`.neuma/agents/<id>/requirements.json`。流向：确认后把 `draft` + `requirements[]` + `deferredVerifications` 交给架构层。
+> 收：用户消息 + 材料 + 业务澄清后的技术预评估 → 出：需求草稿 `RequirementDraft` + 任务规格 `TaskSpecV1` + 确认回执 `RequirementReceipt`。主对话草稿和请求保存在 `.neuma/main/conversations/<id>.json`，确认后的正式需求保存在 `.neuma/agents/<id>/requirements.json`。流向：确认后把 `draft` + `requirements[]` + `deferredVerifications` 交给架构层。
 
-需求草拟首轮、实现预审和独立复核接收同源的交付与验证边界。系统后移事项保留阶段和可观察目标。新草稿 `interaction.page=false` 时，研发或激活义务指定 `page-resources` 或 `node-check` 会收到 `page_adapter_incompatible`、字段位置和改写说明。对 `page=true`，新的系统激活义务若要求实测浏览器或浮窗桥，程序返回 `activation_live_page_check`，指向 `issues[].question`、`issues[].impact` 或 `decisions[].reason`，并给出三个阶段的修正依据。历史评估、确认回执和交接按冻结版本读取。[三层能力边界](../ARCHITECTURE.md#42-平台契约与能力目录)
+草稿和原话校验通过后，控制器先执行 `decideNext`，综合结构化 `unresolved`、模型建议和回答复核得出当前追问。例如 `unresolved=["task"]` 且用户尚未决定在哪里输入公式，控制器直接返回问题，`confirmationGate.allowed=false`。业务选择明确后才做技术预评估。仅剩系统核实项时，原会话可用“继续”续查；通过后展示待确认版本。
+
+候选提交 `issues[].question` 和 `issues[].impact`。同编号修订保留仍有效的需求引用，复核收到当前正文和有改动的原义务 `knownIssues[].revisedFrom`，控制器以同一正文核验并交接。当有修订的旧问题在本轮被独立关闭时，服务商通过内部字段 `candidateRevisions` 将候选正文交给控制器登记。托管页面激活时可核对清单与资源哈希。“尚不代表浏览器视觉和交互已验收”属于范围说明。要求激活时现场打开浏览器或调用浮窗桥会触发 `activation_live_page_check`，修订须把原现场义务交到引用对应需求的运行期事项。对没有托管页面的交付，研发或激活义务指定页面适配器会触发 `page_adapter_incompatible`。[平台与验证边界](../ARCHITECTURE.md#42-平台契约与能力目录)
+
+独立复核只提交 `decisions[]`。决定理由由复核者修正，问题正文退给候选后重新独立复核。遇到宿主专有字段或剩余额度不足时停止。拒绝事件记录 `reason`、`paths`、可定位的 `issueIds`、`startedAt` 和 `durationMs`。旧评估、回执和诊断按原版本读取。[实盘回放与测试记录](history/requirements-preflight-replay-2026-12-07.md)
 
 ### 1.1 输入（最全形态）
 
@@ -34,9 +38,9 @@
 | --- | --- | --- | --- |
 | `message` | string（≤12000 字符） | 用户当前消息正文 | `"帮我做一个合同审查助手，每次上传合同 PDF，提取关键条款并输出风险清单"` |
 | `attachments[]` | 材料引用（≤10 项） | 本条消息引用的上传材料 ID | `["mat-8f3a2b"]` |
-| `history` | 对话历史 | 此前澄清轮次（服务端保存，不重算） | 上一轮追问"每次大约处理多少份合同？" |
+| `evidenceMessages[]` | `{id,role,content}` | 主对话本轮原话和近期成功请求的消息，可另附实际测量；失败、被拒、取消及偏好回合保留在审计历史 | 用户回复“每次最多 20 份” |
 | `assessment` | `PreflightAssessment`（服务端生成） | 本轮交付前评估，见 1.2 输出表 | `verdict:"sufficient"` |
-| `systemChecks[]` | `SystemCheck` | 平台可信只读检查结果（平台事实，不交给用户回答） | `{ id:"chk-pdf", status:"passed", message:"PDF 渲染可用", evidence:[…] }` |
+| `systemChecks[]` | `SystemCheck` | 平台可信只读检查结果（平台事实，不交给用户回答） | `{id:"page_activation_check",status:"verified",message:"已核对托管入口",evidence:[{source:"platform",reference:"platform.deliveryRoutes.hostedApplication",detail:"支持托管页面"}]}` |
 
 ### 1.2 输出（最全形态）
 
@@ -59,7 +63,7 @@
 | `interaction` | 交互形态 | `{ defaultEntry:"application", page:true, operations:["导出报告"], inputs:"合同 PDF", results:"风险清单", persistentData:"审查历史", assistant:{ enabled:false, purpose:"" } }` |
 | `connections[]` | 外部连接 | `[]`（本例无外部连接） |
 | `capabilityDependencies[]` | 能力依赖 | `["pdf-render"]` |
-| `unresolved[]` | 未明确点 | `["报告是否需要 Word 格式"]` |
+| `unresolved[]` | 当前待澄清的业务字段 | `["deliverable"]` |
 | `conflict` | 需求冲突 | `null` |
 | `taskSpec` | 任务规格 | 见下表 |
 
@@ -78,6 +82,8 @@
 | `items[].source.reason` | string? | 推导理由（inferred 时） | `"由 20 MiB 上传上限推导"` |
 | `retired[]` | `{id,reason,evidence}` | 撤回记录 | `[{ id:"req-007", reason:"用户改口不需要 Word", evidence:[…] }]` |
 
+主对话提前确认会返回 `requirement_not_ready`。请求和对应回复保留失败状态与可读提示，后台快照标记 `inputRejected=true`。当轮和重新打开历史时均在对应消息下显示提示。
+
 独立需求会话在保存时核对本次编辑的正式需求基线，过期保存返回 HTTP 409 和 `requirement_version_conflict`。主对话后台确认完成后，服务端向制作控制器提交绑定本次确认的请求，界面收到 `open_agent` 打开对应助手。同步兼容入口的 `build_agent` 仍由客户端处理。
 
 确认与评估输出：
@@ -89,7 +95,7 @@
 | `RequirementReceipt.requirementHash` / `platformHash` / `draftHash` | sha256 | 需求/平台/草稿绑定哈希 | `"9f86d081…0a08"` |
 | `RequirementReceipt.assessmentId` / `confirmedAt` | string | 评估 ID / 确认时间 | `"asm-31"` / `"2026-10-25T09:30:00.000Z"` |
 | `RequirementState.confirmed` | boolean | 是否已确认 | `true` |
-| `RequirementState.question` / `lastQuestion` / `confirmationQuestion` | string \| null | 当前追问 / 上一追问 / 确认提问 | `null` / `"报告需要 Word 格式吗？"` / `"需求已完整，确认开始制作？"` |
+| `RequirementState.question` / `lastQuestion` / `confirmationQuestion` | string \| null | 当前追问 / 上一追问 / 确认提问 | `null` / `"报告需要 Word 格式吗？"` / `"这份需求可以确认吗？请回复“确认”，或直接说需要修改的地方。"` |
 | `PreflightAssessment.verdict` | 枚举 | `sufficient` / `needs_input` / `blocked` | `"sufficient"` |
 | `PreflightAssessment.dimensionChecks[]` | 数组 | 每维度 `sufficient/not_applicable/unknown` | `[{ dimension:"input_scale", status:"sufficient", reason:"用户给出上限", requirementIds:["req-001"] }]` |
 | `RequirementIssue.owner` | 枚举 | 问题归属：`user` 用户选择 / `system` 系统核实 / `runtime` 运行时检查 | `"user"` |
@@ -570,7 +576,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 | 节点 | 输入 | 输出 | 持久化 |
 | --- | --- | --- | --- |
-| 1 需求澄清与确认 | 用户消息 + 材料 + 评估 | `RequirementDraft` + `TaskSpecV1` + `RequirementReceipt` | `requirements.json` |
+| 1 需求澄清与确认 | 本轮原话、有效历史与材料 → 业务追问 → 技术预评估 | `RequirementDraft` + `TaskSpecV1` + `RequirementReceipt` | `requirements.json` |
 | 构建入口 | 已确认需求 + 活动定义 + 最新架构的冻结义务与验收 | 可直接复用的原版本，或交架构处理的构建请求 | `definition.json`、`architecture.json` |
 | 2.1 蓝图 | requirements + taskSpec + 冻结验证义务（如有） + 平台快照 + 预算 | `ArchitectureBlueprint` | `architecture.json`→checkpoint.blueprint |
 | 2.2 模块（最多同时 3 个） | assignment + blueprint + dependencyInterfaces + requirements | `ArchitectureModule` | →checkpoint.modules[] |

@@ -2,11 +2,11 @@ import type { PreflightInput } from "../../src/requirements/requirement-provider
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureChatRequest, fixtureString, type FixtureChatRequest } from "../helpers/http-model.mjs";
 import type { RequirementDraft, RequirementIssue, IssueDecision, PreflightResponse } from "../../src/contracts/requirements.mjs";
-type TurnResult = Awaited<ReturnType<typeof processTurn>>;
+type TurnResult = Pick<Awaited<ReturnType<typeof processTurn>>, "draft" | "question" | "consultation">;
 import test from "node:test";
 import assert from "node:assert/strict";
-import { processTurn, emptyDraft } from "../../src/requirements/core.mjs";
-import { consultationGate } from "../../src/requirements/consultation.mjs";
+import { processTurn } from "../../src/requirements/core.mjs";
+import { consultationGate, evaluateConsultation, newConsultation } from "../../src/requirements/consultation.mjs";
 import { calculateRequirementDerivation } from "../../src/requirements/requirement-calculations.mjs";
 import { substantiveRequirementHash } from "../../src/requirements/task-spec.mjs";
 import { makeProviders } from "../../src/requirements/providers.mjs";
@@ -30,10 +30,11 @@ async function pending({ unresolved = [text], derivation = false } = {}) {
     premises: [{ id: "rows", value: "3", unit: "count", source: { kind: "requirement", reference: "task", detail: "测试数量前提" } }],
     expressions: [{ id: "result", unit: "count", formula: { op: "multiply", args: [{ ref: "rows" }, { value: "2" }] } }] },
   { draft: value, platform, issues: [issue()], requirementIds: ["task"] }) : null;
-  return processTurn({ message: "帮我核对有界资料", draft: emptyDraft() }, {
-    generateDraft: async () => ({ draft: value, proposedGap: "none", question: "" }),
+  // This legacy assessment already exists when the user resumes the draft.
+  const consultation = await evaluateConsultation({ draft: value, platform, requestId: "initial", consultation: newConsultation(),
     preflight: async () => blocked(calculation ? { derivations: [calculation], issueDecisions: [{ ...decision(), derivationIds: [calculation.id] }] } : {}),
-  }, options("initial"));
+  });
+  return { draft: value, consultation, question: consultationGate(value, consultation, platform).message ?? null };
 }
 
 test("可信系统编号日志仅在新纯继续候选转存，原文/阻断保留且新摘要重新评估", async () => {

@@ -6,10 +6,12 @@ import assert from "node:assert/strict";
 import { CONFIRMATION_QUESTION, InputError } from "../../src/requirements/core.mjs";
 import { advanceRequirement, prepareRequirement, rememberRequirement, requirementContext } from "../../src/main/main-requirements.mjs";
 import { validDraft } from "../helpers/architecture.mjs";
-import { sufficientPreflight } from "../helpers/consultation.mjs";
+import { assessedDraft, sufficientPreflight } from "../helpers/consultation.mjs";
 
 const providers = { preflight: sufficientPreflight, generateDraft: async (_input?: unknown) => ({ draft: validDraft("核对用户提供的会议记录"), proposedGap: "none", question: "" }) };
-const agents = { getRequirements: async () => ({ requirements: [{ id: "existing", name: "已有助手", draft: validDraft("已有任务") }] }),
+const existing = await assessedDraft(validDraft("已有任务"));
+const agents = { getRequirements: async () => ({ requirements: [{ id: "existing", name: "已有助手", draft: existing.draft }] }),
+  getRequirementConsultation: async () => existing.consultation,
   saveRequirements: async (id: string, input: unknown) => ({ requirement: { id, ...objectFields(input), name: fixtureText(objectFields(input).name), draft: objectFields(input).draft, updatedAt: "2026-10-11T00:00:00Z" } }) };
 
 test("草稿身份按对话和幂等请求生成，明确新建不会覆盖先前 Agent", async () => {
@@ -54,9 +56,11 @@ test("显式迭代已确认草稿读取另一会话保存的新需求，确认�
   const original = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "edit", agentId: "existing", mode: "edit" }, agents);
   const confirmed = await advanceRequirement(original, "确认需求", providers, { agents });
   const record = {}; rememberRequirement(record, confirmed.requirement); const before = structuredClone(record);
-  const latest = { id: "existing", name: "新的助手需求", draft: validDraft("另一会话已确认的新任务") };
+  const updated = await assessedDraft(validDraft("另一会话已确认的新任务"));
+  const latest = { id: "existing", name: "新的助手需求", draft: updated.draft };
   let reads = 0, saved;
   const currentAgents = { async getRequirements() { reads++; return { requirements: [latest] }; },
+    getRequirementConsultation: async () => updated.consultation,
     async saveRequirements(id: string, input: unknown) { saved = { id, ...objectFields(structuredClone(input)), name: fixtureText(objectFields(input).name), draft: objectFields(input).draft }; return { requirement: saved }; } };
   const edited = await prepareRequirement({ record, conversationId: "one", mutationId: "edit_again", agentId: "existing", mode: "edit" }, currentAgents);
   assert.equal(reads, 1); assert.equal(edited.agentId, "existing"); assert.deepEqual(edited.draft, latest.draft);
@@ -64,6 +68,15 @@ test("显式迭代已确认草稿读取另一会话保存的新需求，确认�
   assert.equal(edited.version, confirmed.requirement.version + 1); assert.equal(edited.createdAt, confirmed.requirement.createdAt);
   await advanceRequirement(edited, "确认需求", { preflight: sufficientPreflight, generateDraft: async () => assert.fail("确认不请求需求重写模型") }, { agents: currentAgents });
   assert.deepEqual(saved!.draft!, { ...latest.draft, taskSpec: { version: 1, items: [] } }); assert.deepEqual(record, before);
+});
+
+test("重新打开有完整业务轮廓但缺预评估的旧稿时，先评估再展示确认", async () => {
+  const legacy = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "legacy", agentId: "existing", mode: "edit" },
+    { ...agents, getRequirementConsultation: async () => null });
+  assert.equal(legacy.status, "needs_input"); assert.equal(legacy.confirmationQuestion, null);
+  await assert.rejects(advanceRequirement(legacy, "确认需求", providers, { agents }), { reason: "requirement_not_ready" });
+  const reviewed = await advanceRequirement(legacy, "需要按新的目标整理", providers, { agents });
+  assert.equal(reviewed.requirement.status, "ready"); assert.equal(reviewed.requirement.confirmed, false);
 });
 
 test("显式迭代保留当前会话未确认的修改，不用已保存版本覆盖工作草稿", async () => {

@@ -152,6 +152,21 @@ test("主对话在原会话中打开创建或迭代需求，保留本机来源�
   assert.equal(outside.status, 403);
 });
 
+test("同步确认及同请求的流式重读均返回输入拦截原因", async t => {
+  const { invoke } = await fixture(t, { durableMain: true });
+  const created = (await invoke("POST", "/api/main/conversations", { mutationId: "open" })).json().conversation;
+  const path = `/api/main/conversations/${created.id}`;
+  await invoke("POST", `${path}/requirements`, { mutationId: "draft" });
+  const input = { message: "确认", mutationId: "premature" };
+  const rejected = await invoke("POST", `${path}/messages`, input);
+  assert.equal(rejected.status, 400);
+  const body = rejected.json();
+  assert.equal(body.reason, "requirement_not_ready"); assert.match(body.error, /草稿.*确认未生效/);
+  const streamed = await invoke("POST", `${path}/messages`, input, { accept: "application/x-ndjson" });
+  const event = JSON.parse(streamed.text.trim().split("\n").at(-1)!);
+  assert.equal(event.type, "error"); assert.equal(event.reason, body.reason); assert.equal(event.error, body.error);
+});
+
 test("主历史删除 API 校验确认与版本，幂等删除后拒绝所有旧会话入口和材料访问", async (t) => {
   const { invoke, mainAgent } = await fixture(t, { durableMain: true });
   assert.ok(mainAgent instanceof MainAgent);

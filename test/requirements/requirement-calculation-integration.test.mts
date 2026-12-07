@@ -174,11 +174,16 @@ test("同问题计算引用必须由独立决定明确引用，不能借用别�
 test("系统计算后可独立改归用户选择，算术留存但不替用户作决定", async () => {
   const issue = problem(), value = draft(), platform = createPlatformSnapshot();
   const userIssue: RequirementIssue = { ...issue, owner: "user", question: "不同交付深度需要哪一种？" }; delete userIssue.checks;
+  const reclassify = { decisions: [{ issueId: issue.id, owner: "user", stage: "requirements", status: "open",
+    reason: "算术可重算，但真实需求缺少会改变输出范围的业务前提，交给用户选择", evidence: [] }] };
   const real = scripted([await assessment([issue]), { calculate: request() }, await assessment([issue]),
-    { decisions: [{ issueId: issue.id, owner: "user", stage: "requirements", status: "open", reason: "算术可重算，但真实需求缺少会改变输出范围的业务前提，交给用户选择", evidence: [] }] },
-    await assessment([userIssue])], { verifySystemIssues: async ({ issues }) => verification(issues) });
+    reclassify, await assessment([userIssue]), input => {
+      const payload: CalculationPayload = JSON.parse(fixtureString(input.messages[1]!.content));
+      assert.equal(payload.knownIssues[0]!.question, userIssue.question);
+      return reclassify;
+    }], { verifySystemIssues: async ({ issues }) => verification(issues) });
   const result = await evaluateConsultation({ draft: value, consultation: newConsultation(), platform, requestId: "reclassified", preflight: real.preflight });
-  assert.equal(real.requests.length, 5); assert.equal(result.assessments.at(-1)!.failure, undefined);
+  assert.equal(real.requests.length, 6); assert.equal(result.assessments.at(-1)!.failure, undefined);
   assert.equal(result.assessments.at(-1)!.derivations![0]!.status, "calculated");
   assert.equal(result.issues[0]!.owner, "user"); assert.equal(result.issues[0]!.status, "open");
   assert.equal(Object.hasOwn(result.issues[0]!.resolution!, "derivationIds"), false);
