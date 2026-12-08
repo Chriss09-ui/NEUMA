@@ -897,6 +897,22 @@ test("需求追问的祈使句直接继续同一草稿，不启动业务主模�
   assert.equal(f.records.length, 0); assert.deepEqual<NonNullable<typeof f>["calls"]>(f.calls, []);
 });
 
+test("主对话的纯进度追问留在原需求，回复只展示本轮待选事项", async t => {
+  const f = await fixture(t, async () => assert.fail("纯进度消息不能启动业务会话"), {
+    requirementRouter: async ({ message }) => message === "可以了吗" ? "outside" : "continue",
+  });
+  await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "open_for_status" });
+  const question = "当前版本没有这个交付入口，愿意调整交付范围还是先暂停？";
+  f.providers.preflight = async () => ({ ...await sufficientPreflight(), verdict: "needs_input", issues: [
+    { id: "delivery_choice", owner: "user", stage: "requirements", blocking: true, question, impact: "改变交付范围", requirementIds: ["deliverable"] }],
+    issueDecisions: [{ issueId: "delivery_choice", owner: "user", stage: "requirements", status: "open", reason: "需用户选择", evidence: [] }] });
+  const pending = await f.main.prompt(f.input("制作会议助手", "new_request"));
+  const result = await f.main.prompt(f.input("可以了吗", "ask_status"));
+  assert.equal(result.reply, question); assert.equal(result.context?.agentId, pending.context?.agentId);
+  assert.deepEqual(result.conversation.requirement?.draft, pending.conversation.requirement?.draft);
+  assert.equal(result.conversation.requirement?.confirmed, false); assert.deepEqual(result.actions, []);
+});
+
 test("明确新建的只读寻址直接创建另一份草稿，保留未确认的原需求", async (t) => {
   const f = await fixture(t, async () => assert.fail("新需求寻址后不应再启动主模型"), { requirementRouter: async () => "new" });
   const original = await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "original_unconfirmed" });

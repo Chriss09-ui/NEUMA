@@ -31,7 +31,8 @@
 | 要查的问题 | 从哪里看 | 对应测试 |
 | --- | --- | --- |
 | 主对话历史、请求拦截与消息显示 | [主助理控制器](src/main/main-agent.mts) · [后台请求与回执](public/collaboration-api.ts) · [主对话页面](public/main-agent.ts) | [主对话](test/collaboration/main-agent.test.mts) · [消息渲染](test/collaboration/collaboration-ui.test.mts) |
-| 业务追问、技术预评估与需求确认 | [需求状态机](src/requirements/core.mts) · [候选与独立复核](src/requirements/providers.mts) · [预评估校验](src/requirements/consultation.mts) · [主对话交接](src/main/main-requirements.mts) | [预评估](test/requirements/requirement-consultation.test.mts) · [系统续查](test/requirements/requirement-system-resume.test.mts) · [需求交接](test/collaboration/main-requirements.test.mts) |
+| 业务追问、系统核实进度与需求确认 | [需求状态机](src/requirements/core.mts) · [候选与独立复核](src/requirements/providers.mts) · [预评估校验](src/requirements/consultation.mts) · [主对话交接](src/main/main-requirements.mts) | [预评估](test/requirements/requirement-consultation.test.mts) · [系统续查](test/requirements/requirement-system-resume.test.mts) · [需求交接](test/collaboration/main-requirements.test.mts) |
+| 对话结果怎样传给托管页面，哪些路径需要保留任务记录 | [页面桥](public/application-frame-bridge.ts) · [实例与事件](public/application-context.ts) · [对话动作](src/applications/application-service.mts) · [需求层宿主事实](src/agents/requirement-verification.mts) | [当轮实例绑定](test/applications/application-service.test.mts) · [宿主事实核实](test/requirements/requirement-verification.test.mts) |
 | 蓝图如何派单、模块如何组装，评审模型能看到哪些材料 | [架构控制器](src/architecture/architecture.mts)、[设计管线](src/architecture/architecture-design-pipeline.mts)、[各角色的输入](src/architecture/architecture-model-context.mts) | [设计管线](test/architecture/architecture-design-pipeline.test.mts)、[模型实际收到的材料](test/architecture/architecture-model-context.test.mts) |
 | 哪些验收必须进入研发，构建复用和局部修订如何核对分流 | [构建入口](src/agents/agent-prototype.mts)、[交付路径校验](src/architecture/architecture-stage-semantics.mts)、[完整候选契约](src/architecture/architecture-contract.mts) | [旧版构建复用](test/architecture/architecture-deferred-verification.test.mts)、[阶段校验](test/architecture/architecture-design-stages.test.mts)、[评审修订](test/architecture/architecture-review-revision.test.mts) |
 | JEV 复核一条争议时收到哪些原文、如何检查普通上下文容量 | [架构取材](src/architecture/architecture-judgment-materials.mts)、[范围裁决](src/architecture/architecture-fidelity-judgment.mts)、[研发取材](src/development/development-judgment-materials.mts)、[逐题预算](src/runtime/jev-material.mts) | [架构判定](test/architecture/architecture-review-judgment.test.mts)、[研发取材](test/development/development-judgment-materials.test.mts)、[研发判定与恢复](test/development/development.test.mts) |
@@ -88,7 +89,7 @@
 
 **容量与文字单位**（`requirement-limits` 统一）：任务规格最多 120 条，含旧字段后源需求最多 230 条，后续验证义务 24 条，正式覆盖及需求引用容量 254；单条正式文字 25112 个 Unicode 字符。整份规范化需求紧凑 JSON 最多 2 MiB（证据和失效记录共用）；单份需求及协商记录 8 MiB；主会话与需求会话合计 32 MiB；HTTP 入口统一 8 MiB + 64 KiB 请求包络；名称 120 字符；单条用户消息及运行历史 12000 字符。Schema 文本按 Unicode 码点计数，引用/分页按 UTF-16 单位，序列化总量按真实 UTF-8 字节。真实任务提交与受管进程 run 消息使用同源纯封装函数核算（API/MCP 请求体、完整任务入口、带换行 IPC 分别核算）。
 
-**主对话路由**：未确认需求时先经只有寻址提交工具的只读判断区分继续当前需求、新建另一智能体和明确切换话题；继续和新建由控制器直接调用独立需求层。仅服务端已有完整任务要求、等待系统核实且无活跃用户阻断时，"继续/重试"类整句保留当前需求直接续查。用户修改当前需求后，历史问题仍用原可信台账核对，不把旧操作编号当新问题校验。
+**主对话路由**：当前需求有待处理的预评估或架构返需时，纯进度询问直接交给需求控制器。已有业务取舍就展示原问题，仍可核实时保留草稿并复查。本机事实已读完仍缺交付路径时请用户选择范围。其他消息由只读寻址区分继续、新建或切换话题。用户修改当前需求后，历史问题仍用原可信台账核对，不把旧操作编号当新问题校验。
 
 **单次输出额度**。需求草稿、追问判断、正式回复、预评估、主对话和需求寻址使用已核实画像的最高输出。画像来源包括精确绑定的 OpenAI 和 Vertex 内置配置、本地模型目录和匹配的显式声明。思考和正式结果共用这一额度，模型可以提前结束。无法核实时，草稿和预评估用 8192 tokens，正式回复用 2048，追问判断和需求寻址用 1024，主对话用 8192。构建能力探针单独使用 512 tokens。正式请求受模型上限和当轮上下文余量约束。
 

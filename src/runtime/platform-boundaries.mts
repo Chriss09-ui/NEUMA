@@ -29,7 +29,11 @@ window.neuma.state.get() / state.save(state, expectedVersion) → {state, versio
 仅 interaction.assistant.enabled=true 时使用浮窗桥。window.neuma.assistant.setContext(snapshot) → Promise<{revision}>，保存宿主为本实例单调递增分配的整数 revision。snapshot 只允许 {viewId:string, title:string, summary:string, selection?:JsonValue, values?:JsonValue}，仅传当前视图业务数据。宿主补齐缺省的 selection=null、values={} 后，JSON.stringify({instanceId, deliveryVersion, revision, snapshot}) 的 UTF-8 字节数 ≤ 16384，须给信封留余量。整个信封限 4096 个 JSON 节点、深度 ≤ 12，使用有限 JSON 值，排除 NUL 和 Symbol。
 window.neuma.assistant.clearContext() → Promise<{revision}>，将 snapshot 置 null 并递增 revision。window.neuma.assistant.open() → Promise<{opened:boolean}>。`;
 
-export const HOSTED_PAGE_GUIDE = HOSTED_PAGE_BRIDGE + "\n" + HOSTED_PAGE_VERIFICATION;
+export const HOSTED_PAGE_HANDOFF = `页面调用 window.neuma.assistant.setContext 发布当前实例的快照，浮窗和同一助手的私聊在发送时可带上它。普通对话回复只显示在聊天区，桥没有向页面推送回复、任意指令或直接操作 DOM 的接口。
+若已交付匹配的应用动作，对话可调用 run_application_action。带快照的任务绑定 instanceId、deliveryVersion、revision；同实例同交付版本的页面通过 tasks.subscribe 收到 tasks.changed 元数据，检查 stale 和当前 revision 后用 tasks.get(taskId) 读 result，由页面绘制。无动作的纯页面可在页面内输入并就地渲染。
+工作台切到同一助手的私聊可能仍保有已打开页面的快照。没有快照的私聊任务没有页面绑定，新开的实例也收不到旧实例的任务通知。页面可用 tasks.list/get 主动选择同一助手的私人任务结果。即使不保存页面草稿或后台业务状态，任务记录跨会话保留，无自动失效。没有按本次私聊自动选中、仅投递一次或关闭即删除的交接通道。页面内存随文档销毁，重载清快照，关闭实例释放当前视图；已提交的任务保留原绑定，可继续执行。聊天或任务记录不会因此清除。`;
+
+export const HOSTED_PAGE_GUIDE = [HOSTED_PAGE_BRIDGE, HOSTED_PAGE_HANDOFF, HOSTED_PAGE_VERIFICATION].join("\n");
 
 export const PLATFORM_BOUNDARIES = Object.freeze({
   page: HOSTED_PAGE_ADAPTER_SCOPE + "，只检查资源和共享逻辑。下载文件或纯对话（page=false）不能使用。浏览器 DOM、渲染和交互留给 " + ACCEPTANCE_ADAPTERS.conversation.stage + "/conversation 实际观察。",

@@ -145,6 +145,7 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
   next.summary = context.summary; next.lastQuestion = context.lastQuestion; next.confirmationQuestion = context.confirmationQuestion;
   const reply = next.confirmed
     ? "需求已确认并保存。正在打开左侧的这个智能体，开始架构评估与制作。"
+    : ["system_retry", "assessment_status"].includes(result.diagnostic.decision.selectedBy) && next.question ? next.question
     : [versionNotice, next.summary, next.question ?? next.confirmationQuestion].filter(Boolean).join("\n\n");
   return { requirement: next, context, reply, action, source };
 }

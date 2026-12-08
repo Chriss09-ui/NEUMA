@@ -36,6 +36,17 @@ test("核实依赖受控引用，不按业务关键词或问题正文猜测，�
   assert.ok(Object.isFrozen(SYSTEM_REQUIREMENT_CHECKS)); assert.equal(new Set(SYSTEM_REQUIREMENT_CHECKS).size, SYSTEM_REQUIREMENT_CHECKS.length);
 });
 
+test("托管入口也提供对话交接的方向、作用域和生命周期，旧快照只读自己的声明", async () => {
+  const verify = createRequirementSystemVerifier(), reference = "platform.applicationExperience";
+  const [page] = await verify({ platform: createPlatformSnapshot(), issues: [system("page", ["platform.deliveryRoutes.hostedApplication"])] });
+  const facts = page!.evidence.find(entry => entry.reference === reference)!.detail;
+  assert.equal(page!.status, "verified");
+  for (const detail of ["assistant.setContext", "run_application_action", "tasks.subscribe", "stale", "tasks.get(taskId)", "result", "没有页面绑定", "任务记录跨会话保留", "已提交的任务保留原绑定"])
+    assert.ok(facts.includes(detail), detail);
+  const [old] = await verify({ platform: createPlatformSnapshot({ version: 2 }), issues: [system("old", [reference])] });
+  assert.equal(old!.status, "unavailable"); assert.doesNotMatch(old!.evidence[0]!.detail, /tasks\.subscribe/);
+});
+
 test("容量核实区分单调用限额与可研发分段协议，也保留文件导出和清理缺口", async () => {
   const verify = createRequirementSystemVerifier();
   const result = await verify({ platform: createPlatformSnapshot(), issues: [system("capacity", ["platform.runtime", "platform.deliveryRoutes.managedService"])] });

@@ -19,6 +19,7 @@ import { authorizeConfirmedRequirement, claimRequirementHandoff, consultationGat
 import { makeProviders } from "../../src/requirements/providers.mjs";
 import { safePreflightDiagnostic } from "../../src/requirements/preflight-diagnostics.mjs";
 import { HOSTED_PAGE_VERIFICATION } from "../../src/runtime/platform-boundaries.mjs";
+import { createRequirementSystemVerifier } from "../../src/agents/requirement-verification.mjs";
 import { MainMaterials } from "../../src/main/main-materials.mjs";
 import { prepareRequirement } from "../../src/main/main-requirements.mjs";
 import { validDraft } from "../helpers/architecture.mjs";
@@ -313,6 +314,69 @@ test("核实失败、缺少结果或证据时不放行，也不把系统问题�
     assert.match(result.question!, /系统尚未完成/); assert.doesNotMatch(result.question!, /请用户|鉴权|private/);
     assert.equal(result.consultation!.assessments.at(-1)!.systemChecks![0]!.status, "unknown");
   }
+});
+
+test("已读完同问题的托管事实仍要求重复核实，转为可选的交付范围且保留宿主证据", async () => {
+  const platform = createPlatformSnapshot(), value = draft();
+  const page: RequirementIssue = { id: "display_route", owner: "system", stage: "requirements", blocking: true,
+    question: "私聊或浮窗的对话结果能否当次自动送到页面？", impact: "决定交付入口及保存时间", checks: ["platform.deliveryRoutes.hostedApplication"], requirementIds: ["deliverable"] };
+  const candidate = await assessmentWith([page]);
+  const real = scriptedPreflight([candidate, candidate, (input: FixtureModelRequest) => {
+    const { systemBases } = JSON.parse(fixtureText(input.messages[1]!.content));
+    return { decisions: [{ issueId: page.id, owner: "system", stage: "requirements", status: "open", checks: page.checks,
+      reason: "原要求仍缺交付通道", evidence: [], progress: { basisHash: systemBases[0].basisHash, established: "已读托管事实",
+        missing: "私聊结果在页面打开时自动交接并失效", nextAction: { kind: "verify_facts", detail: "继续等待系统核实" } } }] };
+  }], { verifySystemIssues: createRequirementSystemVerifier() });
+  const result = await processTurn(input(value), { ...providers(value), preflight: real.preflight }, { ...strict, platform });
+  assert.equal(result.confirmationGate?.reason, "needs_input");
+  const last = result.consultation!.assessments.at(-1)!;
+  assert.match(last.systemChecks![0]!.evidence.find(entry => entry.reference === "platform.applicationExperience")!.detail, /tasks\.get/);
+  assert.equal(last.verdict, "needs_input"); assert.equal(last.systemChecks![0]!.status, "verified");
+  assert.equal(last.issueDecisions![0]!.owner, "user"); assert.equal(result.consultation!.issues[0]!.owner, "user");
+  assert.equal(result.consultation!.issues[0]!.blocking, true); assert.equal(result.confirmation, undefined);
+  assert.doesNotMatch(JSON.stringify(last.systemProgress ?? []), /verify_facts/);
+  assert.match(result.question!, /浮窗/); assert.match(result.question!, /私聊/); assert.match(result.question!, /任务记录/);
+  assert.match(result.question!, /页面.*输入/); assert.doesNotMatch(result.question!, /等待|继续核实/);
+  const polled = await processTurn({ message: "好了吗", draft: result.draft, lastQuestion: result.question, consultation: result.consultation }, {
+    generateDraft: async () => assert.fail("已有交付取舍，追问进度不能替用户选择"),
+    preflight: async () => assert.fail("没有新业务或测量依据") }, { ...strict, platform, requestId: "poll_choice" });
+  assert.equal(polled.question, result.question); assert.deepEqual(polled.draft, result.draft); assert.equal(polled.confirmation, undefined);
+  assert.equal(consultationGate(polled.draft, polled.consultation, platform).reason, "needs_input");
+});
+
+test("冻结版本明确没有所需通道时交回业务取舍，指定引用未读全时仍可重试", async () => {
+  const value = draft(), platform = createPlatformSnapshot({ version: 3 });
+  const missing = "platform.deliveryRoutes.managedService";
+  const technical: RequirementIssue = { id: "local_entry", owner: "system", blocking: true, stage: "requirements",
+    question: "所需入口在此版本可用吗？", impact: "决定是否保留本机服务入口", requirementIds: ["deliverable"], checks: [missing] };
+  const verify = createRequirementSystemVerifier();
+  const systemChecks = await verify({ issues: [technical], platform });
+  assert.equal(systemChecks[0]!.status, "unavailable");
+  const assess = async (checks: string[]) => evaluateConsultation({ draft: value, platform, consultation: newConsultation(),
+    preflight: async () => ({ ...await assessmentWith([{ ...technical, checks }]), systemChecks, issueDecisions: [{
+      issueId: technical.id, status: "open", owner: "system", stage: "requirements", reason: "仍不能承诺当前交付", evidence: [], checks }] }) });
+  const complete = await assess([missing]);
+  assert.ok(complete.evidenceMessages.some(entry => entry.role === "measurement" && JSON.parse(entry.content).status === "unavailable"));
+  assert.equal(consultationGate(value, complete, platform).reason, "needs_input");
+  assert.match(complete.issues[0]!.question, /调整.*暂停/); assert.equal(complete.issues[0]!.checks, undefined);
+  const partial = await assess([missing, "runtime.docker"]);
+  assert.equal(consultationGate(value, partial, platform).reason, "capability_blocked");
+  assert.equal(partial.issues[0]!.owner, "system"); assert.match(consultationGate(value, partial, platform).message!, /重试/);
+});
+
+test("当前页通过已验收动作读取结果的可行性可核实，实际绘制保留为后续义务", async () => {
+  const value: RequirementDraft = { ...draft(), interaction: { defaultEntry: "application", page: true,
+    operations: ["生成演示数据"], inputs: "页面或浮窗输入", results: "本页更新演示", persistentData: "允许保留私人任务记录" } };
+  const platform = createPlatformSnapshot(), checks = ["platform.applicationExperience"];
+  const issue: RequirementIssue = { id: "bound_action", stage: "development", owner: "system", blocking: false, checks,
+    requirementIds: ["interaction"], question: "验证业务页面能用同实例的任务结果更新演示。", impact: "确定交付页面正确处理动作结果和过期事件" };
+  const candidate = await assessmentWith([issue]);
+  const real = scriptedPreflight([candidate, candidate, { decisions: [{ issueId: issue.id, owner: "system", status: "open",
+    stage: "development", checks, reason: "宿主支持绑定实例的任务回读，生成页面的更新逻辑仍待开发验证。", evidence: [] }] }],
+    { verifySystemIssues: createRequirementSystemVerifier() });
+  const result = await evaluateConsultation({ draft: value, consultation: newConsultation(), platform, preflight: real.preflight });
+  assert.equal(consultationGate(value, result, platform).allowed, true);
+  assert.equal(currentDeferredIssues(value, result, platform)?.issues[0]?.id, issue.id);
 });
 
 test("模型不能移除核实为未知的阻断，运行时检查也不能被升级成用户阻断", async () => {

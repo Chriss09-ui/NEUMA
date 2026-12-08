@@ -6,7 +6,7 @@ import { instructionRevisionMatches, CAPABILITIES, CAPABILITY_CATALOG_VERSION, C
   capabilitySnapshotCompatible, designHash, validateReview } from "./architecture-contract.mjs";
 import { APPLICATION_PROTOCOL_VERSION } from "../applications/application-contract.mjs";
 import { PUBLIC_CAPABILITY_VERSION, PUBLIC_WEB_CAPABILITIES } from "../runtime/web-capabilities.mjs";
-import { HOSTED_PAGE_GUIDE, HOSTED_PAGE_VERIFICATION, PLATFORM_BOUNDARIES, renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
+import { HOSTED_PAGE_GUIDE, HOSTED_PAGE_HANDOFF, HOSTED_PAGE_VERIFICATION, PLATFORM_BOUNDARIES, renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
 import { MAX_RUNTIME_FILE_BYTES } from "../runtime/file-limits.mjs";
 import { hostDeliveryCapabilityCatalog, runtimeCapabilityContract } from "../runtime/runtime-capability-contract.mjs";
 
@@ -178,7 +178,7 @@ export function renderRequirementDeliveryFacts(value: unknown) {
   const managed = managedRoute
     ? `受管服务是已有交付通道，runtime ${managedRoute.runtime}，语言 ${managedRoute.languages.join("、")}，位置 ${managedRoute.hosts.join("、")}。当前电脑是否准备好，留到激活前核实。`
     : "";
-  const visual = snapshot.version === 4 ? renderPlatformBoundaries({ page: HOSTED_PAGE_VERIFICATION }) : snapshot.version >= 3
+  const visual = snapshot.version === 4 ? renderPlatformBoundaries({ page: HOSTED_PAGE_HANDOFF + "\n" + HOSTED_PAGE_VERIFICATION }) : snapshot.version >= 3
     ? "node-check 只核对资源和逻辑。画面留到真实页面验收。"
     : "画面留到用户真正打开页面或文件时验收。";
   return `需求实现审查使用的交付事实（platform v${snapshot.version}）。这些事实只判断这份需求有没有合法交付路径。此时没有架构候选，不提交新候选，不选择语言、运行位置、组件或步骤。

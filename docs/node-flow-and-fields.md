@@ -26,7 +26,7 @@
 
 > 收：用户消息 + 材料 + 业务澄清后的技术预评估 → 出：需求草稿 `RequirementDraft` + 任务规格 `TaskSpecV1` + 确认回执 `RequirementReceipt`。主对话草稿和请求保存在 `.neuma/main/conversations/<id>.json`，确认后的正式需求保存在 `.neuma/agents/<id>/requirements.json`。流向：确认后把 `draft` + `requirements[]` + `deferredVerifications` 交给架构层。
 
-草稿和原话校验通过后，控制器先执行 `decideNext`，综合结构化 `unresolved`、模型建议和回答复核得出当前追问。例如 `unresolved=["task"]` 且用户尚未决定在哪里输入公式，控制器直接返回问题，`confirmationGate.allowed=false`。业务选择明确后才做技术预评估。仅剩系统核实项时，原会话可用“继续”续查；通过后展示待确认版本。
+草稿和原话校验通过后，控制器先执行 `decideNext`，综合结构化 `unresolved`、模型建议和回答复核得出当前追问。例如 `unresolved=["task"]` 且用户尚未决定在哪里输入公式，控制器直接返回问题，`confirmationGate.allowed=false`。业务选择明确后才做技术预评估。系统核实在当轮请求内完成。读取失败可回复“重试”立即复查。纯进度追问复用原草稿；已有业务取舍时返回原问题。只有真正改变业务要求的回答才参与改稿。旧稿的唯一缺口为 `boundary` 时，只有去掉它能精确还原最近系统阻断评估的业务哈希、原决定与证据绑定有效且之后只有进度消息，才使用恢复后的副本复评。通过后仍需明确确认。
 
 候选提交 `issues[].question` 和 `issues[].impact`。同编号修订保留仍有效的需求引用，复核收到当前正文和有改动的原义务 `knownIssues[].revisedFrom`，控制器以同一正文核验并交接。当有修订的旧问题在本轮被独立关闭时，服务商通过内部字段 `candidateRevisions` 将候选正文交给控制器登记。托管页面激活时可核对清单与资源哈希。“尚不代表浏览器视觉和交互已验收”属于范围说明。要求激活时现场打开浏览器或调用浮窗桥会触发 `activation_live_page_check`，修订须把原现场义务交到引用对应需求的运行期事项。对没有托管页面的交付，研发或激活义务指定页面适配器会触发 `page_adapter_incompatible`。[平台与验证边界](../ARCHITECTURE.md#42-平台契约与能力目录)
 
@@ -40,7 +40,9 @@
 | `attachments[]` | 材料引用（≤10 项） | 本条消息引用的上传材料 ID | `["mat-8f3a2b"]` |
 | `evidenceMessages[]` | `{id,role,content}` | 主对话本轮原话和近期成功请求的消息，可另附实际测量；失败、被拒、取消及偏好回合保留在审计历史 | 用户回复“每次最多 20 份” |
 | `assessment` | `PreflightAssessment`（服务端生成） | 本轮交付前评估，见 1.2 输出表 | `verdict:"sufficient"` |
-| `systemChecks[]` | `SystemCheck` | 平台可信只读检查结果（平台事实，不交给用户回答） | `{id:"page_activation_check",status:"verified",message:"已核对托管入口",evidence:[{source:"platform",reference:"platform.deliveryRoutes.hostedApplication",detail:"支持托管页面"}]}` |
+| `systemChecks[]` | `SystemCheck` | 当轮读取的宿主事实。`verified` 表示读取成功，`unavailable` 表示冻结版本未声明能力，`unknown` 表示未取得所需事实 | `{id:"page_activation_check",status:"verified",message:"已核对托管入口",evidence:[{source:"platform",reference:"platform.deliveryRoutes.hostedApplication",detail:"支持托管页面"}]}` |
+
+当前 v4 的 `platform.deliveryRoutes.hostedApplication` 同时返回 `platform.applicationExperience`。页面用 `assistant.setContext` 提供快照。浮窗或仍持有快照的私聊调用已验收动作后，同实例页面可订阅 `tasks.changed`，检查版本及过期标记，再按任务编号读取结果并绘制。单独的聊天回复只进入对话。没有页面绑定的私聊任务，以及旧实例的任务，都不会向新实例发送当前视图事件；页面可主动选取本助手的私人任务。文档重载会清快照，关闭实例会释放当前视图。已提交的任务仍绑定原实例，可继续执行；任务与对话记录可以跨会话保留。宿主没有打开即投递一次、用后自动清理的机制。
 
 ### 1.2 输出（最全形态）
 
@@ -98,8 +100,10 @@
 | `RequirementState.question` / `lastQuestion` / `confirmationQuestion` | string \| null | 当前追问 / 上一追问 / 确认提问 | `null` / `"报告需要 Word 格式吗？"` / `"这份需求可以确认吗？请回复“确认”，或直接说需要修改的地方。"` |
 | `PreflightAssessment.verdict` | 枚举 | `sufficient` / `needs_input` / `blocked` | `"sufficient"` |
 | `PreflightAssessment.dimensionChecks[]` | 数组 | 每维度 `sufficient/not_applicable/unknown` | `[{ dimension:"input_scale", status:"sufficient", reason:"用户给出上限", requirementIds:["req-001"] }]` |
-| `RequirementIssue.owner` | 枚举 | 问题归属：`user` 用户选择 / `system` 系统核实 / `runtime` 运行时检查 | `"user"` |
+| `RequirementIssue.owner` | 枚举 | `user` 处理业务取舍，`system` 处理仍可核实的条件，`runtime` 处理使用时的检查 | `"user"` |
 | `RequirementIssue.blocking` | boolean | 阻断性（阻断则不能创建） | `false` |
+
+当前问题的引用都已读取，独立复核仍无法支持原交付方式且没有新的核实步骤时，保留问题编号、需求引用及 `systemChecks`，将问题和决定交给 `user`，保持 `open`、`blocking=true`，结论为 `needs_input`。回复列出可支持的方式和保留原要求暂停的选项。
 
 ---
 
@@ -576,7 +580,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 | 节点 | 输入 | 输出 | 持久化 |
 | --- | --- | --- | --- |
-| 1 需求澄清与确认 | 本轮原话、有效历史与材料 → 业务追问 → 技术预评估 | `RequirementDraft` + `TaskSpecV1` + `RequirementReceipt` | `requirements.json` |
+| 1 需求澄清与确认 | 本轮原话、草稿、有效证据 → 业务追问或当轮技术预评估 | 原草稿和待选范围，或通过后明确确认的 `RequirementReceipt` | 主会话的 `consultation`；确认后写 `requirements.json` |
 | 构建入口 | 已确认需求 + 活动定义 + 最新架构的冻结义务与验收 | 可直接复用的原版本，或交架构处理的构建请求 | `definition.json`、`architecture.json` |
 | 2.1 蓝图 | requirements + taskSpec + 冻结验证义务（如有） + 平台快照 + 预算 | `ArchitectureBlueprint` | `architecture.json`→checkpoint.blueprint |
 | 2.2 模块（最多同时 3 个） | assignment + blueprint + dependencyInterfaces + requirements | `ArchitectureModule` | →checkpoint.modules[] |

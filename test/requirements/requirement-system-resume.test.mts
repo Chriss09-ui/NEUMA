@@ -59,6 +59,35 @@ test("未解决用户阻断不进入系统捷径", async () => {
   await assert.rejects(processTurn(request(initial), { generateDraft: normalGeneration }, options("user_block")), /normal_generation_selected/);
 });
 
+test("系统阻断后的进度追问只复查原稿，连续追问也不能变成确认", async () => {
+  let current = await pending(), reads = 0;
+  const original = structuredClone(current.draft);
+  for (const message of ["核实完了吗", "好了吗？", "可以了吗", "现在怎么处理"]) {
+    current = await processTurn(request(current, message), { generateDraft: noGeneration, preflight: async () => {
+      reads++;
+      return { ...await sufficientPreflight(), verdict: "blocked", issues: [systemIssue()], issueDecisions: [openSystem(systemIssue())] };
+    } }, options(message));
+    assert.deepEqual(current.draft, original);
+    assert.equal(current.confirmationGate?.allowed, false); assert.equal(current.confirmation, undefined);
+    assert.match(current.question!, /重试|复查/);
+  }
+  assert.equal(reads, 4);
+});
+
+test("仅剔除追问污染后能精确还原最近系统评估的草稿，评估后新增业务原话须保留", async () => {
+  const initial = await pending(), before = structuredClone(initial.consultation);
+  const polluted = { ...initial, draft: { ...initial.draft, unresolved: ["boundary"] } };
+  polluted.consultation!.evidenceMessages.push({ id: "after_assessment", role: "user", content: "那所以现在需要怎么做？" });
+  const recovered = await processTurn(request(polluted, "可以了吗"), { generateDraft: noGeneration,
+    preflight: resolveSystem }, options("recover_poll"));
+  assert.deepEqual(recovered.draft, initial.draft); assert.deepEqual(polluted.draft.unresolved, ["boundary"]);
+  assert.deepEqual(recovered.consultation!.assessments[0], before!.assessments[0]);
+  assert.equal(recovered.confirmed, false); assert.equal(recovered.confirmationQuestion, CONFIRMATION_QUESTION);
+  polluted.consultation!.evidenceMessages.push({ id: "business_edit", role: "user", content: "文件需要当天删除" });
+  await assert.rejects(processTurn(request(polluted, "可以了吗"), { generateDraft: normalGeneration }, options("real_edit")), /normal_generation_selected/);
+  await assert.rejects(processTurn(request(initial, "好了吗？另外交付改为CSV"), { generateDraft: normalGeneration }, options("mixed_poll")), /normal_generation_selected/);
+});
+
 test("关键来源或适用性未知时仍走正常需求生成", async () => {
   for (const applicability of ["unknown", "applies"] as const) {
     const value = draft(); value.taskSpec.items.push({ id: "unknown_scale", dimension: "input_scale", content: "最大规模未确认",

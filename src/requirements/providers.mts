@@ -22,7 +22,7 @@ import { renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
 import { createPlatformSnapshot, renderRequirementDeliveryFacts } from "../architecture/platform-contract.mjs";
 import { contentHash, normalizeTaskSpec, taskSpecDiagnostic, taskSpecSchema, TASK_DIMENSIONS, validateTaskEvidence } from "./task-spec.mjs";
 import { modelSubmissionArguments } from "../runtime/model-submission-arguments.mjs";
-import { currentPreflightIssues, mergeConsultationIssues, PREFLIGHT_DIMENSION_STATUSES, preflightRequirementIds, preflightSchema, validateIssueDecisions, validatePreflight } from "./consultation.mjs";
+import { concludeVerifiedChoices, currentPreflightIssues, mergeConsultationIssues, PREFLIGHT_DIMENSION_STATUSES, preflightRequirementIds, preflightSchema, validateIssueDecisions, validatePreflight } from "./consultation.mjs";
 import { SYSTEM_REQUIREMENT_CHECKS } from "../agents/requirement-verification.mjs";
 import { CALCULATION_FEEDBACK, calculateRequirementDerivation, calculationRequestSchema, replayRequirementDerivation, selectRequirementDerivations } from "./requirement-calculations.mjs";
 import { safeCalculationRejection } from "./requirement-calculations.mjs";
@@ -48,7 +48,7 @@ source.kind 为 user/accepted/measured/inferred/unknown。user 必须引用 evid
 六个维度用于判断而不是固定问卷。不要求每轮填满；没有信息可留 unknown 或暂不添加。用户没有说明不代表不需要，不默认小规模、单次执行或无历史。规模根据任务表示为数量、尺寸、频率等，不按行业关键词或通用字数阈值选型。用户交给智能体的资料，输入与规模必须记下用户自己说明的交付形式和大致量级；缺任何一项就保持 unknown 并继续澄清，不能为了进入确认写成 applies。形式指怎样交给智能体，不是某一种文件类型。
 interaction.operations 只记录需要专门实现并反复调用的后台能力；使用平台已有文件工具生成、保存、下载或导出普通文档，本身不是专属后台操作，不因此新增代码操作。用户明确要求可重复执行的计算、状态管理或外部程序调用时，保留实际功能契约，不因已有文件工具就删除这些要求。
 taskSpec 记录用户要做什么、限制与合格标准，不把“平台是否已经实现某能力”写成用户未决定的关键 unknown；平台事实未知进入 consultation 的 system 问题。系统核实回执是 measurement 证据，只证明回执明确的技术范围，不能当用户接受了业务方案。
-平台能力 platform 和 consultation 的预评估问题是内部参考。解释当前最影响实现或验收的一个问题；技术核实由系统负责，运行时才出现的输入问题设计运行时检查。用户已回答的问题保留，相关条件改变才重新打开。结果名称明确不等于质量明确；必要时用范围、样例或提纲校准。不能让用户输入密码或密钥。`;
+平台能力 platform 和 consultation 的预评估问题是内部参考。解释当前最影响实现或验收的一个问题；技术核实由系统负责，运行时才出现的输入问题设计运行时检查。纯进度询问不修改业务要求，不给草稿新增unresolved或boundary；核实只在本轮请求内执行。用户已回答的问题保留，相关条件改变才重新打开。结果名称明确不等于质量明确；必要时用范围、样例或提纲校准。不能让用户输入密码或密钥。`;
 
 const CONSULTATION_NOTE_RULES = "consultationNotes保留从旧unresolved转存的完整系统待核实原文，只有编号归属经过历史独立复核，尾文含义仍须逐项重新判断；它不是用户接受、平台事实或已解决证据。若包含真正业务未知，保留或新增具体用户问题；技术事项保留同编号系统问题及实际阻断。不得忽略这些原文，也不得仅因转存就关闭或后移问题。协商日志不写回draft.unresolved；该字段只放原约定的业务缺口编号。";
 const TRUSTED_FACT_RULES = `trustedFacts是宿主从已知封装契约提取的本轮原子事实，value保留实际类型，sourceHash和scope标明依据与范围；历史measurement和历史评语不能覆盖它。available仅证明该事实已提供，不证明整个方案通过。
@@ -62,7 +62,7 @@ ${CONSULTATION_NOTE_RULES}
 ${TRUSTED_FACT_RULES}
 先判断规模、精度、交付标准、工作过程、数据周期和外部条件是否足以选择实现，再比较方案复杂度。不要按领域名或固定规模阈值选轻量。能由现有事实判断或不适用的维度不盘问；缺失但改变实现或交付承诺的关键事实必须追问，不能自行假定简单情况。用户交给智能体的资料，交付形式和大致量级都要有用户原话。形式是粘贴、上传、链接或从指定位置读取这类交给方式，不是某一种文件类型；量级是数量、篇幅、大小或频率。缺少时保留阻断性用户问题，不能改成系统推断，也不能默认量很小。
 首轮按交付事实核对生命周期及隔离。阅后即删、定时清理、只追加或排他不覆盖等超界承诺，须澄清可接受的业务范围或保持当前系统阻断，不能后移给业务代码。必要的业务取舍交给用户，技术验证交给系统，未来具体材料的可读性等运行时问题不阻断创建。关注输出可观察验收标准及粗略/合格结果区别。
-用户已明确有效输入范围和完整交付要求时，不仅凭“假如实现超限怎么办”再要求用户选择缩水方案；先由系统依据实际输入输出结构核算承载方式。确有证据不能满足时保留系统技术阻断并说明依据，不把用户坚持原承诺误写成尚未选择。内部代码与宿主入口如何映射，只要不改变结果、权限、成本或运行条件，就由系统判断，不要求用户重复确认技术分类。
+用户已明确有效输入范围和完整交付要求时，不仅凭“假如实现超限怎么办”再要求用户选择缩水方案；先由系统依据实际输入输出结构核算承载方式。确有证据不能满足时说明具体限制；用户已坚持原承诺就明确只能暂停，不能把缩水写成已接受。内部代码与宿主入口如何映射，只要不改变结果、权限、成本或运行条件，就由系统判断，不要求用户重复确认技术分类。
 有界数据处理的 adequacy 应给出可检查的容量推导：分别对照输入总字节、任务封装余量、输出字段/分组上限、数值上限、序列化方式与宿主限额，或明确缺少哪个推导前提。已能单次接收的输入不必先设计分段；输出不包含的输入字段不计入结果体积。前置可行性推导与研发真实验收不同，不能仅以尚未运行待生成程序为由认定当前能力缺口；合法路径与上界充分时保留开发验收义务，实际超限或关键前提未知才保持系统阻断。
 已有system问题需要精确整数核算时，可仅返回{calculate:请求}，与research和最终评估互斥；请求严格按本轮calculationSchema。没有可用问题编号时先正常列出系统问题。它与资料核实、宿主事实检查共用总计两次只读预算，格式修复也占原六个模型回合。只支持有限JSON算术树：{value:"非负十进制整数"}、{ref:"前提或前序表达式编号"}、{op:"add|subtract|multiply|min|max|ceilDiv",args:[公式,...]}；不提交代码。前提须有单位和受控需求/平台引用；程序只核对引用存在并精确计算，不确认前提数值或公式覆盖了真实输入输出。derivations的calculated结果不是平台verified或业务验收，独立复核仍须检查编码、字段、封装与假设；不得仅因得到数值就自行解除阻断。
 ${CAPACITY_PROOF_GUIDANCE}
@@ -86,7 +86,7 @@ ${CONSULTATION_NOTE_RULES}
 ${TRUSTED_FACT_RULES}
 ${DECISION_EVIDENCE_RULES}
 逐条核对 knownIssues 的本轮正文与 evidenceMessages、draft、既定 resolution、可信 systemChecks。有 revisedFrom 时对照原义务，确认其在当前问题或对应后续事项中有去向，理由写入 reason。用户已明确选择或拒绝的方案记resolved；新编号不能重复同一选择。误分给用户的技术事项改owner=system；未来具体输入检查owner=runtime。
-用户已坚持既定输入范围与完整交付，表示业务选择已经作出；不能仅因尚未证明某个实现的容量，就重复询问是否接受缩水或把它保持为用户未决定。承载核算属于系统：有合法路径则安排对应开发验收，真实平台证据不足则保持系统阻断，不伪造已可行。内部实现映射也不替代新的业务取舍。
+用户已坚持既定输入范围与完整交付，表示业务选择已经作出；不能仅因尚未证明某个实现的容量，就重复询问是否接受缩水或把它保持为用户未决定。承载核算属于系统：有合法路径则安排对应开发验收，仍可读取或计算的前提留给系统；本机事实已穷尽时给出可交付范围及保留原要求暂停的选择。内部实现映射也不替代新的业务取舍。
 逐项区分可行性推导和未来执行验收：依据已确认数量、字段长度、数值范围及实际输出结构可得保守上界时，核对其与已读宿主限额的关系，安排development阶段验证；不能仅以代码还未生成、尚未实测为由保留requirements阻断。推导缺真实前提或确实超限时仍保持当前系统阻断，不接受无依据的“以后能解决”。
 存在derivations时逐项阅读对应问题的前提来源、数值、单位、完整公式和程序计算值；calculated只说明算术已执行，不能当作平台事实、需求已确认或实际程序已验收。判断前提是否由需求/平台支持，输出结构、编码、分组、封装是否有漏项，单位能否比较。对应system决定用derivationIds引用本轮该问题的计算编号（表示已复核，不代表认可），reason明确其是否足够；即使算式结果落在限额内，前提不足仍保持open及真实阻断。不能用计算替代checks的可信平台事实。
 systemBases列出每个系统事项本轮的依据和basisHash。存在历史计算续接且仍保持当前阻断时，必须在同一决定填progress={basisHash,established,missing,nextAction:{kind:"calculate|verify_facts|research|review",detail}}；明确已证明的范围、仍缺哪项前提及系统下一步。kind只选枚举之一，不表示已执行。hash必须使用对应事项当前值；历史评语不是当前依据，失效计算只能作为历史，不引用为本轮证明。
@@ -94,7 +94,7 @@ ${CAPACITY_PROOF_GUIDANCE}
 ${REQUIREMENT_STAGE_GUIDANCE}
 输出 JSON {decisions:[{issueId,status:"open|resolved|reopened",owner:"user|system|runtime",stage?:"requirements|development|activation|runtime",checks?:["platform.deliveryRoutes.managedService"],reason,evidence:[{messageId,quote}]}]}，每个knownIssue恰好一条。checks若出现，只能是字符串数组，例如["platform.deliveryRoutes.managedService","platform.runtime"]；不允许对象数组，不使用{check,support}或其他对象包裹引用。解释、支持理由写入reason字符串。checks仅owner=system使用，允许字符串完整目录：${SYSTEM_REQUIREMENT_CHECKS.join("、")}。
 user的resolved必须引用用户/实际测量逐字原文，不能拿建议冒充接受。已解决业务只有相关新原文改变条件才reopened。open可evidence=[]。
-system必须判断阶段：真实平台能力缺口、未知外部依赖或尚缺业务承诺依据为requirements+open；有合法平台承载方式、但代码尚未实现和验收的检查为development+open；交付后环境准备、启用授权和宿主运行探针为activation+open。实际打开页面和具体未来输入检查为runtime+open。后续阶段保持未验证，不声称执行通过。必须列出支持合法路径的受控checks，程序会核对同问题可信verified平台证据；不能拿无关平台事实掩盖缺失能力，不假定原生无限请求、无限字段或已实现文件上传接口。事实不够保留requirements+open，不把系统故障改成用户问题。
+system必须判断阶段：未读到的本机事实或未知外部依赖为requirements+open；有合法平台承载方式、但代码尚未实现和验收的检查为development+open；交付后环境准备、启用授权和宿主运行探针为activation+open。实际打开页面和具体未来输入检查为runtime+open。后续阶段保持未验证，不声称执行通过。必须列出支持合法路径的受控checks，程序会核对同问题可信verified平台证据；不能拿无关平台事实掩盖缺失能力，不假定原生无限请求、无限字段或已实现文件上传接口。事实不够保留requirements+open，不把系统故障改成用户问题。
 只有原问题是当前requirements阶段的平台事实缺口，且确实由systemChecks同id、所列checks的verified证据解决，才可system+stage=requirements+resolved，evidence为空。已标development/activation/runtime的验收义务不能改为requirements/resolved来关闭；未来代码/激活测试保持原义务open，系统读取事实不是业务验收。
 复核判断不代替方案充分性证明，将结果交回预评估；原生限制、可研发承载路径与未来验收义务必须分开。
 ${OWNER_STAGE_RULES} 独立decisions本身不填blocking，由候选按同一矩阵保留事项；系统后续阶段只可open，不能声称测试已执行。`;
@@ -1243,7 +1243,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
       const technical = [...observedSystemIssues.values()];
       if (await verifyFacts(technical)) {
         messages.push({ role: "user", content: `可信宿主只读核实结果：${JSON.stringify({ systemChecks, trustedFacts: trustedFacts(), proofScope: proofScope(), hostExecution: hostExecution(), proofContinuation,
-          calculationSchema: calculationSchema() })}。reusable已核对算术和当前依赖，仍须独立判断前提充分性；invalidated不能当当前证明。verified仅证明事实，不证明业务、代码或激活已验收；unknown/unavailable保留系统缺口。依据trustedFacts的typed value与scope作判断，不能把已提供的编码或嵌入规则重复记为未知。` });
+          calculationSchema: calculationSchema() })}。reusable已核对算术和当前依赖，仍须独立判断前提充分性；invalidated不能当当前证明。verified仅证明事实，不证明业务、代码或激活已验收；unknown说明读取未完成；unavailable说明冻结版本未提供该能力。已读完的引用不能再要求等待。依据trustedFacts的typed value与scope作判断，不能把已提供的编码或嵌入规则重复记为未知。` });
         continue;
       }
       for (const issue of technical) if (!systemChecks.some((check) => check.id === issue.id))
@@ -1344,10 +1344,11 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
         }));
       const deferredIds = new Set(deferredIssues.map((issue) => issue.id));
       const omitted = systemChecks.filter(check => check.status !== "verified"
-        && !candidate.issues.some(issue => issue.id === check.id && issue.owner === "system" && issue.blocking));
+        && !candidate.issues.some(issue => issue.id === check.id && issue.blocking && (issue.owner === "system"
+          || check.status === "unavailable" && check.evidence.length > 0 && issue.owner === "user" && decisions.get(issue.id)?.owner === "user")));
       if (omitted.length) {
         note("assessment", "unverified_issue_omitted", ["issues"], omitted.map(check => check.id));
-        messages.push({ role: "user", content: "可信核实仍为unknown/unavailable，必须保留对应当前系统阻断，不能以未来验收代替当前平台承载依据。" }); continue;
+        messages.push({ role: "user", content: "可信核实未取到的事实必须保留当前系统阻断；已核定为版本不支持时可保留同编号的阻断性业务取舍。不能以未来验收代替平台承载依据。" }); continue;
       }
       const missingOpen = [...decisions.values()].filter((decision) => {
         const original = reviewedIssues.get(decision.issueId), owner = decision.owner ?? original?.owner;
@@ -1389,7 +1390,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
         ...(systemProgress.length ? { systemProgress } : {}),
         ...(deferredIssues.length ? { deferredIssues } : {}), ...(decisions.size ? { issueDecisions: [...decisions.values()], reviewedIssues: [...reviewedIssues.values()] } : {}),
         ...(systemChecks.length ? { systemChecks } : {}), ...(derivations.length ? { derivations } : {}), preflightDiagnostic: diagnostic() };
-      return output;
+      return concludeVerifiedChoices(output, draft, platform);
     }
     note("controller", "budget_exhausted");
     stopReason = "budget_exhausted";

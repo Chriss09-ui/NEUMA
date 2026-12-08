@@ -12,7 +12,8 @@ interface TurnResult { draft: RequirementDraft; status: string; question: string
     decision: Omit<NextDecision, "status" | "question"> & { skipOptionalBoundary?: boolean; needsConfirmationClarification?: boolean } };
   consultation?: Consultation; confirmationGate?: ReturnType<typeof consultationGate>; confirmation?: RequirementReceipt }
 import { emptyTaskSpec, mergeEvidence, normalizeTaskSpec, substantiveRequirementHash, validateTaskEvidence, validateTaskSpecTransition } from "./task-spec.mjs";
-import { consultationGate, evaluateConsultation, issueConfirmation, mergeConsultationIssues, newConsultation, separateSystemUnresolved } from "./consultation.mjs";
+import { isAssessmentContinuation, isAssessmentStatusQuestion } from "./requirement-progress.mjs";
+import { evidenceSinceAssessment, consultationGate, evaluateConsultation, issueConfirmation, mergeConsultationIssues, newConsultation, separateSystemUnresolved } from "./consultation.mjs";
 import { normalizeVerificationContext } from "../applications/input-framing.mjs";
 import { textLength, textWithinLimit, truncateText } from "../runtime/text-length.mjs";
 import { assertRequirementDraftSize, REQUIREMENT_HISTORY_MAX_CHARACTERS, REQUIREMENT_HISTORY_MAX_MESSAGES, REQUIREMENT_MESSAGE_MAX_CHARACTERS, REQUIREMENT_NAME_MAX_CHARACTERS } from "./requirement-limits.mjs";
@@ -381,18 +382,43 @@ function confirmationOnly(draft: RequirementDraft, confirmed: boolean, question:
   };
 }
 
-function canResumeSystemAssessment(message: string, draft: RequirementDraft, consultation: Consultation | null, previousConsultation: Consultation | undefined) {
-  const resumptions = new Set(["继续", "重试", "继续核实", "重试核实", "继续检查", "重试检查"]);
-  if (!resumptions.has(shortReply(message))
-    || !draft.taskSpec
-    || draft.taskSpec.items.some((item) => item.critical && (item.applicability === "unknown" || item.source.kind === "unknown"))) return false;
-  const priorUsers = new Set((previousConsultation?.evidenceMessages ?? []).filter((entry) => entry.role === "user").map((entry) => entry.id));
-  if (consultation?.evidenceMessages.some((entry) => entry.role === "user" && !priorUsers.has(entry.id)
-    && !resumptions.has(shortReply(entry.content)))) return false;
-  const assessment = consultation?.assessments?.findLast((item) => item.requirementHash === substantiveRequirementHash(draft));
-  if (!assessment || assessment.verdict === "sufficient" && !assessment.failure) return false;
-  return ![...mergeConsultationIssues(consultation?.issues, consultation?.handoff), ...(assessment.issues ?? [])]
-    .some((issue) => issue.owner === "user" && issue.blocking && issue.status !== "resolved" && issue.current !== false);
+function recoverProgressBoundary(draft: RequirementDraft, consultation: Consultation | undefined) {
+  if (draft.unresolved.length !== 1 || draft.unresolved[0] !== "boundary" || !consultation) return draft;
+  const assessment = consultation.assessments.at(-1), clean = { ...draft, unresolved: [] };
+  if (!assessment || assessment.verdict !== "blocked" || assessment.systemReviewVersion !== 1
+    || assessment.requirementHash !== substantiveRequirementHash(clean)) return draft;
+  const later = evidenceSinceAssessment(consultation, assessment);
+  if (!later?.length || !later.every(entry => entry.role === "user" && isAssessmentContinuation(entry.content))) return draft;
+  const blocker = consultationGate(clean, consultation).issue;
+  const reviewed = blocker?.owner === "system" && assessment.issueDecisions?.some(decision =>
+    decision.issueId === blocker.id && decision.owner === "system" && decision.status === "open");
+  return reviewed && consultation.issues.some(issue => issue.id === blocker.id && issue.current && issue.blocking
+    && issue.owner === "system" && issue.status === "open" && issue.requirementHash === assessment.requirementHash
+    && issue.resolution?.assessmentId === assessment.id && issue.resolution.owner === "system" && issue.resolution.status === "open") ? clean : draft;
+}
+
+function assessmentFollowUp(message: string, previousDraft: RequirementDraft, consultation: Consultation, previous: Consultation | undefined) {
+  if (!isAssessmentContinuation(message) || !previousDraft.taskSpec) return null;
+  const draft = recoverProgressBoundary(previousDraft, previous), hash = substantiveRequirementHash(draft);
+  const assessment = consultation.assessments.at(-1), handoff = consultation.handoff;
+  if (assessment ? assessment.requirementHash !== hash || assessment.verdict === "sufficient" && !assessment.failure
+    : !handoff || handoff.resolved || handoff.requirementHash !== hash) return null;
+  const previousIds = new Set(previous?.evidenceMessages.map(entry => entry.id));
+  const added = assessment && evidenceSinceAssessment(consultation, assessment)
+    || consultation.evidenceMessages.filter(entry => !previousIds.has(entry.id));
+  if (added.some(entry => entry.role === "user" && !isAssessmentContinuation(entry.content))) return null;
+
+  const issues = [...mergeConsultationIssues(consultation.issues, handoff), ...(assessment?.issues ?? [])];
+  const userIssue = issues.find(issue => issue.owner === "user" && issue.blocking && issue.status !== "resolved" && issue.current !== false);
+  const critical = draft.taskSpec?.items.find(item => item.critical && (item.applicability === "unknown" || item.source.kind === "unknown"));
+  const separated = separateSystemUnresolved(draft, consultation);
+  const resumeDraft = separated?.draft ?? draft;
+  const question = userIssue?.question ?? (critical ? `还需要明确：${critical.content || critical.dimension}` : decideNext(resumeDraft).question);
+  if (question) {
+    if (!isAssessmentStatusQuestion(message) || added.some(entry => entry.role === "measurement")) return null;
+    return { draft: previousDraft, question };
+  }
+  return { draft: resumeDraft, question: null, notes: separated?.notes };
 }
 
 export function normalizeReaskDecision(input: unknown) {
@@ -441,7 +467,7 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     }
     catch (error) { throw new ProviderError(String(objectFields(error).message), { stage: "llm", reason: "invalid_evidence" }); }
     const gap = result.diagnostic.decision.selectedGap;
-    if (result.status === "needs_input" && result.question && gap !== "none" && GAP_SET.has(gap)) {
+    if (result.status === "needs_input" && result.question && (gap !== "none" && GAP_SET.has(gap) || result.diagnostic.decision.selectedBy === "assessment_status")) {
       result.consultation = consultation;
       result.confirmationGate = { allowed: false, reason: "needs_input", message: result.question };
       result.confirmed = false;
@@ -451,14 +477,13 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     const actualPlatform = platform ?? await getPlatform?.({ draft: result.draft, message }) ?? {};
     result.consultation = await evaluateConsultation({ draft: result.draft, consultation,
       platform: actualPlatform, requestId, preflight, research: research ?? providerResearch, verifySystemIssues,
-      verificationContext: normalizeVerificationContext(verificationContext), signal, onProgress });
+      verificationContext: normalizeVerificationContext(verificationContext), retry: result.diagnostic.decision.selectedBy === "system_retry", signal, onProgress });
     signal?.throwIfAborted();
     const gate = consultationGate(result.draft, result.consultation, actualPlatform);
     result.confirmationGate = gate;
     if (!gate.allowed) {
       result.confirmed = false; result.status = "needs_input"; result.confirmationQuestion = null;
-      result.question = ["needs_input", "critical_requirement_unknown"].includes(gate.reason)
-          ? gate.issue?.question ?? result.question ?? gate.message : gate.message;
+      result.question = gate.message;
       result.summary = summaryFor(result.draft, "needs_input");
     } else if (result.confirmed) {
       result.confirmation = issueConfirmation(result.draft, result.consultation, {
@@ -490,18 +515,14 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
       return finish(confirmationOnly(previousDraft, true, null, "explicit_approval"));
     }
   }
-  if (enforceConsultation && canResumeSystemAssessment(message, previousDraft, consultation, request.consultation)) {
-    const separated = separateSystemUnresolved(previousDraft, consultation);
-    const resumeDraft = separated?.draft ?? previousDraft;
-    if (decideNext(resumeDraft).status === "ready") {
-      if (separated && consultation) consultation.notes = separated.notes;
-      const result = confirmationOnly(resumeDraft, false, null, "resume_system_assessment");
-      result.diagnostic.decision.selectedBy = "system_retry";
-      result.diagnostic.decision.selectedGap = "none";
-      result.diagnostic.decision.questionSource = "none";
-      result.jev.appliedGap = "none";
-      return finish(result);
-    }
+  const followUp = consultation && assessmentFollowUp(message, previousDraft, consultation, request.consultation);
+  if (followUp && consultation) {
+    if (followUp.notes) consultation.notes = followUp.notes;
+    const result = confirmationOnly(followUp.draft, false, followUp.question, followUp.question ? "assessment_status" : "resume_system_assessment");
+    result.diagnostic.decision.selectedBy = followUp.question ? "assessment_status" : "system_retry";
+    result.diagnostic.decision.selectedGap = result.jev.appliedGap = "none";
+    result.diagnostic.decision.questionSource = followUp.question ? "assessment" : "none";
+    return finish(result);
   }
   const modelStartedAt = Date.now();
   const modelResult = await generateDraft!({ message, previousDraft, lastQuestion, userMessages, signal,

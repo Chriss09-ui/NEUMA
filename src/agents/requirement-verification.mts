@@ -3,13 +3,13 @@ import type { RequirementIssue, SystemCheck } from "../contracts/requirements.mj
 import { objectFields } from "../runtime/type-boundary.mjs";
 interface SystemVerifierPorts { services?: { environment?(): unknown | Promise<unknown> } | undefined; connections?: { snapshot?(agentId: string): Promise<unknown> } | undefined }
 interface SystemVerificationInput { issues?: { id: string; owner?: string; checks?: string[] | undefined }[]; platform?: unknown; verificationContext?: unknown; signal?: AbortSignal | undefined }
-import { HOSTED_PAGE_VERIFICATION, PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
+import { HOSTED_PAGE_HANDOFF, HOSTED_PAGE_VERIFICATION, PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
 import { INPUT_FRAMING_FACTS, measureConnectionFraming, normalizeVerificationContext } from "../applications/input-framing.mjs";
 
 export const SYSTEM_REQUIREMENT_CHECKS = Object.freeze([
   "platform.deliveryRoutes.downloadableFiles", "platform.deliveryRoutes.hostedApplication",
   "platform.deliveryRoutes.developedWorkflow", "platform.deliveryRoutes.managedService",
-  "platform.runtime", "platform.managedRuntime", "platform.connections", "platform.network",
+  "platform.applicationExperience", "platform.runtime", "platform.managedRuntime", "platform.connections", "platform.network",
   "platform.businessCapabilities", "platform.publicCapabilities",
   "runtime.managed.platform", "runtime.managed.javascript", "runtime.managed.python", "runtime.docker",
 ]);
@@ -18,7 +18,7 @@ const identifier = /^[A-Za-z0-9_.:-]{1,120}$/;
 const knownReasons = new Set(["python_not_prepared", "python_runtime_changed", "python_invalid", "python_unavailable",
   "unsupported_managed_platform", "unsupported_service_runtime", "docker_not_running", "docker_unavailable", "unsupported_docker_platform"]);
 const evidence = (source: string, reference: string, detail: string) => ({ source, reference, detail: detail.slice(0, 3000) });
-const unknown = (id: string, message = "本轮未取得足以核实该系统问题的宿主事实；由系统继续核实，不转问用户技术问题。") => ({ id, status: "unknown", message, evidence: [] });
+const unknown = (id: string, message: string) => ({ id, status: "unknown", message, evidence: [] });
 const version = (value: unknown) => typeof value === "string" && /^v?\d{1,3}(?:\.\d{1,3}){1,3}(?:[a-z0-9.+-]{0,32})$/i.test(value) ? value : null;
 const machine = (value: unknown) => typeof value === "string" && ["darwin", "linux", "win32", "arm64", "x64", "ia32", "arm"].includes(value) ? value : null;
 
@@ -28,6 +28,7 @@ const platformSelectors: Record<string, (snapshot: UnknownRecord) => unknown> = 
   "platform.deliveryRoutes.hostedApplication": (snapshot) => objectFields(snapshot.deliveryRoutes).hostedApplication,
   "platform.deliveryRoutes.developedWorkflow": (snapshot) => objectFields(snapshot.deliveryRoutes).developedWorkflow,
   "platform.deliveryRoutes.managedService": (snapshot) => objectFields(snapshot.deliveryRoutes).managedService,
+  "platform.applicationExperience": (snapshot) => snapshot.applicationExperience,
   "platform.runtime": (snapshot) => snapshot.runtime,
   "platform.managedRuntime": (snapshot) => snapshot.managedRuntime,
   "platform.connections": (snapshot) => snapshot.connections,
@@ -52,6 +53,7 @@ function platformCheck(reference: string, snapshot: UnknownRecord) {
           ? "已授权的专属目录可保存文件供下载，文件生成与保存本身不自动成为专属后台代码功能，也不证明文件中的脚本已执行。" + (snapshot.version === 4 ? PLATFORM_BOUNDARIES.page : "")
           : reference === "platform.deliveryRoutes.developedWorkflow" && snapshot.version === 4 ? PLATFORM_BOUNDARIES.proof + PLATFORM_BOUNDARIES.mocks
           : reference === "platform.deliveryRoutes.hostedApplication" && snapshot.version === 4 ? HOSTED_PAGE_VERIFICATION
+          : reference === "platform.applicationExperience" && snapshot.version === 4 ? HOSTED_PAGE_HANDOFF
           : reference === "platform.network" ? "冻结联网政策同时约束代码、连接和材料工具，不能因选择 Python、MCP 或 Docker 而扩大授权。"
             : "这里只核实平台提供的契约和边界，不证明用户具体服务、资料、配置或业务结果可用。";
   const numeric = reference === "platform.runtime" && snapshot.version === 4
@@ -126,10 +128,12 @@ export function createRequirementSystemVerifier({ services, connections }: Syste
       }
       const found = checks.map((reference) => reference.startsWith("platform.") ? platformCheck(reference, platform)
         : { status: "verified", evidence: runtimeCheck(reference, environment) });
+      if (platform.version === 4 && checks.includes("platform.deliveryRoutes.hostedApplication") && !checks.includes("platform.applicationExperience"))
+        found.push(platformCheck("platform.applicationExperience", platform));
       const status = found.some((item) => !item.evidence) ? "unknown" : found.some((item) => item.status === "unavailable") ? "unavailable" : "verified";
       results.push({ id: issue.id, status, message: status === "verified"
         ? "已读取该问题指定的宿主事实；由预评估继续判断这些事实是否足以支持方案，不能据此宣称业务或执行已通过。"
-        : status === "unavailable" ? "指定能力未在当前冻结平台版本中提供，系统须继续处理缺口；不能要求用户回答内部实现。"
+        : status === "unavailable" ? "已核对冻结平台，指定能力未在该版本提供。请据此说明可交付范围，由用户决定是否调整。"
           : "部分指定事实未能只读核实，保留系统阻断；未把探测异常改写成用户需求问题。",
         evidence: [...found.map((item) => item.evidence).filter((item): item is ReturnType<typeof evidence> => Boolean(item)),
           ...(checks.includes("platform.runtime") && platform.version === 4 ? [

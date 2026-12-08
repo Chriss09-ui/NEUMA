@@ -1,4 +1,4 @@
-import type { RequirementDraft, Consultation, EvidenceMessage, RequirementIssue, PreflightAssessment, IssueDecision, SystemCheck, RequirementDerivation, DeferredIssue, RequirementHandoff, RequirementReceipt, RequirementState, SavedAssessment } from "../contracts/requirements.mjs";
+import type { RequirementDraft, Consultation, EvidenceMessage, RequirementIssue, PreflightAssessment, PreflightResponse, IssueDecision, SystemCheck, RequirementDerivation, DeferredIssue, RequirementHandoff, RequirementReceipt, RequirementState, SavedAssessment } from "../contracts/requirements.mjs";
 import type { Providers } from "./requirement-provider-port.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import { objectFields, isArray } from "../runtime/type-boundary.mjs";
@@ -6,11 +6,12 @@ type Gate = { allowed: true; requirementHash: string; platformHash: string; asse
   | { allowed: false; reason: string; message: string; issue?: RequirementIssue | undefined; requirementId?: string; requirementHash?: never; platformHash?: never; assessmentId?: never };
 const member = <T extends string>(values: readonly T[] | Set<T>, value: unknown): value is T => typeof value === "string" && (values instanceof Set ? values.has(value as T) : values.includes(value as T));
 import { contentHash, substantiveRequirementHash, TASK_DIMENSIONS, mergeEvidence, validateTaskEvidence } from "./task-spec.mjs";
-import { textWithinLimit } from "../runtime/text-length.mjs";
+import { textWithinLimit, truncateText } from "../runtime/text-length.mjs";
 
 import { HOSTED_PAGE_VERIFICATION } from "../runtime/platform-boundaries.mjs";
 import { PAGE_ADAPTER_REMEDY, preflightRejection, safePreflightDiagnostic } from "./preflight-diagnostics.mjs";
 import { SYSTEM_REQUIREMENT_CHECKS } from "../agents/requirement-verification.mjs";
+import { isAssessmentContinuation } from "./requirement-progress.mjs";
 import { validateRequirementDerivations } from "./requirement-calculations.mjs";
 
 const systemChecks = new Set(SYSTEM_REQUIREMENT_CHECKS);
@@ -27,6 +28,16 @@ const copy = <T,>(value: T): T => structuredClone(value);
 
 export function consultationEvidenceHash(consultation: Consultation | null | undefined) {
   return contentHash((consultation?.evidenceMessages ?? []).filter((entry) => ["user", "measurement"].includes(entry.role)));
+}
+
+export function evidenceSinceAssessment(consultation: Consultation, assessment: SavedAssessment) {
+  const resolution = consultation.issues.find(issue => issue.resolution?.assessmentId === assessment.id
+    && issue.resolution.evidenceHash === assessment.evidenceHash)?.resolution;
+  if (!Array.isArray(resolution?.evidenceIds)) return null;
+  const ids = new Set(resolution.evidenceIds);
+  const evidence = consultation.evidenceMessages.filter(entry => entry.role === "user" || entry.role === "measurement");
+  if (contentHash(evidence.filter(entry => ids.has(entry.id))) !== assessment.evidenceHash) return null;
+  return evidence.filter(entry => !ids.has(entry.id));
 }
 
 export function mergeConsultationIssues(previous: RequirementIssue[] = [], handoff?: Pick<RequirementHandoff, "id" | "issues" | "resolved"> | null): RequirementIssue[] {
@@ -225,6 +236,57 @@ export function validatePreflight(input: unknown, draft: RequirementDraft, optio
   return readPreflight(input, draft, { ...options, submission: true });
 }
 
+// Verification completes inside this turn. Keep the technical evidence and route
+// only the remaining change in delivery scope to the user.
+function deliveryChoice(issue: RequirementIssue, assessment: Pick<SavedAssessment, "issueDecisions" | "systemChecks" | "systemProgress">, draft: RequirementDraft, platform: unknown) {
+  if (issue.owner !== "system" || issue.stage !== "requirements" || !issue.blocking) return null;
+  const decision = assessment.issueDecisions?.find(item => item.issueId === issue.id);
+  const check = assessment.systemChecks?.find(item => item.id === issue.id);
+  if (!decision || (decision.owner ?? issue.owner) !== "system" || decision.status !== "open"
+    || !check || !["verified", "unavailable"].includes(check.status)) return null;
+  const references = [...(issue.checks ?? []), ...(decision.checks ?? [])];
+  if (!references.length || references.some(ref => !check.evidence.some(entry => entry.reference === ref))) return null;
+  const progress = assessment.systemProgress?.find(item => item.issueId === issue.id) ?? decision.progress;
+  if (check.status === "verified" && (["calculate", "research"].includes(progress?.nextAction.kind ?? "")
+    || Array.isArray(progress?.missingFacts) && progress.missingFacts.length
+    || decision.progress?.nextAction.kind === "review" && !progress?.unsupportedScope
+    || decision.derivationIds?.length && progress?.nextAction.kind !== "verify_facts")) return null;
+  const quote = objectFields(progress?.unsupportedScope).quote;
+  const requirement = typeof quote === "string" && quote.trim() ? quote
+    : draft.taskSpec?.items.find(item => issue.requirementIds.includes(item.id))?.content
+      ?? issue.requirementIds.map(id => objectFields(objectFields(draft)[id]).value).find((value): value is string => typeof value === "string" && !!value)
+      ?? issue.impact;
+  const scope = truncateText(requirement, 260);
+  const subject = issue.question + scope;
+  if (objectFields(platform).version === 4 && check.evidence.some(entry => entry.source === "platform" && entry.reference === "platform.applicationExperience")
+    && /浮窗|对话|私聊|聊天|\bchat\b/iu.test(subject) && /页面|当前页|托管页|\bpage\b/iu.test(subject)) {
+    return "浮窗里的普通回复只显示在聊天区。可以让助手调用已验收的应用动作，由当前页面读取任务结果并更新。私聊也能产生任务结果，稍后打开页面可以选择并显示，但任务记录会保留，宿主没有一次性投递和自动清除功能。\n你希望直接在页面输入、只在当前页面展示，还是接受保留任务记录，让浮窗和私聊通过动作交付结果？也可以保留原要求，暂停制作。";
+  }
+  return `本机已核对这项要求的交付条件，当前仍不能承诺「${scope}」。你希望调整这项要求后继续，还是保留原要求并暂停制作？`;
+}
+
+export function concludeVerifiedChoices(response: PreflightResponse, draft: RequirementDraft, platform: unknown): PreflightResponse {
+  const choices = new Set<string>();
+  const issues = response.issues.map(issue => {
+    const question = deliveryChoice(issue, response, draft, platform);
+    if (!question) return issue;
+    choices.add(issue.id);
+    const { checks, ...choice } = issue;
+    return { ...choice, owner: "user" as const, question };
+  });
+  if (!choices.size) return response;
+  const { systemProgress, ...original } = response;
+  const remaining = systemProgress?.filter(item => !choices.has(String(item.issueId)));
+  const diagnostic = safePreflightDiagnostic(response.preflightDiagnostic);
+  if (diagnostic) {
+    diagnostic.stopReason = "needs_input";
+    if (diagnostic.pendingActions) diagnostic.pendingActions = diagnostic.pendingActions.filter(item => !choices.has(String(item.issueId)));
+  }
+  return { ...original, verdict: "needs_input", issues, issueDecisions: response.issueDecisions!.map(decision => choices.has(decision.issueId)
+    ? { issueId: decision.issueId, owner: "user", stage: "requirements", status: "open", reason: "已核对同问题的宿主事实，原交付范围仍缺依据，须由用户选择是否调整。", evidence: [] }
+    : decision), ...(remaining?.length ? { systemProgress: remaining } : {}), ...(diagnostic ? { preflightDiagnostic: diagnostic } : {}) };
+}
+
 // Stored assessments keep their original schema and bindings. New submissions also check the current delivery shape.
 function readPreflight(input: unknown, draft: RequirementDraft, { allowLegacySystemStage = false, submission = false } = {}): PreflightAssessment {
   const value = objectFields(input);
@@ -281,19 +343,24 @@ export function consultationGate(draft: RequirementDraft, consultation: Consulta
   const assessment = consultation?.assessments?.findLast((item) => item.requirementHash === requirementHash
     && (platform === undefined || item.platformHash === contentHash(platform)));
   if (!assessment) return { allowed: false, reason: "assessment_missing", message: "需要先检查当前需求能否交付" };
-  if (assessment.verdict !== "sufficient" && assessment.evidenceHash !== consultationEvidenceHash(consultation))
-    return { allowed: false, reason: "assessment_stale", message: "已有新回答或测量结果，需要重新核对需求。" };
+  if (assessment.verdict !== "sufficient" && assessment.evidenceHash !== consultationEvidenceHash(consultation)) {
+    const added = evidenceSinceAssessment(consultation!, assessment);
+    if (!added?.every(entry => entry.role === "user" && isAssessmentContinuation(entry.content)))
+      return { allowed: false, reason: "assessment_stale", message: "已有新回答或测量结果，需要重新核对需求。" };
+  }
   if (assessment.failure) return { allowed: false, reason: assessment.failure, message: assessment.message || "需求评估未完成，请重试" };
   try { readPreflight(assessment, draft, { allowLegacySystemStage: assessment.systemReviewVersion !== 1 });
     validateDeferredAssessment(assessment, draft, { platform, issues: [...(consultation?.issues ?? []), ...assessment.issues!], evidenceMessages: consultation?.evidenceMessages ?? [] }); }
   catch { return { allowed: false, reason: "assessment_invalid", message: "需求评估记录无效，需要重新评估" }; }
   if (assessment.verdict !== "sufficient") {
     const issue = assessment.issues!.find((item) => item.blocking && item.owner === "user") ?? assessment.issues!.find((item) => item.blocking);
-    return { allowed: false, reason: issue?.owner === "user" ? "needs_input" : "capability_blocked", message: issue?.owner === "user" ? issue.question : "系统尚未完成所需能力的核实，暂时不能确认；你的业务需求已保留。", issue };
+    const question = issue && (issue.owner === "user" ? issue.question : deliveryChoice(issue, assessment, draft, platform));
+    return { allowed: false, reason: question ? "needs_input" : "capability_blocked",
+      message: question || "系统尚未完成这项交付条件的评估。本轮已结束，可以回复“重试”立即复查。", issue };
   }
   if (unresolved) return { allowed: false, reason: "critical_requirement_unknown", message: `还需要明确：${unresolved.content || unresolved.dimension}`, requirementId: unresolved.id };
   if (consultation?.handoff && !consultation.handoff.resolved)
-    return { allowed: false, reason: "handoff_pending", message: consultation.handoff.issues.find((item) => item.blocking && item.owner === "user")?.question ?? "系统正在核实方案评审提出的技术条件。" };
+    return { allowed: false, reason: "handoff_pending", message: consultation.handoff.issues.find((item) => item.blocking && item.owner === "user")?.question ?? "方案评审提出的技术条件尚未处理，可以回复“重试”重新评估。" };
   return { allowed: true, requirementHash, platformHash: assessment.platformHash, assessmentId: assessment.id };
 }
 
@@ -360,7 +427,7 @@ export function validateIssueDecisions(input: unknown = [], { issues = [], origi
   });
 }
 
-export async function evaluateConsultation({ draft, consultation, platform, requestId, preflight, research, verifySystemIssues, verificationContext, signal, onProgress }: { draft: RequirementDraft; consultation: Consultation | null; platform: unknown; requestId?: string | undefined; preflight?: Providers["preflight"]; research?: Providers["research"]; verifySystemIssues?: Providers["verifySystemIssues"]; verificationContext?: unknown; signal?: AbortSignal | undefined; onProgress?: ((event: UnknownRecord) => void) | undefined }) {
+export async function evaluateConsultation({ draft, consultation, platform, requestId, preflight, research, verifySystemIssues, verificationContext, retry = false, signal, onProgress }: { draft: RequirementDraft; consultation: Consultation | null; platform: unknown; requestId?: string | undefined; preflight?: Providers["preflight"]; research?: Providers["research"]; verifySystemIssues?: Providers["verifySystemIssues"]; verificationContext?: unknown; retry?: boolean; signal?: AbortSignal | undefined; onProgress?: ((event: UnknownRecord) => void) | undefined }) {
   const next = copy(consultation ?? newConsultation());
   next.issues = mergeConsultationIssues(next.issues, next.handoff);
   const requirementHash = substantiveRequirementHash(draft), platformHash = contentHash(platform ?? {});
@@ -368,11 +435,11 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
   if (requestId && next.assessments.some((item) => item.requestId === requestId)) return next;
   const current = next.assessments.findLast((item) => item.requirementHash === requirementHash && item.platformHash === platformHash);
   const currentGate = consultationGate(draft, next, platform);
-  if (current && current.systemReviewVersion === 1 && !current.failure && (current.verdict === "sufficient" ? currentGate.allowed : current.evidenceHash === evidenceHash)
+  if (current && current.systemReviewVersion === 1 && !current.failure && (current.verdict === "sufficient" ? currentGate.allowed : !retry && current.evidenceHash === evidenceHash)
     && currentGate.reason !== "assessment_invalid") return next;
   onProgress?.({ type: "status", phase: "preflight", label: "正在核对实现方式与交付要求…" });
   const id = `pre_${contentHash({ requirementHash, platformHash, requestId, revision: next.revision }).slice(0, 32)}`;
-  let assessment: SavedAssessment, observedDiagnostic: unknown, validationStartedAt = Date.now();
+  let assessment: SavedAssessment, observedDiagnostic: ReturnType<typeof safePreflightDiagnostic> = null, validationStartedAt = Date.now();
   try {
     if (typeof preflight !== "function") throw Object.assign(new Error("需求预评估尚未配置，请重试或检查模型设置"), { reason: "preflight_unavailable" });
     const response = await preflight({ draft: copy(draft), platform: copy(platform ?? {}),
@@ -427,7 +494,7 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
         throw Object.assign(new Error("已解决问题不能同时作为阻断问题"), { issueId: decision.issueId });
     }
     signal?.throwIfAborted();
-    const measurements = (response.systemChecks ?? []).filter((check) => check.status === "verified").flatMap((check) =>
+    const measurements = (response.systemChecks ?? []).filter((check) => ["verified", "unavailable"].includes(check.status)).flatMap((check) =>
       check.evidence.map((entry) => {
         const fact = { type: "system_verification", id: check.id, status: check.status, message: check.message, evidence: [entry] };
         return { id: `system_${contentHash(fact).slice(0, 32)}`, role: "measurement", content: JSON.stringify(fact) };
@@ -445,16 +512,20 @@ export async function evaluateConsultation({ draft, consultation, platform, requ
     }
     validateDeferredAssessment({ id, ...result, deferredIssues, ...(derivations.length ? { derivations, issueDecisions: decisions, systemChecks: response.systemChecks ?? [] } : {}) },
       draft, { platform, issues: knownIssues, evidenceMessages: next.evidenceMessages });
-    assessment = { id, requestId, requirementHash, platformHash, evidenceHash: evaluatedEvidenceHash, ...result, systemReviewVersion: 1,
-      ...(observedDiagnostic ? { diagnostic: observedDiagnostic } : {}),
+    const { preflightDiagnostic, ...outcome } = concludeVerifiedChoices({ ...result,
+      ...(observedDiagnostic ? { preflightDiagnostic: observedDiagnostic } : {}),
       ...(response.systemProgress?.length ? { systemProgress: copy(response.systemProgress) } : {}),
-      ...(deferredIssues.length ? { deferredIssues } : {}),
-      ...(derivations.length ? { derivations } : {}),
-      ...(decisions.length ? { issueDecisions: decisions } : {}),
-      ...(response.systemChecks ? { systemChecks: copy(response.systemChecks) } : {}), createdAt: new Date().toISOString() };
+      ...(deferredIssues.length ? { deferredIssues } : {}), ...(derivations.length ? { derivations } : {}),
+      ...(decisions.length ? { issueDecisions: decisions } : {}), ...(response.systemChecks ? { systemChecks: copy(response.systemChecks) } : {}) }, draft, platform);
+    assessment = { id, requestId, requirementHash, platformHash, evidenceHash: evaluatedEvidenceHash, ...outcome,
+      systemReviewVersion: 1, ...(preflightDiagnostic ? { diagnostic: preflightDiagnostic } : {}), createdAt: new Date().toISOString() };
     const ledger = new Map<string, RequirementIssue>(next.issues.map(issue => [issue.id, { ...currentById.get(issue.id)!, current: false }]));
-    for (const issue of result.issues) ledger.set(issue.id, { ...ledger.get(issue.id), ...issue, status: "open", current: true, requirementHash });
-    for (const decision of decisions) {
+    for (const issue of outcome.issues) {
+      const active: RequirementIssue = { ...ledger.get(issue.id), ...issue, status: "open", current: true, requirementHash };
+      if (!issue.checks) delete active.checks;
+      ledger.set(issue.id, active);
+    }
+    for (const decision of outcome.issueDecisions ?? []) {
       const issue = ledger.get(decision.issueId) ?? knownIssues.find((item) => item.id === decision.issueId)!;
       ledger.set(decision.issueId, { ...issue, owner: decision.owner ?? issue.owner,
         ...(decision.stage ? { stage: decision.stage } : {}), ...(decision.checks ? { checks: copy(decision.checks) } : {}),
@@ -569,7 +640,7 @@ export function claimRequirementHandoff<T extends Pick<RequirementState, "draft"
   next.consultation.handoff = { ...copy(handoff), resolved: false };
   next.consultation.assessments = [];
   next.confirmed = false; next.status = "needs_input"; next.confirmationQuestion = null;
-  next.question = handoff.issues.find((issue) => issue.owner === "user" && issue.blocking)?.question ?? "正在核实方案需要补充的条件。";
+  next.question = handoff.issues.find((issue) => issue.owner === "user" && issue.blocking)?.question ?? "方案评审提出了需要核实的条件，可以回复“继续”开始复查。";
   next.lastQuestion = next.question; next.version++;
   return next;
 }

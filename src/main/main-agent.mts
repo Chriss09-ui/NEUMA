@@ -30,6 +30,7 @@ interface MainTurn {
 }
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { isAssessmentStatusQuestion } from "../requirements/requirement-progress.mjs";
 import { InputError, ProviderError, isRequirementApproval, normalizeDraft } from "../requirements/core.mjs";
 import { createExecutionSession as createPiSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
 import { modelOutputBudget } from "../runtime/model-limits.mjs";
@@ -637,7 +638,10 @@ export class MainAgent {
         ctx.forcedReply = "这位助手的正式需求已经保存。你可以直接告诉我想改哪一项。";
       const allowMemory = preference?.direct === false;
       if (requirement && (record.iterationAgentId || !requirement.confirmed || allowMemory) && ctx.forcedReply === undefined) {
-        if (isMainConfirmation(ctx.message)) await this.requirements(ctx, { mode: "continue" });
+        const assessment = requirement.consultation?.assessments.at(-1), handoff = requirement.consultation?.handoff;
+        const assessmentStatus = requirement.status === "needs_input" && !ctx.attachmentIds.length && isAssessmentStatusQuestion(ctx.message)
+          && (assessment ? assessment.verdict !== "sufficient" : handoff && !handoff.resolved);
+        if (isMainConfirmation(ctx.message) || assessmentStatus) await this.requirements(ctx, { mode: "continue" });
         else {
           const route = await this.requirementRouter({ config: this.config, cwd: this.store.root, dataDir: this.store.root,
             sessionFactory: this.sessionFactory, message: ctx.message, requirement, allowMemory,
