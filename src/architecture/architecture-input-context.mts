@@ -13,7 +13,8 @@ export async function architectureVerificationContext(draft: RequirementDraft, c
   catch { throw new InputError("后续验证义务未绑定当前已确认需求和平台评估，请先重新评估；不能丢弃义务后构建"); }
   if (!current?.issues?.length) return { context: null, requirements: [] };
   const known = new Set(requirements.map((item) => item.id));
-  const taskIds = new Map((draft.taskSpec?.items ?? []).map((item) => [item.id, `spec_${designHash(item.id).slice(0, 24)}`]));
+  const taskIds = new Map((draft.taskSpec?.items ?? []).filter(item => item.applicability === "applies")
+    .map((item) => [item.id, `spec_${designHash(item.id).slice(0, 24)}`]));
   const expand = (id: string) => known.has(id) ? [id] : taskIds.has(id) ? [taskIds.get(id)!]
     : id === "constraints" ? [...known].filter((item) => item.startsWith("constraint_"))
       : id === "connections" ? [...known].filter((item) => item.startsWith("connection_")) : [];
@@ -40,7 +41,8 @@ export async function architectureConfirmedContext(draft: RequirementDraft, cons
   const spec = validateTaskEvidence(draft.taskSpec, consultation.evidenceMessages);
   const messages = new Map(consultation.evidenceMessages.map((entry) => [entry.id, entry]));
   const known = new Set(requirements.map((item) => item.id));
-  const taskIds = new Map(spec.items.map((item) => [item.id, `spec_${designHash(item.id).slice(0, 24)}`]));
+  const taskIds = new Map(spec.items.filter(item => item.applicability === "applies")
+    .map((item) => [item.id, `spec_${designHash(item.id).slice(0, 24)}`]));
   const expand = (id: string) => known.has(id) ? [id] : taskIds.has(id) ? [taskIds.get(id)!]
     : ["constraints", "connections"].includes(id) ? [...known].filter((item) => item.startsWith(id === "constraints" ? "constraint_" : "connection_")) : [];
   const sourceQuotes = new Map<string, { id: string; messageId: string; role: string; quote: string }>();

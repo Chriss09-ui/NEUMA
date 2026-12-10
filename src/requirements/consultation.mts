@@ -93,13 +93,24 @@ export function separateSystemUnresolved(draft: RequirementDraft, consultation: 
   return { draft: { ...copy(draft), unresolved }, notes };
 }
 
-export function preflightRequirementIds(draft: RequirementDraft) {
-  return [...new Set(["goal", "scenario", "inputSource", "task", "deliverable", "successCriteria", "routingCondition", "constraints", "usage", "externalAction", "interaction", "connections",
+export function preflightRequirementIds(draft: RequirementDraft, { forHandoff = false } = {}) {
+  const fields = ["goal", "scenario", "inputSource", "task", "deliverable", "successCriteria", "routingCondition"] as const;
+  return [...new Set([...fields.filter(key => !forHandoff || draft[key]?.value),
+    ...(!forHandoff || draft.constraints?.length ? ["constraints"] : []), "usage", "externalAction",
+    ...(!forHandoff || draft.interaction ? ["interaction"] : []), ...(!forHandoff || draft.connections?.length ? ["connections"] : []),
     ...(draft.constraints ?? []).map((_item, index) => `constraint_${index + 1}`),
     ...(draft.capabilityDependencies ?? []).map((_item, index) => `capability_${index + 1}`),
     ...(draft.interaction?.operations ?? []).map((_item, index) => `operation_${index + 1}`),
     ...(draft.connections ?? []).map((_item, index) => `connection_${index + 1}`),
-    ...(draft.taskSpec?.items ?? []).flatMap((item) => [item.id, `spec_${contentHash(item.id).slice(0, 24)}`])])];
+    ...(draft.taskSpec?.items ?? []).filter(item => !forHandoff || item.applicability === "applies")
+      .flatMap(item => [item.id, `spec_${contentHash(item.id).slice(0, 24)}`])])];
+}
+
+function checkHandoffReferences(draft: RequirementDraft, issueId: string, references: string[]) {
+  const allowed = new Set(preflightRequirementIds(draft, { forHandoff: true }));
+  if (!references.length || references.some(id => !allowed.has(id)))
+    throw Object.assign(new Error(`${issueId} 的后续验证须关联当前草稿中的正式需求，请修订 requirementIds。`),
+      { reason: "stage_requirement_missing", path: "issues[].requirementIds", issueId });
 }
 
 export function preflightSchema(draft: RequirementDraft) {
@@ -121,6 +132,8 @@ export function preflightSchema(draft: RequirementDraft) {
         stage: { type: "string", enum: [...stages] }, checks: { type: "array", minItems: 1, maxItems: SYSTEM_REQUIREMENT_CHECKS.length,
           uniqueItems: true, items: { type: "string", enum: [...SYSTEM_REQUIREMENT_CHECKS] } },
       }, allOf: [
+        { if: { properties: { owner: { const: "system" }, stage: { enum: ["development", "activation", "runtime"] } }, required: ["owner", "stage"] },
+          then: { properties: { requirementIds: { type: "array", minItems: 1, items: { type: "string", enum: preflightRequirementIds(draft, { forHandoff: true }) } } } } },
         { if: { properties: { owner: { const: "system" } }, required: ["owner"] },
           then: { required: ["stage"], properties: { stage: { type: "string", enum: [...stages] } } } },
         { if: { properties: { owner: { const: "user" } }, required: ["owner"] }, then: { properties: { stage: { type: "string", const: "requirements" } } } },
@@ -201,11 +214,12 @@ function checkDeferredPageObligation(draft: RequirementDraft | undefined,
 // The ledger owns identity, resolution and the original obligation. Only the candidate submits new prose.
 export function currentPreflightIssues(previous: RequirementIssue[], submitted: RequirementIssue[], draft: RequirementDraft) {
   const known = new Map(previous.map(issue => [issue.id, issue]));
-  const allowed = new Set(preflightRequirementIds(draft));
+  const allowed = new Set(preflightRequirementIds(draft)), formal = new Set(preflightRequirementIds(draft, { forHandoff: true }));
   for (const issue of submitted) {
     const prior = known.get(issue.id);
     if (!prior) { known.set(issue.id, issue); continue; }
-    if (prior.requirementIds.some(id => allowed.has(id) && !issue.requirementIds.includes(id)))
+    const retained = issue.owner === "system" && deferredStage(issue.stage) ? formal : allowed;
+    if (prior.requirementIds.some(id => retained.has(id) && !issue.requirementIds.includes(id)))
       throw Object.assign(new Error(`${issue.id} 修订正文时须保留仍有效的需求引用`),
         { reason: "issue_reference_lost", path: "issues[].requirementIds", issueId: issue.id });
     if (draft.interaction?.page && prior.owner === "system" && prior.stage === "activation"
@@ -303,6 +317,7 @@ function readPreflight(input: unknown, draft: RequirementDraft, { allowLegacySys
       || typeof issue.blocking !== "boolean" || !message(issue.question, 1000) || !message(issue.impact)
       || !references(issue.requirementIds)) throw reject("架构预评估问题格式无效");
     if (issue.owner === "runtime" && issue.blocking) throw reject("运行时输入问题不能阻断创建");
+    if (issue.owner === "system" && deferredStage(issue.stage)) checkHandoffReferences(draft, issue.id, issue.requirementIds);
     if (issue.owner === "system" && issue.stage === undefined && !allowLegacySystemStage)
       throw reject("系统问题必须明确当前或后续阶段");
     if (issue.stage !== undefined && (!member(stages, issue.stage) || issue.stage !== "requirements" && issue.blocking
@@ -385,6 +400,7 @@ export function validateIssueDecisions(input: unknown = [], { issues = [], origi
     if (decision.stage !== undefined && (!member(stages, decision.stage) || owner === "user" && decision.stage !== "requirements"
       || owner === "runtime" && decision.stage !== "runtime")) throw reject("问题阶段归属无效");
     checkDeferredPageObligation(draft, { ...previous, owner, stage: decision.stage }, decision.reason);
+    if (draft && owner === "system" && deferredStage(decision.stage)) checkHandoffReferences(draft, previous.id, previous.requirementIds);
     if (decision.checks !== undefined && (owner !== "system" || !Array.isArray(decision.checks) || !decision.checks.length
       || new Set(decision.checks).size !== decision.checks.length || decision.checks.some((reference) => !systemChecks.has(reference))))
       throw reject("阶段核实只能引用受控平台检查");

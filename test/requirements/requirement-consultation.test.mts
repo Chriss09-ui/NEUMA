@@ -63,6 +63,10 @@ test("关键未知项不能被删除或降级绕过确认，退休需本轮用�
   lowered.items![0]!.source = { kind: "user", evidence: [{ messageId: "u", quote: evidence[0]!.content }] };
   assert.throws(() => callFixture(validateTaskSpecTransition, undefined, [previous, lowered, evidence, "确认"]), /不能/);
   assert.doesNotThrow(() => validateTaskSpecTransition(previous, lowered, evidence, evidence[0]!.content));
+  const active = structuredClone(previous); active.items[0]!.applicability = "applies";
+  const excluded = structuredClone(lowered); excluded.items[0]!.critical = true; excluded.items[0]!.applicability = "not_applicable";
+  assert.throws(() => validateTaskSpecTransition(active, excluded, evidence, "名称沿用"), /不能/);
+  assert.doesNotThrow(() => validateTaskSpecTransition(active, excluded, evidence, evidence[0]!.content));
 });
 
 test("明确任务经过独立预评估才能确认；确认凭据不可通过 JSON 伪造", async () => {
@@ -555,6 +559,15 @@ test("正式返需中的未来输入检查可转入运行时，保留未执行�
 
 const verificationFor = (id: string, references: string[]) : SystemCheck => ({ id, status: "verified", message: "指定平台事实已读取，业务验收尚未执行", evidence: references.map((reference) =>
   ({ source: "platform", reference, detail: "只证明受控平台接口和原生限额，专属协议仍需开发及实际验证" })) });
+
+test("预评估仅向后续阶段交接能展开为正式需求的引用", async () => {
+  const value = draft(), check = issue({ owner: "system" as const, stage: "development" as const, blocking: false,
+    checks: ["platform.connections"], requirementIds: ["connections"] });
+  const assessment = await assessmentWith([check]);
+  assert.throws(() => validatePreflight(assessment, value), { reason: "stage_requirement_missing", path: "issues[].requirementIds" });
+  const withConnection = { ...value, connections: [{ purpose: "business" as const, description: "统计接口", required: true }] };
+  assert.deepEqual(validatePreflight(assessment, withConnection).issues[0]!.requirementIds, ["connections"]);
+});
 
 test("当前平台可承载时，独立复核可把未写程序的验收后移并保留正式义务", async () => {
   const technical = issue({ id: "capacity", owner: "system" as RequirementIssue["owner"], stage: "requirements" as NonNullable<RequirementIssue["stage"]>, question: "需要实际验证分段接收和完整输出后才能继续创建吗？",

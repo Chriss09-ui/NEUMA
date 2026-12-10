@@ -14,7 +14,7 @@ function fixture() {
   const hash = designHash([(({ id, stage, question, impact, requirementIds, checks }) => ({ id, stage, question, impact, requirementIds, checks }))(issue)]);
   const context = { requirements, evidence: [], confirmedRequirementContext: { ...body, hash: designHash(body) },
     deferredVerifications: { issues: [issue], hash } };
-  const design = validDesign(requirements); design.decisions[0]!.evidenceIds = [quote.id, issue.id];
+  const design = validDesign(requirements, { profile: "custom" }); design.decisions[0]!.evidenceIds = [quote.id, issue.id];
   design.acceptance = design.acceptance.map(row => ({ ...row, requirementIds: requirements.map(item => item.id) }));
   return { context, design, quote };
 }

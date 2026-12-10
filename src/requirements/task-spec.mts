@@ -194,7 +194,7 @@ export function validateTaskSpecTransition(previous: unknown, current: unknown, 
   const next = normalizeTaskSpec(current);
   for (const item of normalizeTaskSpec(previous).items.filter((entry) => entry.critical)) {
     const replacement = next.items.find((entry) => entry.id === item.id);
-    if (replacement?.critical) continue;
+    if (replacement?.critical && (item.applicability !== "applies" || replacement.applicability === "applies")) continue;
     if (replacement && ["user", "accepted"].includes(replacement.source.kind)
       && replacement.source.evidence.some((ref) => messages.get(ref.messageId)?.role === "user"
         && messages.get(ref.messageId)?.content === latestMessage && latestMessage.includes(ref.quote))) continue;

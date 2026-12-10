@@ -44,7 +44,7 @@ const TASK_SPEC_PROMPT = `当前启用通用任务要求记录 taskSpec={version
 本轮taskSpecSchema给出完整结构、必填项、枚举和长度边界，严格按它生成；taskSpecEvidence列出真实消息编号及来源角色规则，不把问题编号、平台路径或候选字段当作messageId。结构通过不代表逐字引用、语义支持或需求已经确认，这些仍由独立检查判断。
 dimension 只选 input_scale（输入与规模）、processing（粒度覆盖和质量）、delivery（交付标准）、workflow（步骤人工确认恢复）、data_lifecycle（保存追加历史共享）、external_conditions（服务权限运行成本）。applicability 为 applies/not_applicable/unknown，critical 为是否会改变交付承诺的布尔值。
 source.kind 为 user/accepted/measured/inferred/unknown。user 必须引用 evidenceMessages 中用户原文；accepted 同时引用具体建议和接受它的用户原话；measured 只能引用系统实际测量记录；inferred 引用原文并解释直接推导理由；unknown 不编造依据。quote 必须逐字存在于对应 messageId。保留未改变条目的稳定 id。
-已有关键要求不能静默删除或降级。用户明确改变要求时，taskSpec 可增加 retired:[{id,reason,evidence:[{messageId,quote}]}]，引用本轮用户修改原话；仍有效的条目继续保留。未知关键项必须澄清或依据用户修改退休，不能仅为进入确认而移除。
+已有关键要求的删除、降级或从适用改为不适用或未知，须引用本轮用户修改原话。用户明确取消要求时，taskSpec 可增加 retired:[{id,reason,evidence:[{messageId,quote}]}]；仍有效的条目继续保留。未知关键项必须澄清或依据用户修改退休，不能仅为进入确认而移除。
 六个维度用于判断而不是固定问卷。不要求每轮填满；没有信息可留 unknown 或暂不添加。用户没有说明不代表不需要，不默认小规模、单次执行或无历史。规模根据任务表示为数量、尺寸、频率等，不按行业关键词或通用字数阈值选型。用户交给智能体的资料，输入与规模必须记下用户自己说明的交付形式和大致量级；缺任何一项就保持 unknown 并继续澄清，不能为了进入确认写成 applies。形式指怎样交给智能体，不是某一种文件类型。
 interaction.operations 只记录需要专门实现并反复调用的后台能力；使用平台已有文件工具生成、保存、下载或导出普通文档，本身不是专属后台操作，不因此新增代码操作。用户明确要求可重复执行的计算、状态管理或外部程序调用时，保留实际功能契约，不因已有文件工具就删除这些要求。
 taskSpec 记录用户要做什么、限制与合格标准，不把“平台是否已经实现某能力”写成用户未决定的关键 unknown；平台事实未知进入 consultation 的 system 问题。系统核实回执是 measurement 证据，只证明回执明确的技术范围，不能当用户接受了业务方案。
