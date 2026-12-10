@@ -46,12 +46,16 @@ function attributes(source: string) {
   return Object.fromEntries([...source.matchAll(/([\w:]+)\s*=\s*(["'])(.*?)\2/gs)].map((match) => [match[1], xmlValue(match[3]!)]));
 }
 
+function relationshipPart(directory: string, target = "") {
+  return posix.isAbsolute(target) ? posix.normalize(target).slice(1) : posix.join(directory, target);
+}
+
 export function presentationParts(archive: Map<string, ArchiveEntry>) {
   const presentation = archive.get("ppt/presentation.xml")?.get().toString("utf8"), relationships = archive.get("ppt/_rels/presentation.xml.rels")?.get().toString("utf8");
   if (!presentation || !relationships) throw materialFailure("material_parse_failed", "演示文稿缺少幻灯片目录");
   const targets = new Map([...relationships.matchAll(/<Relationship\b([^>]*)\/?\s*>/g)].map((match) => {
     const value = attributes(match[1]!);
-    return [value.Id, value.TargetMode === "External" ? null : posix.normalize(posix.join("ppt", value.Target ?? ""))];
+    return [value.Id, value.TargetMode === "External" ? null : relationshipPart("ppt", value.Target)];
   }));
   const slides: { slide: number; page: number; part: string; text: string; imageParts: string[] }[] = [];
   for (const match of presentation.matchAll(/<p:sldId\b([^>]*)\/?\s*>/g)) {
@@ -63,9 +67,11 @@ export function presentationParts(archive: Map<string, ArchiveEntry>) {
     const relPath = posix.join(posix.dirname(path), "_rels", `${posix.basename(path)}.rels`), relXml = archive.get(relPath)?.get().toString("utf8") ?? "";
     for (const relationship of relXml.matchAll(/<Relationship\b([^>]*)\/?\s*>/g)) {
       const value = attributes(relationship[1]!);
-      if (value.TargetMode !== "External" && /\/image$/.test(value.Type ?? "")) imageParts.push(posix.normalize(posix.join(posix.dirname(path), value.Target ?? "")));
-      if (value.TargetMode !== "External" && /\/notesSlide$/.test(value.Type ?? "")) {
-        const notesPath = posix.normalize(posix.join(posix.dirname(path), value.Target ?? "")), notesXml = archive.get(notesPath)?.get().toString("utf8") ?? "";
+      if (value.TargetMode === "External") continue;
+      const part = relationshipPart(posix.dirname(path), value.Target);
+      if (/\/image$/.test(value.Type ?? "")) imageParts.push(part);
+      if (/\/notesSlide$/.test(value.Type ?? "")) {
+        const notesXml = archive.get(part)?.get().toString("utf8") ?? "";
         for (const shape of notesXml.matchAll(/<p:sp\b[\s\S]*?<\/p:sp>/g)) {
           if (/<p:ph\b[^>]*type=["'](?:sldNum|sldImg)["']/.test(shape[0])) continue;
           notes.push(...[...shape[0].matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g)].map((value) => xmlValue(value[1]!)));

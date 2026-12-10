@@ -2198,6 +2198,24 @@ test("群材料预览和私人分享只操作明确选中的文件", async () =>
   assert.deepEqual(requests.find!((item) => item.path.endsWith("/share"))!.body.attachmentId, "private-one");
 });
 
+test("切群重新打开材料弹窗会清空前一群的预览和下载操作", async () => {
+  const first = detail(), second = detail("two", "设计小组");
+  first.materials = [{ id: "one-file", name: "研究资料.txt", mimeType: "text/plain" }];
+  const ui = await readyGroup(first, { request(path) {
+    if (path.endsWith("/preview")) return Response.json({ text: "仅限研究群的正文" });
+    return path === "/api/groups/two" ? Response.json(second) : null;
+  } });
+  await ui.get("group-files-open").click();
+  await ui.get("group-file-list").children.find(row => row.tagName === "BUTTON")!.click(); await settle();
+  assert.match(ui.text("group-file-preview"), /仅限研究群/);
+  await ui.get("group-files-close").click();
+  await ui.route({ page: "group", groupId: "two" }); await settle();
+  await ui.get("group-files-open").click();
+  assert.equal(ui.text("group-file-preview"), "");
+  assert.equal(ui.get("group-file-actions").children.length, 0);
+  assert.doesNotMatch(ui.text("group-file-title"), /研究资料/);
+});
+
 test("分享来源自定义下拉切换只读取文件，单类失败保留另一类文件", async () => {
   const requests: ({ "path": (string); "body": (WireBody); })[] = [], ui = setup(groupsSource, async (path: string, options:RequestInit = {}) => {
     requests.push({ path, body: options.body ? JSON.parse(String(options.body)) : undefined });
@@ -3063,6 +3081,8 @@ test("需求在同一主会话激活与确认，已交接制作只打开工作�
   assert.ok(events.some(event => objectFields(event.requirement).id === "research")); assert.ok(events.every(event => !event.build));
   assert.equal(navigations.at(-1)?.page, "agent");
   assert.equal(navigations.at(-1)?.agentId, "research");
+  // The first progress read is deferred to the next timer turn.
+  await new Promise(resolve => setTimeout(resolve, 0)); await settle();
   assert.match(ui.text("main-context-content"), /正在设计方案/);
   // Re-reading a saved conversation must never replay its build action, even without a visible recovery control.
   await ui.get("main-refresh").click(); await settle(); assert.ok(events.every(event => !event.build));

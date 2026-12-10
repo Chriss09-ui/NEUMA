@@ -8,7 +8,7 @@ export const MAX_MATERIAL_BYTES = MAX_RUNTIME_FILE_BYTES;
 export const MAX_LEGACY_MATERIAL_BYTES = 50 * 1024 * 1024;
 export const MAX_MATERIAL_TEXT = 4_000_000;
 export const MAX_PARSER_RESPONSE = 40 * 1024 * 1024;
-export const MATERIAL_PARSER_VERSION = "materials-v1_kreuzberg-4.10.2_sharp-0.35.5";
+export const MATERIAL_PARSER_VERSION = "materials-v2_kreuzberg-4.10.2_sharp-0.35.5";
 
 const textExtensions = new Set("txt md markdown mdx py js mjs cjs jsx ts tsx java c cpp cxx cc h hpp cs go rs rb php swift kt kts scala sh bash zsh fish ps1 sql html htm css scss sass less vue svelte json jsonl ndjson yaml yml xml toml ini cfg conf log rst tex r ipynb dockerfile makefile".split(" "));
 const formats: Record<string, [string, string]> = {

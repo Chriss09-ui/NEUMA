@@ -90,6 +90,7 @@ export function createGroupMaterials({ api, current, refresh, changed }: { api: 
       else download.href = api.materialUrl(groupId!, item.id, true);
       byId("group-file-actions").append(download);
       if (!artifact && !current()?.group?.archived) byId("group-file-actions").append(button("添加到本轮", () => {
+        if (!visible(groupId) || request !== version) return;
         try { attach(item.id); close("group-files-dialog"); byId("group-message").focus(); }
         catch (caught) { const error = errorInfo(caught); notice(byId("group-file-status"), error.message, true); }
       }, "secondary"));
@@ -102,6 +103,10 @@ export function createGroupMaterials({ api, current, refresh, changed }: { api: 
   }
   function files() {
     if (!visible()) return;
+    version++;
+    byId("group-file-title").textContent = "选择一份文件";
+    byId("group-file-preview").replaceChildren(); byId("group-file-actions").replaceChildren();
+    notice(byId("group-file-status"), "");
     const data = current(), target = byId("group-file-list"); target.replaceChildren();
     for (const [items, heading, artifact] of [[data?.materials || [], "共享材料", false], [data?.artifacts || [], "工作成果", true]] as const) {
       target.append(node("h3", "collaboration-file-section", heading));
