@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { migrateInstallation } from "../../src/installation/installation-migration.mjs";
 import { AgentStorage } from "../../src/agents/agent-storage.mjs";
 import { AgentLibrary } from "../../src/agents/agent-library.mjs";
+import { AgentConnectionStore } from "../../src/agents/agent-connections.mjs";
 import { DevelopmentWorkspace, inspectDevelopmentCode } from "../../src/development/development-workspace.mjs";
 import { DevelopmentArtifacts, type PlanningSnapshot, type PlanningDraftSnapshot } from "../../src/development/development-artifacts.mjs";
 import { developmentPlan } from "../helpers/development.mjs";
@@ -199,6 +200,34 @@ test("migration excludes model configuration, credentials, Pi caches and pending
   for (const path of [".env", ".env.local", ".npmrc", "credentials.json", "pi", "agents/alpha/pi", ".pending-stale.json"])
     await assert.rejects(readFile(join(f.dataDir, path)), { code: "ENOENT" });
   assert.equal((await readdir(f.source)).includes(".env"), true);
+});
+
+test("迁移后的专属连接可直接补填并撤销旧授权，匿名连接保持可用", async t => {
+  const f = await fixture(t);
+  const storeAt = (dataDir: string) => new AgentConnectionStore({ dataDir, credentialKeySource: async () => Buffer.alloc(32, 7) });
+  const source = storeAt(f.source);
+  await source.save("alpha", { id: "search", kind: "search", provider: "tavily", secret: "fixture" });
+  await source.save("alpha", { id: "model", kind: "model", model: "local", baseUrl: "http://localhost:8000", authType: "none" });
+  const profile = "f".repeat(64); await source.activateProfile("alpha", profile);
+  const old = await source.snapshot("alpha");
+  await f.migrate();
+  const restored = storeAt(f.dataDir);
+  const check = async (store: AgentConnectionStore) => {
+    const { connections } = await store.list("alpha");
+    const search = connections.find(item => item.id === "search")!;
+    assert.equal(search.configured, false); assert.equal(search.hasSecret, false); assert.equal(search.provider, "tavily");
+    assert.deepEqual((await store.snapshot("alpha")).connections.map(item => item.id), ["model"]);
+    await store.save("alpha", { id: "search", secret: "replacement" });
+    assert.equal((await store.assertActive(await store.snapshot("alpha"), "search")).secret, "replacement");
+    await assert.rejects(store.assertActive(old, "search"), { reason: "connection_revoked" });
+    assert.equal((await store.list("alpha", [], { profile: "legacy" })).connections.find(item => item.id === "search")!.configured, false);
+  };
+  await check(restored);
+  // Earlier installations copied the connection metadata alone.
+  const earlier = storeAt(join(f.root, "earlier"));
+  await earlier.storage.writeJson("alpha", "private/connections.json", await source.readRoot("alpha"));
+  await check(earlier);
+  assert.equal((await source.assertActive(old, "search")).secret, "fixture");
 });
 
 test("nonempty target and overlapping roots are rejected without overwriting files", async (t) => {

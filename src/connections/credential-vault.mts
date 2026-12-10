@@ -3,6 +3,7 @@ import type { CredentialStoragePort } from "./connection-port.mjs";
 import type { ConnectionCredentials } from "../contracts/connection.mjs";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
+import { readdir } from "node:fs/promises";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -46,6 +47,13 @@ export function keychainKeySource(namespace: string | undefined) {
 export class CredentialVault {
   declare storage: CredentialStoragePort; declare keySource: () => Promise<Buffer>;
   constructor({ storage, keySource = keychainKeySource(storage.dataDir) }: { storage: CredentialStoragePort; keySource?: (() => Promise<Buffer>) | undefined }) { Object.assign(this, { storage, keySource }); }
+  async references(agentId: string) {
+    if (!this.storage.directory) return undefined;
+    try {
+      const names = await readdir(await this.storage.directory(agentId, "private/credentials"));
+      return new Set(names.filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)));
+    } catch (error) { if (errorField(error, "code") === "ENOENT") return new Set<string>(); throw error; }
+  }
   async put(agentId: string, value: unknown) {
     const reference = randomUUID(), iv = randomBytes(12);
     try {

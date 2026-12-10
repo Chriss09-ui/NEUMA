@@ -4,7 +4,7 @@ import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
@@ -44,6 +44,28 @@ test("登记原项目、识别类型、规范化路径去重并在重启后恢�
   assert.equal((await manager.list()).length, 0);
 });
 
+test("项目登记容量耗尽时保留原库，旧版超限记录仍可逐步移除", async t => {
+  const { root, app, manager } = await fixture(t);
+  const first = await manager.add({ path: app });
+  const dataDir = join(root, "data"), file = join(dataDir, "projects.json");
+  const catalog = JSON.parse(await readFile(file, "utf8"));
+  const original = catalog.projects[0], other = join(root, "other");
+  await mkdir(other);
+  original.scripts = ["x".repeat(2_000_000 - Buffer.byteLength(JSON.stringify(catalog, null, 2)) - 96)];
+  const nearLimit = JSON.stringify(catalog, null, 2);
+  await writeFile(file, nearLimit);
+  const reopened = new ProjectManager({ dataDir });
+  await assert.rejects(reopened.add({ path: other }), /容量/);
+  assert.equal(await readFile(file, "utf8"), nearLimit);
+  assert.deepEqual((await reopened.list()).map(project => project.id), [first.id]);
+  catalog.projects.push({ ...original, id: "legacy", path: other });
+  await writeFile(file, JSON.stringify(catalog, null, 2));
+  const legacy = new ProjectManager({ dataDir });
+  assert.equal((await legacy.list()).length, 2);
+  await legacy.remove("legacy");
+  assert.deepEqual((await new ProjectManager({ dataDir }).list()).map(project => project.id), [first.id]);
+});
+
 test("静态网页需要启用启动方式，预览拒绝隐藏文件和越界符号链接", async (t) => {
   const { root, app, manager, opened } = await fixture(t);
   await writeFile(join(app, "index.html"), "<h1>可用页面</h1>");
@@ -65,6 +87,20 @@ test("静态网页需要启用启动方式，预览拒绝隐藏文件和越界�
   }
   await manager.stop(project.id);
   assert.equal((await manager.list())[0]!.status, "stopped");
+});
+
+test("高级配置保留已识别的虚拟环境解释器入口并可停用启动", { skip: process.platform === "win32" }, async t => {
+  const { root, app, manager } = await fixture(t), bin = join(app, ".venv", "bin");
+  await mkdir(bin, { recursive: true });
+  const installed = join(root, "python3"); await writeFile(installed, ""); await chmod(installed, 0o700);
+  await symlink(installed, join(bin, "python"));
+  const script = join(app, "main.py"); await writeFile(script, "");
+  const project = await manager.add({ path: script });
+  assert.match(project.launch!.command, /\.venv\/bin\/python$/);
+  const saved = await manager.configure(project.id, { ...project.launch!, allowLaunch: true });
+  assert.equal(saved.launch!.command, project.launch!.command); assert.equal(saved.canLaunch, true);
+  const disabled = await manager.configure(project.id, { ...saved.launch!, allowLaunch: false });
+  assert.equal(disabled.canLaunch, false);
 });
 
 test("子目录静态网页按入口 URL 打开，相对资源在同一目录解析", async t => {

@@ -8,6 +8,7 @@ import { createApplicationApi } from "./application-api.js";
 
 export function connectionStatus(requirement: { required?: boolean | undefined }, connection: Partial<ConnectionView> | null | undefined) {
   if (["awaiting_authorization", "exchanging"].includes(connection?.authorization?.status!)) return "等待登录授权";
+  if (connection?.status === "needs_credentials") return connection.authType === "oauth" ? "请先保存配置，再登录授权" : "请重新填写凭据";
   if (connection?.authType === "oauth" && !connection.hasSecret) return "需要登录授权";
   if (connection?.status === "verified") return "已验证";
   if (connection?.status === "failed") return "验证失败";

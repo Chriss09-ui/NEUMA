@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { InputError } from "../requirements/core.mjs";
 import { AgentStorage, agentId } from "../agents/agent-storage.mjs";
 import { AgentLibrary, validateConversationRecord } from "../agents/agent-library.mjs";
+import { clearUnavailableCredentials, isConnectionRoot } from "../connections/connection-records.mjs";
 import { DevelopmentArtifacts, type PlanningDraftSnapshot, type PlanningSnapshot } from "../development/development-artifacts.mjs";
 import { assertRequirementDraftSize, REQUIREMENT_NAME_MAX_CHARACTERS } from "../requirements/requirement-limits.mjs";
 import { textWithinLimit } from "../runtime/text-length.mjs";
@@ -192,6 +193,12 @@ async function validateAndRelocate({ sourceDir, staging, dataDir, limits, signal
   await library.list();
   for (const id of ids) {
     abort(signal); agentId(id);
+    const connectionPath = join(staging, "agents", id, "private", "connections.json");
+    const connections = await readJson(connectionPath, limits.jsonBytes);
+    if (connections) {
+      if (!isConnectionRoot(connections) || connections.agentId !== id) throw new InputError("迁移连接记录格式或身份无效");
+      if (clearUnavailableCredentials(connections)) await writeJson(connectionPath, connections, limits.jsonBytes, signal);
+    }
     const definition = await readJson(join(staging, "agents", id, "definition.json"), limits.jsonBytes);
     const deleted = await readJson(join(staging, "agents", id, "deleted.json"), limits.jsonBytes);
     if (deleted && deleted.id !== id) throw new InputError("删除标记的 Agent 身份无效");
@@ -240,7 +247,7 @@ async function validateAndRelocate({ sourceDir, staging, dataDir, limits, signal
       await writeJson(path, record, limits.jsonBytes, signal);
     }
   }
-  const projects = await readJson(join(staging, "projects.json"), Math.min(limits.jsonBytes, 2_000_000));
+  const projects = await readJson(join(staging, "projects.json"), limits.jsonBytes);
   if (projects && (projects.version !== 1 || !Array.isArray(projects.projects)
     || projects.projects.some((raw: unknown) => { const item = objectFields(raw); return !item.id || typeof item.root !== "string" || !isAbsolute(item.root); })))
     throw new InputError("项目记录格式无效，迁移已停止");

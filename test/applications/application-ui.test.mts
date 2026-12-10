@@ -366,6 +366,7 @@ test("连接保存失败保留认证输入，成功清除秘密且配置不写�
   assert.equal(secret.value, ""); assert.match(text(container), /已配置，尚未验证/);
   assert.equal(calls[1]!.body.expectedVersion, 0); assert.equal(calls[1]!.id, "one");
   assert.equal(connectionStatus({ required: true }, null), "必需待配置");
+  assert.equal(connectionStatus(requirement, { status: "needs_credentials", configured: false }), "请重新填写凭据");
   assert.equal(connectionStatus(requirement, { status: "verified" }), "已验证");
   assert.doesNotMatch(await readFile(new URL("../../public/agent-connections.js", import.meta.url), "utf8"), /localStorage|sessionStorage|setItem|indexedDB/);
 });

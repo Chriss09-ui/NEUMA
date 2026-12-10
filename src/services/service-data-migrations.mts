@@ -33,16 +33,16 @@ export class ServiceDataMigrations {
     this.rootDir = resolve(rootDir); this.services = services; this.locks = new Map();
   }
   directory(id: string) { checkedIdentity(id); return join(this.rootDir, id); }
-  async save(record: MigrationRecord) { record.updatedAt = new Date().toISOString(); await atomicJSON(join(this.directory(record.id), "migration.json"), record); }
+  async save(record: MigrationRecord, directory = this.directory(record.id)) { record.updatedAt = new Date().toISOString(); await atomicJSON(join(directory, "migration.json"), record); }
   async get(id: string): Promise<MigrationRecord> {
     const input = objectFields(await readJSON(join(this.directory(id), "migration.json")));
     if (input.schemaVersion !== 1 || ["id", "agentId", "agentRoot", "fromDeliveryVersion", "toDeliveryVersion", "manifestHash", "status", "createdAt"].some((key) => typeof input[key] !== "string") || !Array.isArray(input.targets)) throw new ServiceError("migration_not_found");
     const record = input as typeof input & MigrationRecord;
     if (!record || record.id !== id || !Array.isArray(record.targets)) throw new ServiceError("migration_not_found");
-    await this.validatePaths(record); return record;
+    await this.validatePaths(record, await realpath(this.directory(id))); return record;
   }
-  async validatePaths(record: MigrationRecord) {
-    const agentRoot = await realpath(record.agentRoot), directory = await realpath(this.directory(record.id));
+  async validatePaths(record: MigrationRecord, directory: string) {
+    const agentRoot = await realpath(record.agentRoot);
     if (inside(agentRoot, directory)) throw new ServiceError("migration_backup_must_be_outside_agent_data");
     const approved: Record<string, string> = { business: join(agentRoot, "application", "business"), draft: join(agentRoot, "application", "draft"), workspace: join(agentRoot, "workspace") };
     for (const target of record.targets) {
@@ -63,14 +63,20 @@ export class ServiceDataMigrations {
     [agentId, fromDeliveryVersion, toDeliveryVersion].forEach(checkedIdentity); const manifest = validateServiceManifest(inputManifest);
     if (!manifest.migration || manifest.migration.fromVersion !== fromVersion || manifest.dataVersion !== toVersion || fromVersion >= toVersion) throw new ServiceError("migration_contract_missing");
     if (!Array.isArray(targets) || !targets.length || targets.length > 3 || new Set(targets.map((item) => item.id)).size !== targets.length) throw new ServiceError("invalid_migration_targets");
-    agentRoot = await realpath(agentRoot); const id = `migration_${randomUUID()}`, directory = await privateDirectory(this.directory(id));
+    agentRoot = await realpath(agentRoot);
+    const id = `migration_${randomUUID()}`, root = await privateDirectory(this.rootDir), directory = join(root, id);
     const record: MigrationRecord = { schemaVersion: 1, id, agentId, agentRoot, fromDeliveryVersion, toDeliveryVersion, fromVersion, toVersion, manifestHash: serviceHash(manifest), migration: manifest.migration, status: "preparing", createdAt: new Date().toISOString(), targets: [] };
     for (const target of targets) {
       if (!["business", "draft", "workspace"].includes(target.id) || target.kind !== (target.id === "workspace" ? "files" : "state-records")) throw new ServiceError("invalid_migration_target");
       const path = await canonicalTarget(target.path);
       record.targets.push({ id: target.id, kind: target.kind, path, backup: join(directory, "backup", target.id), staging: join(directory, "staging", target.id), moved: `${path}.migration-${id}`, status: "pending" });
     }
-    await this.validatePaths(record); signal?.throwIfAborted(); await guard(); await this.save(record);
+    await this.validatePaths(record, directory); signal?.throwIfAborted(); await guard();
+    const pending = join(root, `.pending-${id}`);
+    try {
+      await this.save(record, pending);
+      signal?.throwIfAborted(); await rename(pending, directory);
+    } finally { await rm(pending, { recursive: true, force: true }); }
     const scopeId = `migration:${id}`;
     try {
       for (const target of record.targets) {
@@ -232,6 +238,9 @@ export class ServiceDataMigrations {
     await privateDirectory(this.rootDir); const results = [];
     for (const entry of await readdir(this.rootDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || !entry.name.startsWith("migration_")) continue;
+      // Before the initial journal rename, older versions could leave only its temporary file.
+      const files = await readdir(join(this.rootDir, entry.name), { withFileTypes: true });
+      if (files.every(file => file.isFile() && /^migration\.json\.[0-9a-f-]{36}\.tmp$/.test(file.name))) continue;
       const record = await this.get(entry.name);
       if (["committing", "rolling_back"].includes(record.status)) results.push(await this.rollback({ id: record.id }));
       else if (["preparing", "backed_up"].includes(record.status)) { record.status = "interrupted"; await this.save(record); results.push(record); }

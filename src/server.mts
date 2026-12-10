@@ -684,7 +684,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
     prototypeAgents.architecture?.ready, prototypeAgents.development?.store?.ready, prototypeAgents.applications?.ready,
     prototypeAgents.connections?.ready, prototypeAgents.runtimeReady, prototypeAgents.gateway?.ready,
     prototypeAgents.applications?.workflowReady, collaboration?.ready, mainAgent?.ready];
-  if (projects.load) initialization.push(projects.load!());
+  // Project operations load their own catalog; an oversized legacy file must not block the workbench.
   if (initialization.every((item) => item === undefined)) state = "ready";
   handler.ready = Promise.all(initialization).then(() => { if (state === "starting") state = "ready"; });
   handler.ready.catch(() => { if (state === "starting") state = "failed"; });

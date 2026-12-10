@@ -34,3 +34,20 @@ const root = { ...section, properties: { ...section.properties, activeProfile: s
 const ajv = new Ajv({ strict: false, allErrors: false });
 export const isConnectionRoot = ajv.compile<ConnectionRoot>(root);
 export const isConnectionOAuth = ajv.compile<OAuthConfiguration>(oauth);
+
+/** Keep settings and version history, but do not let a snapshot use credentials left in the old data root. */
+export function clearUnavailableCredentials(root: ConnectionRoot, available?: ReadonlySet<string>) {
+  let changed = false;
+  for (const section of [root, ...Object.values(root.profiles ?? {})]) {
+    for (const entry of Object.values(section.connections)) for (const value of Object.values(entry.versions)) {
+      const missing = available ? value.credentialRef && !available.has(value.credentialRef)
+        : value.credentialRef || value.secret || Object.keys(value.secretValues ?? {}).length || value.tokens || value.oauth?.clientSecret;
+      if (!missing) continue;
+      delete value.credentialRef; delete value.secret; delete value.secretValues; delete value.tokens;
+      if (value.oauth) delete value.oauth.clientSecret;
+      value.status = "needs_credentials"; value.testedAt = null;
+      changed = true;
+    }
+  }
+  return changed;
+}

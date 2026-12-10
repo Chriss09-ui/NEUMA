@@ -2,7 +2,7 @@ import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ManagedServiceManager } from "../../src/services/managed-service-manager.mjs";
@@ -54,6 +54,18 @@ test("migration refuses stale source and rollback refuses to discard newer data 
   await writeFile(join(business, stateFile), JSON.stringify({ state: { count: 99 }, version: 6, stateVersion: 2 }));
   await assert.rejects(migrations.rollback({ id: fresh.id }), { reason: "data_changed_after_migration" });
   assert.equal(await readFile(join(workspace, "note.txt"), "utf8"), "new");
+});
+test("迁移首次落盘前取消不留下任务，恢复能区分历史空目录和损坏记录", { skip: !supported }, async t => {
+  const { migrations, options } = await setup(t);
+  await assert.rejects(migrations.prepare({ ...options, signal: AbortSignal.abort() }), { name: "AbortError" });
+  await mkdir(migrations.rootDir, { recursive: true });
+  assert.deepEqual(await readdir(migrations.rootDir), []);
+  const old = join(migrations.rootDir, "migration_old"); await mkdir(old);
+  assert.deepEqual(await migrations.recover(), []);
+  await writeFile(join(old, "migration.json.00000000-0000-4000-8000-000000000000.tmp"), "{");
+  assert.deepEqual(await migrations.recover(), []);
+  await writeFile(join(old, "migration.json"), "{}");
+  await assert.rejects(migrations.recover(), { reason: "migration_not_found" });
 });
 test("migration recovery restores a crash between moving original data and publishing the new directory", { skip: !supported }, async (t) => {
   const { migrations, options, business, stateFile } = await setup(t);

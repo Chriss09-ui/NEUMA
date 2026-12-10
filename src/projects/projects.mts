@@ -6,8 +6,7 @@ import { errorField, objectFields, isArray, isRecord } from "../runtime/type-bou
 const spawnIsAsync = (value: ProjectChild | Promise<ProjectChild>): value is Promise<ProjectChild> => typeof objectFields(value).then === "function";
 interface ManagerOptions { dataDir?: string; spawnImpl?: ProjectProcessSpawner; blockedPort?: number; analyzeProject?: ProjectAnalyzer | undefined; openBrowser?: (url:string)=>unknown|Promise<unknown>; scanRuntime?: typeof scanLocalRuntime; platform?: NodeJS.Platform; projectSpawn?: typeof spawnProject; helperPath?: string }
 interface PendingStart { cancelled: boolean; pending?: Promise<ProjectView> }
-import { access, mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { constants } from "node:fs";
+import { mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -25,6 +24,9 @@ const TYPES: Record<string, string> = { ".html": "text/html", ".htm": "text/html
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".ico": "image/x-icon",
   ".woff": "font/woff", ".woff2": "font/woff2" };
 const PROGRAMS = new Set(["npm", "pnpm", "yarn", "bun", "node", "python", "python3", "open"]);
+const PROJECT_CATALOG_BYTES = 2_000_000;
+const LEGACY_CATALOG_BYTES = 8 * 1024 * 1024;
+const serializeCatalog = (projects: ProjectRecord[]) => JSON.stringify({ version: 1, projects }, null, 2);
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 function inside(root: string, path: string) {
@@ -56,11 +58,16 @@ export function openProjectPage(value:unknown,{platform=process.platform,run=exe
     (error) => error ? reject(new InputError("项目正在运行，但窗口未能打开。请再次点击“打开项目”。")) : done()));
 }
 
-async function canonicalPath(value: unknown) {
+function absoluteProjectPath(value: unknown) {
   if (typeof value !== "string" || !value.trim() || value.includes("\0")) throw new InputError("请提供项目的完整本地路径");
   const expanded = value.startsWith("~/") ? join(homedir(), value.slice(2)) : value.trim();
   if (!isAbsolute(expanded)) throw new InputError("请使用完整路径，或以 ~/ 开头的路径");
-  try { return await realpath(expanded); }
+  return expanded;
+}
+
+async function canonicalPath(value: unknown) {
+  const path = absoluteProjectPath(value);
+  try { return await realpath(path); }
   catch { throw new InputError("项目路径不存在或当前程序没有读取权限"); }
 }
 
@@ -173,11 +180,12 @@ export class ProjectManager {
     this.loading ??= (async () => {
       try {
         const file = join(this.dataDir!, "projects.json");
-        if ((await stat(file)).size > 2_000_000) throw new Error();
+        if ((await stat(file)).size > LEGACY_CATALOG_BYTES) throw new InputError("项目登记库超过 8 MiB，请先备份 projects.json，再按安装与发布维护文档恢复。");
         const data = JSON.parse(await readFile(file, "utf8"));
         if (data.version !== 1 || !Array.isArray(data.projects) || data.projects.some((item: unknown) => !objectFields(item).id || typeof objectFields(item).root !== "string" || !isAbsolute(String(objectFields(item).root)))) throw new Error();
         this.records = data.projects;
       } catch (error) {
+        if (error instanceof InputError) throw error;
         if (errorField(error, "code") === "ENOENT") this.records = [];
         else throw new InputError("项目记录无法读取，请保留原文件并检查 .neuma/projects.json");
       }
@@ -195,9 +203,13 @@ export class ProjectManager {
       try {
         signal?.throwIfAborted();
         const value = await action();
+        const serialized = serializeCatalog(this.records!);
+        const bytes = Buffer.byteLength(serialized);
+        if (bytes > PROJECT_CATALOG_BYTES && (bytes > LEGACY_CATALOG_BYTES || bytes >= Buffer.byteLength(serializeCatalog(previous!))))
+          throw new InputError("项目登记库容量已满，请先移除不再使用的项目登记。");
         await mkdir(this.dataDir!, { recursive: true, mode: 0o700 });
         temp = join(this.dataDir!, `projects-${randomUUID()}.tmp`);
-        await writeFile(temp, JSON.stringify({ version: 1, projects: this.records }, null, 2), { mode: 0o600 });
+        await writeFile(temp, serialized, { mode: 0o600 });
         signal?.throwIfAborted();
         await rename(temp, join(this.dataDir!, "projects.json"));
         return value;
@@ -363,15 +375,13 @@ export class ProjectManager {
             status: "ready", kind: "script", summary: "已保存项目脚本启动方式" }, { platform: this.platform });
           project.kind = "script"; project.launch = plan.launch!;
         } else {
-        if (!PROGRAMS.has(command) && !(project.kind === "desktop" && this.platform === "linux" && command === "/usr/bin/gio")) {
-          const executable = await canonicalPath(command);
-          if (!inside(project.root, executable) || !(await stat(executable)).isFile()) throw new InputError("自定义程序必须是项目目录内的可执行文件");
-          await access(executable, constants.X_OK);
-          command = executable;
-        }
-        if (command === "open" && (project.kind !== "desktop" || this.platform !== "darwin"
-          || args.length !== 1 || args[0] !== project.path)) throw new InputError("桌面启动只支持打开当前登记的应用");
-        project.launch = { command: command as string, args, url: localUrl(url) };
+          if (!PROGRAMS.has(command) && !(project.kind === "desktop" && this.platform === "linux" && command === "/usr/bin/gio")) {
+            const path = absoluteProjectPath(command);
+            command = await projectPath(project.root, inside(project.root, path) ? path : await canonicalPath(path), { executable: true });
+          }
+          if (command === "open" && (project.kind !== "desktop" || this.platform !== "darwin"
+            || args.length !== 1 || args[0] !== project.path)) throw new InputError("桌面启动只支持打开当前登记的应用");
+          project.launch = { command: command as string, args, url: localUrl(url) };
         }
       }
       project.allowLaunch = allowLaunch;

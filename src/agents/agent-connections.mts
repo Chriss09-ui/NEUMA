@@ -3,7 +3,7 @@ import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
 import type { ConnectionConfiguration, ConnectionRuntimeConfiguration, ConnectionVersion, ConnectionDefinition, ConnectionRoot, ConnectionProfile, ConnectionSnapshot, ConnectionCredentials, ConnectionDiscovery, OAuthConfiguration } from "../contracts/connection.mjs";
 import type { ConnectionFileResolver, VaultPort, CredentialStoragePort } from "../connections/connection-port.mjs";
-import { isConnectionRoot, isConnectionOAuth } from "../connections/connection-records.mjs";
+import { clearUnavailableCredentials, isConnectionRoot, isConnectionOAuth } from "../connections/connection-records.mjs";
 import { objectFields, isRecord, isInteger, errorField, isArray } from "../runtime/type-boundary.mjs";
 interface ProfileOptions { profile?: string | null | undefined }
 interface ConnectionOptions extends ProfileOptions { requirements?: ConnectionDefinition[]; signal?: AbortSignal | undefined }
@@ -29,7 +29,7 @@ const idValue = (value: unknown) => {
 const redacted = (value: ConnectionVersion) => ({ id: value.id, kind: value.kind, provider: value.provider, baseUrl: value.baseUrl,
   model: value.model, authType: value.authType, headerName: value.headerName, allowFallback: value.allowFallback,
   protocol: value.protocol ?? "http", username: value.username ?? "", values: value.values ?? {}, oauth: value.oauth,
-  configured: true, hasSecret: Boolean(value.secret || value.credentialRef), status: value.status, version: value.version, updatedAt: value.updatedAt,
+  configured: value.status !== "needs_credentials", hasSecret: Boolean(value.secret || value.credentialRef), status: value.status, version: value.version, updatedAt: value.updatedAt,
   testedAt: value.testedAt ?? null, reason: value.reason ?? null });
 
 function requirementsView(requirements: ConnectionDefinition[]) {
@@ -157,6 +157,8 @@ export class AgentConnectionStore {
     if (!record) return { schemaVersion: 1, agentId: id, version: 0, connections: {} };
     if (!isConnectionRoot(record) || record.agentId !== id || !isInteger(record.version))
       throw fail("invalid_connection_record", "连接记录无法读取，请保留文件并重试");
+    const available = await this.vault.references?.(id);
+    if (available) clearUnavailableCredentials(record, available);
     return record;
   }
   async read(id: string, { profile }: ProfileOptions = {}) { return this.profile(await this.readRoot(id), profile); }
@@ -229,7 +231,7 @@ export class AgentConnectionStore {
         throw fail("duplicate_connection", "每个 Agent 只能配置一个专属搜索连接和一个专属模型连接");
       const version = ++record.version;
       let generation = old?.generation ?? randomUUID();
-      const identityChanged = previous && (previous.baseUrl !== value.baseUrl || previous.authType !== value.authType || previous.username !== value.username
+      const identityChanged = previous && (previous.status === "needs_credentials" || previous.baseUrl !== value.baseUrl || previous.authType !== value.authType || previous.username !== value.username
         || JSON.stringify(previous.oauth) !== JSON.stringify(value.oauth) || value.kind === "business" && (typeof input.secret === "string" ? input.secret.trim() : undefined) && String(input.secret).trim() !== credentials.secret);
       if (identityChanged || root.revokedGenerations?.[generation]) {
         if (record.profile === (root.activeProfile ?? "legacy")) { root.revokedGenerations ??= {}; root.revokedGenerations[generation] = true; }
@@ -256,7 +258,7 @@ export class AgentConnectionStore {
   }
   async snapshot(id: string, { profile }: ProfileOptions = {}): Promise<ConnectionSnapshot> {
     const record = await this.read(id, { profile });
-    return { agentId: id, profile: record.profile, version: record.version, connections: Object.values(record.connections).filter((item) => item && !record.revokedGenerations[item.generation]).map((item) => ({
+    return { agentId: id, profile: record.profile, version: record.version, connections: Object.values(record.connections).filter((item) => item && !record.revokedGenerations[item.generation] && item.versions[item.currentVersion]?.status !== "needs_credentials").map((item) => ({
       id: item.id, kind: item.versions[item.currentVersion]!.kind, version: item.currentVersion, generation: item.generation, grantEpoch: item.grantEpoch ?? 0 })) };
   }
   async assertActive(snapshot: ConnectionSnapshot, connectionId: string): Promise<ConnectionVersion> {
@@ -266,7 +268,7 @@ export class AgentConnectionStore {
     if (!current || record.revokedGenerations[current.generation] || current.generation !== reference.generation || !current.versions[reference.version] || (reference.grantEpoch ?? 0) !== (current.grantEpoch ?? 0))
       throw fail("connection_revoked", "连接已撤销，已阻止后续调用；请重新配置并发起新任务");
     if (Object.values(current.versions).some((value) => Object.hasOwn(value, "secret"))) { await this.update(snapshot.agentId, () => true, { profile: snapshot.profile ?? "legacy" }); record = await this.read(snapshot.agentId, { profile: snapshot.profile ?? "legacy" }); current = record.connections[connectionId]; }
-    if (!current || record.revokedGenerations[current.generation] || current.generation !== reference.generation || !current.versions[reference.version] || (reference.grantEpoch ?? 0) !== (current.grantEpoch ?? 0)) throw fail("connection_revoked", "连接授权已改变，请重新开始任务");
+    if (!current || record.revokedGenerations[current.generation] || current.generation !== reference.generation || !current.versions[reference.version] || current.versions[reference.version]!.status === "needs_credentials" || (reference.grantEpoch ?? 0) !== (current.grantEpoch ?? 0)) throw fail("connection_revoked", "连接授权已改变，请重新开始任务");
     const value = structuredClone(current.versions[reference.version]!);
     let credentials = await this.vault.get(snapshot.agentId, value.credentialRef);
     if (value.authType === "oauth") {
@@ -434,7 +436,7 @@ export class AgentConnectionStore {
     if (typeof result.connectionId !== "string" || result.scope !== scope || connectionIds && !connectionIds.includes(result.connectionId)) throw fail("missing_result", "当前任务无权读取这个连接结果或结果不存在");
     const record = await this.read(id, { profile: typeof result.profile === "string" ? result.profile : "legacy" }), current = record.connections[result.connectionId], reference = objectFields(result.connectionVersion);
     if (!reference || !current || record.revokedGenerations[current.generation] || current.generation !== reference.generation
-      || (current.grantEpoch ?? 0) !== (reference.grantEpoch ?? 0) || (typeof reference.version !== "number" || !current.versions[reference.version])) throw fail("connection_revoked", "此结果绑定的连接授权已经撤销，已停止继续读取");
+      || (current.grantEpoch ?? 0) !== (reference.grantEpoch ?? 0) || (typeof reference.version !== "number" || !current.versions[reference.version] || current.versions[reference.version]!.status === "needs_credentials")) throw fail("connection_revoked", "此结果绑定的连接授权已经撤销，已停止继续读取");
     const content = JSON.stringify(result.data); return { resultRef, offset, content: content.slice(offset, offset + length), totalLength: content.length, hasMore: offset + length < content.length };
   }
   async close() {
