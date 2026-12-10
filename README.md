@@ -130,10 +130,13 @@ npm run typecheck            # 严格类型检查
 npm run test:unit            # 模块、界面和 API 单元测试
 npm run test:integration     # 本机模拟模型、进程和隔离执行测试
 npm run test:browser         # 自动探活本机浏览器，验桌面布局、页面错误和 SVG 显示
+npm run e2e:journey          # 在空白临时工作台，从主聊澄清一直跑到上线页面的真实交互
 npm test                     # 全量回归，外部浏览器测试需显式启用
 npm run release:preview:check
 npm run package:pack         # 编译并生成试用安装包到 dist/npm/
 ```
+
+桌面旅程默认使用本地 HTTP 假模型和自动探测的真浏览器，模型费用为零。终端给出报告位置，JSON 和 PNG 保存在仓库外。源码版还支持只读观察正在运行的智能体，以及用场景文件在独立临时目录跑真实模型。[桌面旅程命令与场景示例](docs/npm-installation.md#完整桌面用户旅程)
 
 安装版可用 `neuma --no-open` 手动打开网页、`neuma --port 3010` 指定端口、`neuma doctor` 检查运行和隔离能力。其他启动参数见 `neuma --help`。独立安装、数据迁移和打包验证见 [安装指南](docs/npm-installation.md)。
 

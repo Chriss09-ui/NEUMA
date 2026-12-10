@@ -1,3 +1,4 @@
+import { resourceBytes } from "./application-resources.mjs";
 import { operationView } from "../runtime/operation-view.mjs";
 import type { ServerAgents } from "../server-port.mjs";
 import type { HttpRouteContext } from "../runtime/http-port.mjs";
@@ -46,6 +47,14 @@ export async function routeApplication({ request, response, address, agents, rea
   const application = agents.applications!;
   if (family === "application") {
     if (!suffix && method === "GET") return send(await application.summary!(id));
+    if (suffix === "page-resource" && method === "GET") {
+      const active = await application.descriptor!(id, { allowBuilding: true });
+      if (active.deliveryVersion !== address.searchParams.get("deliveryVersion")) throw new InputError("页面交付版本已变化");
+      const resource = active.manifest.page?.resources.find(item => item.path === address.searchParams.get("path"));
+      if (!resource) throw new InputError("文件不在活动页面资源清单中");
+      const bytes = await resourceBytes(active.snapshot.path, resource);
+      return send({ deliveryVersion: active.deliveryVersion, ...resource, data: bytes.toString("base64") });
+    }
     if (suffix === "open" && method === "POST") {
       await readBody();
       const host = request.headers.host;

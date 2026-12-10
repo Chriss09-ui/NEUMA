@@ -178,7 +178,11 @@ export function createMainContext({ api, current, submit, edit, build }: { api: 
     if (timer || !open || page !== "chat" || !context) return;
     if (context!.type === "requirements" && (!context!.confirmed || !context!.agentId)) return;
     const read = context!.type === "group" ? readGroup : readRequirement;
-    void read(); timer = setInterval(() => { if (!document.hidden) void read(); }, 2500);
+    // A confirmed main turn can navigate straight to the agent in the same event cycle.
+    const token = generation;
+    if (context.type === "requirements") setTimeout(() => { if (generation === token) void read(); }, 0);
+    else void read();
+    timer = setInterval(() => { if (!document.hidden) void read(); }, 2500);
   }
   function set(value: MainPanelContext | null | undefined, { reveal = false, force = false } = {}) {
     if (value !== null && value !== undefined && !["requirements", "group"].includes(value.type)) return;

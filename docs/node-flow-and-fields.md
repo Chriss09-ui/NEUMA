@@ -537,6 +537,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 运行层把结果交回 `runtimeCheck`，研发控制器同步到 `deliveries[].runtimeCheck`。其中 `deliveryId`、`packageId`、`deliveryVersion`、`architectureRef`、`planHash`、`codeHash` 标明对象，`evidenceId` 和 `reportPath` 指向智能体数据目录下的 `development/verification/browser_<UUID>.json`。报告记录浏览器名称、路径、探活来源及跳过项、耗时、分项结果、四类错误、截图位置和中文原因。页面可截图时，失败 PNG 与报告同目录。缺少浏览器时记录探活原因和无法截图的原因。
 
+主工作台和自测工具通过智能体详情或研发查询读取同一个浏览器回执摘要。对于 `host-browser`，`development.runtimeCheck` 包含 `adapterId`、`deliveryId`、`deliveryVersion`、`codeHash`、`status`、`evidenceId`、`browserVerified` 与 `summary`。隔离旅程将证据编号与当前活动版本交叉核对，并在移除临时目录前保存对应报告。历史记录只展示实际保存的字段。
+
 通过的页面交付在 `application/deliveries.json` 登记 `browserVerified: true`、`browser` 和 `browserEvidenceId`。验收失败时本次交付为 `blocked`，报告为 `browserVerified: false`，线上指针仍指向原版本。研发的 Node 自测仍记录 `browserVerified: false`。历史台账按原样读取。
 
 ### 输入（最全形态）
@@ -623,5 +625,5 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 4.3 自测转规划 | `caseRevision`、原报告、代码快照和可选异议 | 代码指引或单例订正，独立计划评审通过后重验 | `reports,caseArbitrations,planAttempts,reviews` |
 | 4.4 verifying | 固定快照、冻结用例，代码复审另收 `reviewRound` | 正式测试、独立评审及适用的验收台账 | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
 | 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
-| 5 激活 | package、activationChecks，含页面时加清单摘要与 host-browser 实证 | 通过后切换定义，失败返回 blocked 和 runtimeCheck | definition.json、development/verification/ |
+| 5 激活 | package、activationChecks，含页面时加清单摘要与 host-browser 实证 | 通过后切换定义，失败返回 blocked 和 runtimeCheck，研发查询公开同版浏览器实证编号 | definition.json、development/verification/ |
 | 6 运行交付 | `ApplicationTaskInput` | `ApplicationTask`（result + artifacts） | 任务存储（`TaskRecord`） |

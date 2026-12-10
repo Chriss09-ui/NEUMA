@@ -26,7 +26,7 @@ export class BrowserSelectionError extends Error {
   constructor(message: string, readonly skippedCandidates: SkippedBrowser[]) { super(message); }
 }
 
-export interface BrowserChoice { browserPath?: string; probeTimeoutMs?: number }
+export interface BrowserChoice { browserPath?: string; probeTimeoutMs?: number; signal?: AbortSignal }
 
 const desktopBrowsers = [
   { name: "Google Chrome", commands: ["google-chrome", "google-chrome-stable", "chrome"], windows: "Google/Chrome/Application/chrome.exe" },
@@ -113,18 +113,19 @@ async function* candidates(explicit: string | undefined) {
   yield* cachedCandidates();
 }
 
-async function probeBlank(candidate: BrowserCandidate, timeoutMs: number) {
+async function probeBlank(candidate: BrowserCandidate, timeoutMs: number, signal?: AbortSignal) {
   await runBrowserSession(candidate, timeoutMs, async browser => {
     const page = await browser.newPage();
     await page.goto("about:blank");
     if (!await page.evaluate(() => 1 + 1 === 2)) throw new Error("空白页脚本求值失败");
-  });
+  }, signal);
 }
 
 export function createBrowserSelector(probe = probeBlank) {
   const cache = new Map<string, Promise<BrowserSelection>>();
   return async function select(options: BrowserChoice = {}): Promise<BrowserSelection> {
-    const { browserPath, probeTimeoutMs = 7000 } = options;
+    const { browserPath, probeTimeoutMs = 7000, signal } = options;
+    signal?.throwIfAborted();
     if (!Number.isFinite(probeTimeoutMs) || probeTimeoutMs <= 0) throw new Error("探活超时必须是正毫秒数");
     const explicit = browserPath ?? process.env.NEUMA_TEST_BROWSER;
     const key = JSON.stringify([explicit === undefined ? null : resolve(explicit), probeTimeoutMs, process.env.PATH,
@@ -133,6 +134,7 @@ export function createBrowserSelector(probe = probeBlank) {
       const seen = new Set<string>();
       const skippedCandidates: SkippedBrowser[] = [];
       for await (const candidate of candidates(explicit)) {
+        signal?.throwIfAborted();
         const start = performance.now();
         try {
           const path = await realpath(candidate.executablePath);
@@ -140,9 +142,11 @@ export function createBrowserSelector(probe = probeBlank) {
           seen.add(path);
           if (!(await stat(path)).isFile()) throw new Error("请指定浏览器可执行文件");
           await access(path, constants.X_OK);
-          await probe(candidate, probeTimeoutMs);
+          await probe(candidate, probeTimeoutMs, signal);
+          signal?.throwIfAborted();
           return { ...candidate, probeMs: Math.round(performance.now() - start), skippedCandidates };
         } catch (error) {
+          signal?.throwIfAborted();
           const code = (error as NodeJS.ErrnoException).code;
           if (explicit === undefined && (code === "ENOENT" || code === "ENOTDIR")) continue;
           const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
@@ -153,6 +157,12 @@ export function createBrowserSelector(probe = probeBlank) {
       const details = skippedCandidates.map(c => `${c.name} (${c.executablePath}) — ${c.reason}`).join("\n");
       if (explicit !== undefined) throw new BrowserSelectionError(`指定浏览器不可用：${details}`, skippedCandidates);
       throw new BrowserSelectionError(`未找到通过空白页探活的浏览器。可手动运行 ${installCommand}${details ? "\n" + details : ""}`, skippedCandidates);
+    }
+    // A cancelled journey owns its probe. Other callers can reuse its completed selection.
+    if (signal) {
+      const selected = await find();
+      if (!cache.has(key)) cache.set(key, Promise.resolve(selected));
+      return selected;
     }
     const previous = cache.get(key);
     if (previous) {

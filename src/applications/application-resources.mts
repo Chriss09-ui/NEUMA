@@ -15,7 +15,7 @@ const TYPES = new Map(Object.entries({ ".html": "text/html; charset=utf-8", ".js
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const scriptJson = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 
-async function resourceBytes(root: string, resource: { path: string; sha256: string }) {
+export async function resourceBytes(root: string, resource: { path: string; sha256: string }) {
   validateCodePath(resource.path);
   let path = root;
   if (await realpath(root) !== root) throw new InputError("应用资源目录无效");

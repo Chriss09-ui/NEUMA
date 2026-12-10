@@ -370,9 +370,12 @@ export class PrototypeAgents {
     if (this.agents.get(id) !== agent || this.removing.has(id)) return null;
     return { architecture, development, application };
   }
-  async getDevelopment(id: string) {
+  async getDevelopment(id: string, runId?: string) {
     validId(id);
-    const record = await this.development.get(id), transaction = checkedActivationTransaction(await this.storage.readJson(id, "application/activation.json"));
+    const run = runId === undefined ? null : await this.readDevelopmentRun(runId);
+    if (runId !== undefined && run?.agentId !== id) throw new InputError("该智能体没有这次研发记录");
+    const record = run ? developmentSummary(run) : await this.development.get(id);
+    const transaction = checkedActivationTransaction(await this.storage.readJson(id, "application/activation.json"));
     const binding = transaction?.developmentBinding, definition = this.agents.get(id);
     const reference = binding ?? (record && definition?.developmentRef?.id === record.id ? {
       ...definition.developmentRef, architectureRef: definition.architectureRef } : null);

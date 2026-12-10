@@ -157,6 +157,13 @@ function validateTaskWork(value: unknown, task: TaskProgress, record: Developmen
   return work;
 }
 
+function browserReceipt(value: unknown) {
+  const check = objectFields(value);
+  return Object.fromEntries(["adapterId", "deliveryId", "deliveryVersion", "codeHash", "status", "evidenceId", "browserVerified", "summary"]
+    .filter(key => typeof check[key] === "string" || key === "browserVerified" && typeof check[key] === "boolean")
+    .map(key => [key, check[key]]));
+}
+
 export function developmentSummary(record: DevelopmentRunRecord | DevelopmentSummaryRecord | null) {
   if (!record) return null;
   const exhaustedWork = Object.values(record.workDispatches ?? {}).some(({ dispatch }) => {
@@ -194,6 +201,7 @@ export function developmentSummary(record: DevelopmentRunRecord | DevelopmentSum
     delivery: record.delivery, currentTaskId: record.currentTaskId, budgets: record.budgets,
     tasks: (record.tasks ?? []).map(({ id, title, status, attempts, repairs, summary }) => ({ id, title, status, attempts, repairs, summary })),
     package: record.package ? { codeHash: record.package.codeHash, planHash: record.package.planHash, entrypoint: record.package.entrypoint } : null,
+    ...(objectFields(record.runtimeCheck).adapterId === "host-browser" ? { runtimeCheck: browserReceipt(record.runtimeCheck) } : {}),
     verification: record.reports?.at(-1) ? { status: record.reports.at(-1)!.status, summary: record.reports.at(-1)!.summary } : null,
     createdAt: record.createdAt, updatedAt: record.updatedAt });
 }

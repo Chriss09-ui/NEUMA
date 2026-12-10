@@ -44,6 +44,7 @@
     "test": "node scripts/build.mjs test all",
     "test:unit": "node scripts/build.mjs test unit",
     "test:integration": "node scripts/build.mjs test integration",
+    "e2e:journey": "npm run build && node dist/ts-build/package/test/journey/cli.mjs",
     "test:browser": "node scripts/build.mjs test browser",
     "package:prepare": "node scripts/build.mjs prepare",
     "package:pack": "node scripts/build.mjs package pack",

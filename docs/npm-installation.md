@@ -88,6 +88,7 @@ neuma --data-dir <同一目标目录>
 | `npm run check:hygiene` | 检查源码依赖、测试登记、维护文档链接与误生成文件 |
 | `npm run build` | 编译到 `dist/ts-build/package/`，生成源码与产物摘要 |
 | `npm run test:unit` / `npm run test:integration` | 先构建，再运行对应层的产物测试 |
+| `npm run e2e:journey` | 编译后在全新临时工作台验证主聊、制作、激活和页面交互 |
 | `npm run test:browser` | 运行桌面页面回归及候选应用激活的放行、拦截实测，记录实际浏览器与跳过原因 |
 | `npm test` | 先构建，再执行全量回归，默认不启动外部浏览器 |
 | `npm run package:prepare` | 同步 shrinkwrap 并生成编译 stage |
@@ -101,6 +102,42 @@ neuma --data-dir <同一目标目录>
 浏览器驱动使用生产依赖 `playwright-core`。在源码目录运行 `npm run test:browser` 即可。驱动先查 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。每个候选限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。同一进程在相同选择条件下复用成功结果。指定 `NEUMA_TEST_BROWSER` 时填写可执行文件路径，启动失败会直接报出该路径与原因。全部候选不可用时，可自行运行 `npx playwright-core install chromium` 安装缓存浏览器。
 
 默认视口为 1440 × 900。报告包含实际路径、来源、探活耗时和逐项跳过原因。桌面夹具遇到宿主或子帧的未捕获异常、控制台错误、请求失败或 HTTP 4xx/5xx 即失败。控制台警告单独记录，截图只写入调用方指定的位置。
+
+### 完整桌面用户旅程
+
+在源码检出中运行以下命令。安装依赖后，默认旅程使用回环 HTTP 模型、真实 Pi、需求预审、架构和研发控制器，以及激活前和上线后的两个真浏览器检查。启动器等待 `/api/health` 就绪。NEUMA 和假模型各自监听系统分配的本机端口，结束时关闭浏览器、服务并删除临时业务目录。
+
+```sh
+npm run e2e:journey
+npm run e2e:journey -- --out /tmp/neuma-journey
+npm run e2e:journey -- --live --observe --url http://127.0.0.1:3000 --agent <agentId>
+npm run e2e:journey -- --live --scenario /tmp/my-journey.json --out /tmp/neuma-live
+```
+
+- **免费试跑**从主聊发送固定的看板需求，补充指标和操作，点击“确认需求并开始制作”。同一工作台等到版本上线，再操作沙箱内的控件，核对页面桥、区域绘制摘要和四类浏览器错误。可用 `--scenario <文件>` 指定 `mode: "mock"` 的看板剧本。
+- **只读观察**用 GET 读取已保存草稿、操作回执、研发和活动版本。可用 `--operation <opId>` 或 `--dev <devId>` 定位。页面检查默认开启，用 `--no-page-check` 关闭。观察器只读打开活动版本资源，使用独立的本机宿主核对桥接、内容和隐藏状态。旧服务通过本机实例锁匹配仓库或用户目录，按编号读取已保存的研发批次，并按活动清单逐项核对页面资源摘要。观察到失败批次时，终端报告对应节点并返回退出码 1，即使原先上线的版本还能打开。
+- **隔离实盘**要求场景标记 `mode: "live"` 并显式传入 `--live`。NEUMA 从当前进程的环境变量解析模型运行配置，服务使用新建的临时业务目录。请在已配置模型环境变量的终端运行；实际模型调用按服务商计费。上线前验收使用真实研发交付的页面清单，上线后的工作台检查使用场景所描述控件的 CSS 选择器。
+- **证据**包含 `journey-report.json` 和本次运行子目录中的 PNG。隔离旅程保存独立的 `activation.json`，候选被浏览器拦截时还会保存验收失败截图。省略 `--out` 时报告写入系统临时目录。重复使用输出目录会更新顶层报告，每次的截图使用独立目录。浏览器无法启动时，报告记录探活原因。
+
+场景文件使用 UTF-8 JSON。话术为 2 至 20 轮，`timeoutMs` 为一次旅程的时间预算，可设为 10,000 至 1,800,000 毫秒。页面检查沿用候选清单的 `browserChecks`，包含至少一次操作和一次 `assert-changed`。下面的场景把要验证的选择器写进了需求。
+
+```json
+{
+  "name": "可调比例图",
+  "mode": "live",
+  "userTurns": [
+    "帮我创建一个可视化比例的助手，先和我确认要如何输入并展示结果。",
+    "我在讲课时使用。请在 NEUMA 托管页面提供 id 为 scale 的 0 到 100 滑块，初值 20。拖动后让 id 为 plot 的 SVG 柱条按比例改变长度，不需要联网。"
+  ],
+  "browserChecks": [
+    { "kind": "range", "selector": "#scale", "value": 80 },
+    { "kind": "assert-changed", "selector": "#plot" }
+  ],
+  "timeoutMs": 900000
+}
+```
+
+场景契约保留可选的 `replaySample` 字符串，供后续录制回放绑定样本。当前执行器遇到已填写的样本引用会给出说明并退出。[TypeScript 场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
 
 源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发检查点与恢复](development-layer-design.md#7-检查点恢复与关闭)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
 

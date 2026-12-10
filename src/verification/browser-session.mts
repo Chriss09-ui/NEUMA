@@ -4,7 +4,8 @@ import { chromium, firefox, type Browser } from "playwright-core";
 
 interface Executable { executablePath: string; engine: "chromium" | "firefox" }
 
-export async function runBrowserSession<T>(candidate: Executable, timeoutMs: number, work: (browser: Browser) => Promise<T>): Promise<T> {
+export async function runBrowserSession<T>(candidate: Executable, timeoutMs: number, work: (browser: Browser) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("浏览器超时必须是正毫秒数");
   // 握手卡住时 launchServer 尚未返回进程句柄。独立驱动的 IPC 断开会触发退出并回收它自己的浏览器进程树。
   const env: NodeJS.ProcessEnv = {};
@@ -37,8 +38,11 @@ export async function runBrowserSession<T>(candidate: Executable, timeoutMs: num
       if (await exited !== 0) throw new Error("浏览器驱动未正常关闭");
     }
   }
+  const abort = () => { if (child.connected) child.disconnect(); };
+  signal?.addEventListener("abort", abort, { once: true });
   try { return await Promise.race([timeout, use()]); }
   finally {
+    signal?.removeEventListener("abort", abort);
     clearTimeout(timer);
     if (child.connected) child.disconnect();
     await exited;

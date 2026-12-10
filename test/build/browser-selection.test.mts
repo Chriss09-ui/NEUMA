@@ -86,3 +86,12 @@ test("本机和缓存候选均不可用时报告手动安装命令", async t => 
   const select = createBrowserSelector(async () => { throw new Error("不支持此协议"); });
   await assert.rejects(select(), /npx playwright-core install chromium/);
 });
+
+test("已取消的旅程停止探活，不改变之后调用的选择", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const select = createBrowserSelector(async () => { if (++calls === 1) controller.abort(new Error("旅程已停止")); });
+  await assert.rejects(select({ browserPath: process.execPath, signal: controller.signal }), /旅程已停止/);
+  assert.equal((await select({ browserPath: process.execPath })).channel, "explicit");
+  assert.equal(calls, 2);
+});

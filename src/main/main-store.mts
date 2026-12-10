@@ -3,7 +3,7 @@ import { checkedMainRecordShape } from "./main-record.mjs";
 import type { MainRecord } from "../contracts/main.mjs";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { InputError } from "../requirements/core.mjs";
 import { textLength, textWithinLimit } from "../runtime/text-length.mjs";
@@ -114,6 +114,25 @@ function checked(input: unknown): MainRecord {
   if (bytes > MAX_BYTES) throw Object.assign(new InputError("主 Agent 对话已达 32 MiB，请开始新对话；已有记录保留"),
     { reason: "requirement_conversation_too_large", bytes, limitBytes: MAX_BYTES });
   return structuredClone(value);
+}
+
+/** Observe committed drafts without starting the store's interruption recovery. */
+export async function latestAgentDraft(dataDir: string, agentId: string) {
+  mainId(agentId, "智能体");
+  const root = join(await realpath(dataDir), "main", "conversations");
+  let latest: { conversationId: string; updatedAt: string; name: string; status: string; confirmed: boolean; lastQuestion: string | null } | null = null;
+  try {
+    if (await realpath(root) !== root) throw new InputError("主对话目录不能经过链接");
+  } catch (error) { if (objectFields(error).code === "ENOENT") return null; throw error; }
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!/^[\w-]+\.json$/.test(entry.name)) continue;
+    const record = checked(JSON.parse((await bytes(join(root, entry.name))).toString("utf8")));
+    if (record.id + ".json" !== entry.name) throw new InputError("主对话身份不一致");
+    const r = [record.requirement, ...record.requirements ?? []].find(item => item?.agentId === agentId);
+    if (!record.deletedAt && r && (!latest || r.updatedAt > latest.updatedAt))
+      latest = { conversationId: record.id, updatedAt: r.updatedAt, name: r.draft.name.value, status: r.status, confirmed: r.confirmed, lastQuestion: r.lastQuestion ?? null };
+  }
+  return latest;
 }
 
 export class MainStore {

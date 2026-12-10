@@ -56,14 +56,24 @@ function readOwner(port: number, key: string): Promise<InstanceInfo | null> {
   });
 }
 
-// A kernel-owned loopback listener avoids stale files and stays outside directories
-// that migration replaces. Hash collisions fail closed instead of taking another lock.
-export async function acquireDataLock(dataDir: string, { purpose = "service", instance = {} }: { purpose?: string; instance?: InstanceInfo } = {}) {
+async function lockAddress(dataDir: string) {
   const canonical = await canonicalDataDirectory(dataDir);
   const identity = process.platform === "linux" ? canonical : canonical.toLowerCase();
   const digest = createHash("sha256").update(identity).digest();
   const key = digest.toString("hex");
   const port = 49152 + digest.readUInt16BE(0) % 16384;
+  return { canonical, key, port };
+}
+
+export async function lookupDataOwner(dataDir: string) {
+  const { key, port } = await lockAddress(dataDir);
+  return readOwner(port, key);
+}
+
+// A kernel-owned loopback listener avoids stale files and stays outside directories
+// that migration replaces. Hash collisions fail closed instead of taking another lock.
+export async function acquireDataLock(dataDir: string, { purpose = "service", instance = {} }: { purpose?: string; instance?: InstanceInfo } = {}) {
+  const { canonical, key, port } = await lockAddress(dataDir);
   let info: InstanceInfo = { ...instance, pid: process.pid, purpose, state: "starting" };
   const server = createServer((req, res) => {
     if (req.method !== "GET" || req.url !== `/_neuma/lock/${key}`) {

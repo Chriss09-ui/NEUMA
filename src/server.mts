@@ -1,3 +1,4 @@
+import { latestAgentDraft } from "./main/main-store.mjs";
 import { readJson, sendJson } from "./runtime/http-json.mjs";
 import type { ServerAgents, ServerProjects, ServerPromptPort, ServerMainPort, ServerCollaborationPort } from "./server-port.mjs";
 import type { SkillRoutePort } from "./skills/skill-api.mjs";
@@ -423,6 +424,8 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       }
       if (request.method === "GET" && path === "/api/agent-requirements") return sendJson(response, 200, await prototypeAgents.getRequirements!());
       const agentRequirement = path.match(/^\/api\/agents\/([\w-]+)\/requirements$/);
+      if (request.method === "GET" && agentRequirement)
+        return sendJson(response, 200, { draft: await latestAgentDraft(dataDir, agentRequirement[1]!) });
       if (request.method === "POST" && agentRequirement) {
         const body = await readJson(request, REQUIREMENT_REQUEST_MAX_BYTES);
         return sendJson(response, 200, body.requirementSessionId
@@ -483,7 +486,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       const developmentQuery = path.match(/^\/api\/agents\/([\w-]+)\/development(?:\/(stream|cancel))?$/);
       if (developmentQuery) {
         const [, id, action] = developmentQuery as [string, string, string?];
-        if (request.method === "GET" && !action) return sendJson(response, 200, { development: await prototypeAgents.getDevelopment!(id) });
+        if (request.method === "GET" && !action) return sendJson(response, 200, { development: await prototypeAgents.getDevelopment!(id, address.searchParams.get("runId") ?? undefined) });
         if (request.method === "POST") {
           const body = await readJson(request);
           if (Object.keys(body).some((key) => key !== "resume") || (body.resume !== undefined && typeof body.resume !== "boolean"))

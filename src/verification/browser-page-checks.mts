@@ -138,15 +138,16 @@ export function candidateChecks(steps: BrowserCheck[]): BrowserCheckResult[] {
   ].map(row => ({ ...row, status: "not_run" }));
 }
 
+export async function recordCheck(row: BrowserCheckResult, inspect: () => Promise<void>) {
+  const start = performance.now();
+  try { await inspect(); row.status = "passed"; }
+  catch (error) { row.status = "failed"; row.detail = checkError(error); throw error; }
+  finally { row.elapsedMs = Math.round(performance.now() - start); }
+}
+
 export async function inspectCandidatePage(page: Page, host: BrowserHost, stateVersion: number, steps: BrowserCheck[], rows: BrowserCheckResult[]) {
-  const check = async (row: BrowserCheckResult, inspect: () => Promise<void>) => {
-    const start = performance.now();
-    try { await inspect(); row.status = "passed"; }
-    catch (error) { row.status = "failed"; row.detail = checkError(error); throw error; }
-    finally { row.elapsedMs = Math.round(performance.now() - start); }
-  };
   let frame: Frame;
-  await check(rows[0]!, async () => {
+  await recordCheck(rows[0]!, async () => {
     await page.locator("body[data-context-revision]").waitFor({ state: "attached", timeout });
     const iframe = page.locator("iframe");
     await assertRenderedVisibility(iframe);
@@ -164,21 +165,25 @@ export async function inspectCandidatePage(page: Page, host: BrowserHost, stateV
     rows[0]!.observed = { instanceId: host.instanceId, stateVersion: state.stateVersion, sandbox: "allow-scripts",
       contextRevision: Number(await page.locator("body").getAttribute("data-context-revision")) };
   });
-  await check(rows[1]!, () => until(() => visibleContent(frame), "页面主内容区未出现可见内容"));
-  await check(rows[2]!, () => checkHidden(frame));
+  await inspectFrameChecks(frame!, steps, rows);
+}
+
+export async function inspectFrameChecks(frame: Frame, steps: BrowserCheck[], rows: BrowserCheckResult[]) {
+  await recordCheck(rows[1]!, () => until(() => visibleContent(frame), "页面主内容区未出现可见内容"));
+  await recordCheck(rows[2]!, () => checkHidden(frame));
   const baselines = new Map<string, string>();
   for (const [index, step] of steps.entries()) {
     if (step.kind === "assert-changed" && !baselines.has(step.selector)) {
-      try { baselines.set(step.selector, await pixels(frame!.locator("css=" + step.selector))); }
-      catch (error) { await check(rows[index + 3]!, async () => { throw new Error("无法取得操作前绘制：" + checkError(error)); }); }
+      try { baselines.set(step.selector, await pixels(frame.locator("css=" + step.selector))); }
+      catch (error) { await recordCheck(rows[index + 3]!, async () => { throw new Error("无法取得操作前绘制：" + checkError(error)); }); }
     }
   }
-  for (const [index, step] of steps.entries()) await check(rows[index + 3]!, async () => {
+  for (const [index, step] of steps.entries()) await recordCheck(rows[index + 3]!, async () => {
     const observed = await runStep(frame, step, baselines);
     if (observed) rows[index + 3]!.observed = observed;
     await checkHidden(frame);
   });
-  if (steps.length) await check(rows[steps.length + 3]!, async () => {
+  if (steps.length) await recordCheck(rows[steps.length + 3]!, async () => {
     await until(() => visibleContent(frame), "交互后主内容不可见");
     await checkHidden(frame);
   });

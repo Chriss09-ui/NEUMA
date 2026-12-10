@@ -182,7 +182,7 @@ function contextUI(api = {}) {
   const text = (value:Element|string):string => typeof value === "string" ? value : `${value.textContent || ""}${value.children.map(text).join("")}`;
   const script = vm.createContext({ document, pageElement, errorInfo, node, button, notice(target: { textContent: unknown; }, value: unknown) { target.textContent = value; }, internalLinks: () => node("div"),
     renderTasks(target:Element, tasks:{goal:string;status:string}[]) { for (const task of tasks) target.append(node("p", "", `${task.goal} ${task.status}`)); },
-    taskLabels: {}, agentBuildState, AbortController, structuredClone, clearInterval: (id:number) => timers.delete(id),
+    taskLabels: {}, agentBuildState, AbortController, structuredClone, setTimeout, clearInterval: (id:number) => timers.delete(id),
     submit: (message: unknown) => calls.push({ type: "submit", message }), edit: (message: unknown) => calls.push({ type: "edit", message }),
     build: (agentId: unknown, requirement: unknown) => calls.push({ type: "build", agentId, requirement }),
     setInterval(callback:()=>void) { const id = ++serial; timers.set(id, callback); return id; }, api, current: () => current });

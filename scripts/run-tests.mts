@@ -35,6 +35,7 @@ export const TEST_LAYERS = Object.freeze({
   // R5 起显式登记全部集成测试（原 integration 兜底发现改为登记基线，运行器兜底仍保留防漏测）；
   // 新增集成测试必须在此登记，hygiene 的测试登记检查会拒绝新遗漏。
   integration: Object.freeze([
+    "journey/contract.test.mjs",
     "architecture/architecture-review-judgment.test.mjs",
     "services/workflow-crash-recovery.test.mjs",
     "agents/agent-operations.test.mjs",
@@ -95,7 +96,7 @@ export const TEST_LAYERS = Object.freeze({
     "services/service-gateway.test.mjs", "services/service-workflows.test.mjs", "ui/rich-text-assets.test.mjs", "ui/sidebar-motion.test.mjs"
   ]),
   // The build-view file also checks state without a browser and intentionally runs in integration.
-  browser: Object.freeze(["applications/activation-browser.test.mjs", "agents/agent-artifact-document.test.mjs", "agents/agent-build-view.test.mjs", "agents/agent-layout.test.mjs",
+  browser: Object.freeze(["journey/desktop.test.mjs", "applications/activation-browser.test.mjs", "agents/agent-artifact-document.test.mjs", "agents/agent-build-view.test.mjs", "agents/agent-layout.test.mjs",
     "collaboration/group-layout.test.mjs", "ui/browser-page.test.mjs", "ui/sidebar-layout.test.mjs", "ui/streaming-cursor.test.mjs", "services/workflow-form-browser.test.mjs"]),
 });
 

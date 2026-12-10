@@ -83,3 +83,16 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 支持 HTTP MCP 的客户端直接使用设置页的 MCP 地址。只接受 stdio 的客户端可使用工作台管理接口 `GET /api/agents/<智能体编号>/gateway` 返回的 `bridge.command` 和 `bridge.args` 启动 NEUMA 本地桥接，并通过子进程环境变量 `NEUMA_MCP_TOKEN` 提供令牌。桥接使用官方 MCP SDK 连接该智能体的本机回环地址。
 
 接口随 NEUMA 后端运行，关闭网页后任务可以继续。后端重启时恢复原端口，已完成的任务和会话可以继续查询和追问，未完成的轮次记为中断。原端口被占用时界面会显示失败。重新发布会更换令牌并中断旧授权下运行中的对话，新授权只能查询自身任务。更新智能体版本后，请在设置中重新发布所需权限。
+
+## 桌面旅程的本机只读查询
+
+在源码检出中运行 `npm run e2e:journey -- --live --observe --url http://127.0.0.1:3000 --agent <agentId>`。观察器通过工作台本机 HTTP 接口读取已保存的状态。以下路径均以 `/api/agents/<agentId>` 为前缀。
+
+| GET 路径 | 读取结果 |
+| --- | --- |
+| `/requirements` | 该智能体最新的主聊需求摘要和对话编号。查询只读已提交文件。 |
+| `/operations/<operationId>`、`/development?runId=<developmentId>` | 指定操作回执或属于该智能体的研发批次摘要。 |
+| `/application`、`/application/state?deliveryVersion=<版本>` | 活动清单和绑定该版本的页面状态。 |
+| `/application/page-resource?deliveryVersion=<版本>&path=<资源路径>` | 当前清单列出的单个页面资源，返回版本、路径、SHA-256 和 Base64 内容。 |
+
+观察页的独立回环宿主只转发指定智能体的只读查询。浏览器中的写入请求在观察器本地被拒绝。[命令及场景格式](npm-installation.md#完整桌面用户旅程)

@@ -111,7 +111,7 @@ async function readFile(path: string, maxBytes = Infinity, compact = false): Pro
   throw new InputError("Agent 数据读取期间连续更新，请稍后重试");
 }
 
-async function readJson(path: string, maxBytes?: number, compact = false): Promise<UnknownRecord | null> {
+export async function readJson(path: string, maxBytes?: number, compact = false): Promise<UnknownRecord | null> {
   try {
     const value: unknown = JSON.parse((await readFile(path, maxBytes, compact)).toString("utf8"));
     if (!value || typeof value !== "object") throw new InputError("Agent 数据文件格式无效");

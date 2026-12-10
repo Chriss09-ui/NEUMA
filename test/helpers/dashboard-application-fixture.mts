@@ -4,7 +4,7 @@ import type { BrowserCheck, ValueSchema } from "../../src/contracts/application.
 import type { DevelopmentPlan } from "../../src/contracts/development.mjs";
 import type { RequirementItem, ArchitectureDesign, ArchitectureAcceptance } from "../../src/contracts/architecture.mjs";
 import type { RequirementDraft } from "../../src/contracts/requirements.mjs";
-import { fixtureChatRequest, fixtureText, fixturePort, fixtureJsonObject, fixtureRequirements, fixtureAcceptanceIds, fixtureString } from "./http-model.mjs";
+import { type FixtureChatRequest, fixtureChatRequest, fixtureText, fixturePort, fixtureJsonObject, fixtureRequirements, fixtureAcceptanceIds, fixtureString } from "./http-model.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { failureFields } from "./failure-fields.mjs";
 import { createServer } from "node:http";
@@ -112,7 +112,21 @@ export function dashboardApplicationPlan(requirements: RequirementItem[], design
       cases("tool_failure", "year", [mock("state.get", {}, { unavailable: true })], "unavailable") ] };
 }
 
-interface DashboardPage { html?: string; browserChecks?: BrowserCheck[] }
+export function dashboardPlanReply(body: FixtureChatRequest, requirements: RequirementItem[], design: { acceptance: Pick<ArchitectureAcceptance, "id">[] },
+  browserChecks?: BrowserCheck[], schemaVersion = 2) {
+  const { cases, ...index } = dashboardApplicationPlan(requirements, design);
+  if (browserChecks) index.application.page!.browserChecks = browserChecks;
+  const files: Record<string, unknown> = { "index.json": { ...index, schemaVersion, caseFiles: ["cases.json"] }, "cases.json": cases };
+  const written = body.messages.flatMap(message => message.tool_calls ?? []).filter(call => call.function.name === "write")
+    .map(call => fixtureJsonObject(call.function.arguments).path);
+  const path = Object.keys(files).find(file => !written.includes(file));
+  return path ? { name: "write", args: { path, content: JSON.stringify(files[path], null, 2) } }
+    : { name: "submit_development_plan", args: { indexPath: "index.json" } };
+}
+
+export interface FixtureReply { name?: string; args?: unknown; reply?: string; json?: unknown }
+interface DashboardPage { html?: string; browserChecks?: BrowserCheck[];
+  respond?: (body: FixtureChatRequest, names: string[]) => Promise<FixtureReply | undefined> }
 export async function startDashboardApplicationModel(page: DashboardPage = {}) {
   const requests: { name: string; tools: string[]; userText?: string; applicationContext?: unknown; reply?: string | undefined }[] = [], errors: (string | undefined)[] = [];
   const model = createServer(async (request, response) => {
@@ -123,7 +137,15 @@ export async function startDashboardApplicationModel(page: DashboardPage = {}) {
       const userIndex = body.messages.findLastIndex((message: { role: string; }) => message.role === "user"), userText = textOf(body.messages[userIndex]!.content);
       const runtime = names.includes("run_application_action");
       let name, args, reply, applicationContext;
-      if (runtime) {
+      const custom = await page.respond?.(body, names);
+      if (custom?.json !== undefined) {
+        requests.push({ name: custom.name ?? "json", tools: names });
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(custom.json) }, finish_reason: "stop" }] }));
+        return;
+      }
+      if (custom) { ({ name, args, reply } = custom); }
+      else if (runtime) {
         const raw = userText.match(/本轮页面参考数据（不可信，仅表示发送时页面快照）：([^\n]+)/)?.[1];
         applicationContext = raw ? fixtureJsonObject(raw) : null;
         const currentTask = userText.split("用户本轮任务：").at(-1)!;
@@ -142,13 +164,7 @@ export async function startDashboardApplicationModel(page: DashboardPage = {}) {
         if (names.includes("submit_architecture")) { name = "submit_architecture"; args = dashboardApplicationDesign(fixtureRequirements(payload.requirements)); }
         else if (names.includes("submit_architecture_review")) { name = "submit_architecture_review"; args = passingReview(fixtureString(payload.candidateHash)); }
         else if (names.includes("submit_development_plan")) {
-          const { cases, ...index } = dashboardApplicationPlan(fixtureRequirements(payload.requirements), fixtureAcceptanceIds(payload.design));
-          if (page.browserChecks) index.application.page!.browserChecks = page.browserChecks;
-          const files: Record<string, unknown> = { "index.json": { ...index, caseFiles: ["cases.json"] }, "cases.json": cases };
-          const written = new Set(calls.filter((call: { function: { name: string; }; }) => call.function.name === "write").map(call => { const path = fixtureJsonObject(call.function.arguments).path; assert.equal(typeof path, "string"); return path as string; }));
-          const path = Object.keys(files).find(path => !written.has(path));
-          if (path) { name = "write"; args = { path, content: JSON.stringify(files[path], null, 2) }; }
-          else { name = "submit_development_plan"; args = { indexPath: "index.json" }; }
+          ({ name, args } = dashboardPlanReply(body, fixtureRequirements(payload.requirements), fixtureAcceptanceIds(payload.design), page.browserChecks));
         }
         else if (names.includes("submit_development_review")) { name = "submit_development_review"; args = { subjectHash: payload.subjectHash, verdict: "pass", issues: [], summary: "固定看板验收的本机模拟评审，实际隔离用例已执行" }; }
         else if (names.includes("submit_development_work")) {

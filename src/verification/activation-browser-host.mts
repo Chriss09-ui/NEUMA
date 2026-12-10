@@ -26,7 +26,11 @@ export interface BrowserHost { url: string; frameUrl: string; instanceId: string
 
 const modules = new Set(["activation-browser-host", "application-api", "application-bridge", "application-context",
   "application-tasks", "artifact-download", "ui-types"].map(name => "/" + name + ".js"));
-const html = '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><style>body{margin:0}iframe{width:100vw;height:100vh;border:0;display:block}</style></head><body><script type="module" src="/activation-browser-host.js"></script></body></html>';
+export const browserHostHtml = '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><style>body{margin:0}iframe{width:100vw;height:100vh;border:0;display:block}</style></head><body><script type="module" src="/activation-browser-host.js"></script></body></html>';
+
+export async function browserHostModule(path: string) {
+  return modules.has(path) ? readFile(new URL("../../public" + path, import.meta.url)) : null;
+}
 
 export async function withCandidateBrowserHost<T>({ candidate, signal, executor, services, fileHost }: CandidateBrowserRuntime,
   visit: (host: BrowserHost) => Promise<T>): Promise<T> {
@@ -63,10 +67,10 @@ export async function withCandidateBrowserHost<T>({ candidate, signal, executor,
       if (request.method === "GET" && path === "/" + session) {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
           "content-security-policy": `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-src ${instance.origin}; frame-ancestors 'none'` });
-        response.end(html); return;
+        response.end(browserHostHtml); return;
       }
-      if (request.method === "GET" && modules.has(path)) {
-        const source = await readFile(new URL("../../public" + path, import.meta.url));
+      const source = request.method === "GET" && await browserHostModule(path);
+      if (source) {
         response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }); response.end(source); return;
       }
       if (request.method === "GET" && path === `/${session}/instance`) return sendJson(response, 200, { agentId: id, instance });
