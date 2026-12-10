@@ -30,6 +30,7 @@
 
 | 改动范围或行为 | 必须检查并按影响同步的文件 |
 | --- | --- |
+| 桌面自测命令、报告字段或诊断方式 | 同步仓库内置的 [neuma-e2e 自测技能](.agents/skills/neuma-e2e/SKILL.md)。 |
 | 所有用户可见能力、支持范围、默认行为和使用入口 | `README.md`、`ARCHITECTURE.md`、`docs/user-guide.md`；专属功能另看下列专项文档 |
 | 节点职责、执行顺序、分流、收发字段或提交契约变化，包括 `src/contracts/` 中影响交接的类型变更 | 同步[节点流程与字段说明](docs/node-flow-and-fields.md)和工作区逐节点详表，逐项核对发送方、接收方、字段示例和流程速查表。跨层职责变化也要更新 `ARCHITECTURE.md`。 |
 | 模型实际收到的材料、按需读取、检查点版本、并发、退回计数或会话恢复行为变化 | 核对 `ARCHITECTURE.md`、`docs/node-flow-and-fields.md` 和工作区逐节点详表。同步受影响的投递说明、次数表和上下文重复审查结论，新测结果注明样本与验证方式。 |

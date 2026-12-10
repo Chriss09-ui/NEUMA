@@ -12,6 +12,7 @@ dist/
 !/README.md
 !/AGENTS.md
 !/ARCHITECTURE.md
+!/.agents/skills/neuma-e2e/SKILL.md
 !/docs/**/*.[mM][dD]
 # Preserve the local docs repository metadata without tracking it here.
 docs/.gitignore

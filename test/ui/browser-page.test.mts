@@ -91,7 +91,7 @@ test("SVG 的 hidden 属性赋值与真实绘制可区分，含透明祖先、�
   t.after(() => rm(root, { recursive: true, force: true }));
   const report = await runBrowserPage(host + "/", { browser, screenshotPath: path }, async page => {
     const frame = page.frameLocator("iframe"), shown = frame.locator("#shown"), hidden = frame.locator("#hidden");
-    await frame.getByRole("button").click();
+    await frame.getByRole("button").press("Enter");
     assert.equal(await shown.evaluate(e => Reflect.get(e, "hidden")), true);
     assert.equal(await hidden.evaluate(e => Reflect.get(e, "hidden")), false);
     await assert.rejects(assertRenderedVisibility(shown, false), /实际仍可见/);
