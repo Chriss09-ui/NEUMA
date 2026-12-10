@@ -85,6 +85,7 @@ export interface PageElements {
   "agent-icon-hint": HTMLElementTagNameMap["p"];
   "agent-icon-options": HTMLElementTagNameMap["div"];
   "agent-iterate": HTMLElementTagNameMap["button"];
+  "agent-iterate-shortcut": HTMLElementTagNameMap["button"];
   "agent-making-content": HTMLElementTagNameMap["div"];
   "agent-making-panel": HTMLElementTagNameMap["div"];
   "agent-material-close": HTMLElementTagNameMap["button"];

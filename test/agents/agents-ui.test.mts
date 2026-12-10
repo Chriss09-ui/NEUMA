@@ -492,6 +492,27 @@ declare type: string; constructor(type: string, fields = {}) { this.type = type;
   };
 }
 
+test("设置顶部的迭代入口跟随当前智能体，主对话忙碌时禁用", async () => {
+  const ui = await setup();
+  const shortcut = ui.get("agent-iterate-shortcut");
+  const edited: unknown[] = [];
+  ui.document.addEventListener("neuma:agent-action", ({ detail }) => {
+    if (detail?.action === "edit") edited.push(detail.id);
+  });
+
+  await ui.get("agent-iterate").click();
+  await ui.route("two");
+  await shortcut.click();
+  assert.deepEqual(edited, ["one", "two"]);
+
+  await ui.emit("neuma:agents-changed", { items: requirements, busy: true });
+  assert.equal(shortcut.disabled, true);
+  await ui.emit("neuma:agents-changed", { items: requirements, busy: false });
+  assert.equal(shortcut.disabled, false);
+  await ui.route("missing");
+  assert.equal(shortcut.hidden, true);
+});
+
 test("主聊首次加载核实全部侧栏状态，最多两个只读请求且重复列表不重新查询", async () => {
   const items = [...requirements, ...["three", "four"].map((id) => ({ ...requirements[0]!, id, name: id }))];
   const pending = new Map(); let active = 0, maximum = 0;

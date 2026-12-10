@@ -59,6 +59,7 @@ const conversations = history.active;
 const switchRequests = new Map<string, number>();
 const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id);
 const input = byId("agent-message");
+const iterationButtons = [byId("agent-iterate"), byId("agent-iterate-shortcut")];
 const current = () => agents.find((item) => item.id === route.agentId);
 const visible = (id: string | null, conversation?: HistoryItem) => route.page === "agent" && route.agentId === id
   && (!conversation || conversations.get(id!) === conversation);
@@ -595,7 +596,10 @@ function renderWorkspace({ renderConversation = true } = {}) {
   const agent = current();
   byId("agent-missing").hidden = Boolean(agent);
   byId("agent-workspace").hidden = !agent;
-  byId("agent-iterate").hidden = !agent;
+  for (const button of iterationButtons) {
+    button.hidden = !agent;
+    button.disabled = mainBusy;
+  }
   byId("agent-title").textContent = agent ? agentDisplayName(agent) : "找不到智能体";
   const identity = byId("agent-panel-toggle");
   identity.disabled = !agent;
@@ -614,7 +618,6 @@ function renderWorkspace({ renderConversation = true } = {}) {
     ? conversation(agent.id).title : agentDisplayName(agent);
   byId("agent-message-label").textContent = `给 ${agentDisplayName(agent)} 的任务`;
   input.placeholder = `给 ${agentDisplayName(agent)} 发消息…`;
-  byId("agent-iterate").disabled = mainBusy;
   byId("agent-save-entry").disabled = mainBusy || (agent.persisted && !agent.dirty);
   byId("agent-save-entry").textContent = agent.persisted && !agent.dirty ? "需求已保存" : "保存智能体需求";
   const brief = byId("agent-brief");
@@ -1134,7 +1137,7 @@ document.addEventListener("neuma:agent-saved", (event) => {
   if (event.detail.id === route.agentId) showError(event.detail.ok ? "" : event.detail.message || "Agent 需求尚未保存到文件夹，请重试保存。");
 });
 
-byId("agent-iterate").addEventListener("click", () => action("edit"));
+for (const button of iterationButtons) button.addEventListener("click", () => action("edit"));
 byId("agent-save-entry").addEventListener("click", () => action("save"));
 byId("agent-build").addEventListener("click", () => {
   const agent = current();

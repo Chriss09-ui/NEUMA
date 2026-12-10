@@ -1489,6 +1489,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .agent-settings-panel { display: flex; flex-direction: column; width: 400px; justify-self: end; min-width: 0; min-height: 0; height: 100%; overflow: hidden; border-left: 1px solid var(--border); background: var(--surface); transform: translateX(100%); opacity: 0; }
 .settings-open > .agent-settings-panel { transform: translateX(0); opacity: 1; }
 .agent-settings-header { position: relative; display: flex; flex-direction: column; align-items: center; flex-shrink: 0; padding: 56px 24px 20px; text-align: center; }
+.agent-settings-iterate { position: absolute; top: 16px; left: 16px; min-height: 32px; padding: 4px 12px; border-color: var(--border); border-radius: 999px; }
 .agent-settings-close { position: absolute; top: 16px; right: 16px; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text-2); }
 .agent-settings-close:hover { background: var(--surface-2); }
 .agent-settings-close svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }

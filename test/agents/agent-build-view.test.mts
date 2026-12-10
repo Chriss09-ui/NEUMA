@@ -191,10 +191,10 @@ async function makingBrowserResult(t: test.TestContext, browser: BrowserSelectio
   const markup = (await readFile(new URL("../../public/index.html", import.meta.url), "utf8"))
     .replace(/<script\b(?=[^>]*type=["']module["'])[^>]*>[\s\S]*?<\/script>/gi, "");
   const page = markup.replace("</body>", `<pre id="test-result"></pre><script type="module">
+    import { createAgentMakingView } from "/agent-build-view.js";
+    import { createSidebarHistory } from "/sidebar-history.js";
     const write = value => document.getElementById("test-result").textContent = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))));
     try {
-      const { createAgentMakingView } = await import("/agent-build-view.js");
-      const { createSidebarHistory } = await import("/sidebar-history.js");
       const result = (() => { ${browserPrelude} ${script} })();
       write({ ok: true, result });
     } catch (error) { write({ ok: false, error: String(error.stack || error) }); }

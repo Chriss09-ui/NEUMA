@@ -347,7 +347,15 @@
           </div>
           </div>
           <aside id="agent-panel" class="agent-settings-panel" aria-labelledby="agent-details-title" hidden>
-            <header class="agent-settings-header"><h2 id="agent-details-title" class="sr-only">智能体设置</h2><button id="agent-details-close" class="agent-settings-close" type="button" aria-label="关闭智能体设置" title="关闭智能体设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button><div id="agent-details-avatar" class="agent-settings-avatar" aria-hidden="true"></div><h3 id="agent-details-name"></h3><p id="agent-details-description" class="muted-note"></p><button id="agent-artifacts-open" class="secondary agent-artifacts-open" type="button" aria-haspopup="dialog" aria-controls="agent-file-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span>产物</span><span id="agent-artifacts-count" class="agent-artifacts-badge">0</span></button></header>
+            <header class="agent-settings-header">
+              <h2 id="agent-details-title" class="sr-only">智能体设置</h2>
+              <button id="agent-iterate-shortcut" class="secondary agent-settings-iterate" type="button" title="打开当前智能体的迭代对话" hidden>迭代</button>
+              <button id="agent-details-close" class="agent-settings-close" type="button" aria-label="关闭智能体设置" title="关闭智能体设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+              <div id="agent-details-avatar" class="agent-settings-avatar" aria-hidden="true"></div>
+              <h3 id="agent-details-name"></h3>
+              <p id="agent-details-description" class="muted-note"></p>
+              <button id="agent-artifacts-open" class="secondary agent-artifacts-open" type="button" aria-haspopup="dialog" aria-controls="agent-file-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span>产物</span><span id="agent-artifacts-count" class="agent-artifacts-badge">0</span></button>
+            </header>
             <nav class="agent-details-tabs" aria-label="智能体设置分类"><button id="agent-details-profile-tab" type="button" aria-pressed="true">基本资料</button><button id="agent-details-memory-tab" type="button" aria-pressed="false">记忆</button><button id="agent-details-connections-tab" type="button" aria-pressed="false">连接与模型</button><button id="agent-details-services-tab" type="button" aria-pressed="false">运行与接口</button></nav>
             <section id="agent-details-connections" class="agent-detail-section" aria-label="连接与模型" hidden><div id="agent-connections-content"></div></section>
             <section id="agent-details-services" class="agent-detail-section" aria-label="运行与接口" hidden><div id="agent-services-content"></div></section>
