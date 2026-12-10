@@ -115,8 +115,9 @@ export async function startLinkApplicationModel({ businessArchive = false, input
     if (inputRejection) design.acceptance.push({ id: "schema_rejection", kind: "boundary", requirementIds: ["inputSource"], input: "链接不是字符串", expected: "平台拒绝输入且不执行业务动作" });
     return design;
   };
-  const planOf = (requirements: RequirementItem[] | undefined, design: { acceptance: ArchitectureAcceptance[] } = linkApplicationDesign(requirements)) => {
-    const plan = linkApplicationPlan(requirements, design);
+  const planOf = (requirements: RequirementItem[] | undefined, design?: { acceptance?: ArchitectureAcceptance[] }) => {
+    const acceptance = design?.acceptance ?? designOf(requirements).acceptance;
+    const plan = linkApplicationPlan(requirements, { acceptance });
     if (businessArchive) {
       plan.application.actions.push({ id: "archive", title: "归档到业务服务", inputSchema: object({ items: itemsSchema }), outputSchema, connectionIds: ["archive_api"] });
       plan.cases.push({ id: "case_archive", taskId: "application", acceptanceId: "archive", actionId: "archive", input: '{"items":[]}',

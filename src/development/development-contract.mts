@@ -4,6 +4,7 @@ import type { DevelopmentPlan, DevelopmentCase, DevelopmentTask, DevelopmentArch
 import { objectFields, isInteger } from "../runtime/type-boundary.mjs";
 interface PlanOptions { architecture?: DevelopmentArchitecture | undefined; previousPlan?: DevelopmentPlan | undefined; freshWorkspace?: boolean }
 import { validateApplicationManifest, validateActionInput, VALUE_SCHEMA_DESCRIPTION } from "../applications/application-contract.mjs";
+import { BROWSER_CHECKS_SCHEMA } from "../applications/browser-check-contract.mjs";
 import { testingCapabilityIssues } from "./development-test-capabilities.mjs";
 import { createHash } from "node:crypto";
 import { InputError } from "../requirements/core.mjs";
@@ -27,7 +28,7 @@ const openObject = { type: "object", properties: {}, required: [], additionalPro
 const valueSchema = { ...openObject, description: VALUE_SCHEMA_DESCRIPTION };
 const applicationPlan = object({
   protocolVersion: { type: "integer", enum: [2, 3] }, runtime: choice("node-action", "managed-service"), entrypoint: text(500),
-  page: { anyOf: [{ type: "null" }, object({ entrypoint: text(500), resources: list(object({ path: text(500), sha256: text(64, 0) }), 1, 200) })] },
+  page: { anyOf: [{ type: "null" }, { ...object({ entrypoint: text(500), resources: list(object({ path: text(500), sha256: text(64, 0) }), 1, 200), browserChecks: BROWSER_CHECKS_SCHEMA }), required: ["entrypoint", "resources"] }] },
   actions: list(object({ id: identifier, title: text(200), inputSchema: valueSchema, outputSchema: valueSchema, connectionIds: references() }), 0, 80),
   stateVersion: { type: "integer", minimum: 1 }, evidenceIds: list(text(100), 0, 200), service: openObject,
 });
@@ -115,6 +116,7 @@ function fail(message: string, issue?: DevelopmentIssue): never {
 }
 
 function validateSchema(value: unknown, schema: ToolSchema, path: string): void {
+  if (Object.keys(schema).length === 0) return;
   if (schema.anyOf) {
     for (const option of schema.anyOf) {
       try { validateSchema(value, option, path); return; } catch (error) { if (!(error instanceof InputError)) throw error; }
@@ -143,6 +145,8 @@ function validateSchema(value: unknown, schema: ToolSchema, path: string): void 
       if (!schemaPatternMatches(pattern, value)) fail(`${path} 文本或取值无效`);
     }
     if (schema.enum && !schema.enum.includes(value)) fail(`${path} 文本或取值无效`);
+  } else if (schema.type === "number") {
+    if (typeof value !== "number" || !Number.isFinite(value)) fail(`${path} 必须为有限数值`);
   } else if (schema.type === "integer") {
     if (!isInteger(value) || (schema.enum && !schema.enum.includes(value))
       || (schema.minimum !== undefined && value < Number(schema.minimum))) fail(`${path} 版本无效`);

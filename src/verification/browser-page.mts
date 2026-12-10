@@ -26,6 +26,8 @@ export type BrowserPageOptions = ({ browser: BrowserSelection; browserPath?: nev
   timeoutMs?: number;
   beforeNavigate?: (page: Page) => Promise<void>;
   screenshotPath?: string;
+  screenshotOnFailureOnly?: boolean;
+  signal?: AbortSignal;
   failFast?: boolean;
 };
 
@@ -47,7 +49,9 @@ export async function runBrowserPage<T = void>(url: string, options: BrowserPage
   const report: BrowserRunReport<T> = { ok: false, browser, url, elapsedMs: 0,
     pageErrors: [], consoleErrors: [], consoleWarnings: [], requestFailures: [], httpErrors: [], screenshots: [] };
   const timeoutMs = options.timeoutMs ?? 15_000;
+  const sessionStarted = performance.now();
   try {
+    options.signal?.throwIfAborted();
     await runBrowserSession(browser, timeoutMs, async instance => {
       const context = await instance.newContext({ viewport: options.viewport ?? { width: 1440, height: 900 },
         reducedMotion: options.reducedMotion ?? "no-preference" });
@@ -86,12 +90,23 @@ export async function runBrowserPage<T = void>(url: string, options: BrowserPage
         await Promise.all(Array.from(awaitingResponse, request => request.response()));
         return value;
       }
+      let completed = false;
+      const abort = () => stop(new Error("浏览器验收已取消"));
+      options.signal?.addEventListener("abort", abort, { once: true });
+      if (options.signal?.aborted) abort();
+      // Leave time for the failure screenshot while a responsive page still exists.
+      const timer = options.screenshotOnFailureOnly ? setTimeout(() => stop(new Error("浏览器页面验收超时")),
+        Math.max(1, timeoutMs - (performance.now() - sessionStarted) - 3500)) : undefined;
       try {
         const value = await Promise.race([failure, visit()]);
+        completed = true;
         if (value !== undefined) report.result = value;
       } finally {
+        options.signal?.removeEventListener("abort", abort);
+        clearTimeout(timer);
         try {
-          if (options.screenshotPath) {
+          if (options.screenshotPath && (!options.screenshotOnFailureOnly || !completed || report.pageErrors.length ||
+            report.consoleErrors.length || report.requestFailures.length || report.httpErrors.length)) {
             await page.screenshot({ path: options.screenshotPath });
             report.screenshots.push(options.screenshotPath);
           }

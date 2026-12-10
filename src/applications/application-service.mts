@@ -25,6 +25,12 @@ export interface ApplicationAgents extends Pick<PrototypeAgents,"ready"|"storage
   development:{store:Pick<PrototypeAgents["development"]["store"],"getRun">;workspace:Pick<PrototypeAgents["development"]["workspace"],"validateSnapshot">;executor:{runAction?:(options:ActionRunOptions)=>Promise<ServiceResult>}};
   services:Pick<PrototypeAgents["services"],"run">;
 }
+interface CandidateApplicationAgents extends Pick<ApplicationAgents, "storage" | "ready" | "scheduler" | "connections" | "services" | "applicationCapabilities"> {
+  candidate: ApplicationDescriptor;
+  development: Pick<ApplicationAgents["development"], "executor">;
+  closing?: null;
+  builds?: never;
+}
 export type ApplicationResourcesPort=Pick<ApplicationResources,"open"|"close"|"closeAll">&{assertInstance(agentId:string,instanceId:string,version:string):unknown;closeAgent(id:string):unknown};
 type OnFileWritten = (file: string, bytes: Buffer) => Promise<unknown>;
 interface SubmitOptions { source?: TaskSource; scope?: string; signal?: AbortSignal | undefined; heldLease?: boolean; onFileWritten?: OnFileWritten | undefined;
@@ -55,11 +61,11 @@ import { normalizeApplicationContext, applicationContextBinding, applicationInte
 const cleanError = (error: unknown) => error instanceof InputError ? error.message : "应用操作未完成，请检查输入、连接和运行环境后重试";
 
 export class ApplicationService {
-  agents: ApplicationAgents; store: ApplicationTaskStore; resources: ApplicationResourcesPort;
+  agents: ApplicationAgents | CandidateApplicationAgents; store: ApplicationTaskStore; resources: ApplicationResourcesPort;
   running: Map<string, RunningTask>; submitting: Set<Submission>; stateWrites: Set<StateWrite>;
   epoch: number; closing: Promise<void> | null; ready: Promise<void>; workflows: WorkflowController<{ item: RunningTask }>;
   workflowReady: Promise<unknown>; unsubscribe: () => void;
-  constructor({ agents, store = new ApplicationTaskStore({ storage: agents.storage }), resources = new ApplicationResources(), workflows }: { agents: ApplicationAgents; store?: ApplicationTaskStore; resources?: ApplicationResourcesPort; workflows?: WorkflowController<{ item: RunningTask }> }) {
+  constructor({ agents, store = new ApplicationTaskStore({ storage: agents.storage }), resources = new ApplicationResources(), workflows }: { agents: ApplicationAgents | CandidateApplicationAgents; store?: ApplicationTaskStore; resources?: ApplicationResourcesPort; workflows?: WorkflowController<{ item: RunningTask }> }) {
     this.agents = agents; this.store = store; this.resources = resources;
     this.running = new Map(); this.submitting = new Set(); this.stateWrites = new Set(); this.epoch = 0; this.closing = null; this.ready = store.ready;
     this.workflows = workflows ?? new WorkflowController<{ item: RunningTask }>({ rootDir: join(objectFields(agents).dataDir as string ?? agents.storage.dataDir!, "workflows"),
@@ -71,7 +77,7 @@ export class ApplicationService {
             checkpoint: { workflowId: record.id, status: record.status, steps: record.steps.map(({ id, status }) => ({ id, status })) } }, "checkpoint");
       } });
     this.workflowReady = this.workflows.recover(); this.workflowReady.catch(() => {});
-    this.unsubscribe = agents.onLifecycle(async ({ agentId, type }) => this.interruptAgent(agentId, {
+    this.unsubscribe = "candidate" in agents ? () => {} : agents.onLifecycle(async ({ agentId, type }) => this.interruptAgent(agentId, {
       preserveResources: type === "build" && Boolean(await agents.getActiveRuntime?.(agentId)),
     }));
   }
@@ -79,6 +85,10 @@ export class ApplicationService {
   async descriptor(id: string, options?: { optional?: false; allowBuilding?: boolean }): Promise<ApplicationDescriptor>;
   async descriptor(id: string, { optional = false, allowBuilding = false }: { optional?: boolean; allowBuilding?: boolean } = {}): Promise<ApplicationDescriptor | null> {
     await this.agents.ready;
+    if ("candidate" in this.agents) {
+      if (id !== this.agents.candidate.agent.id) throw new InputError("候选页面与智能体不匹配");
+      return this.agents.candidate;
+    }
     const agent = this.agents.agents.get(id);
     if (!agent || !agent.execution || !["node-action", "managed-service"].includes(agent.execution.kind)) {
       if (optional) return null;

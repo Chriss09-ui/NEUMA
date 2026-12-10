@@ -53,7 +53,7 @@ async function readRaw(storage: Pick<AgentStorage, "path">, agentId: string, wor
   } finally { await handle.close(); }
 }
 
-function runner(services: unknown, rootDir: string) {
+export function verificationServiceManager(services: unknown, rootDir: string) {
   if (!(services instanceof ManagedServiceManager)) return null;
   return new ManagedServiceManager({ rootDir, nodePath: services.nodePath, platform: services.platform, arch: services.arch,
     sandboxPath: services.sandboxPath, dockerPath: services.docker.dockerPath, runtimeStore: services.runtimeStore, fetchImpl: services.fetchImpl });
@@ -93,7 +93,7 @@ export async function verifyActivationBusiness({ executor, services, agentId, sn
     directory = await mkdtemp(join(temporaryDir, "neuma-activation-business-"));
     const managed = plan.runtime === "managed-service", deliveryVersion = "verification_" + randomUUID();
     if (managed) {
-      serviceRunner = runner(services, join(directory, "services"));
+      serviceRunner = verificationServiceManager(services, join(directory, "services"));
       if (!serviceRunner) { report.reason = "activation_runtime_unavailable"; return finish(); }
       const available = await serviceRunner.probe({ language: plan.application!.service!.language, host: plan.application!.service!.host, signal });
       if (!available.available) { report.reason = "activation_runtime_unavailable"; return finish(); }

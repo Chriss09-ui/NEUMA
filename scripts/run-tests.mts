@@ -45,7 +45,7 @@ export const TEST_LAYERS = Object.freeze({
     "agents/materials.test.mjs", "agents/workspace-utf8-nul.test.mjs", "applications/application-artifact-download.test.mjs",
     "applications/application-contract-errors.test.mjs", "applications/application-delivery-integration.test.mjs", "applications/application-errors.test.mjs",
     "applications/application-manifest-diagnostics.test.mjs", "applications/application-resources.test.mjs", "applications/application-service.test.mjs",
-    "applications/application-store.test.mjs", "applications/dashboard-application-integration.test.mjs", "applications/task-artifacts.test.mjs",
+    "applications/application-store.test.mjs", "applications/activation-browser-integration.test.mjs", "applications/dashboard-application-integration.test.mjs", "applications/task-artifacts.test.mjs",
     "architecture/architecture-confirmed-context.test.mjs", "architecture/architecture-consultation.test.mjs", "architecture/architecture-decision-evidence.test.mjs",
     "architecture/architecture-deferred-verification.test.mjs", "architecture/architecture-delegation-wire.test.mjs",
     "architecture/architecture-design-integration.test.mjs", "architecture/architecture-design-pipeline.test.mjs", "architecture/architecture-design-stages.test.mjs",
@@ -95,7 +95,7 @@ export const TEST_LAYERS = Object.freeze({
     "services/service-gateway.test.mjs", "services/service-workflows.test.mjs", "ui/rich-text-assets.test.mjs", "ui/sidebar-motion.test.mjs"
   ]),
   // The build-view file also checks state without a browser and intentionally runs in integration.
-  browser: Object.freeze(["agents/agent-artifact-document.test.mjs", "agents/agent-build-view.test.mjs", "agents/agent-layout.test.mjs",
+  browser: Object.freeze(["applications/activation-browser.test.mjs", "agents/agent-artifact-document.test.mjs", "agents/agent-build-view.test.mjs", "agents/agent-layout.test.mjs",
     "collaboration/group-layout.test.mjs", "ui/browser-page.test.mjs", "ui/sidebar-layout.test.mjs", "ui/streaming-cursor.test.mjs", "services/workflow-form-browser.test.mjs"]),
 });
 

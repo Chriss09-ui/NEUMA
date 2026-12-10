@@ -1,3 +1,4 @@
+import { passingBrowserVerifier } from "../helpers/activation-browser.mjs";
 import { fixtureString } from "../helpers/http-model.mjs";
 interface DashboardElement { value: string; textContent: string; handlers: Map<string, () => Promise<unknown>>; addEventListener(name: string, fn: () => Promise<unknown>): void }
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
@@ -49,7 +50,7 @@ async function pageFixture(f: Awaited<ReturnType<typeof startDashboardApplicatio
 // actions, HTTP and the generated page's update/state code execute for real.
 test("通用看板通过真实交付和聊天动作更新页面，恢复草稿并拒绝旧筛选结果", { timeout: 45000 }, async (t) => {
   let f;
-  try { f = await startDashboardApplicationFixture(); }
+  try { f = await startDashboardApplicationFixture({ browserVerifier: passingBrowserVerifier }); }
   catch (error) { if (failureFields(error).reason === "isolation_unavailable" && process.env.NEUMA_REQUIRE_ISOLATION !== "1") { t.skip(failureFields(error).message); return; } throw error; }
   t.after(() => f.close());
   assert.equal(f.result.development!.status, "completed"); assert.equal(f.result.agent!.execution!.kind, "node-action");

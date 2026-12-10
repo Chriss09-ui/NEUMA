@@ -1,3 +1,4 @@
+import { readJson, sendJson } from "./runtime/http-json.mjs";
 import type { ServerAgents, ServerProjects, ServerPromptPort, ServerMainPort, ServerCollaborationPort } from "./server-port.mjs";
 import type { SkillRoutePort } from "./skills/skill-api.mjs";
 import type { HttpRequest, HttpResponse } from "./runtime/http-port.mjs";
@@ -104,11 +105,6 @@ const PUBLIC = new Map<string, [string, string]>([
   ...["application-api", "application-bridge", "application-context", "application-assistant", "application-tasks", "application-workspace", "agent-connections", "agent-services"].map((name): [string, [string, string]] => [`/${name}.js`, [`${name}.js`, "text/javascript; charset=utf-8"]]),
   ["/style.css", ["style.css", "text/css; charset=utf-8"]],
 ]);
-
-function sendJson(response: HttpResponse, status: number, value: unknown) {
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-  response.end(JSON.stringify(value));
-}
 
 function safeFailure(error: unknown, config: Partial<ProviderConfig>) {
   const inputContract = publicInputContractFailure(error);
@@ -293,25 +289,6 @@ async function streamRequirementReply(response: HttpResponse, providers: Provide
   }
 }
 
-async function readJson(request: HttpRequest, maxBytes = 128_000): Promise<Record<string, unknown>> {
-  if (!request.headers["content-type"]?.startsWith("application/json")) {
-    throw new InputError("请求必须使用 JSON 格式");
-  }
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of request) {
-    bytes += chunk.length;
-    if (bytes > maxBytes) throw new InputError("请求内容过长");
-    chunks.push(chunk);
-  }
-  try {
-    const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
-    return value as Record<string, unknown>;
-  } catch {
-    throw new InputError("请求 JSON 无效");
-  }
-}
 
 export function createRequestHandler({ config = getProviderConfig(), providers: injectedProviders,
   dataDir = resolve(ROOT, ".neuma"), envPath = resolve(ROOT, ".env"),

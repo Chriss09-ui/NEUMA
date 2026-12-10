@@ -88,7 +88,7 @@ neuma --data-dir <同一目标目录>
 | `npm run check:hygiene` | 检查源码依赖、测试登记、维护文档链接与误生成文件 |
 | `npm run build` | 编译到 `dist/ts-build/package/`，生成源码与产物摘要 |
 | `npm run test:unit` / `npm run test:integration` | 先构建，再运行对应层的产物测试 |
-| `npm run test:browser` | 启用外部浏览器并运行桌面页面回归，记录实际浏览器与跳过原因 |
+| `npm run test:browser` | 运行桌面页面回归及候选应用激活的放行、拦截实测，记录实际浏览器与跳过原因 |
 | `npm test` | 先构建，再执行全量回归，默认不启动外部浏览器 |
 | `npm run package:prepare` | 同步 shrinkwrap 并生成编译 stage |
 | `npm run package:pack` | 构建并检查编译 stage，打包到 `dist/npm/` |
@@ -96,7 +96,7 @@ neuma --data-dir <同一目标目录>
 | `npm run test:package:install` | 将实际 `.tgz` 安装到独立临时目录，再启动检查 |
 | `npm run release:preview:check` | 检查源码配置和编译产物符合 Mac ARM64 preview 范围 |
 
-测试按领域放在 `test/` 子目录，由 `scripts/run-tests.mts` 显式登记并递归发现；Node 测试文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止使用过期产物。外部浏览器只在明确启用时运行，规则见 AGENTS.md。
+测试按领域放在 `test/` 子目录，由 `scripts/run-tests.mts` 显式登记并递归发现；Node 测试文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止使用过期产物。测试中的外部浏览器只在明确启用浏览器层时运行。生产激活有托管页面的候选版本时自动探测浏览器，通过后才能切换版本。
 
 浏览器驱动使用生产依赖 `playwright-core`。在源码目录运行 `npm run test:browser` 即可。驱动先查 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。每个候选限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。同一进程在相同选择条件下复用成功结果。指定 `NEUMA_TEST_BROWSER` 时填写可执行文件路径，启动失败会直接报出该路径与原因。全部候选不可用时，可自行运行 `npx playwright-core install chromium` 安装缓存浏览器。
 

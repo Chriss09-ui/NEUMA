@@ -1,6 +1,7 @@
 import type { ApplicationAction, ApplicationManifest, ApplicationSnapshot, ValueKind, ValueSchema } from "../contracts/application.mjs";
 import type { JsonValue, UnknownRecord } from "../contracts/json.mjs";
 import { isPlainRecord as plain, isArray, isInteger } from "../runtime/type-boundary.mjs";
+import { validBrowserChecks } from "./browser-check-contract.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { validateServiceManifest } from "../services/service-contract.mjs";
@@ -123,7 +124,10 @@ export function validateApplicationManifest(value: unknown, { snapshot, allowUnv
   const files = snapshot ? new Map(snapshot.files.map((file) => [file.path, file])) : null;
   if (files && !files.has(entrypoint)) fail("后端入口不在验收快照中");
   if (value.page !== null) {
-    fields(value.page, ["entrypoint", "resources"], "page"); safePath(value.page.entrypoint);
+    const hasChecks = plain(value.page) && Object.hasOwn(value.page, "browserChecks");
+    fields(value.page, ["entrypoint", "resources", ...(hasChecks ? ["browserChecks"] : [])], "page");
+    if (hasChecks && !validBrowserChecks(value.page.browserChecks)) fail("page.browserChecks 浏览器检查项无效");
+    safePath(value.page.entrypoint);
     if (!/\.html$/.test(value.page.entrypoint as string) || !isArray(value.page.resources) || !value.page.resources.length || value.page.resources.length > 200) fail("页面入口或资源数量无效");
     for (const resource of value.page.resources) {
       fields(resource, ["path", "sha256"], "resource"); safePath(resource.path);
@@ -144,6 +148,12 @@ export function validateApplicationManifest(value: unknown, { snapshot, allowUnv
   }
   unique(value.actions.map((action) => (action as UnknownRecord).id), "动作标识");
   const actions = value.actions as ApplicationAction[];
+  const page = value.page as ApplicationManifest["page"];
+  for (const check of page?.browserChecks ?? []) if (check.kind === "action") {
+    const action = actions.find(item => item.id === check.actionId);
+    if (!action) fail("page.browserChecks 引用了未声明的应用动作");
+    validateActionInput(action, check.input);
+  }
   const publicOperations = service?.operations.filter((operation) => operation.visibility !== "internal");
   if (service && service.dataVersion !== value.stateVersion) fail("服务数据版本与应用状态版本必须一致");
   if (service && (publicOperations!.length !== value.actions.length || publicOperations!.some((operation) => {

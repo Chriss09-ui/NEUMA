@@ -4,7 +4,7 @@ import type { ModelConfig } from "../contracts/model.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { jevRequestDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
 import { jevMaterialOverflow, recordRows } from "../runtime/jev-material.mjs";
-import { PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
+import { FROZEN_PAGE_JUDGMENT_BOUNDARY, PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
 import { repairHash } from "../runtime/repair-scheduler.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { judgmentMaterials, judgmentRequirementContext } from "./architecture-judgment-materials.mjs";
@@ -16,7 +16,7 @@ const questions = {
   strictness: { type: "score", instructions: "判断这条范围异议是否强加未确认的要求或后续研发细节。承认需求已约定的降级交付和平台的真实回执。",
     criteria: ["完全属于已确认要求。", "稍保守但必要。", "混合必要和额外要求。", "主要强加额外条件。", "等价交付已满足，异议完全过严。"] },
 };
-const platformBoundaries = [PLATFORM_BOUNDARIES.workspaceReceipt, PLATFORM_BOUNDARIES.fallback, PLATFORM_BOUNDARIES.page, PLATFORM_BOUNDARIES.isolation].join("\n");
+const platformBoundaries = [PLATFORM_BOUNDARIES.workspaceReceipt, PLATFORM_BOUNDARIES.fallback, FROZEN_PAGE_JUDGMENT_BOUNDARY, PLATFORM_BOUNDARIES.isolation].join("\n");
 type ParentReview = { bindingHash: string; reviewHash: string };
 interface Materials { original: FidelityReport; context: unknown; parent: ParentReview }
 interface Options extends Materials {

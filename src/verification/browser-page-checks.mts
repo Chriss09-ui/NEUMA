@@ -1,0 +1,185 @@
+/// <reference lib="dom" />
+import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import type { Frame, Locator, Page } from "playwright-core";
+import type { BrowserCheck } from "../contracts/application.mjs";
+import { assertRenderedVisibility, isRenderedVisible } from "./browser-visibility.mjs";
+import type { BrowserHost } from "./activation-browser-host.mjs";
+
+interface FrameBridge {
+  state: { get(): Promise<{ stateVersion: number }> };
+  actions: { run(id: string, input: unknown): Promise<{ taskId: string }> };
+  tasks: { get(id: string): Promise<{ task: { status: string; error?: string } }> };
+}
+declare const window: Window & { neuma: FrameBridge };
+export interface BrowserCheckResult { kind: string; selector?: string; actionId?: string; status: "not_run" | "passed" | "failed"; detail?: string; observed?: Record<string, string | number>; elapsedMs?: number }
+export const checkError = (error: unknown) => error instanceof Error ? error.message : String(error);
+const timeout = 5000;
+
+async function until(test: () => Promise<boolean>, message: string) {
+  const end = performance.now() + timeout;
+  do { if (await test()) return; await delay(80); } while (performance.now() < end);
+  throw new Error(message);
+}
+
+// Ignore layout-only containers and metadata. Locate actual text boxes or rendered controls/graphics in the main region.
+async function visibleContent(frame: Frame) {
+  const content = frame.locator("body, body *");
+  const indices = await content.evaluateAll(nodes => {
+    const roots = Array.from(document.querySelectorAll("main, [role=main]"));
+    return nodes.flatMap((node, index) => {
+      if (roots.length && !roots.some(root => root.contains(node)) || node.closest('script,style,template,noscript,[aria-busy=true],[role=progressbar]')) return [];
+      if (node.matches("svg,canvas,button,input,select,textarea,video") || node instanceof HTMLImageElement && node.complete && node.naturalWidth > 0) return [index];
+      return Array.from(node.childNodes).some(child => {
+        const text = child.textContent?.trim();
+        if (child.nodeType !== Node.TEXT_NODE || !text || /^(?:加载中|正在加载|请稍候|loading|please wait)[\s.…]*$/iu.test(text)) return false;
+        const range = document.createRange(); range.selectNodeContents(child);
+        const box = range.getBoundingClientRect();
+        return box.width > 0 && box.height > 0;
+      }) ? [index] : [];
+    });
+  });
+  for (const index of indices) if (await isRenderedVisible(content.nth(index))) return true;
+  return false;
+}
+
+async function checkHidden(frame: Frame) {
+  const problem = await frame.evaluate(() => {
+    for (const el of document.querySelectorAll("*")) {
+      const own = Object.prototype.hasOwnProperty.call(el, "hidden");
+      const hidden = Reflect.get(el, "hidden");
+      const label = el.localName + (el.id ? "#" + el.id : "");
+      if (own && !(el instanceof HTMLElement)) return label + " 误写了非 HTMLElement 的 .hidden 自有属性";
+      if (typeof hidden === "boolean" && hidden !== el.hasAttribute("hidden")) return label + " 的 .hidden 与 hidden 属性不一致";
+    }
+    return null;
+  });
+  if (problem) throw new Error(problem);
+  for (const el of await frame.locator("[hidden]").all()) {
+    if (await isRenderedVisible(el)) throw new Error(await el.evaluate(node => node.localName + (node.id ? "#" + node.id : "")) + " 有 hidden 属性但仍然可见");
+  }
+}
+
+async function pixels(target: Locator) {
+  await assertRenderedVisibility(target);
+  return createHash("sha256").update(await target.screenshot({ timeout, animations: "disabled" })).digest("hex");
+}
+
+async function moveRange(target: Locator, value: number) {
+  await assertRenderedVisibility(target);
+  const { min, max, vertical, reverse } = await target.evaluate((node, requested) => {
+    if (!(node instanceof HTMLInputElement) || node.type !== "range" || node.disabled) throw new Error("目标不是可用的滑块");
+    const probe = node.cloneNode() as HTMLInputElement;
+    probe.value = String(requested);
+    if (probe.valueAsNumber !== requested || !probe.validity.valid) throw new Error("滑块值不在有效刻度上");
+    const style = getComputedStyle(node);
+    return { min: node.min === "" ? 0 : Number(node.min), max: node.max === "" ? 100 : Number(node.max),
+      vertical: style.writingMode.startsWith("vertical"), reverse: style.direction === "rtl" };
+  }, value);
+  if (min === max || value === min || value === max) {
+    await target.press(value === max ? "End" : "Home");
+  } else {
+    const box = await target.boundingBox();
+    if (!box) throw new Error("滑块没有布局盒");
+    const fraction = reverse ? (max - value) / (max - min) : (value - min) / (max - min);
+    await target.click({ position: { x: vertical ? box.width / 2 : Math.min(box.width - 1, box.width * fraction),
+      y: vertical ? Math.min(box.height - 1, box.height * fraction) : box.height / 2 } });
+    // Native thumb metrics vary by browser. Correct the final ticks through trusted keyboard input.
+    await until(async () => {
+      const current = Number(await target.inputValue());
+      if (current === value) return true;
+      await target.press(current < value ? "ArrowUp" : "ArrowDown");
+      return false;
+    }, "滑块未到达声明的数值");
+  }
+  if (Number(await target.inputValue()) !== value) throw new Error("滑块实际值与检查项不符");
+}
+
+async function runStep(frame: Frame, step: BrowserCheck, baselines: Map<string, string>): Promise<Record<string, string | number> | void> {
+  if (step.kind === "action") {
+    const taskId = await frame.evaluate(async ({ actionId, json }) =>
+      (await window.neuma.actions.run(actionId, JSON.parse(json))).taskId, { actionId: step.actionId, json: JSON.stringify(step.input) });
+    await until(async () => {
+      const task = await frame.evaluate(async id => (await window.neuma.tasks.get(id)).task, taskId);
+      if (task.status === "completed") return true;
+      if (!["running", "queued"].includes(task.status)) throw new Error(`应用动作 ${step.actionId} 返回 ${task.status}：${task.error ?? ""}`);
+      return false;
+    }, "应用动作未在检查时间内完成");
+    return { taskId, status: "completed" };
+  }
+  const target = frame.locator("css=" + step.selector);
+  if (step.kind !== "assert-hidden") await target.waitFor({ state: "attached", timeout });
+  switch (step.kind) {
+    case "click": await target.click({ timeout }); break;
+    case "fill": await target.fill(step.value, { timeout }); break;
+    case "range": await moveRange(target, step.value); return { value: await target.inputValue() };
+    case "wait-visible": await until(() => isRenderedVisible(target), "等待可见元素超时"); break;
+    case "assert-visible": case "assert-hidden": await assertRenderedVisibility(target, step.kind === "assert-visible"); break;
+    case "assert-text":
+      await until(async () => (await target.textContent())?.includes(step.value) === true, "元素文本未出现期望值");
+      await assertRenderedVisibility(target);
+      break;
+    case "assert-changed": {
+      const beforeSha256 = baselines.get(step.selector)!;
+      let afterSha256 = beforeSha256;
+      await until(async () => {
+        afterSha256 = await pixels(target);
+        return afterSha256 !== beforeSha256;
+      }, "操作后元素绘制未变化");
+      return { beforeSha256, afterSha256 };
+    }
+  }
+}
+
+export function candidateChecks(steps: BrowserCheck[]): BrowserCheckResult[] {
+  return [
+    ...["页面桥握手", "主内容渲染", "隐藏状态"].map(kind => ({ kind })),
+    ...steps, ...(steps.length ? [{ kind: "交互后主内容" }] : []), { kind: "页面运行错误" },
+  ].map(row => ({ ...row, status: "not_run" }));
+}
+
+export async function inspectCandidatePage(page: Page, host: BrowserHost, stateVersion: number, steps: BrowserCheck[], rows: BrowserCheckResult[]) {
+  const check = async (row: BrowserCheckResult, inspect: () => Promise<void>) => {
+    const start = performance.now();
+    try { await inspect(); row.status = "passed"; }
+    catch (error) { row.status = "failed"; row.detail = checkError(error); throw error; }
+    finally { row.elapsedMs = Math.round(performance.now() - start); }
+  };
+  let frame: Frame;
+  await check(rows[0]!, async () => {
+    await page.locator("body[data-context-revision]").waitFor({ state: "attached", timeout });
+    const iframe = page.locator("iframe");
+    await assertRenderedVisibility(iframe);
+    const candidate = page.frame({ url: host.frameUrl });
+    if (!candidate || candidate.parentFrame() !== page.mainFrame() || new URL(host.frameUrl).origin === new URL(host.url).origin
+      || await iframe.getAttribute("sandbox") !== "allow-scripts") throw new Error("候选跨源沙箱未正确挂载");
+    frame = candidate;
+    const state = await frame.evaluate(async () => window.neuma.state.get());
+    await frame.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    });
+    if (state.stateVersion !== stateVersion) throw new Error("宿主桥未返回候选版本的状态");
+    rows[0]!.detail = host.frameUrl;
+    rows[0]!.observed = { instanceId: host.instanceId, stateVersion: state.stateVersion, sandbox: "allow-scripts",
+      contextRevision: Number(await page.locator("body").getAttribute("data-context-revision")) };
+  });
+  await check(rows[1]!, () => until(() => visibleContent(frame), "页面主内容区未出现可见内容"));
+  await check(rows[2]!, () => checkHidden(frame));
+  const baselines = new Map<string, string>();
+  for (const [index, step] of steps.entries()) {
+    if (step.kind === "assert-changed" && !baselines.has(step.selector)) {
+      try { baselines.set(step.selector, await pixels(frame!.locator("css=" + step.selector))); }
+      catch (error) { await check(rows[index + 3]!, async () => { throw new Error("无法取得操作前绘制：" + checkError(error)); }); }
+    }
+  }
+  for (const [index, step] of steps.entries()) await check(rows[index + 3]!, async () => {
+    const observed = await runStep(frame, step, baselines);
+    if (observed) rows[index + 3]!.observed = observed;
+    await checkHidden(frame);
+  });
+  if (steps.length) await check(rows[steps.length + 3]!, async () => {
+    await until(() => visibleContent(frame), "交互后主内容不可见");
+    await checkHidden(frame);
+  });
+}

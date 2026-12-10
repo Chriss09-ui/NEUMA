@@ -13,7 +13,12 @@ export interface ValueSchema {
   minLength?: number; maxLength?: number; minimum?: number; maximum?: number; minItems?: number; maxItems?: number;
 }
 export interface ApplicationAction { id: string; title: string; inputSchema: ValueSchema; outputSchema: ValueSchema; connectionIds: string[] }
-export interface ApplicationPage { entrypoint: string; resources: { path: string; sha256: string }[] }
+export type BrowserCheck =
+  | { kind: "wait-visible" | "click" | "assert-visible" | "assert-hidden" | "assert-changed"; selector: string }
+  | { kind: "fill" | "assert-text"; selector: string; value: string }
+  | { kind: "range"; selector: string; value: number }
+  | { kind: "action"; actionId: string; input: JsonValue };
+export interface ApplicationPage { entrypoint: string; resources: { path: string; sha256: string }[]; browserChecks?: BrowserCheck[] }
 /** Service payload is checked by its M5 runtime validator. */
 export interface ApplicationManifestBase extends UnknownRecord { entrypoint: string; page: ApplicationPage | null; actions: ApplicationAction[]; stateVersion: number; evidenceIds: string[] }
 export type ApplicationManifest = ApplicationManifestBase & ({ protocolVersion: 2; runtime: "node-action"; service?: never } | { protocolVersion: 3; runtime: "managed-service"; service: ServiceManifest });

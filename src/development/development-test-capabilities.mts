@@ -4,7 +4,7 @@ import type { SubmissionIssue } from "./development-diagnostics.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { ACTION_CAPABILITIES } from "./node-action-bootstrap.mjs";
 
-import { renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
+import { FROZEN_PAGE_JUDGMENT_BOUNDARY, renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
 
 // This exact guide contributes to development JEV v2–v4 state hashes.
 const HISTORICAL_TEST_GUIDE = "测试能力见testCapabilities。mocks只能替换代码实际通过ctx调用的平台工具回执；待开发代码、架构能力编号、组件名和内部函数不能作为工具名，也不能用mock替换被测代码本身。普通计算和输入检查直接执行代码，未调用工具时mocks=[]。故障测试须有真实可执行的触发方式；工具失败仅在该工具确被调用且与原需求一致时模拟。不能为测试新增业务连接或隐藏开关，平台启动失败也不能冒充业务错误返回。规划先核对测试可行性；用例发现上游要求做不到时指出负责的任务/验收与缺少的手段，由规划或架构修正，不编造工具、不删原义务。清单表示平台测试支持范围，实际使用仍受本任务权限、连接和服务声明约束。";
@@ -16,7 +16,7 @@ export function historicalDevelopmentTestCapabilities() {
 const mockGuidance = "\n仅模拟获准且实际调用的 ctx 工具，待开发代码和内部函数不能充当替身。纯计算直接运行，mocks=[]。上游验收缺少可执行手段时交回规划或架构，保留用户义务，不增设业务连接或测试开关。";
 export const TEST_CAPABILITY_GUIDE = renderPlatformBoundaries() + mockGuidance;
 // v5 receipts bind the pre-existing guide byte for byte.
-const judgmentV5Guide = renderPlatformBoundaries({ includeDelivery: false }) + mockGuidance;
+const judgmentV5Guide = renderPlatformBoundaries({ includeDelivery: false, page: FROZEN_PAGE_JUDGMENT_BOUNDARY }) + mockGuidance;
 
 export function developmentTestCapabilities({ frozenJudgmentV5 = false } = {}) {
   return { mockableTools: [...ACTION_CAPABILITIES], guide: frozenJudgmentV5 ? judgmentV5Guide : TEST_CAPABILITY_GUIDE };

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import type { ValueSchema } from "../../src/contracts/application.mjs";
+import type { BrowserVerifier } from "../../src/verification/activation-browser-verification.mjs";
+import type { BrowserCheck, ValueSchema } from "../../src/contracts/application.mjs";
 import type { DevelopmentPlan } from "../../src/contracts/development.mjs";
 import type { RequirementItem, ArchitectureDesign, ArchitectureAcceptance } from "../../src/contracts/architecture.mjs";
 import type { RequirementDraft } from "../../src/contracts/requirements.mjs";
@@ -111,7 +112,8 @@ export function dashboardApplicationPlan(requirements: RequirementItem[], design
       cases("tool_failure", "year", [mock("state.get", {}, { unavailable: true })], "unavailable") ] };
 }
 
-export async function startDashboardApplicationModel() {
+interface DashboardPage { html?: string; browserChecks?: BrowserCheck[] }
+export async function startDashboardApplicationModel(page: DashboardPage = {}) {
   const requests: { name: string; tools: string[]; userText?: string; applicationContext?: unknown; reply?: string | undefined }[] = [], errors: (string | undefined)[] = [];
   const model = createServer(async (request, response) => {
     try {
@@ -141,6 +143,7 @@ export async function startDashboardApplicationModel() {
         else if (names.includes("submit_architecture_review")) { name = "submit_architecture_review"; args = passingReview(fixtureString(payload.candidateHash)); }
         else if (names.includes("submit_development_plan")) {
           const { cases, ...index } = dashboardApplicationPlan(fixtureRequirements(payload.requirements), fixtureAcceptanceIds(payload.design));
+          if (page.browserChecks) index.application.page!.browserChecks = page.browserChecks;
           const files: Record<string, unknown> = { "index.json": { ...index, caseFiles: ["cases.json"] }, "cases.json": cases };
           const written = new Set(calls.filter((call: { function: { name: string; }; }) => call.function.name === "write").map(call => { const path = fixtureJsonObject(call.function.arguments).path; assert.equal(typeof path, "string"); return path as string; }));
           const path = Object.keys(files).find(path => !written.has(path));
@@ -151,7 +154,7 @@ export async function startDashboardApplicationModel() {
         else if (names.includes("submit_development_work")) {
           const written = new Set(calls.filter((call: { function: { name: string; }; }) => call.function.name === "write").map(call => { const path = fixtureJsonObject(call.function.arguments).path; assert.equal(typeof path, "string"); return path as string; }));
           const path = Object.keys(DASHBOARD_APPLICATION_FILES).find(path => !written.has(path));
-          if (path) { name = "write"; args = { path, content: DASHBOARD_APPLICATION_FILES[path as keyof typeof DASHBOARD_APPLICATION_FILES] }; }
+          if (path) { name = "write"; args = { path, content: path === "ui/index.html" && page.html !== undefined ? page.html : DASHBOARD_APPLICATION_FILES[path as keyof typeof DASHBOARD_APPLICATION_FILES] }; }
           else { name = "submit_development_work"; args = { summary: "看板与动作已实现，提交隔离验收", changedFiles: Object.keys(DASHBOARD_APPLICATION_FILES), knownIssues: [], nextAction: "", continue: false }; }
         } else throw new Error("unsupported_dashboard_fixture_role");
       }
@@ -173,11 +176,11 @@ async function unseal(path: string) {
   await chmod(path, 0o700);
   for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await unseal(join(path, entry.name));
 }
-export async function startDashboardApplicationFixture() {
+export async function startDashboardApplicationFixture({ page, browserVerifier }: { page?: DashboardPage; browserVerifier?: BrowserVerifier } = {}) {
   const probe = await new DevelopmentExecutor().probe();
   if (!probe.available) throw Object.assign(new Error(probe.reason), { reason: "isolation_unavailable" });
-  const root = await mkdtemp(join(tmpdir(), "neuma-dashboard-fixture-")), dataDir = join(root, "data"), model = await startDashboardApplicationModel();
-  const agents = new PrototypeAgents({ config: model.config, cwd: root, dataDir });
+  const root = await mkdtemp(join(tmpdir(), "neuma-dashboard-fixture-")), dataDir = join(root, "data"), model = await startDashboardApplicationModel(page);
+  const agents = new PrototypeAgents({ config: model.config, cwd: root, dataDir, ...(browserVerifier ? { browserVerifier } : {}) });
   let server: ReturnType<typeof createApp>, closed = false;
   const close = async () => {
     if (closed) return; closed = true;

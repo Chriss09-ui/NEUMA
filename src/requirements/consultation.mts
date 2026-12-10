@@ -171,24 +171,15 @@ function prescribesPageAdapter(text: string) {
   return false;
 }
 
-const pageSurface = /window\s*\.\s*neuma\b(?:\.\w+)*|\b(?:iframe|browser|DOM)\b|浏览器(?:画面|渲染|交互)?|(?:页面|滑块)(?:画面|渲染|视觉|手感|交互)|(?:页面|助手)上下文(?:接口|桥)|(?:浮窗|浮动助手|悬浮助手|悬浮窗)(?:助手)?(?:的)?(?:上下文)?(?:接口|桥|交互|聊天|对话)?|floating[- ](?:assistant|chat)/iu;
-function requiresLivePageCheck(text: string, includeRuntime = false) {
-  const probe = /验证|检[查验测]|核[实对验]|验收|确认|测试|实测|探测|观察|启动|打开|渲染|加载|调用|可用|能否|是否|\b(?:verif(?:y|ication)|validate|checks?|probes?|tests?|launch|open|render(?:ing)?|exercise|available|works?)\b/iu;
-  const laterStage = /runtime\/conversation|(?:留[到待给]|交[由给]|推迟至|在|由|defer(?:red)? to|\bat|\bduring)\s*(?:runtime\b|运行(?:时|期|阶段))|(?:运行时|运行期|运行阶段|\bruntime\b)\s*(?:再|才|由|观察|验证)|(?:在|待|等|当|由)用户(?:实际)?打开/iu;
-  const excluded = /(?:不(?:会|必|用|需要|要求|负责|应|得)?|无[须需]|禁止|避免|跳过)(?:在?激活(?:时|阶段)?)?(?:实际|现场|实时)?(?:验证|验收|测试|观察|核验|检查|实测|探测|执行|启动|打开|调用|渲染)|\b(?:without|skip|never|no need to|(?:do(?:es)?|must|will|should) not)\s+(?:(?:a|the|live)\s+)*(?:browser|iframe|verif|check|test|prob|launch|open|render|invok)/iu;
-  const artifact = /清单|哈希|摘要|静态资源|版本绑定|manifest|sha-?256|resource hash|delivery binding/iu;
+// Subjective usability and an actual user's conversation still need runtime observation.
+function requiresUserPageObservation(text: string, includeRuntime = false) {
   return obligationClauses(text).some(clause => {
-    const target = pageSurface.exec(clause);
-    if (!target) return false;
-    const before = clause.slice(0, target.index), after = clause.slice(target.index + target[0].length);
-    // A stage decision may also explain what activation excludes or defers to the user.
-    if (excludesPageObligation(before, after) || excluded.test(before + target[0]) && !/不(?:能|得|可)不/u.test(before)
-      || !includeRuntime && laterStage.test(clause) || /(?:旧报告|历史记录)(?:提到|记载)/u.test(clause)) return false;
-    // A browser asset or a declaration in the manifest can be verified without executing it.
-    if (artifact.test(clause) && !/实际(?:渲染|调用)|打开|启动|调用|实测|\b(?:live|launch|open|invoke)\b/iu.test(clause)) {
-      if (!artifact.test(before) || !/(?:和|与|及|\band)\s*$/iu.test(before) || artifact.test(after)) return false;
-    }
-    return probe.test(clause) || clause.trim() === target[0];
+    const match = /(?:滑块|拖动|操作)手感|用户(?:主观体验|实际对话)|真实(?:用户|浮窗)对话|subjective (?:usability|experience)/iu.exec(clause);
+    if (!match || !includeRuntime && /运行期|runtime|用户打开/iu.test(clause)) return false;
+    const before = clause.slice(0, match.index);
+    if (/(?:不(?:会|必|用|需要|要求|负责|应|得)?|无[须需]|禁止|避免|跳过)(?:在?激活(?:时|阶段)?)?(?:实际|现场|实时)?(?:验证|验收|测试|观察|核验|检查|实测|探测|评估)|(?:do not|without|skip) (?:verify|check|test)/iu.test(before)) return false;
+    return !excludesPageObligation(before, clause.slice(match.index + match[0].length))
+      && /验证|实测|观察|检查|核实|核对|评估|verify|check|test/iu.test(clause);
   });
 }
 
@@ -197,7 +188,7 @@ function checkDeferredPageObligation(draft: RequirementDraft | undefined,
   if (!draft?.interaction || issue.owner !== "system") return;
   const fields = [["issues[].question", issue.question], ["issues[].impact", issue.impact], ["decisions[].reason", reason ?? ""]] as const;
   if (draft.interaction.page && issue.stage === "activation") {
-    const path = fields.find(([, text]) => typeof text === "string" && requiresLivePageCheck(text))?.[0];
+    const path = fields.find(([, text]) => typeof text === "string" && requiresUserPageObservation(text))?.[0];
     if (path) throw Object.assign(new Error(`${issue.id} ${path}：请按托管页面的实际验证阶段拆分义务并保留业务目标。\n${HOSTED_PAGE_VERIFICATION}`),
       { reason: "activation_live_page_check", path, issueId: issue.id });
   }
@@ -219,9 +210,9 @@ export function currentPreflightIssues(previous: RequirementIssue[], submitted: 
         { reason: "issue_reference_lost", path: "issues[].requirementIds", issueId: issue.id });
     if (draft.interaction?.page && prior.owner === "system" && prior.stage === "activation"
       && (prior.question !== issue.question || prior.impact !== issue.impact)
-      && requiresLivePageCheck(`${prior.question}\n${prior.impact}`)
+      && requiresUserPageObservation(`${prior.question}\n${prior.impact}`)
       && !submitted.some(item => (item.stage === "runtime" || item.owner === "runtime")
-        && item.requirementIds.some(ref => issue.requirementIds.includes(ref)) && requiresLivePageCheck(`${item.question}\n${item.impact}`, true)))
+        && item.requirementIds.some(ref => issue.requirementIds.includes(ref)) && requiresUserPageObservation(`${item.question}\n${item.impact}`, true)))
       throw Object.assign(new Error(`${issue.id} 原有现场交互义务须交给引用相应需求的运行期检查`),
         { reason: "runtime_obligation_missing", path: "issues", issueId: issue.id });
     const current = { ...prior, ...issue };

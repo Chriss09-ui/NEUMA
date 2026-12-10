@@ -90,6 +90,7 @@ export class ApplicationResources {
         bytes = Buffer.from(/<head(?:\s[^>]*)?>/i.test(html) ? html.replace(/<head(?:\s[^>]*)?>/i, (head) => head + injection) : injection + html);
       }
       response.writeHead(200, { "content-type": type, "content-length": bytes.length, "cache-control": "no-store",
+        ...(request.headers.origin === "null" ? { "access-control-allow-origin": "null" } : {}),
         "content-security-policy": csp, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "permissions-policy": "camera=(), microphone=(), geolocation=()" });
       response.end(request.method === "HEAD" ? undefined : bytes);
     });

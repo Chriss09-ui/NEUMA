@@ -1,3 +1,4 @@
+import { passingBrowserVerifier } from "../helpers/activation-browser.mjs";
 import {callFixture,fixtureTools,recordArray} from "../helpers/m7-test-boundaries.mjs";
 import {fixturePort} from "../helpers/http-model.mjs";
 import type {WebCapabilityPort} from "../../src/runtime/web-capabilities.mjs";
@@ -55,7 +56,7 @@ async function fixture(t: test.TestContext, { businessArchive = false, inputReje
     return { server, base, api };
   }
   const createAgents = () => {
-    const agents = new PrototypeAgents({ config: model.config, cwd: root, dataDir, web });
+    const agents = new PrototypeAgents({ config: model.config, cwd: root, dataDir, web, browserVerifier: passingBrowserVerifier });
     if (inputRejection) {
       const execute = agents.development.executor.runAction!.bind(agents.development.executor);
       agents.development.executor.runAction = (request) => { actionInvocations.push({ actionId: request.actionId, input: structuredClone(request.input) }); return execute!(request); };

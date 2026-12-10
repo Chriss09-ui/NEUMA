@@ -45,7 +45,7 @@ interface ControllerOptions { config: ModelConfig; cwd: string; dataDir: string;
   store?: DevelopmentStore; workspace?: DevelopmentWorkspace; executor?: DevelopmentExecutorPort;
   services?: ManagedServiceManager | undefined; getArchitecture?: ((id: string) => Promise<unknown>) | undefined; web?: WebCapabilityPort;
   limits?: Partial<DevelopmentLimits> }
-interface ActivationResult { delivery: string; summary?: string; repair?: Omit<DevelopmentEvidence, "id" | "codeHash"> & { codeHash?: string | null }; acceptanceLedger?: AcceptanceLedger; runtimeCheck?: unknown }
+interface ActivationResult { delivery: string; reason?: string; summary?: string; repair?: Omit<DevelopmentEvidence, "id" | "codeHash"> & { codeHash?: string | null }; acceptanceLedger?: AcceptanceLedger; runtimeCheck?: unknown }
 interface RunOptions { signal?: AbortSignal | undefined; onProgress?: (value: UnknownRecord) => void; resume?: boolean;
   activate?: (record: DevelopmentRunRecord, signal: AbortSignal) => Promise<ActivationResult> }
 type RoleOptions<T> = { kind: DevelopmentRole; tools?: RegisteredTool[]; validate: (value: unknown) => T | Promise<T>; counter: { turns: number }; limit: number | null; scope: unknown;
@@ -1318,6 +1318,12 @@ export class DevelopmentController {
           if (review.issues.some((issue) => issue.blocking && ["architecture", "environment"].includes(issue.kind))) throw new Stop(review.summary);
           await this.integrationRepair(ctx, { report, review }, "修复交付启动问题");
           continue;
+        }
+        if (delivery.delivery === "blocked") {
+          ctx.record.runtimeCheck = delivery.runtimeCheck ?? null;
+          Object.assign(ctx.record.deliveries.at(-1)!, { status: "blocked", runtimeCheck: ctx.record.runtimeCheck });
+          throw new Stop(delivery.summary ?? "激活验收未通过", "blocked", { stage: "activation", phase: "packaging",
+            reason: delivery.reason ?? "activation_failed" });
         }
         if (delivery.acceptanceLedger) {
           ctx.record.acceptanceLedger = clone(delivery.acceptanceLedger);

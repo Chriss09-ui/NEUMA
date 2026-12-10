@@ -20,7 +20,7 @@ import type { AgentDefinition, AgentProfile, ActivationBinding, ActivationTransa
 import { objectFields, isRecord, isInteger, errorField } from "../runtime/type-boundary.mjs";
 import { checkedConsultation, checkedStoredDraft, checkedRequirementHandoff } from "../requirements/consultation-storage.mjs";
 import { checkedStoredArchitectureRecord, checkedPassedArchitecture } from "../architecture/architecture-storage-boundary.mjs";
-import { readDevelopmentRunRecord } from "../development/development-record.mjs";
+import { readDevelopmentRunRecord, readDevelopmentDeliveryRecord } from "../development/development-record.mjs";
 import { checkedAgentDefinition, checkedActivationTransaction, checkedDeliveryHistory } from "./prototype-storage-boundary.mjs";
 import { createWorkspaceTools, workspaceTarget, readWorkspaceBytes, readWorkspaceText, safeText, forbiddenName } from "./agent-workspace.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -61,6 +61,7 @@ import { ServiceDataMigrations } from "../services/service-data-migrations.mjs";
 import { openOAuthBrowser } from "../connections/oauth.mjs";
 import { groupCapabilityFacts } from "./agent-capabilities.mjs";
 import { verifyConversationTurn } from "../verification/conversation-verification.mjs";
+import { recordActivationBrowser, verifyActivationBrowser, type BrowserVerifier } from "../verification/activation-browser-verification.mjs";
 import { verifyActivationBusiness } from "../verification/activation-business-verification.mjs";
 import { verifyActivationAcceptance, assertAcceptanceComplete, acceptanceEvidenceHash, summarizeAcceptanceLedger, recordRuntimeAcceptance } from "../verification/acceptance-contract.mjs";
 
@@ -235,14 +236,16 @@ export class PrototypeAgents {
   enforceRequirementConfirmation: boolean; applications: ApplicationService; gateway: ServiceGateway;
   agents: Map<string, AgentDefinition>; sessions: Map<string, PrototypeSession>; collaborationSessions: Map<string, PrototypeSession>;
   readonly operations: AgentOperations;
+  private readonly browserVerifier: BrowserVerifier;
   builds: Map<string, BuildContext>; removing: Set<string>; dataTransitions: Set<string>; lifecycleListeners: Set<(event: { type: string; agentId: string }) => unknown>;
   scheduler: AgentScheduler; activities: ActivityStore; runtimeEpoch: number; modelCapabilityInstance: string;
   persistence: Promise<void>; ready: Promise<void>; runtimeReady: Promise<unknown>; closing: Promise<void> | null = null;
 
   constructor({ config, cwd, dataDir, sessionFactory = createPiSession, fidelitySessionFactory = sessionFactory, architecture, development,
     storage = new AgentStorage({ dataDir }), materials = new MaterialStore({ storage }), connections, connectionOptions = {}, web, applications,
-    services, enforceRequirementConfirmation = false }: PrototypeOptions) {
+    services, browserVerifier = verifyActivationBrowser, enforceRequirementConfirmation = false }: PrototypeOptions) {
     this.config = config; this.cwd = cwd; this.dataDir = dataDir; this.sessionFactory = sessionFactory;
+    this.browserVerifier = browserVerifier;
     this.storage = storage;
     this.materials = materials;
     this.connections = connections ?? new AgentConnectionStore({ dataDir, storage, openBrowser: openOAuthBrowser, ...connectionOptions });
@@ -546,8 +549,7 @@ export class PrototypeAgents {
     };
     try {
       const record = await this.development.run(architecture, { ...options, activate: (record, signal) => {
-        activationId = record.id;
-        return this.activateDevelopment(record, signal);
+        return this.activateDevelopment(record, signal, () => { activationId = record.id; });
       } });
       if (record.status === "completed") options?.signal?.throwIfAborted();
       if (record.status !== "completed" || !["ready", ...(["node-action", "managed-service"].includes(record.package?.runtime ?? "") ? ["needs_connection"] : [])].includes(record.delivery)) await rollback();
@@ -608,7 +610,29 @@ export class PrototypeAgents {
     await this.architecture.save(latest);
   }
 
-  async activateDevelopment(record: DevelopmentRunRecord, signal: AbortSignal) {
+  private async checkCandidatePage(record: DevelopmentRunRecord, snapshot: DevelopmentPackage["snapshot"], agent: AgentDefinition,
+    manifest: ApplicationManifest | null, signal: AbortSignal) {
+    const planned = record.plan?.application?.page;
+    if (planned && !manifest?.page) throw new InputError("冻结计划的托管页面缺少交付清单");
+    if (!manifest?.page) return null;
+    if (planned?.browserChecks !== undefined) {
+      if (manifest.page.browserChecks !== undefined && contentHash(manifest.page.browserChecks) !== contentHash(planned.browserChecks))
+        throw new InputError("候选页面浏览器检查与冻结计划不一致");
+      if (manifest.page.browserChecks === undefined)
+        manifest = validateApplicationManifest({ ...manifest, page: { ...manifest.page, browserChecks: planned.browserChecks } }, { snapshot });
+    }
+    if (!matchesDevelopmentActivation(record, developmentActivationBinding(record), agent.id)
+      || agent.developmentRef?.id !== record.id || agent.developmentRef.planHash !== record.planHash
+      || agent.developmentRef.codeHash !== snapshot.hash || agent.execution?.codeHash !== snapshot.hash || record.package.codeHash !== snapshot.hash
+      || agent.architectureRef?.version !== record.architectureRef.version || agent.architectureRef.candidateHash !== record.architectureRef.candidateHash)
+      throw new InputError("候选页面与交付版本不一致");
+    const candidate: ApplicationDescriptor = { agent, manifest, snapshot, record: readDevelopmentDeliveryRecord(record),
+      architecture: { design: { interaction: record.architecture.design.interaction } }, deliveryVersion: record.id + ":" + snapshot.hash };
+    return recordActivationBrowser({ candidate, packageId: record.package.id, executor: this.development.executor, services: this.services,
+      fileHost: options => this.activationBusinessHost(options), signal }, this.storage, this.browserVerifier);
+  }
+
+  async activateDevelopment(record: DevelopmentRunRecord, signal: AbortSignal, onPreparing?: () => void) {
     signal.throwIfAborted();
     const savedArchitecture = await this.getArchitecture(record.agentId);
     const architecture = savedArchitecture ? checkedPassedArchitecture(savedArchitecture) : null;
@@ -622,7 +646,7 @@ export class PrototypeAgents {
     if (architecture.draft.usage?.mode !== "on_demand")
       return { delivery: "needs_development", summary: "代码与验收已完成，所需后台触发能力尚未接入，当前不能运行。" };
     const snapshot = await this.development.workspace.validateSnapshot(record.package!.snapshot, record.agentId);
-    if (application) validateApplicationManifest(record.package!.application!, { snapshot });
+    const manifest = application ? validateApplicationManifest(record.package!.application!, { snapshot }) : null;
     const managed = record.package?.runtime === "managed-service";
     const deliveryVersion = `${record.id}:${snapshot.hash}`;
     const previousProfile = await this.connections.getActiveProfile(record.agentId);
@@ -690,9 +714,6 @@ export class PrototypeAgents {
       assertAcceptanceComplete(acceptanceLedger, { architecture, plan: record.plan!, codeHash: snapshot.hash,
         stageScope: ["development", "activation"], allowPendingActivationAdapters: ["host-gateway"] });
     }
-    const latest = await this.getArchitecture(record.agentId);
-    if (latest?.version !== architecture.version || latest.candidateHash !== architecture.candidateHash || latest.status !== "passed")
-      throw new InputError("架构版本已变化，不能激活旧研发结果");
     const prior = this.agents.get(record.agentId), definition = buildInput({ id: record.agentId, name: architecture.name, draft: architecture.draft });
     if (definition.fingerprint !== architecture.sourceFingerprint) throw new InputError("研发输入与原始需求版本不一致，不能激活");
     const now = new Date().toISOString();
@@ -704,6 +725,14 @@ export class PrototypeAgents {
         && !isHostDeliveryCapability(item.id, architecture!.runtimeCapabilities)).map((item) => item.id), application ? "run_application_action" : "run_developed_workflow"],
       revision: prior?.developmentRef?.id === record.id && prior.developmentRef!.codeHash === snapshot.hash ? prior.revision : (prior?.revision ?? 0) + 1,
       createdAt: prior?.createdAt ?? now, updatedAt: now };
+    const browserCheck = await this.checkCandidatePage(record, snapshot, agent, manifest, signal);
+    signal.throwIfAborted();
+    if (browserCheck && !browserCheck.browserVerified)
+      return { delivery: "blocked", summary: browserCheck.summary, runtimeCheck: browserCheck, reason: "activation_browser_failed" };
+    const latest = await this.getArchitecture(record.agentId);
+    if (latest?.version !== architecture.version || latest.candidateHash !== architecture.candidateHash || latest.status !== "passed")
+      throw new InputError("架构版本已变化，不能激活旧研发结果");
+    onPreparing?.();
     let migration;
     const activation: ActivationTransaction = { status: "preparing", prior: prior ?? null, previousProfile, deliveryVersion,
       developmentBinding: developmentActivationBinding(record) };
@@ -746,7 +775,7 @@ export class PrototypeAgents {
       await this.architecture.save(latest);
       signal.throwIfAborted();
       if (managed) await this.services.activate({ agentId: record.agentId, deliveryVersion, scopeId: "private", signal });
-      if (application) await this.rememberDelivery(agent, record.package!.application!, connectionProfile);
+      if (application) await this.rememberDelivery(agent, record.package!.application!, connectionProfile, browserCheck);
     } catch (error) {
       if (managed) await this.services.stop({ agentId: record.agentId, deliveryVersion, reason: "activation_failed" });
       await this.connections.activateProfile(record.agentId, previousProfile);
@@ -769,7 +798,7 @@ export class PrototypeAgents {
     const pendingGateway = acceptanceLedger && summarizeAcceptanceLedger(acceptanceLedger, { allowPendingActivationAdapters: ["host-gateway"] }).pendingActivation.length;
     return { delivery: pendingGateway ? "needs_connection" : "ready", summary: pendingGateway
       ? "内部功能已通过研发和运行检查；外部接口等待选择动作并开启授权。" : "研发、验收和运行检查已完成，可以开始任务。",
-      ...(acceptanceLedger ? { acceptanceLedger } : {}), runtimeCheck: { status: "passed", codeHash: snapshot.hash, checkedAt: now } };
+      ...(acceptanceLedger ? { acceptanceLedger } : {}), runtimeCheck: browserCheck ?? { status: "passed", codeHash: snapshot.hash, checkedAt: now } };
   }
 
   async verifyWorkingConversation({ agent, activityId, sessionId, message, reply, toolEvidence, config, signal }: { agent: AgentDefinition; activityId: string; sessionId: string; message: string; reply: string; toolEvidence: unknown[]; config: ModelConfig; signal?: AbortSignal }) {
@@ -841,9 +870,12 @@ export class PrototypeAgents {
     await this.development.store.save(record);
   }
 
-  async rememberDelivery(agent: AgentDefinition, manifest: ApplicationManifest, connectionProfile: string) {
+  async rememberDelivery(agent: AgentDefinition, manifest: ApplicationManifest, connectionProfile: string, browserCheck?: Awaited<ReturnType<typeof recordActivationBrowser>> | null) {
     const history = await this.deliveryHistory(agent.id), deliveryVersion = `${agent.developmentRef!.id}:${agent.execution!.codeHash}`;
-    const value = { deliveryVersion, agent: structuredClone(agent), connectionProfile, stateVersion: manifest.stateVersion,
+    const previous = manifest.page && history.find(entry => entry.deliveryVersion === deliveryVersion
+      && entry.agent.developmentRef?.planHash === agent.developmentRef?.planHash);
+    const value = { ...previous, ...(browserCheck ? { browserVerified: browserCheck.browserVerified, browser: browserCheck.browser,
+      browserEvidenceId: browserCheck.evidenceId } : {}), deliveryVersion, agent: structuredClone(agent), connectionProfile, stateVersion: manifest.stateVersion,
       dataVersion: manifest.service?.dataVersion ?? 1, language: manifest.service?.language ?? "javascript", host: manifest.service?.host ?? "builtin" };
     await this.storage.writeJson(agent.id, "application/deliveries.json", { version: 1,
       deliveries: [...history.filter((item) => item.deliveryVersion !== deliveryVersion), value] });
@@ -870,7 +902,12 @@ export class PrototypeAgents {
       const currentRecord = await this.readDevelopmentRun(previous?.developmentRef?.id);
       const record = await this.readDevelopmentRun(saved.agent.developmentRef!.id);
       if (record?.status !== "completed" || !["ready", "needs_connection"].includes(record.delivery)) throw new InputError("这个版本没有通过交付验收");
-      const manifest = validateApplicationManifest(record.package!.application!, { snapshot: await this.development.workspace.validateSnapshot(record.package!.snapshot, id) });
+      const snapshot = await this.development.workspace.validateSnapshot(record.package!.snapshot, id);
+      const manifest = validateApplicationManifest(record.package!.application!, { snapshot });
+      const browserCheck = await this.checkCandidatePage(record, snapshot, saved.agent, manifest, activeSignal);
+      activeSignal.throwIfAborted();
+      if (browserCheck && !browserCheck.browserVerified)
+        throw Object.assign(new InputError(browserCheck.summary), { reason: "activation_browser_failed", evidenceId: browserCheck.evidenceId });
       let migration;
       if (saved.stateVersion !== currentRecord?.package?.application?.stateVersion
         || saved.dataVersion !== (currentRecord?.package?.application?.service?.dataVersion ?? 1)) {
@@ -894,6 +931,7 @@ export class PrototypeAgents {
         await this.commit((next) => next.set(id, target), { signal: activeSignal });
         if (manifest.runtime === "managed-service") await this.services.activate({ agentId: id, deliveryVersion: saved.deliveryVersion, scopeId: "private", signal: activeSignal });
         else await this.services.stop({ agentId: id });
+        if (browserCheck) await this.rememberDelivery(saved.agent, manifest, saved.connectionProfile ?? "legacy", browserCheck);
         await this.storage.writeJson(id, "application/activation.json", { ...transaction, status: "completed" });
       } catch (error) {
         await this.services.stop({ agentId: id });

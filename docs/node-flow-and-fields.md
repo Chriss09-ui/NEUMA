@@ -28,7 +28,7 @@
 
 草稿和原话校验通过后，控制器先执行 `decideNext`，综合结构化 `unresolved`、模型建议和回答复核得出当前追问。例如 `unresolved=["task"]` 且用户尚未决定在哪里输入公式，控制器直接返回问题，`confirmationGate.allowed=false`。业务选择明确后才做技术预评估。系统核实在当轮请求内完成。读取失败可回复“重试”立即复查。纯进度追问复用原草稿；已有业务取舍时返回原问题。只有真正改变业务要求的回答才参与改稿。旧稿的唯一缺口为 `boundary` 时，只有去掉它能精确还原最近系统阻断评估的业务哈希、原决定与证据绑定有效且之后只有进度消息，才使用恢复后的副本复评。通过后仍需明确确认。
 
-候选提交 `issues[].question` 和 `issues[].impact`。同编号修订保留仍有效的需求引用，复核收到当前正文和有改动的原义务 `knownIssues[].revisedFrom`，控制器以同一正文核验并交接。当有修订的旧问题在本轮被独立关闭时，服务商通过内部字段 `candidateRevisions` 将候选正文交给控制器登记。托管页面激活时可核对清单与资源哈希。“尚不代表浏览器视觉和交互已验收”属于范围说明。要求激活时现场打开浏览器或调用浮窗桥会触发 `activation_live_page_check`，修订须把原现场义务交到引用对应需求的运行期事项。对没有托管页面的交付，研发或激活义务指定页面适配器会触发 `page_adapter_incompatible`。[平台与验证边界](../ARCHITECTURE.md#42-平台契约与能力目录)
+候选提交 `issues[].question` 和 `issues[].impact`。同编号修订保留仍有效的需求引用，复核收到当前正文和有改动的原义务 `knownIssues[].revisedFrom`，控制器以同一正文核验并交接。当有修订的旧问题在本轮被独立关闭时，服务商通过内部字段 `candidateRevisions` 将候选正文交给控制器登记。托管页面激活时核对清单和资源哈希，并在真浏览器中检查页面桥、渲染和已声明的交互。滑块手感、用户主观体验或实际对话仍由运行期观察。把这些观察指定为系统激活义务时，`activation_live_page_check` 指出需要修订的字段。对没有托管页面的交付，研发或激活义务指定页面适配器会触发 `page_adapter_incompatible`。[平台与验证边界](../ARCHITECTURE.md#42-平台契约与能力目录)
 
 独立复核只提交 `decisions[]`。决定理由由复核者修正，问题正文退给候选后重新独立复核。遇到宿主专有字段或剩余额度不足时停止。拒绝事件记录 `reason`、`paths`、可定位的 `issueIds`、`startedAt` 和 `durationMs`。旧评估、回执和诊断按原版本读取。[实盘回放与测试记录](history/requirements-preflight-replay-2026-12-07.md)
 
@@ -446,6 +446,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `cases[].mocks[]` | 能力替身 | `{capability,argsJson,resultJson}`，回执只填业务或验收用到的字段 | `[{"capability":"files.write","argsJson":"{\"file\":\"report.txt\",\"content\":\"OK\"}","resultJson":"{\"saved\":true}"}]` |
 | `cases[].materialChecks[]` | 材料度量 | `{source:"input",pointer,measure,encoding?,expected}` | `[{"source":"input","pointer":"/clauses/0","measure":"utf8-bytes","encoding":"text","expected":39}]` |
 | `activationChecks[]` | 启用前检查 | `{acceptanceId,executionScope:"isolated"\|"shared",caseIds[]}` | `[{ acceptanceId:"acc-host-01", executionScope:"isolated", caseIds:["case-act-001"] }]` |
+| `application.page.browserChecks[]` | 可选的候选页面交互，依次执行 | `{"kind":"assert-visible","selector":"#chart"}` |
 | `activationCases[]` | 启用前专用用例 | 绑定 host-business 验收，不计研发覆盖 | `[{ id:"case-act-001", acceptanceId:"acc-host-01", input:…, assertions:… }]` |
 | `application` | `DevelopmentApplication` | 应用清单（见节点 6） | `{ protocolVersion:3, runtime:"managed-service", entrypoint:"src/main.js", page:{…}, actions:[…], stateVersion:1, evidenceIds:["ev-01"], service:{…} }` |
 
@@ -522,6 +523,22 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 > 收：交付包 + 激活检查证据（含 `host-business` 真实执行）→ 出：`AgentDefinition`（mode=designed）。持久化：`definition.json`。缺证据或失败阻止激活；回退与架构可用状态共同撤销。
 
+### 候选页面浏览器验收
+
+有 `application.page` 的交付在正式切换和手动回退前运行 `host-browser`。控制器以研发批次、交付包、计划和代码摘要绑定候选快照。两台短生命周期的回环服务分别提供验证宿主和经 SHA-256 复核的资源。宿主通过 `sandbox="allow-scripts"` 的跨源 iframe 接收 `document.ready`，经正式页面桥读取该候选的状态。动作经正式应用 HTTP 路由和隔离执行器运行。验证中的任务、草稿、业务状态和文件写入临时目录。
+
+每个页面都要出现有布局盒的主内容，隐藏属性与实际显示须一致。页面异常、控制台错误、请求失败或 HTTP 400 及以上响应都会拦住候选。计划可以在 `application.page.browserChecks` 依次声明 CSS 选择器的 `wait-visible`、`click`、`fill`、`range`、`assert-visible`、`assert-hidden`、`assert-text` 和 `assert-changed`。`action` 使用 `actionId` 和 `input` 通过页面桥提交并等待动作完成。例如：
+
+```json
+[{"kind":"range","selector":"#period","value":6},{"kind":"assert-changed","selector":"#chart"}]
+```
+
+`assert-text` 等待可见元素的文本包含 `value`。`assert-changed` 比较该元素在整组操作开始前后的渲染截图。旧页面省略该数组时仍运行通用检查。无页面交付沿原路径激活。
+
+运行层把结果交回 `runtimeCheck`，研发控制器同步到 `deliveries[].runtimeCheck`。其中 `deliveryId`、`packageId`、`deliveryVersion`、`architectureRef`、`planHash`、`codeHash` 标明对象，`evidenceId` 和 `reportPath` 指向智能体数据目录下的 `development/verification/browser_<UUID>.json`。报告记录浏览器名称、路径、探活来源及跳过项、耗时、分项结果、四类错误、截图位置和中文原因。页面可截图时，失败 PNG 与报告同目录。缺少浏览器时记录探活原因和无法截图的原因。
+
+通过的页面交付在 `application/deliveries.json` 登记 `browserVerified: true`、`browser` 和 `browserEvidenceId`。验收失败时本次交付为 `blocked`，报告为 `browserVerified: false`，线上指针仍指向原版本。研发的 Node 自测仍记录 `browserVerified: false`。历史台账按原样读取。
+
 ### 输入（最全形态）
 
 | 字段 | 类型 | 含义 | 示例 |
@@ -551,7 +568,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 ## 七、节点 6：运行交付（`src/applications/`、`src/services/`）
 
-用户打开托管页面后，才能实际观察渲染、滑块等控件以及已启用的助手浮窗，交互验收保留在 `runtime/conversation`。
+用户打开已交付页面后，`runtime/conversation` 观察实际对话与当前选择是否一致，以及滑块等控件的操作手感。
 
 > 收：任务请求 `ApplicationTaskInput` → 出：`ApplicationTask`（result + artifacts）。符合上述无代码轻量条件的助手直接生成工作指令，随后进入工作对话。
 
@@ -606,5 +623,5 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 4.3 自测转规划 | `caseRevision`、原报告、代码快照和可选异议 | 代码指引或单例订正，独立计划评审通过后重验 | `reports,caseArbitrations,planAttempts,reviews` |
 | 4.4 verifying | 固定快照、冻结用例，代码复审另收 `reviewRound` | 正式测试、独立评审及适用的验收台账 | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
 | 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
-| 5 激活 | package（含页面时核对清单与资源 SHA-256）+ activationChecks + 激活证据 | `AgentDefinition`（designed）+ 事务 | definition.json |
+| 5 激活 | package、activationChecks，含页面时加清单摘要与 host-browser 实证 | 通过后切换定义，失败返回 blocked 和 runtimeCheck | definition.json、development/verification/ |
 | 6 运行交付 | `ApplicationTaskInput` | `ApplicationTask`（result + artifacts） | 任务存储（`TaskRecord`） |

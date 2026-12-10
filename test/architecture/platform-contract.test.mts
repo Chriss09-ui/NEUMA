@@ -420,8 +420,8 @@ test("v4 架构的页面桥签名、上下文及三阶段证据与需求交付�
     /JSON\.stringify\(\{instanceId, deliveryVersion, revision, snapshot\}\).*UTF-8.*≤ 16384.*余量.*4096.*深度 ≤ 12.*有限 JSON.*NUL.*Symbol/,
     /clearContext\(\) → Promise<\{revision\}>.*null.*递增/, "assistant.open() → Promise<{opened:boolean}>",
     /development.*page-resources.*node-check.*隔离 Node.*纯 ESM.*信封.*16384.*revision.*过期.*action.*input-contract.*actions: \[\]/,
-    /activation.*validateApplicationManifest.*page\.resources.*SHA-256.*host-runtime.*隔离运行健康.*交付版本绑定.*不启动浏览器 iframe/,
-    /runtime\/conversation.*打开.*渲染.*滑块.*浮窗.*iframe/,
+    /activation.*validateApplicationManifest.*page\.resources.*SHA-256.*host-runtime.*隔离运行健康.*交付版本绑定.*host-browser.*iframe.*拦住激活/,
+    /runtime\/conversation.*打开.*手感.*滑块.*浮窗.*真实对话/,
   ]) {
     if (typeof expected === "string") assert.ok(rules.includes(expected), expected);
     else assert.match(rules, expected);

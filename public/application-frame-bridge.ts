@@ -16,9 +16,8 @@
         instanceId: configured.instanceId, deliveryVersion: configured.deliveryVersion, requestId, method, params }, configured.parentOrigin);
     });
   }
-  window.addEventListener("message", (event) => {
-    const message: NeumaFrameMessage = event.data;
-    if (event.source !== parentWindow || event.origin !== configured.parentOrigin || !message
+  function receive(message: NeumaFrameMessage) {
+    if (!message
       || message.channel !== "neuma.application" || message.protocolVersion !== 1
       || message.instanceId !== configured.instanceId || message.deliveryVersion !== configured.deliveryVersion) return;
     if (message.type === "event" && message.event === "tasks.changed") {
@@ -35,6 +34,12 @@
     pending.delete(message.requestId!); clearTimeout(item.timer);
     if (message.error) item.reject(Object.assign(new Error(message.error.message ?? ""), { reason: message.error.reason, status: message.error.status }));
     else item.resolve(message.result);
+  }
+  // An opaque sandbox cannot be addressed by origin. Transfer a document-owned reply port to the exact parent.
+  const channel = window.origin === "null" ? new MessageChannel() : null;
+  if (channel) channel.port1.onmessage = event => receive(event.data);
+  else window.addEventListener("message", event => {
+    if (event.source === parentWindow && event.origin === configured.parentOrigin) receive(event.data);
   });
   Object.defineProperty(window, "neuma", { configurable: false, writable: false, value: Object.freeze({
     actions: Object.freeze({ run: (actionId: string, input: unknown = {}, options: { mutationId?: string | undefined } = {}) => call("actions.run", { actionId, input, mutationId: options.mutationId }) }),
@@ -53,5 +58,5 @@
   }) });
   // Clear the previous document before business scripts publish their first snapshot.
   parentWindow.postMessage({ channel: "neuma.application", protocolVersion: 1, type: "document.ready",
-    instanceId: configured.instanceId, deliveryVersion: configured.deliveryVersion }, configured.parentOrigin);
+    instanceId: configured.instanceId, deliveryVersion: configured.deliveryVersion }, configured.parentOrigin, channel ? [channel.port2] : []);
 })();

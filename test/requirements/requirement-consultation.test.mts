@@ -1139,7 +1139,7 @@ test("预检在新提交中按页面形态纠正系统后移适配器，历史�
   }
 });
 
-test("托管页面预审纠正激活期实机义务，保留合法清单探针与运行期交互", async () => {
+test("托管页面预审接受激活期实机与桥接检查，主观体验留给运行期", async () => {
   const hosted: RequirementDraft = { ...draft(), interaction: { defaultEntry: "application", page: true, operations: [],
     inputs: "参数", results: "画面", persistentData: "无" } };
   const checks = ["platform.deliveryRoutes.hostedApplication"];
@@ -1149,8 +1149,7 @@ test("托管页面预审纠正激活期实机义务，保留合法清单探针�
   for (const question of ["激活时验证浏览器画面", "Verify the live iframe renders without errors", "验证浮窗上下文接口是否可用",
     "检查清单与浮窗上下文接口是否可用", "不要求验证视觉，但激活时必须实测滑块交互",
     "不但要核对清单，还必须打开浏览器检查交互", "不能跳过浏览器交互验收", "激活时打开浏览器核实是否无需登录"]) {
-    assert.throws(() => validatePreflight({ ...assessment, issues: [{ ...manifest, question }] }, hosted),
-      { reason: "activation_live_page_check", path: "issues[].question" });
+    assert.doesNotThrow(() => validatePreflight({ ...assessment, issues: [{ ...manifest, question }] }, hosted));
   }
   for (const impact of ["不启动浏览器和 iframe，真实画面留到运行时观察", "浮窗上下文接口在 runtime 验证", "核对 iframe 渲染脚本的资源清单和 SHA-256",
     "Check the manifest without launching a browser", "仅核对交付绑定，浮窗交互由用户打开页面时验证",
@@ -1158,14 +1157,14 @@ test("托管页面预审纠正激活期实机义务，保留合法清单探针�
     "浏览器交互验收属于非激活阶段", "浏览器交互不是激活阶段的验收义务"]) {
     assert.doesNotThrow(() => validatePreflight({ ...assessment, issues: [{ ...manifest, impact }] }, hosted));
   }
-  const visual = { ...manifest, question: "激活时调用 window.neuma.assistant.setContext 检查回执" };
+  const visual = { ...manifest, question: "激活时实测滑块手感是否舒适" };
   const runtime = { ...visual, stage: "runtime" as const, question: "用户打开页面时验证浮窗上下文与当前选择一致" };
   assert.deepEqual(validatePreflight({ ...assessment, issues: [runtime] }, hosted).issues, [runtime]);
 
   hosted.interaction!.assistant = { enabled: true, purpose: "解释当前选择" };
   const decision = { issueId: manifest.id, owner: manifest.owner, stage: manifest.stage, status: "open", checks, reason: manifest.impact, evidence: [] };
   const real = scriptedPreflight([await assessmentWith([{ ...manifest, impact: visual.question }]), assessment, assessment,
-    { decisions: [{ ...decision, reason: "在真实 iframe 中探测浮窗上下文接口" }] }, { decisions: [decision] }], {
+    { decisions: [{ ...decision, reason: "激活时评估用户主观体验" }] }, { decisions: [decision] }], {
     verifySystemIssues: async () => [verificationFor(manifest.id, checks)],
   });
   const result = await real.preflight!({ draft: hosted, platform: createPlatformSnapshot() });
@@ -1182,11 +1181,11 @@ test("同编号旧正文被拒后只退给候选，独立复核和交接使用�
   const value: RequirementDraft = { ...draft(), interaction: { defaultEntry: "application", page: true, operations: [],
     inputs: "公式", results: "图形", persistentData: "" } };
   const old = issue({ id: "activation_probe", owner: "system" as const, stage: "activation" as const, blocking: false,
-    question: "激活时核实浮窗上下文接口是否可用", impact: "尚不代表浏览器视觉和交互已验收",
+    question: "激活时核实滑块手感是否舒适", impact: "尚不代表浏览器视觉和交互已验收",
     checks: ["platform.deliveryRoutes.hostedApplication"], requirementIds: ["interaction", "deliverable"] });
   const sibling = { ...old, id: "resource_probe", question: "检查清单中资源完整性", impact: "保持入口绑定" };
   const revised = { ...old, question: "检查交付清单和资源哈希", impact: "不替代浏览器现场验收" };
-  const runtime = { ...revised, id: "runtime_interaction", stage: "runtime" as const, question: "用户打开页面时核对浮窗上下文交互" };
+  const runtime = { ...revised, id: "runtime_interaction", stage: "runtime" as const, question: "用户打开页面时核对滑块手感" };
   const previous = { ...newConsultation(), issues: [old, sibling] }, before = structuredClone(previous);
   const decision = (entry: typeof old | typeof runtime) => ({ issueId: entry.id, owner: entry.owner, stage: entry.stage,
     status: "open", evidence: [], checks: entry.checks, reason: "平台有托管入口，保留各阶段实际验收" });

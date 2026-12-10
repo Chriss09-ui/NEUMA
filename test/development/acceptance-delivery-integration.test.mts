@@ -40,7 +40,7 @@ import type { PathLike } from "fs";
 import type { RequirementItem } from "../../src/contracts/architecture.mjs";
 import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
 
-function legacyAgents(options:PrototypeOptions & {fidelityChecker?:unknown}) {return new PrototypeAgents(options);}
+function legacyAgents(options:PrototypeOptions & {fidelityChecker?:unknown}) {return new PrototypeAgents({ ...options, browserVerifier: async () => assert.fail("无页面交付不应启动浏览器") });}
 function activeGrant(record:GatewayRecord):GatewayGrant {assert.equal(record.enabled,true);if(!record.enabled) throw new Error("Expected active grant");return record;}
 function activationReport(observation:unknown):ActivationBusinessReport {
   const report=objectFields(observation).report;

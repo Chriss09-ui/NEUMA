@@ -21,7 +21,7 @@ export interface AgentDefinition { id: string; name: string; draft: RequirementD
   execution?: { kind: string; buildId: string; codeHash: string; entrypoint: string }; dataMigrationRef?: string; dataRecoveryRequired?: boolean }
 export interface ActivationBinding { id: string; architectureRef: ArchitectureReference; codeHash: string; planHash: string; packageId: string }
 export interface ActivationTransaction { status: string; direction?: string; prior?: AgentDefinition | null | undefined; previousProfile?: string; deliveryVersion: string; migrationId?: string; developmentBinding?: ActivationBinding }
-export interface DeliveryHistoryEntry { deliveryVersion: string; agent: AgentDefinition; connectionProfile?: string; stateVersion: number; dataVersion: number; language: string; host: string }
+export interface DeliveryHistoryEntry { browserVerified?: boolean; browserEvidenceId?: string; browser?: import("../verification/browser-discovery.mjs").BrowserSelection | null; deliveryVersion: string; agent: AgentDefinition; connectionProfile?: string; stateVersion: number; dataVersion: number; language: string; host: string }
 export interface BuildContext { controller: AbortController; cancelled: boolean; done: Promise<void>; finish(): void; session?: PiSessionPort | null; failed?: boolean }
 export interface PrototypeSession { agentId: string; revision: number; connectionVersion?: number; session: PiSessionPort | null; busy: boolean;
   usedAt: number; controller: AbortController; cancelled?: boolean; failed?: boolean; failure?: { message: string; reason: string } | null;
@@ -31,7 +31,7 @@ export type MaterialTool = NeumaTool & { resolveFile?: (id: string, signal?: Abo
 export interface CapabilityInput { capability: string; args: unknown; signal?: AbortSignal | undefined }
 // PrototypeAgents 只调用架构控制器的这些方法，server 组装另读取 ready/persistence；端口保持与实际消费集合一致，不引入第二种实现的扩展机制。
 export type ArchitectureControllerPort = Pick<ArchitectureDesigner, "get" | "getVersion" | "save" | "design" | "markReady" | "remove" | "ready" | "persistence">;
-export interface PrototypeOptions { config: ModelConfig; cwd: string; dataDir: string; sessionFactory?: SessionFactory; fidelitySessionFactory?: SessionFactory;
+export interface PrototypeOptions { browserVerifier?: import("../verification/activation-browser-verification.mjs").BrowserVerifier; config: ModelConfig; cwd: string; dataDir: string; sessionFactory?: SessionFactory; fidelitySessionFactory?: SessionFactory;
   architecture?: ArchitectureControllerPort; development?: DevelopmentController; storage?: AgentStorage; materials?: MaterialStore; connections?: AgentConnectionStore;
   connectionOptions?: Omit<ConstructorParameters<typeof AgentConnectionStore>[0], "dataDir" | "storage">; web?: WebCapabilityPort; applications?: ApplicationService;
   services?: ManagedServiceManager; enforceRequirementConfirmation?: boolean }
