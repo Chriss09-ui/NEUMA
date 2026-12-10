@@ -1,7 +1,7 @@
 import type { RequirementDraft, Consultation, EvidenceMessage, ProviderDiagnostic, PreflightResponse, RequirementIssue, RequirementHandoff, RequirementNote } from "../contracts/requirements.mjs";
-import type { ModelConfig } from "../contracts/model.mjs";
+import type { TransportModelConfig } from "../runtime/model-idle-timeout.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
-export interface ProviderConfig extends ModelConfig { chatUrl: string; model: string; apiKey: string; jevApiKey: string; jevModel: string; llmTimeoutMs: number; llmConfigured: boolean; jevConfigured: boolean }
+export interface ProviderConfig extends TransportModelConfig { chatUrl: string; model: string; apiKey: string; jevApiKey: string; jevModel: string; llmTimeoutMs: number; llmConfigured: boolean; jevConfigured: boolean }
 export interface TurnInput { message: string; previousDraft: RequirementDraft; lastQuestion?: string | undefined; userMessages?: string[] | undefined; signal?: AbortSignal | undefined; evidenceMessages?: EvidenceMessage[] | undefined; consultation?: Consultation | null; platform?: unknown; taskSpecVersion?: number }
 export interface GeneratedDraft extends UnknownRecord { draft?: unknown; proposedGap?: unknown; question?: unknown; answeredPoint?: unknown; confirmed?: unknown }
 export interface JevScore { type: "score"; score: number; confidence: number; probabilities: Record<"0" | "1" | "2", number> }

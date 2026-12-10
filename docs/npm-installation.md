@@ -112,6 +112,10 @@ npm run e2e:journey
 npm run e2e:journey -- --out /tmp/neuma-journey
 npm run e2e:journey -- --live --observe --url http://127.0.0.1:3000 --agent <agentId>
 npm run e2e:journey -- --live --scenario /tmp/my-journey.json --out /tmp/neuma-live
+npm run e2e:journey -- --live --scenario /tmp/my-journey.json --record-sample /tmp/my-run.sample.json --out /tmp/neuma-record
+npm run e2e:journey -- --replay /tmp/my-run.sample.json --out /tmp/neuma-replay
+npm run e2e:journey -- --replay test/journey/samples/hosted-page-pass.sample.json
+npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.json
 ```
 
 - **免费试跑**从主聊发送固定的看板需求，补充指标和操作，点击“确认需求并开始制作”。同一工作台等到版本上线，再操作沙箱内的控件，核对页面桥、区域绘制摘要和四类浏览器错误。可用 `--scenario <文件>` 指定 `mode: "mock"` 的看板剧本。
@@ -137,7 +141,13 @@ npm run e2e:journey -- --live --scenario /tmp/my-journey.json --out /tmp/neuma-l
 }
 ```
 
-场景契约保留可选的 `replaySample` 字符串，供后续录制回放绑定样本。当前执行器遇到已填写的样本引用会给出说明并退出。[TypeScript 场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
+**录制。** `--record-sample` 随隔离实盘使用。配置的模型可以是远端服务，也可以是实现同一 HTTP 协议的回环服务。录制代理监听系统分配的本机端口，按原模型配置和接口转发 JSON、SSE 及已启用的 Jev 请求。记录只写入显式指定、尚不存在的仓库外 JSON 文件。样本不接受业务目录、受保护路径或链接文件。
+
+**脱敏。** v1 样本包含名称、UTC 录制日期、协议配置、用户话术、页面检查、预期停点和有序交互。请求正文转成匹配摘要，响应只保存状态、内容类型以及脱敏的 JSON 或 SSE 事件。凭据字段、已知密钥、上游地址和本机路径经过递归处理。工具参数和文本增量会拼回逻辑内容检查，避免一个值分散在多个事件里。发布文件前再检查完整序列化内容，发现敏感值会终止写入。话术、业务文本、生成的页面源码仍构成样本内容，分享时应选用可公开的业务示例。PNG 和诊断报告属于本次运行的本机证据。
+
+**回放。** `--replay` 直接使用样本内的场景。也可把 `"replaySample": "my-run.sample.json"` 加入有相同话术和页面断言的场景文件，运行 `npm run e2e:journey -- --scenario /tmp/my-journey.json`。相对样本路径以场景文件所在目录为准。回放只使用回环模型服务。Pi、控制器、候选验收和桌面页面在新目录实际运行，重新产生交付编号与画面证据。请求签名覆盖接口、消息、工具定义和参数，运行时引用绑定到本次的编号与路径。请求错序、额外调用或正常停点仍有未消费条目时，报告给出交互序号、期望与实际摘要。意外提前停止时保留实际原因和消费数量。
+
+仓库中的两份样本由本地模型上游经真实录制器生成。`pass` 核对画面变化和浏览器错误。`blocked` 在填写备注后检查 `#plot` 隐藏，候选仍显示该图形时退出码为 1，报告指向候选失败截图。样本和旅程工具随源码提供。[样本格式](../test/journey/cassette.mts) · [场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
 
 源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发检查点与恢复](development-layer-design.md#7-检查点恢复与关闭)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
 

@@ -298,8 +298,8 @@ export async function createPiSession({ config, manager, turn, cwd, dataDir, cus
     session?.setAutoCompactionEnabled(false);
     void session?.abort().catch(() => {});
   };
-  const fetchWithIdleTimeout = withModelIdleTimeout((input, options) => transportFetch(input, { ...options, dispatcher: transport }), {
-    idleTimeoutMs, authorize: vertexRequestAuthorization(config),
+  const fetchWithIdleTimeout = withModelIdleTimeout(config.modelFetch ?? ((input, options) => transportFetch(input, { ...options, dispatcher: transport })), {
+    idleTimeoutMs, authorize: config.modelFetch ? undefined : vertexRequestAuthorization(config),
     onDiagnostic: (diagnostic) => halt(new ProviderError(modelIdleTimeoutMessage(diagnostic.phase), {
       stage: "llm", reason: "api_idle_timeout", ...diagnostic,
     })),

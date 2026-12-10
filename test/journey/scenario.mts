@@ -39,13 +39,21 @@ export function parseScenario(input: unknown): JourneyScenario {
   return { name, mode, userTurns, browserChecks, timeoutMs, ...(replaySample === undefined ? {} : { replaySample }) };
 }
 export const validId = (id: unknown): id is string => typeof id === "string" && /^[\w-]{1,100}$/.test(id);
-type Options = { mode: "mock"; scenario?: string; out?: string } | { mode: "live"; scenario: string; out?: string }
+type Options = { mode: "mock"; scenario?: string; out?: string } | { mode: "live"; scenario: string; recordSample?: string; out?: string }
+  | { mode: "replay"; replay: string; out?: string }
   | { mode: "observe"; url: string; agent: string; operation?: string; dev?: string; pageCheck: boolean; out?: string };
 export function parseJourneyArgs(args: string[]): Options {
   const { values: v } = parseArgs({ args, options: { live: { type: "boolean" }, observe: { type: "boolean" }, "no-page-check": { type: "boolean" },
+    replay: { type: "string" }, "record-sample": { type: "string" },
     url: { type: "string" }, agent: { type: "string" }, operation: { type: "string" }, dev: { type: "string" }, scenario: { type: "string" }, out: { type: "string" } } });
   const out = v.out === undefined ? {} : { out: v.out };
   if (v.out !== undefined && !v.out.trim()) throw new Error("输出目录不能为空");
+  if (v["record-sample"] !== undefined && (!v.live || v.observe || !v.scenario?.trim() || !v["record-sample"].trim()))
+    throw new Error("录制需要 --live --scenario 和显式样本目标文件");
+  if (v.replay !== undefined) {
+    if (!v.replay.trim() || Object.keys(v).some(k => k !== "replay" && k !== "out")) throw new Error("--replay 只接受样本文件和可选的 --out");
+    return { mode: "replay", replay: v.replay, ...out };
+  }
   if (v.observe) {
     if (!v.live || v.scenario !== undefined || !validId(v.agent) || [v.operation, v.dev].some(id => id !== undefined && !validId(id))) throw new Error("只读观察需要 --live --observe --agent，有效的定位编号，且不能指定场景");
     if (!URL.canParse(v.url ?? "http://127.0.0.1:3000")) throw new Error("观察地址格式无效");
@@ -55,7 +63,7 @@ export function parseJourneyArgs(args: string[]): Options {
       ...(v.operation ? { operation: v.operation } : {}), ...(v.dev ? { dev: v.dev } : {}) };
   }
   if ([v.url, v.agent, v.operation, v.dev, v["no-page-check"]].some(x => x !== undefined)) throw new Error("现有服务参数仅供 --live --observe 使用");
-  if (v.live && v.scenario?.trim()) return { mode: "live", scenario: v.scenario, ...out };
+  if (v.live && v.scenario?.trim()) return { mode: "live", scenario: v.scenario, ...(v["record-sample"] && { recordSample: v["record-sample"] }), ...out };
   if (!v.live && v.scenario?.trim()) return { mode: "mock", scenario: v.scenario, ...out };
   if (v.live || v.scenario !== undefined) throw new Error("隔离实盘需要显式传入 --live --scenario 文件");
   return { mode: "mock", ...out };
@@ -71,9 +79,9 @@ async function canonical(path: string): Promise<string> {
     return join(await canonical(dirname(path)), basename(path));
   }
 }
-async function safePath(input: string) {
+export async function safePath(input: string) {
   const path = resolve(input), actual = await canonical(path);
-  if ([path, actual].some(p => p.split(sep).some(part => part.toLowerCase() === ".neuma"))) throw new Error("自测文件不能放在 .neuma 业务目录");
+  if ([path, actual].some(p => p.split(sep).some(part => [".neuma", ".git"].includes(part.toLowerCase()) || /^\.env(?:\.|$)/i.test(part)))) throw new Error("自测文件不能放在业务目录或受保护目录");
   return actual;
 }
 export async function readScenario(path: string, mode: JourneyScenario["mode"]) {
@@ -83,8 +91,8 @@ export async function readScenario(path: string, mode: JourneyScenario["mode"]) 
   if (extname(file) !== ".json" || basename(file).startsWith(".") || !stat.isFile() || stat.nlink !== 1 || stat.size > 256_000)
     throw new Error("请提供普通的场景 JSON 文件");
   const scenario = parseScenario(JSON.parse(await readFile(file, "utf8")));
-  if (scenario.mode !== mode) throw new Error("场景模式与命令不符，真实模型需要显式传入 --live");
-  if (scenario.replaySample !== undefined) throw new Error("当前版本仅保留录制样本引用，请移除引用后再运行实盘");
+  if (scenario.replaySample !== undefined && mode === "live") throw new Error("回放样本与 --live 互斥");
+  if (!scenario.replaySample && scenario.mode !== mode) throw new Error("场景模式与命令不符，真实模型需要显式传入 --live");
   return scenario;
 }
 export async function artifactParent(input: string) {

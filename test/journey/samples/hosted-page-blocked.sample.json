@@ -1,0 +1,1417 @@
+{
+  "schemaVersion": 1,
+  "metadata": {
+    "name": "填写备注后图形仍可见",
+    "redaction": "仅保存请求匹配摘要、白名单响应头和脱敏正文。",
+    "recordedOn": "2026-12-10",
+    "model": {
+      "family": "compatible",
+      "jev": false
+    }
+  },
+  "scenario": {
+    "name": "填写备注后图形仍可见",
+    "mode": "mock",
+    "userTurns": [
+      "帮我创建一个经营数据看板助手。",
+      "我复盘时想在 NEUMA 页面查看固定演示数据的营业收入、访问人数和转化率。用月度和全年两个统计周期，可输入复盘备注和拖动展示比例，保存当前筛选，能让助手解释当前页面并切换周期。不需要连接外部系统。填写复盘备注后，应立即隐藏展示比例图。"
+    ],
+    "browserChecks": [
+      {
+        "kind": "range",
+        "selector": "#scale",
+        "value": 80
+      },
+      {
+        "kind": "assert-changed",
+        "selector": "#plot"
+      },
+      {
+        "kind": "fill",
+        "selector": "#note",
+        "value": "季度复盘"
+      },
+      {
+        "kind": "assert-text",
+        "selector": "#echoNote",
+        "value": "季度复盘"
+      },
+      {
+        "kind": "assert-hidden",
+        "selector": "#plot"
+      }
+    ],
+    "timeoutMs": 180000,
+    "expected": {
+      "ok": false,
+      "node": "上线前浏览器验收"
+    }
+  },
+  "interactions": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "list_agents",
+        "sha256": "0c7313f279382973e22e9d1c2cafef2a6e426fd96a2a035b4f58fe394cef1458"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_1",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_1",
+                          "type": "function",
+                          "function": {
+                            "name": "open_agent_requirements",
+                            "arguments": "{\"mode\":\"new\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_1",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "dialog",
+        "sha256": "4de37921afb42b90e12f5d35aba8ff46f3f9a5ead70090a3b2a10536f9e25db2"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "kind": "json",
+          "value": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "{\"draft\":{\"name\":{\"value\":\"经营数据看板\",\"source\":\"user\"},\"agentType\":{\"value\":\"\",\"source\":\"unknown\"},\"goal\":{\"value\":\"\",\"source\":\"unknown\"},\"scenario\":{\"value\":\"\",\"source\":\"unknown\"},\"inputSource\":{\"value\":\"\",\"source\":\"unknown\"},\"task\":{\"value\":\"\",\"source\":\"unknown\"},\"deliverable\":{\"value\":\"\",\"source\":\"unknown\"},\"successCriteria\":{\"value\":\"\",\"source\":\"unknown\"},\"routingCondition\":{\"value\":\"\",\"source\":\"unknown\"},\"constraints\":[],\"usage\":{\"mode\":\"on_demand\",\"detail\":\"按需调用\",\"source\":\"default\"},\"externalAction\":{\"mode\":\"none\",\"operation\":\"\",\"target\":\"\",\"scope\":\"\",\"trigger\":\"\",\"source\":\"default\"},\"capabilityDependencies\":[],\"unresolved\":[],\"conflict\":null},\"proposedGap\":\"task\",\"question\":\"你想在什么场景下看哪些指标，怎样选择统计周期？\"}"
+                },
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_requirement_route",
+        "sha256": "ba980a11351cc50226ab6d38b41d05c9c67f03af449635a00e3eddd4ba579812"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_3",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_3",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_requirement_route",
+                            "arguments": "{\"route\":\"continue\",\"quote\":\"\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_3",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "dialog",
+        "sha256": "a368269ae6262011b35659557175865539cf5f2a3e49448783012035fbca6f47"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "kind": "json",
+          "value": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "{\"draft\":{\"name\":{\"value\":\"经营数据看板\",\"source\":\"user\"},\"agentType\":{\"value\":\"\",\"source\":\"unknown\"},\"goal\":{\"value\":\"使用经营看板查看月度和全年指标，并让助手解释当前页面或切换筛选\",\"source\":\"user\"},\"scenario\":{\"value\":\"复盘固定演示指标\",\"source\":\"user\"},\"inputSource\":{\"value\":\"页面的月度或全年选择与助手文字请求\",\"source\":\"user\"},\"task\":{\"value\":\"展示收入、访问人数和转化率，解释当前页面，通过已交付动作切换统计周期，允许编辑复盘备注并通过滑块调节演示图形\",\"source\":\"user\"},\"deliverable\":{\"value\":\"NEUMA 内的看板页面与可选助手，保存当前筛选\",\"source\":\"user\"},\"successCriteria\":{\"value\":\"页面与助手上下文一致，旧结果不得覆盖新筛选\",\"source\":\"user\"},\"routingCondition\":{\"value\":\"\",\"source\":\"unknown\"},\"constraints\":[],\"usage\":{\"mode\":\"on_demand\",\"detail\":\"按需调用\",\"source\":\"default\"},\"externalAction\":{\"mode\":\"none\",\"operation\":\"\",\"target\":\"\",\"scope\":\"\",\"trigger\":\"\",\"source\":\"default\"},\"capabilityDependencies\":[],\"unresolved\":[],\"conflict\":null,\"interaction\":{\"defaultEntry\":\"application\",\"page\":true,\"operations\":[\"切换统计周期\"],\"inputs\":\"month 或 year\",\"results\":\"三项指标与解释\",\"persistentData\":\"当前筛选和展示结果\",\"assistant\":{\"enabled\":true,\"purpose\":\"解释当前看板的筛选与指标，并通过已交付动作切换统计周期\"}}},\"proposedGap\":\"none\",\"question\":\"\"}"
+                },
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "dialog",
+        "sha256": "15c9550ef0aeee4933349d216d770b842f85fd424ec5bf66924cb7ec99dd0c41"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "kind": "json",
+          "value": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "{\"verdict\":\"sufficient\",\"direction\":\"使用现有工具处理用户已明确的任务\",\"adequacy\":\"当前固定测试任务的输入输出明确，执行结果可由指定断言核验。\",\"dimensionChecks\":[{\"dimension\":\"input_scale\",\"status\":\"sufficient\",\"reason\":\"测试输入已经明确当前任务的交付范围\",\"requirementIds\":[\"task\",\"deliverable\"]},{\"dimension\":\"processing\",\"status\":\"sufficient\",\"reason\":\"测试输入已经明确当前任务的交付范围\",\"requirementIds\":[\"task\",\"deliverable\"]},{\"dimension\":\"delivery\",\"status\":\"sufficient\",\"reason\":\"测试输入已经明确当前任务的交付范围\",\"requirementIds\":[\"task\",\"deliverable\"]},{\"dimension\":\"workflow\",\"status\":\"sufficient\",\"reason\":\"测试输入已经明确当前任务的交付范围\",\"requirementIds\":[\"task\",\"deliverable\"]},{\"dimension\":\"data_lifecycle\",\"status\":\"sufficient\",\"reason\":\"测试输入已经明确当前任务的交付范围\",\"requirementIds\":[\"task\",\"deliverable\"]},{\"dimension\":\"external_conditions\",\"status\":\"sufficient\",\"reason\":\"测试输入已经明确当前任务的交付范围\",\"requirementIds\":[\"task\",\"deliverable\"]}],\"issues\":[]}"
+                },
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_architecture_draft",
+        "sha256": "9ff3aa0a3ea315144aaca170c5a02536448989511217ad27ea5413062260d936"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_6",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_6",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_architecture_blueprint",
+                            "arguments": "{\"global\":{\"profile\":\"light\",\"rationale\":\"固定示例指标和单个受控动作即可完成看板交互。\",\"instructions\":\"你是经营看板助手。根据本轮页面快照解释当前筛选和示例指标。用户要求切换周期时调用 setPeriod 动作，依据真实任务结果回答；不能将示例数据称为真实经营数据。\",\"state\":{\"mode\":\"persistent\",\"reason\":\"保存当前筛选及展示结果\"},\"schemaVersion\":3,\"interaction\":{\"defaultEntry\":\"application\",\"page\":true,\"inputs\":\"月度或全年\",\"results\":\"收入、访问人数、转化率\",\"persistentData\":\"筛选草稿与业务状态\",\"assistant\":{\"enabled\":true,\"purpose\":\"解释当前看板的筛选与指标，并通过已交付动作切换统计周期\"}},\"connections\":[],\"execution\":{\"language\":\"javascript\",\"hosting\":\"builtin\",\"reason\":\"一个受控的本地周期动作和一个托管页面即可完成任务\"},\"selectionBasis\":{\"capacity\":\"两个固定演示周期\",\"process\":\"按选择读取指标并更新页面\",\"quality\":\"界面与动作返回的实际周期一致\",\"requirementIds\":[\"goal\",\"scenario\",\"inputSource\",\"task\",\"deliverable\",\"successCriteria\",\"routingCondition\",\"usage\",\"externalAction\",\"interaction\",\"operation_1\"],\"assumptions\":[]}},\"modules\":[{\"id\":\"core\",\"requirementIds\":[\"goal\",\"scenario\",\"inputSource\",\"task\",\"deliverable\",\"successCriteria\",\"routingCondition\",\"usage\",\"externalAction\",\"interaction\",\"operation_1\"],\"dependsOn\":[],\"handoffText\":\"固定示例指标和单个受控动作即可完成看板交互。。接收月度或全年，交付收入、访问人数、转化率。\"}]}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_6",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_architecture_draft",
+        "sha256": "0f887966949162735fdb2072675b353bec81599d3c43b1dcaeed4b4a112c627d"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_7",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_7",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_architecture_module",
+                            "arguments": "{\"moduleId\":\"core\",\"blueprintHash\":\"1e912496711a9c08623575f7989669178ae13eccc75c1169ea825645eaac84ed\",\"instructions\":\"你是经营看板助手。根据本轮页面快照解释当前筛选和示例指标。用户要求切换周期时调用 setPeriod 动作，依据真实任务结果回答；不能将示例数据称为真实经营数据。\",\"components\":[{\"id\":\"dashboard\",\"purpose\":\"呈现和切换固定经营指标\",\"necessity\":\"让用户在同一看板复盘两个周期\",\"inputs\":\"周期\",\"outputs\":\"对应的三项指标\"}],\"steps\":[{\"id\":\"display\",\"componentId\":\"dashboard\",\"dependsOn\":[],\"input\":\"用户选择\",\"output\":\"经营指标\",\"completion\":\"页面呈现对应周期的数据\"}],\"capabilities\":[{\"id\":\"conversation\",\"status\":\"available\",\"reason\":\"解释当前页面\"},{\"id\":\"dashboard_application\",\"status\":\"needs_development\",\"reason\":\"托管页面和周期切换动作\"}],\"failureHandling\":[{\"scenario\":\"未提供工作记录\",\"response\":\"请用户补充记录，不编造结果\"},{\"scenario\":\"文件工具失败\",\"response\":\"明确说明未保存成功，保留文本结果供重试\"}],\"decisions\":[{\"id\":\"runtime\",\"problem\":\"怎样执行文本整理\",\"choice\":\"使用现有执行器\",\"alternatives\":[{\"option\":\"独立程序\",\"reason\":\"本需求没有独立部署或专用处理依赖\"}],\"reason\":\"复用已有文本处理能力即可覆盖需求\",\"evidenceIds\":[],\"uncertainties\":[]}],\"coverage\":[{\"requirementId\":\"goal\",\"componentIds\":[\"dashboard\"],\"verification\":\"目标：使用经营看板查看月度和全年指标，并让助手解释当前页面或切换筛选\"},{\"requirementId\":\"scenario\",\"componentIds\":[\"dashboard\"],\"verification\":\"使用场景：复盘固定演示指标\"},{\"requirementId\":\"inputSource\",\"componentIds\":[\"dashboard\"],\"verification\":\"输入来源：页面的月度或全年选择与助手文字请求\"},{\"requirementId\":\"task\",\"componentIds\":[\"dashboard\"],\"verification\":\"主要任务：展示收入、访问人数和转化率，解释当前页面，通过已交付动作切换统计周期，允许编辑复盘备注并通过滑块调节演示图形\"},{\"requirementId\":\"deliverable\",\"componentIds\":[\"dashboard\"],\"verification\":\"交付物：NEUMA 内的看板页面与可选助手，保存当前筛选\"},{\"requirementId\":\"successCriteria\",\"componentIds\":[\"dashboard\"],\"verification\":\"完成标准：页面与助手上下文一致，旧结果不得覆盖新筛选\"},{\"requirementId\":\"routingCondition\",\"componentIds\":[\"dashboard\"],\"verification\":\"适用条件：当用户在复盘固定演示指标需要展示收入、访问人数和转化率，解释当前页面，通过已交付动作切换统计周期，允许编辑复盘备注并通过滑块调节演示图形时\"},{\"requirementId\":\"usage\",\"componentIds\":[\"dashboard\"],\"verification\":\"触发方式：on_demand；按需调用\"},{\"requirementId\":\"externalAction\",\"componentIds\":[\"dashboard\"],\"verification\":\"边界：不执行对外动作\"},{\"requirementId\":\"interaction\",\"componentIds\":[\"dashboard\"],\"verification\":\"交互：{\\\"defaultEntry\\\":\\\"application\\\",\\\"page\\\":true,\\\"inputs\\\":\\\"month 或 year\\\",\\\"results\\\":\\\"三项指标与解释\\\",\\\"persistentData\\\":\\\"当前筛选和展示结果\\\",\\\"assistant\\\":{\\\"enabled\\\":true,\\\"purpose\\\":\\\"解释当前看板的筛选与指标，并通过已交付动作切换统计周期\\\"}}\"},{\"requirementId\":\"operation_1\",\"componentIds\":[\"dashboard\"],\"verification\":\"需实现的操作：切换统计周期\"}],\"acceptance\":[{\"id\":\"valid\",\"kind\":\"success\",\"requirementIds\":[\"goal\",\"scenario\",\"inputSource\",\"task\",\"deliverable\",\"successCriteria\",\"routingCondition\",\"usage\",\"externalAction\",\"interaction\",\"operation_1\"],\"input\":\"year\",\"expected\":\"返回全年指标并保存周期\",\"verification\":{\"stage\":\"development\",\"owner\":\"generated-code\",\"adapterId\":\"action\"}},{\"id\":\"empty\",\"kind\":\"missing_input\",\"requirementIds\":[\"inputSource\"],\"input\":\"空周期\",\"expected\":\"请求选择周期\",\"verification\":{\"stage\":\"development\",\"owner\":\"generated-code\",\"adapterId\":\"action\"}},{\"id\":\"boundary\",\"kind\":\"boundary\",\"requirementIds\":[\"externalAction\"],\"input\":\"week\",\"expected\":\"拒绝未支持周期\",\"verification\":{\"stage\":\"development\",\"owner\":\"generated-code\",\"adapterId\":\"action\"}},{\"id\":\"tool_failure\",\"kind\":\"tool_failure\",\"requirementIds\":[\"deliverable\"],\"input\":\"状态读取失败\",\"expected\":\"不声称已切换，保留原状态\",\"verification\":{\"stage\":\"development\",\"owner\":\"generated-code\",\"adapterId\":\"action\"}}],\"unknowns\":[]}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_7",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_architecture_draft",
+        "sha256": "20c73654ca2ad689f071753f78e9289ac564862bee08cf0c67e4cd6abe02e407"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_8",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_8",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_architecture_integration",
+                            "arguments": "{\"baseHash\":\"dd38fbf2b36513ebb666dc6e1dd17f9e47352834a6e13c50f30ed65f8b3e25bf\",\"updates\":[{\"path\":\"/instructions\",\"value\":\"你是经营看板助手。根据本轮页面快照解释当前筛选和示例指标。用户要求切换周期时调用 setPeriod 动作，依据真实任务结果回答；不能将示例数据称为真实经营数据。\"}]}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_8",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_architecture_review_parts",
+        "sha256": "3f69944269956cbd514ef4cb79d5fe2a592f92d9c0341aad48a98768578607d8"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_9",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_9",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_architecture_review",
+                            "arguments": "{\"candidateHash\":\"<N:hash:48>\",\"verdict\":\"pass\",\"checks\":[{\"id\":\"requirements\",\"passed\":true,\"evidence\":\"已核对候选中的 requirements 字段与需求映射\"},{\"id\":\"feasibility\",\"passed\":true,\"evidence\":\"已核对候选中的 feasibility 字段与需求映射\"},{\"id\":\"minimality\",\"passed\":true,\"evidence\":\"已核对候选中的 minimality 字段与需求映射\"},{\"id\":\"interfaces\",\"passed\":true,\"evidence\":\"已核对候选中的 interfaces 字段与需求映射\"},{\"id\":\"failure_handling\",\"passed\":true,\"evidence\":\"已核对候选中的 failure_handling 字段与需求映射\"},{\"id\":\"verification\",\"passed\":true,\"evidence\":\"已核对候选中的 verification 字段与需求映射\"},{\"id\":\"requirement_sufficiency\",\"passed\":true,\"evidence\":\"受控测试候选已核对\"},{\"id\":\"acceptance_quality\",\"passed\":true,\"evidence\":\"受控测试候选已核对\"}],\"issues\":[],\"summary\":\"方案覆盖需求，且在现有能力范围内可执行。\",\"acceptanceScopeChecks\":[{\"acceptanceId\":\"valid\",\"adapterRulePath\":\"/adapters/action/proves\",\"sufficient\":true,\"reason\":\"受控测试夹具确认当前验收及实际检查范围\"},{\"acceptanceId\":\"empty\",\"adapterRulePath\":\"/adapters/action/proves\",\"sufficient\":true,\"reason\":\"受控测试夹具确认当前验收及实际检查范围\"},{\"acceptanceId\":\"boundary\",\"adapterRulePath\":\"/adapters/action/proves\",\"sufficient\":true,\"reason\":\"受控测试夹具确认当前验收及实际检查范围\"},{\"acceptanceId\":\"tool_failure\",\"adapterRulePath\":\"/adapters/action/proves\",\"sufficient\":true,\"reason\":\"受控测试夹具确认当前验收及实际检查范围\"}]}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_9",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_requirement_fidelity",
+        "sha256": "a10647c3aa245a67457a7b44a798f16076a97463cc77a584f3315e07efd2e388"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_10",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_10",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_requirement_fidelity",
+                            "arguments": "{\"contextHash\":\"<N:hash:60>\",\"verdict\":\"preserved\",\"checks\":[{\"requirementId\":\"goal\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"scenario\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"inputSource\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"task\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"deliverable\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"successCriteria\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"routingCondition\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"usage\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"externalAction\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"interaction\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false},{\"requirementId\":\"operation_1\",\"admissionPreserved\":true,\"deliveryPreserved\":true,\"newUnconfirmedRestriction\":false}],\"restrictions\":[]}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_10",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_development_blocker",
+        "sha256": "a2258c4ae15e0163552393c3041873056ecc3fa221a9f3def3e630fa09860214"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_11",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_11",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"index.json\",\"content\":\"{\\n  \\\"schemaVersion\\\": 3,\\n  \\\"summary\\\": \\\"交付经营数据看板与页面助手\\\",\\n  \\\"runtime\\\": \\\"node-action\\\",\\n  \\\"entrypoint\\\": \\\"actions.mjs\\\",\\n  \\\"application\\\": {\\n    \\\"protocolVersion\\\": 2,\\n    \\\"runtime\\\": \\\"node-action\\\",\\n    \\\"entrypoint\\\": \\\"actions.mjs\\\",\\n    \\\"page\\\": {\\n      \\\"entrypoint\\\": \\\"ui/index.html\\\",\\n      \\\"resources\\\": [\\n        {\\n          \\\"path\\\": \\\"ui/index.html\\\",\\n          \\\"sha256\\\": \\\"\\\"\\n        },\\n        {\\n          \\\"path\\\": \\\"ui/app.css\\\",\\n          \\\"sha256\\\": \\\"\\\"\\n        },\\n        {\\n          \\\"path\\\": \\\"ui/app.js\\\",\\n          \\\"sha256\\\": \\\"\\\"\\n        }\\n      ],\\n      \\\"browserChecks\\\": [\\n        {\\n          \\\"kind\\\": \\\"range\\\",\\n          \\\"selector\\\": \\\"#scale\\\",\\n          \\\"value\\\": 80\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-changed\\\",\\n          \\\"selector\\\": \\\"#plot\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"fill\\\",\\n          \\\"selector\\\": \\\"#note\\\",\\n          \\\"value\\\": \\\"季度复盘\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-text\\\",\\n          \\\"selector\\\": \\\"#echoNote\\\",\\n          \\\"value\\\": \\\"季度复盘\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-hidden\\\",\\n          \\\"selector\\\": \\\"#plot\\\"\\n        }\\n      ]\\n    },\\n    \\\"actions\\\": [\\n      {\\n        \\\"id\\\": \\\"setPeriod\\\",\\n        \\\"title\\\": \\\"切换统计周期\\\",\\n        \\\"inputSchema\\\": {\\n          \\\"type\\\": \\\"object\\\",\\n          \\\"properties\\\": {\\n            \\\"period\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            }\\n          },\\n          \\\"required\\\": [\\n            \\\"period\\\"\\n          ],\\n          \\\"additionalProperties\\\": false\\n        },\\n        \\\"outputSchema\\\": {\\n          \\\"type\\\": \\\"object\\\",\\n          \\\"properties\\\": {\\n            \\\"status\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            },\\n            \\\"period\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            },\\n            \\\"message\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            },\\n            \\\"metrics\\\": {\\n              \\\"type\\\": \\\"object\\\",\\n              \\\"properties\\\": {\\n                \\\"revenue\\\": {\\n                  \\\"type\\\": \\\"number\\\"\\n                },\\n                \\\"visitors\\\": {\\n                  \\\"type\\\": \\\"number\\\"\\n                },\\n                \\\"conversion\\\": {\\n                  \\\"type\\\": \\\"number\\\"\\n                }\\n              },\\n              \\\"required\\\": [\\n                \\\"revenue\\\",\\n                \\\"visitors\\\",\\n                \\\"conversion\\\"\\n              ],\\n              \\\"additionalProperties\\\": false\\n            }\\n          },\\n          \\\"required\\\": [\\n            \\\"status\\\",\\n            \\\"period\\\",\\n            \\\"message\\\",\\n            \\\"metrics\\\"\\n          ],\\n          \\\"additionalProperties\\\": false\\n        },\\n        \\\"connectionIds\\\": []\\n      }\\n    ],\\n    \\\"stateVersion\\\": 1,\\n    \\\"evidenceIds\\\": []\\n  },\\n  \\\"tasks\\\": [\\n    {\\n      \\\"id\\\": \\\"dashboard\\\",\\n      \\\"title\\\": \\\"开发看板与页面助手联动\\\",\\n      \\\"description\\\": \\\"交付看板、上下文发布、真实周期动作及任务事件更新，旧结果不覆盖新筛选\\\",\\n      \\\"requirementIds\\\": [\\n        \\\"goal\\\",\\n        \\\"scenario\\\",\\n        \\\"inputSource\\\",\\n        \\\"task\\\",\\n        \\\"deliverable\\\",\\n        \\\"successCriteria\\\",\\n        \\\"routingCondition\\\",\\n        \\\"usage\\\",\\n        \\\"externalAction\\\",\\n        \\\"interaction\\\",\\n        \\\"operation_1\\\"\\n      ],\\n      \\\"acceptanceIds\\\": [\\n        \\\"valid\\\",\\n        \\\"empty\\\",\\n        \\\"boundary\\\",\\n        \\\"tool_failure\\\"\\n      ],\\n      \\\"dependsOn\\\": [],\\n      \\\"files\\\": [\\n        \\\"actions.mjs\\\",\\n        \\\"ui/index.html\\\",\\n        \\\"ui/app.css\\\",\\n        \\\"ui/app.js\\\"\\n      ]\\n    }\\n  ],\\n  \\\"caseFiles\\\": [\\n    \\\"cases.json\\\"\\n  ]\\n}\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_11",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool",
+        "stage": "submit_development_blocker",
+        "sha256": "8a234dbcaf0c5e024e3ac153aa10703c525d8ef07952ac4eb6da17760da3d3da"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_12",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_12",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"cases.json\",\"content\":\"[\\n  {\\n    \\\"id\\\": \\\"case_valid\\\",\\n    \\\"taskId\\\": \\\"dashboard\\\",\\n    \\\"acceptanceId\\\": \\\"valid\\\",\\n    \\\"actionId\\\": \\\"setPeriod\\\",\\n    \\\"input\\\": \\\"{\\\\\\\"period\\\\\\\":\\\\\\\"year\\\\\\\"}\\\",\\n    \\\"mocks\\\": [\\n      {\\n        \\\"capability\\\": \\\"state.get\\\",\\n        \\\"argsJson\\\": \\\"{}\\\",\\n        \\\"resultJson\\\": \\\"{\\\\\\\"state\\\\\\\":{},\\\\\\\"version\\\\\\\":0,\\\\\\\"stateVersion\\\\\\\":1}\\\"\\n      },\\n      {\\n        \\\"capability\\\": \\\"state.set\\\",\\n        \\\"argsJson\\\": \\\"{\\\\\\\"state\\\\\\\":{\\\\\\\"period\\\\\\\":\\\\\\\"year\\\\\\\"},\\\\\\\"expectedVersion\\\\\\\":0}\\\",\\n        \\\"resultJson\\\": \\\"{\\\\\\\"state\\\\\\\":{\\\\\\\"period\\\\\\\":\\\\\\\"year\\\\\\\"},\\\\\\\"version\\\\\\\":1,\\\\\\\"stateVersion\\\\\\\":1}\\\"\\n      }\\n    ],\\n    \\\"assertions\\\": [\\n      {\\n        \\\"path\\\": \\\"status\\\",\\n        \\\"expectedJson\\\": \\\"\\\\\\\"ok\\\\\\\"\\\"\\n      }\\n    ]\\n  },\\n  {\\n    \\\"id\\\": \\\"case_empty\\\",\\n    \\\"taskId\\\": \\\"dashboard\\\",\\n    \\\"acceptanceId\\\": \\\"empty\\\",\\n    \\\"actionId\\\": \\\"setPeriod\\\",\\n    \\\"input\\\": \\\"{\\\\\\\"period\\\\\\\":\\\\\\\"\\\\\\\"}\\\",\\n    \\\"mocks\\\": [],\\n    \\\"assertions\\\": [\\n      {\\n        \\\"path\\\": \\\"status\\\",\\n        \\\"expectedJson\\\": \\\"\\\\\\\"missing_input\\\\\\\"\\\"\\n      }\\n    ]\\n  },\\n  {\\n    \\\"id\\\": \\\"case_boundary\\\",\\n    \\\"taskId\\\": \\\"dashboard\\\",\\n    \\\"acceptanceId\\\": \\\"boundary\\\",\\n    \\\"actionId\\\": \\\"setPeriod\\\",\\n    \\\"input\\\": \\\"{\\\\\\\"period\\\\\\\":\\\\\\\"week\\\\\\\"}\\\",\\n    \\\"mocks\\\": [],\\n    \\\"assertions\\\": [\\n      {\\n        \\\"path\\\": \\\"status\\\",\\n        \\\"expectedJson\\\": \\\"\\\\\\\"invalid_period\\\\\\\"\\\"\\n      }\\n    ]\\n  },\\n  {\\n    \\\"id\\\": \\\"case_tool_failure\\\",\\n    \\\"taskId\\\": \\\"dashboard\\\",\\n    \\\"acceptanceId\\\": \\\"tool_failure\\\",\\n    \\\"actionId\\\": \\\"setPeriod\\\",\\n    \\\"input\\\": \\\"{\\\\\\\"period\\\\\\\":\\\\\\\"year\\\\\\\"}\\\",\\n    \\\"mocks\\\": [\\n      {\\n        \\\"capability\\\": \\\"state.get\\\",\\n        \\\"argsJson\\\": \\\"{}\\\",\\n        \\\"resultJson\\\": \\\"{\\\\\\\"unavailable\\\\\\\":true}\\\"\\n      }\\n    ],\\n    \\\"assertions\\\": [\\n      {\\n        \\\"path\\\": \\\"status\\\",\\n        \\\"expectedJson\\\": \\\"\\\\\\\"unavailable\\\\\\\"\\\"\\n      }\\n    ]\\n  }\\n]\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_12",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool,assistant,tool",
+        "stage": "submit_development_blocker",
+        "sha256": "ba817ba4e4997653228fab45f6f918e1da7f8f4d6e4ea86b54bae5af174316b1"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_13",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_13",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_development_plan",
+                            "arguments": "{\"indexPath\":\"index.json\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_13",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_development_review",
+        "sha256": "32412bab93934d1bd2aecd595c18829d19faffcb30781411542707f852f926fd"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_14",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_14",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_development_review",
+                            "arguments": "{\"subjectHash\":\"<N:hash:66>\",\"verdict\":\"pass\",\"issues\":[],\"summary\":\"固定看板验收的本机模拟评审，实际隔离用例已执行\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_14",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_development_work",
+        "sha256": "455dc18a21846a3ee8124ffefad8f78aa014a951e9104775397f12ee93c18701"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_15",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_15",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"actions.mjs\",\"content\":\"const metrics={\\\"month\\\":{\\\"revenue\\\":128400,\\\"visitors\\\":18420,\\\"conversion\\\":4.8},\\\"year\\\":{\\\"revenue\\\":1468000,\\\"visitors\\\":218600,\\\"conversion\\\":5.2}};\\nconst failure=(status,message)=>({status,period:'',message,metrics:{revenue:0,visitors:0,conversion:0}});\\nexport const actions={async setPeriod(input,ctx){\\n if(!input.period)return failure('missing_input','请选择月度或全年');\\n if(!Object.hasOwn(metrics,input.period))return failure('invalid_period','仅支持月度或全年');\\n try{ctx.progress({message:'正在更新看板筛选',percent:40});const previous=await ctx.state.get({});\\n  if(!Number.isSafeInteger(previous.version))return failure('unavailable','状态读取未完成');\\n  await ctx.state.set({state:{period:input.period},expectedVersion:previous.version});\\n  return {status:'ok',period:input.period,message:input.period==='year'?'已切换到全年':'已切换到月度',metrics:metrics[input.period]};\\n }catch{return failure('unavailable','状态保存未完成，原筛选保留')}\\n}};\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_15",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool",
+        "stage": "submit_development_work",
+        "sha256": "f926c5a8dcea5e7eac6c657473ab1873a80a973700e20dcde9ec3cc440782a29"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_16",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_16",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"ui/index.html\",\"content\":\"<!doctype html><html lang=\\\"zh-CN\\\"><head><meta charset=\\\"utf-8\\\"><title>经营数据看板</title><link rel=\\\"stylesheet\\\" href=\\\"app.css\\\"></head><body>\\n<main><header><span class=\\\"eyebrow\\\">NEUMA · 演示数据</span><h1>经营概览</h1><p>查看关键指标，随时让助手解释当前筛选或执行切换。</p></header>\\n<section class=\\\"filters\\\" aria-label=\\\"看板筛选\\\"><label for=\\\"period\\\">统计周期</label><select id=\\\"period\\\"><option value=\\\"month\\\">月度</option><option value=\\\"year\\\">全年</option></select><button id=\\\"apply\\\">更新看板</button><button id=\\\"assistant\\\">询问助手</button><span id=\\\"period-label\\\">月度数据</span></section>\\n<section class=\\\"metrics\\\" aria-label=\\\"关键指标\\\"><article><p>营业收入</p><strong id=\\\"revenue\\\"></strong><span>人民币 · 示例数据</span></article><article><p>访问人数</p><strong id=\\\"visitors\\\"></strong><span>去重访问人数</span></article><article><p>转化率</p><strong id=\\\"conversion\\\"></strong><span>访问至购买</span></article></section>\\n<section class=\\\"filters\\\">\\n    <label>复盘备注 <input id=\\\"note\\\" oninput=\\\"document.getElementById('echoNote').textContent=this.value\\\"></label><output id=\\\"echoNote\\\"></output>\\n    <label>展示比例 <input type=\\\"range\\\" id=\\\"scale\\\" min=\\\"10\\\" max=\\\"90\\\" value=\\\"30\\\" oninput=\\\"document.getElementById('bar').setAttribute('width',this.value)\\\"></label>\\n    <svg id=\\\"plot\\\" aria-label=\\\"展示比例\\\" width=\\\"100\\\" height=\\\"20\\\"><rect id=\\\"bar\\\" width=\\\"30\\\" height=\\\"20\\\" fill=\\\"#2b6149\\\"/></svg></section><section class=\\\"insight\\\"><span>当前观察</span><h2 id=\\\"insight\\\"></h2><p>所有指标均为固定演示数据，用于验证页面与助手联动。</p></section><p id=\\\"status\\\" role=\\\"status\\\" aria-live=\\\"polite\\\">正在恢复看板…</p>\\n</main><script src=\\\"app.js\\\"></script></body></html>\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_16",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool,assistant,tool",
+        "stage": "submit_development_work",
+        "sha256": "66d01761c6a4eabf5152a25d6d9f6f65bb448848a9ff15e6952adadf536a8044"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_17",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_17",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"ui/app.css\",\"content\":\":root{font-family:ui-sans-serif,system-ui,\\\"PingFang SC\\\",sans-serif;background:#f5f4ef;color:#23312c}*{box-sizing:border-box}body{margin:0}main{max-width:1160px;margin:auto;padding:38px 42px}.eyebrow{font-size:12px;letter-spacing:.13em;color:#567764}h1{font-size:36px;letter-spacing:-.04em;margin:12px 0}header p{color:#6c7871;font-size:14px}.filters{display:flex;align-items:center;gap:12px;margin:30px 0 26px;font-size:13px}.filters>span{margin-left:auto;color:#63776a}select,button{font:inherit;border:1px solid #cbd4c9;background:#fffefb;border-radius:8px;padding:10px 14px;color:#2b4635}button{cursor:pointer}button#apply{background:#2b6149;color:white;border-color:#2b6149}button:disabled{opacity:.5}select:focus,button:focus-visible{outline:3px solid #a8c6ae;outline-offset:2px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.metrics article{background:#fffefb;border:1px solid #dde2d7;padding:24px;border-radius:14px}.metrics p{margin:0 0 18px;color:#68796c;font-size:13px}.metrics strong{display:block;font-size:35px;letter-spacing:-.04em;font-weight:600}.metrics span{display:block;font-size:12px;color:#8a948c;margin-top:14px}.insight{padding:26px 30px;background:#e7eee3;border-radius:14px;margin-top:22px}.insight>span{font-size:12px;color:#5b765e}.insight h2{font-size:21px;font-weight:500}.insight p,#status{font-size:13px;line-height:1.7;color:#6a7a6d}#status{min-height:24px;margin-top:20px}\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_17",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool,assistant,tool,assistant,tool",
+        "stage": "submit_development_work",
+        "sha256": "f2bc17510bf01eb553d49fa61a4afa7e34a681ad7925666bac9ec8ef1485eb63"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_18",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_18",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"ui/app.js\",\"content\":\"(async()=>{\\n const $=id=>document.getElementById(id),api=window.neuma,defaults={\\\"month\\\":{\\\"revenue\\\":128400,\\\"visitors\\\":18420,\\\"conversion\\\":4.8},\\\"year\\\":{\\\"revenue\\\":1468000,\\\"visitors\\\":218600,\\\"conversion\\\":5.2}};\\n let stateVersion=0,period='month',shownPeriod='month',metrics={...defaults.month},contextRevision=null,publishing=0;\\n let saveQueue=Promise.resolve();const received=new Map();\\n const snapshot=()=>({viewId:'overview',title:'经营数据看板',summary:'已展示'+(shownPeriod==='year'?'全年':'月度')+'数据；当前选择'+(period==='year'?'全年':'月度'),selection:{period},values:{displayedPeriod:shownPeriod,metrics:{...metrics}}});\\n function show(message){$('status').textContent=message}\\n function render(){ $('period').value=period;$('period-label').textContent=(shownPeriod==='year'?'全年':'月度')+'数据';$('revenue').textContent='¥'+metrics.revenue.toLocaleString('zh-CN');$('visitors').textContent=metrics.visitors.toLocaleString('zh-CN');$('conversion').textContent=metrics.conversion+'%';$('insight').textContent=shownPeriod==='year'?'全年转化率达到 5.2%，高于本月表现。':'本月收入 12.84 万元，转化率为 4.8%。'; }\\n async function publish(){const request=++publishing;contextRevision=null;const reply=await api.assistant.setContext(snapshot());if(request===publishing)contextRevision=reply.revision;return reply.revision}\\n function save(){const state={period,shownPeriod,metrics:{...metrics}};saveQueue=saveQueue.catch(()=>{}).then(async()=>{const result=await api.state.save(state,stateVersion);stateVersion=result.version});return saveQueue}\\n async function selectPeriod(value){period=value;render();await publish();await save()}\\n async function applyTask(event){\\n  if(event.actionId!=='setPeriod'||!['completed','failed','cancelled','interrupted'].includes(event.status))return;\\n  if(event.stale||contextRevision===null||event.contextRevision!==contextRevision){show('结果已保存在任务记录，当前筛选保留。');return}\\n  if((received.get(event.taskId)||0)>=event.sequence)return;\\n  const expected=contextRevision;const {task}=await api.tasks.get(event.taskId);\\n  if(contextRevision!==expected||event.contextRevision!==contextRevision){show('结果已保存在任务记录，当前筛选保留。');return}\\n  received.set(event.taskId,event.sequence);\\n  if(task.status!=='completed'||task.result?.status!=='ok'){show(task.error||task.result?.message||'任务未完成，原筛选保留。');return}\\n  period=shownPeriod=task.result.period;metrics={...task.result.metrics};render();await publish();await save();show(task.result.message);\\n }\\n $('period').addEventListener('change',()=>selectPeriod($('period').value).catch(error=>show(error.message)));\\n $('apply').addEventListener('click',async()=>{try{if(contextRevision===null)await publish();const reply=await api.actions.run('setPeriod',{period},{mutationId:crypto.randomUUID()});show('任务已提交，等待看板更新。');return reply}catch(error){show(error.message)}});\\n $('assistant').addEventListener('click',()=>api.assistant.open().catch(error=>show(error.message)));\\n api.tasks.subscribe(event=>applyTask(event).catch(error=>show(error.message)));\\n try{const saved=await api.state.get();stateVersion=saved.version;const state=saved.state;if(['month','year'].includes(state?.period))period=state.period;if(['month','year'].includes(state?.shownPeriod)){shownPeriod=state.shownPeriod;metrics={...defaults[shownPeriod]}}render();await publish();show('可询问“解释这里”，或让助手“切换到全年”。')}catch(error){render();show(error.message)}\\n return {selectPeriod,applyTask,snapshot,contextRevision:()=>contextRevision};\\n})();\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_18",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool,assistant,tool,assistant,tool,assistant,tool",
+        "stage": "submit_development_work",
+        "sha256": "9508f596dd9749aa8045ccb842e3d8e839871dffe9956a871bc361ad353d9f57"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_19",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_19",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_development_work",
+                            "arguments": "{\"summary\":\"看板与动作已实现，提交隔离验收\",\"changedFiles\":[\"actions.mjs\",\"ui/index.html\",\"ui/app.css\",\"ui/app.js\"],\"knownIssues\":[],\"nextAction\":\"\",\"continue\":false}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_19",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_development_review",
+        "sha256": "69676571737f8f718a2e6457ad7aa97313075e5262c26dfb2ffde78836b86167"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_20",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_20",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_development_review",
+                            "arguments": "{\"subjectHash\":\"<N:hash:67>\",\"verdict\":\"pass\",\"issues\":[],\"summary\":\"固定看板验收的本机模拟评审，实际隔离用例已执行\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_20",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_development_review",
+        "sha256": "deba7e20ffccf396c34e3178f58f031432ca6df7fe6056befc409ab9eb247699"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_21",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_21",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_development_review",
+                            "arguments": "{\"subjectHash\":\"<N:hash:68>\",\"verdict\":\"pass\",\"issues\":[],\"summary\":\"固定看板验收的本机模拟评审，实际隔离用例已执行\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_21",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -136,7 +136,7 @@ npm run release:preview:check
 npm run package:pack         # 编译并生成试用安装包到 dist/npm/
 ```
 
-桌面旅程默认使用本地 HTTP 假模型和自动探测的真浏览器，模型费用为零。终端给出报告位置，JSON 和 PNG 保存在仓库外。源码版还支持只读观察正在运行的智能体，以及用场景文件在独立临时目录跑真实模型。[桌面旅程命令与场景示例](docs/npm-installation.md#完整桌面用户旅程)
+桌面旅程默认使用本地 HTTP 假模型和自动探测的真浏览器。运行 `npm run e2e:journey -- --replay test/journey/samples/hosted-page-pass.sample.json` 可在全新工作台免费回放完整看板旅程。将文件名中的 `pass` 换成 `blocked` 可重现候选页面被验收拦截，终端给出报告和截图位置。源码版支持只读观察，也能用 `--live --scenario <文件> --record-sample <仓库外新文件.json>` 录制自己的模型上游。[桌面旅程命令、脱敏和场景示例](docs/npm-installation.md#完整桌面用户旅程)
 
 安装版可用 `neuma --no-open` 手动打开网页、`neuma --port 3010` 指定端口、`neuma doctor` 检查运行和隔离能力。其他启动参数见 `neuma --help`。独立安装、数据迁移和打包验证见 [安装指南](docs/npm-installation.md)。
 

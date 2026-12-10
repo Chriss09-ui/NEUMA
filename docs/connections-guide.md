@@ -96,3 +96,5 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 | `/application/page-resource?deliveryVersion=<版本>&path=<资源路径>` | 当前清单列出的单个页面资源，返回版本、路径、SHA-256 和 Base64 内容。 |
 
 观察页的独立回环宿主只转发指定智能体的只读查询。浏览器中的写入请求在观察器本地被拒绝。[命令及场景格式](npm-installation.md#完整桌面用户旅程)
+
+隔离旅程的 `--record-sample` 会创建独立的回环模型代理，按当前进程配置转发到选定上游。代理的监听端口和访问凭据仅在本次运行有效。`--replay` 从样本启动本机模型服务，重新运行控制器与浏览器验收，无需配置供应商密钥。[模型录制、脱敏与回放](npm-installation.md#完整桌面用户旅程)

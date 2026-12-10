@@ -5,6 +5,11 @@ import { startLocalApplication, type LocalApplication } from "../../src/installa
 import { createRequestHandler } from "../../src/server.mjs";
 import { getProviderConfig } from "../../src/requirements/providers.mjs";
 import { startJourneyModel } from "./model.mjs";
+import { startCassetteServer, type CassetteMode } from "./cassette-server.mjs";
+import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
+import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
+import { CollaborationService } from "../../src/collaboration/groups.mjs";
+import { MainAgent } from "../../src/main/main-agent.mjs";
 import { artifactParent, type JourneyScenario } from "./scenario.mjs";
 
 export class QueryError extends Error {
@@ -29,16 +34,28 @@ async function removeWorkspace(root: string) {
 }
 
 export async function withJourneyService<T>(scenario: JourneyScenario, signal: AbortSignal,
-  visit: (app: LocalApplication, model: Awaited<ReturnType<typeof startJourneyModel>> | undefined) => Promise<T>) {
+  visit: (app: LocalApplication, model: Awaited<ReturnType<typeof startJourneyModel | typeof startCassetteServer>> | undefined) => Promise<T>,
+  mode?: CassetteMode) {
   const root = await mkdtemp(join(await artifactParent(tmpdir()), "neuma-journey-data-"));
-  let app: LocalApplication | undefined, model: Awaited<ReturnType<typeof startJourneyModel>> | undefined;
+  let app: LocalApplication | undefined, model: Awaited<ReturnType<typeof startJourneyModel | typeof startCassetteServer>> | undefined;
   try {
     signal.throwIfAborted();
-    if (scenario.mode === "mock") model = await startJourneyModel(scenario);
+    if (mode) model = await startCassetteServer(mode, join(root, "data"), signal);
+    else if (scenario.mode === "mock") model = await startJourneyModel(scenario);
     const config = model ? { ...getProviderConfig({}), ...model.config } : getProviderConfig();
     if (!config.llmConfigured) throw new Error("当前进程未提供真实模型运行配置，请在已配置 NEUMA 模型环境变量的终端运行。");
+    const channel = model && "denyNetwork" in model && mode?.kind === "replay" ? model : undefined;
     app = await startLocalApplication({ dataDir: join(root, "data"), port: 0, config, envPath: join(root, "settings"), signal,
-      createHandler: options => createRequestHandler({ ...options, cwd: root }) });
+      createHandler: options => {
+        if (!channel) return createRequestHandler({ ...options, cwd: root });
+        const denied = async () => channel.denyNetwork(), web = { search: denied, fetch: denied };
+        const scope = { config, cwd: root, dataDir: options.dataDir!, web };
+        const architecture = new ArchitectureDesigner({ ...scope, research: { search: denied } });
+        const prototypeAgents = new PrototypeAgents({ ...scope, architecture, enforceRequirementConfirmation: true });
+        const collaboration = new CollaborationService({ dataDir: scope.dataDir, agents: prototypeAgents });
+        const mainAgent = new MainAgent({ config, dataDir: scope.dataDir, agents: prototypeAgents, collaboration, web });
+        return createRequestHandler({ ...options, cwd: root, prototypeAgents, collaboration, mainAgent });
+      } });
     const health = await getJson(app.url, "/api/health", signal);
     if (!health || typeof health !== "object" || !("state" in health) || health.state !== "ready") throw new Error("隔离服务尚未就绪");
     return await visit(app, model);

@@ -18,6 +18,8 @@ const nodes = {
   page: ["交付/页面", "打开页面操作", "对照截图、页面控件和资源地址检查已上线的版本。"],
   observe: ["程序/环境", "读取本机服务记录", "核对服务地址、智能体和任务编号后重新观察。"],
   output: ["程序/环境", "保存自测报告", "选择可写的仓库外目录后重试。"],
+  replay: ["程序/环境", "匹配模型回放", "核对该次请求的角色、提示词和工具，确认改动符合预期后重新录制样本。"],
+  recording: ["程序/环境", "录制模型交互", "核对上游响应和脱敏检查，再用新的仓库外文件录制。"],
 } as const;
 export type Node = keyof typeof nodes;
 type Ids = { agentId?: string; conversationId?: string; operationId?: string; developmentId?: string; evidenceId?: string; deliveryVersion?: string };

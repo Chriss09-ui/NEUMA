@@ -544,6 +544,7 @@ async function pauseBeforeRetry(attempt: number, signal: AbortSignal, response?:
   }
 }
 
+export const JEV_DECISION_URL = "https://api.typesafe.ai/v1/systemone";
 interface JevDecisionAttempts {
   onAttempt(attempt: number): Promise<void>;
   onTransportFailure?(failure: { reason: "connection" | "http" | "response_read"; httpStatus?: number }): Promise<void>;
@@ -623,13 +624,13 @@ export function jevRequestDiagnostic(diagnostic: UnknownRecord, state: UnknownRe
 }
 
 /** Typed decisions share the existing transport; each actual request is recorded before sending. */
-export async function requestJevDecision(options: JevDecisionAttempts & { config: { jevApiKey?: unknown; jevModel?: unknown }; state: unknown; questions: unknown;
+export async function requestJevDecision(options: JevDecisionAttempts & { config: { jevApiKey?: unknown; jevModel?: unknown; modelFetch?: typeof fetch }; state: unknown; questions: unknown;
   signal?: AbortSignal | undefined; fetchImpl?: FetchPort<ModelResponseTransport> }) {
   throwIfRequestCancelled(options.signal);
   const key = typeof options.config.jevApiKey === "string" ? options.config.jevApiKey.trim() : "";
   if (!key) throw providerError("架构小组的 JEV 尚未连接，请配置 TypeSafe API Key 后继续原任务。", "Jev", "not_configured");
-  return postJson("https://api.typesafe.ai/v1/systemone", { model: options.config.jevModel || "jev-1.14.0", state: options.state,
-    questions: options.questions }, key, { idleTimeoutMs: 45_000 }, options.fetchImpl ?? globalThis.fetch, "Jev", true, options.signal, options);
+  return postJson(JEV_DECISION_URL, { model: options.config.jevModel || "jev-1.14.0", state: options.state,
+    questions: options.questions }, key, { idleTimeoutMs: 45_000 }, options.config.modelFetch ?? options.fetchImpl ?? globalThis.fetch, "Jev", true, options.signal, options);
 }
 
 function parseModelContent(payload: unknown): UnknownRecord {
@@ -837,7 +838,8 @@ export function requirementMessageContext({ message, lastQuestion, userMessages,
 }
 
 export function makeProviders(config: Partial<ProviderConfig> = getProviderConfig(), fetchImpl: FetchPort<ModelResponseTransport> = fetch, integrations: ProviderIntegrations = {}): Providers {
-  const authorize = vertexRequestAuthorization(config);
+  fetchImpl = config.modelFetch ?? fetchImpl;
+  const authorize = config.modelFetch ? undefined : vertexRequestAuthorization(config);
   const mimo = isMimoEndpoint(config.chatUrl ?? "");
   const completionLimit = mimo || resolvedModelProfile(config).api === "openai-responses" ? "max_completion_tokens" : "max_tokens";
   function chatOptions(fallback: number, json = true): Partial<ChatBody> {
@@ -919,7 +921,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
   const judgeJev = jevApiKey ? async ({ message, lastQuestion = "", userMessages = [], answeredPoint, signal }: JudgeInput) => {
     if (signal?.aborted) throw new DOMException("操作已取消", "AbortError");
     if (!Object.hasOwn(POINT_REQUIREMENTS, answeredPoint)) return null;
-    const payload = await postJson("https://api.typesafe.ai/v1/systemone", {
+    const payload = await postJson(JEV_DECISION_URL, {
       model: config.jevModel!,
       state: {
         matched_point: answeredPoint,

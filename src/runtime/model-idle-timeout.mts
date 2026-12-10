@@ -8,6 +8,8 @@ export interface ModelResponseTransport {
   text?(): Promise<string>;
 }
 export type FetchPort<R = Response> = (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<R>;
+/** A scoped Node transport owns outbound model routing and upstream authorization. */
+export interface TransportModelConfig extends ModelConfig { modelFetch?: FetchPort }
 export type ModelRequestAuthorization = (input: Parameters<FetchPort>[0], init: RequestInit) => Promise<RequestInit>;
 export interface ModelIdleTimeoutOptions {
   idleTimeoutMs: number;

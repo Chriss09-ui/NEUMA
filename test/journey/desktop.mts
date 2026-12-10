@@ -108,8 +108,14 @@ export async function runDesktop(base: string, data: string, dir: string, scenar
     screenshotPath: join(dir, "failure.png"), screenshotOnFailureOnly: true,
     beforeNavigate: async page => {
       page.setDefaultTimeout(Math.min(scenario.timeoutMs, 30_000));
-      if (scenario.mode === "mock") await page.context().route(url => ["http:", "https:"].includes(url.protocol)
-        && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname), route => route.abort("blockedbyclient"));
+      if (scenario.mode === "mock") {
+        const network = { blockedExternalRequests: 0 };
+        report.observed.browserNetwork = network;
+        await page.context().route(url => ["http:", "https:"].includes(url.protocol) && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname), route => {
+          network.blockedExternalRequests++;
+          return route.abort("blockedbyclient");
+        });
+      }
     } }, async page => {
     try {
       const input = page.locator("#main-message");

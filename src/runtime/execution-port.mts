@@ -1,4 +1,4 @@
-import type { ModelConfig } from "../contracts/model.mjs";
+import type { TransportModelConfig } from "./model-idle-timeout.mjs";
 import type { UnknownRecord, JsonValue } from "../contracts/json.mjs";
 import type { ToolSchema, ToolResult } from "../contracts/tools.mjs";
 import { isInteger } from "./type-boundary.mjs";
@@ -66,7 +66,7 @@ export type VerificationSessionPort = Pick<ExecutionSession, "prompt"> & Partial
   "abort" | "dispose" | "subscribe" | "setAutoCompactionEnabled" | "messages" | "modelCallAccounting" | "sessionBindingHash" | "sessionFile">>;
 export type VerificationSessionFactory = (options: ExecutionOptions) => VerificationSessionPort | Promise<VerificationSessionPort>;
 export interface ExecutionOptions {
-  config: ModelConfig; cwd: string; dataDir: string; manager?: ProjectManagerPort; turn?: ProjectTurn; customTools?: RegisteredTool[];
+  config: TransportModelConfig; cwd: string; dataDir: string; manager?: ProjectManagerPort; turn?: ProjectTurn; customTools?: RegisteredTool[];
   systemPrompt?: string; maxOutputTokens?: number; reasoningMode?: "off" | "auto";
   sessionStorage?: SessionStorage;
   beforeModelRequest?: (event: { signal?: AbortSignal | null | undefined }) => unknown | Promise<unknown>;

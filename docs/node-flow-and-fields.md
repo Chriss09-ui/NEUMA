@@ -539,6 +539,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 主工作台和自测工具通过智能体详情或研发查询读取同一个浏览器回执摘要。对于 `host-browser`，`development.runtimeCheck` 包含 `adapterId`、`deliveryId`、`deliveryVersion`、`codeHash`、`status`、`evidenceId`、`browserVerified` 与 `summary`。隔离旅程将证据编号与当前活动版本交叉核对，并在移除临时目录前保存对应报告。历史记录只展示实际保存的字段。
 
+离线回放使用样本中的模型 HTTP 响应重新制作候选页面。上线前浏览器验收在本次候选上执行，生成新的 `evidenceId`、验收报告和可取得的失败截图。[录制与回放](npm-installation.md#完整桌面用户旅程)
+
 通过的页面交付在 `application/deliveries.json` 登记 `browserVerified: true`、`browser` 和 `browserEvidenceId`。验收失败时本次交付为 `blocked`，报告为 `browserVerified: false`，线上指针仍指向原版本。研发的 Node 自测仍记录 `browserVerified: false`。历史台账按原样读取。
 
 ### 输入（最全形态）
