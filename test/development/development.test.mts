@@ -1,3 +1,4 @@
+import { disclosureChecks, disclosurePage } from "../helpers/activation-browser.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import type { PiSessionOptions, PiSessionPort, RegisteredTool, SessionMessage } from "../../src/runtime/pi-port.mjs";
@@ -279,11 +280,11 @@ test("纯页面研发保留私有 Node 检查与空动作清单，按现有评�
   const architecture = developmentArchitecture();
   Object.assign(architecture.design, { schemaVersion: 2, profile: "light", connections: [],
     interaction: { defaultEntry: "application", page: true, operations: false, inputs: "本地参数", results: "页面图形",
-      persistentData: "无", assistant: { enabled: false, purpose: "" } } });
+      persistentData: "无", assistant: { enabled: true, purpose: "解释已展示的结果" } } });
   architecture.contractVersion = 2; architecture.candidateHash = hashValue(architecture.design);
   architecture.review.candidateHash = architecture.candidateHash;
   bindPlatform(architecture, createPlatformSnapshot());
-  const files = { "actions.mjs": "export const actions={};", "ui/index.html": "<!doctype html><title>Tool</title>",
+  const files = { "actions.mjs": "export const actions={};", "ui/index.html": disclosurePage + '<script>window.neuma.assistant.setContext({viewId:"tool",title:"Tool",summary:"查看处理结果"})</script>',
     "checks/page.mjs": "import {readFile} from 'node:fs/promises';console.log(JSON.stringify({ok:(await readFile(new URL('../ui/index.html',import.meta.url),'utf8')).includes('<title>Tool</title>')}));" };
   const { controller, executor, sessions } = await fixture(t, { architecture,
     onVerify: async (options, report) => ({ ...report, browserVerified: false, evidenceMode: "node_checks" }),
@@ -295,7 +296,7 @@ test("纯页面研发保留私有 Node 检查与空动作清单，按现有评�
           cases: base.cases.map((item) => ({ ...item, kind: "node-check", entrypoint: "checks/page.mjs",
             assertions: [{ path: "ok", expectedJson: "true" }] })),
           application: { protocolVersion: 2, runtime: "node-action", entrypoint: "actions.mjs",
-            page: { entrypoint: "ui/index.html", resources: [{ path: "ui/index.html", sha256: "" }] },
+            page: { entrypoint: "ui/index.html", browserChecks: disclosureChecks(), assistantCheck: { prompt: "当前展示了什么结果？" }, resources: [{ path: "ui/index.html", sha256: "" }] },
             actions: [], stateVersion: 1, evidenceIds: [] } });
       }
       if (record.role === "developer") {
@@ -308,6 +309,13 @@ test("纯页面研发保留私有 Node 检查与空动作清单，按现有评�
   assert.equal(result.status, "completed", result.summary);
   assert.deepEqual(new Set(sessions.map(session => session.role)), new Set(["planner", "developer", "reviewer"]));
   for (const session of sessions) assert.equal(session.options.systemPrompt?.split(HOSTED_PAGE_GUIDE).length, 2, session.role);
+  const submitted = result.package!.application!.page!.browserChecks;
+  for (const worker of sessions.filter(session => session.role === "developer")) {
+    assert.match(worker.options.systemPrompt!, /SVGElement\.hidden/);
+    assert.ok(worker.prompts.some(prompt => JSON.stringify(objectFields(prompt).pageAcceptance) === JSON.stringify({ browserChecks: submitted, assistantCheck: { prompt: "当前展示了什么结果？" } })));
+  }
+  assert.ok(sessions.some(s => s.role === "reviewer" && s.options.systemPrompt?.includes("边缘按钮")));
+  assert.ok(sessions.some(s => s.role === "reviewer" && s.options.systemPrompt?.includes("browserVerified=false")));
   assert.deepEqual(result.package!.application!.actions, []);
   assert.deepEqual(result.package!.application!.page!.resources.map((item) => item.path), ["ui/index.html"]);
   assert.ok(result.package!.snapshot.files.some((item) => item.path === "checks/page.mjs"));

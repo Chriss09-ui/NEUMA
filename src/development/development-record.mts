@@ -59,7 +59,7 @@ const ledger = object({ schemaVersion: { const: 1 }, binding: object({ agentId: 
     acceptanceHash: string, status, evidence: nullable(evidence), reason: string }, ["acceptanceId", "requirementIds", "verification", "legacy", "acceptanceHash", "status", "evidence"])) },
   ["schemaVersion", "binding", "bindingHash", "status", "items"]);
 const packageSchema = object({ id: string, buildId: string, architectureRef: reference, codeHash: string, planHash: string, entrypoint: string,
-  runtime: string, snapshot, protocolVersion: integer, application: object({}), verificationId: string, acceptanceLedger: ledger },
+  runtime: string, snapshot, pageAcceptanceVersion: { const: 1 }, protocolVersion: integer, application: object({}), verificationId: string, acceptanceLedger: ledger },
   ["id", "buildId", "architectureRef", "codeHash", "planHash", "entrypoint", "runtime", "snapshot", "verificationId"]);
 const historicalReview = object({ sourceRunId: string, reviewedPlanHash: string, review, instruction: string }, ["sourceRunId", "reviewedPlanHash", "review", "instruction"]);
 const draft = object({ bindingHash: string, snapshot: planningSnapshot, historicalReview }, ["bindingHash", "snapshot"]);

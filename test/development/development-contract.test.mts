@@ -1,13 +1,14 @@
+import { disclosureChecks } from "../helpers/activation-browser.mjs";
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import type { DevelopmentPlan, DevelopmentArchitecture, DevelopmentApplication } from "../../src/contracts/development.mjs";
-import type { ValueSchema } from "../../src/contracts/application.mjs";
+import type { BrowserCheck, ValueSchema } from "../../src/contracts/application.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Ajv } from "ajv";
 import { InputError } from "../../src/requirements/core.mjs";
-import { PLAN_SCHEMA, PLAN_V3_SCHEMA, REVIEW_SCHEMA, WORK_SCHEMA, hashValue, safeRelativePath,
+import { PLAN_V2_SCHEMA, PLAN_SCHEMA, PLAN_V3_SCHEMA, REVIEW_SCHEMA, WORK_SCHEMA, hashValue, safeRelativePath,
   validatePlan, validateReview, validateWork } from "../../src/development/development-contract.mjs";
 import { recordSubmission, submissionIssues } from "../../src/development/development-diagnostics.mjs";
 
@@ -35,7 +36,7 @@ function pagePlan(): Extract<DevelopmentPlan, { schemaVersion: 2 | 3 }> {
     tasks: base.tasks.map((task) => ({ ...task, files: ["actions.mjs", "ui/index.html", "checks/page.mjs"] })),
     cases: base.cases.map((item) => ({ ...item, kind: "node-check", entrypoint: "checks/page.mjs" })),
     application: { protocolVersion: 2, runtime: "node-action", entrypoint: "actions.mjs",
-      page: { entrypoint: "ui/index.html", resources: [{ path: "ui/index.html", sha256: "" }] },
+      page: { entrypoint: "ui/index.html", browserChecks: disclosureChecks(), resources: [{ path: "ui/index.html", sha256: "" }] },
       actions: [], stateVersion: 1, evidenceIds: [] } };
 }
 
@@ -53,6 +54,36 @@ test("page-only plans keep empty public actions and require independent Node che
     (next: { cases: { kind: unknown; }[]; }) => { Reflect.deleteProperty(next.cases[0]!, "kind"); },
     (next: { application: { page: { resources: { path: string; sha256: string; }[]; }; }; }) => { next.application.page.resources.push({ path: "checks/page.mjs", sha256: "" }); },
   ] as const) { const next = structuredClone(value); callFixture(mutate, undefined, [next]); assert.throws(() => check(next), InputError); }
+});
+
+test("新页面提交诊断指出缺失的交互、结果或助手验收；旧计划原样读取", () => {
+  const frozen = pagePlan(), page = frozen.application.page!;
+  const approved = architecture();
+  approved.design.interaction = { page: true, assistant: { enabled: true } };
+  const options = { architecture: approved };
+  const [click, assertion] = disclosureChecks();
+  for (const [steps, reason] of [[undefined, "core_checks_missing"], [[], "core_checks_missing"],
+    [[click!], "result_assertion_missing"], [[assertion!], "interaction_missing"], [[assertion!, click!], "result_assertion_missing"]] as const) {
+    if (steps) page.browserChecks = [...steps] as BrowserCheck[]; else delete page.browserChecks;
+    assert.throws(() => validatePlan(frozen, options), InputError);
+    const issues = submissionIssues(frozen, PLAN_V2_SCHEMA, { root: "plan", ...options });
+    assert.ok(issues.some(row => row.path === "plan.application.page.browserChecks" && row.reason === reason && row.remedy.includes("selector")));
+  }
+  delete page.browserChecks;
+  const hash = hashValue(frozen);
+  assert.deepEqual(validatePlan(frozen, { ...options, stored: true }), frozen);
+  assert.equal(hashValue(frozen), hash);
+  page.browserChecks = disclosureChecks();
+  assert.throws(() => validatePlan(frozen, options), /assistantCheck/);
+  page.assistantCheck = { prompt: "解释当前结果" };
+  assert.deepEqual(validatePlan(frozen, options), frozen);
+  const edited = structuredClone(frozen);
+  edited.application.page!.assistantCheck!.prompt = "另一个问题";
+  assert.throws(() => validatePlan(edited, { ...options, previousPlan: frozen }), /冻结.*assistantCheck/);
+  Object.assign(page, { assistantCheck: { prompt: "更新结果", expectAction: "unknown", expectPageChecks: [assertion] } });
+  assert.throws(() => validatePlan(frozen, options), /公开动作/);
+  Object.assign(page, { assistantCheck: { prompt: "更新结果", expectAction: "unknown" } });
+  assert.throws(() => validatePlan(frozen, options), /expectPageChecks/);
 });
 
 test("Node checks cannot replace action verification and their kind and entrypoint are frozen", () => {
@@ -184,7 +215,7 @@ test("approved v2 architecture requires node-action and cannot bypass the applic
     tasks: legacy.tasks.map((task) => ({ ...task, files: [...task.files, "ui/index.html"] })),
     cases: legacy.cases.map((item) => ({ ...item, actionId: "extract", input: JSON.stringify({ text: item.input }), mocks: [] })),
     application: { protocolVersion: 2, runtime: "node-action", entrypoint: legacy.entrypoint,
-      page: { entrypoint: "ui/index.html", resources: [{ path: "ui/index.html", sha256: "" }] },
+      page: { entrypoint: "ui/index.html", browserChecks: disclosureChecks(), resources: [{ path: "ui/index.html", sha256: "" }] },
       actions: [{ id: "extract", title: "提取", inputSchema, outputSchema, connectionIds: [] }],
       stateVersion: 1, evidenceIds: [] } };
   assert.deepEqual(validatePlan(current, { architecture: approved }), current);

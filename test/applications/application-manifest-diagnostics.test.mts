@@ -1,3 +1,4 @@
+import { disclosureChecks } from "../helpers/activation-browser.mjs";
 import {fixtureTools,fixtureToolAt} from "../helpers/m7-test-boundaries.mjs";
 import {objectFields} from "../../src/runtime/type-boundary.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
@@ -89,7 +90,7 @@ test("公开字段、页面资源及深层schema各自定位，拒绝访问器�
   assert.equal(accessed, false);
   const verified = fixture().plan;
   verified.application!.evidenceIds = ["actual_test"];
-  verified.application!.page = { entrypoint: "page.html", resources: [{ path: "page.html", sha256: "0".repeat(64) }] };
+  verified.application!.page = { entrypoint: "page.html", browserChecks: disclosureChecks(), resources: [{ path: "page.html", sha256: "0".repeat(64) }] };
   assert.equal(diagnose(verified, { allowUnverified: false }).valid, true, "诊断探针不能以空摘要或空证据污染正式清单");
   const unknown = fixture().plan; objectFields(unknown.application!.service).language = "PRIVATE_LANGUAGE"; objectFields(unknown.application!.service).host = "PRIVATE_HOST";
   const unsupported = diagnose(unknown);
@@ -183,7 +184,7 @@ test("嵌套Docker构建步骤诊断使用原始清单字段路径", () => {
 
 test("页面资源摘要探针不因宿主临时文件名误报合法资源", () => {
   const { plan } = fixture("javascript");
-  plan.application!.page = { entrypoint: "ui/index.html", resources: [{ path: "ui/index.html", sha256: "" }, { path: "ui/style.css", sha256: "" }] };
+  plan.application!.page = { entrypoint: "ui/index.html", browserChecks: disclosureChecks(), resources: [{ path: "ui/index.html", sha256: "" }, { path: "ui/style.css", sha256: "" }] };
   const result = diagnose(plan);
   assert.deepEqual(result.issues.filter(issue => issue.path.startsWith("plan.application.page")), []);
 });

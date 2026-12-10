@@ -2,6 +2,8 @@ import type { DevelopmentPlan, DevelopmentReview } from "../contracts/developmen
 import type { DevelopmentController } from "./development.mjs";
 import type { DevelopmentContext, VerificationFeedback, TaskProgress } from "./development-controller-types.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
+import { withPageAcceptance } from "./development-context.mjs";
+import { PAGE_IMPLEMENTATION_GUIDE } from "./development-prompts.mjs";
 import { inspectDevelopmentCode, validateDevelopmentCodeFiles } from "./development-workspace.mjs";
 import { createDevelopmentTaskCheckpoint, readDevelopmentTaskCheckpoint, reconcileDevelopmentTaskSchedule, sameRepairIssues,
   runDevelopmentTaskSchedule, repairHash, repairPointer } from "../runtime/repair-scheduler.mjs";
@@ -144,13 +146,16 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
       const assignedTasks = (ctx.record.plan?.tasks ?? []).filter(task => owners.has(task.id)
         || worker.group.paths.some(path => task.files.some(file => path === `/files/${repairPointer(file)}`)))
         .filter(task => task.id === ctx.record.currentTaskId || ctx.record.tasks.some(progress => progress.id === task.id && progress.status === "verified"));
+      const plan = ctx.record.plan, page = plan?.application?.page;
+      const repairFiles = page?.resources.filter(resource => worker.group.paths.includes("/files/" + repairPointer(resource.path))).map(resource => resource.path);
+      const projection = snapshot && page ? withPageAcceptance({ application: plan?.application, task: { files: repairFiles ?? [] } }, "developer") : null;
       const requirementIds = new Set(assignedTasks.flatMap(task => task.requirementIds));
       return runRepairAgent({ worker, binding, config: controller.config, sessionFactory: controller.sessionFactory,
         cwd: await controller.workspace.workspacePath(ctx.record.agentId, ctx.record.id),
         dataDir: await controller.storage.directory(ctx.record.agentId, "", { create: true }),
         sessionDirectory: await controller.storage.directory(ctx.record.agentId, `development/repair-sessions/${ctx.record.id}/${key}`, { create: true }),
         signal: ctx.signal, maxOutputTokens: developmentModelOutputBudget(controller.config, "developer"),
-        taskInstructions: developmentExecutionGuide(developmentExecutionConfig(ctx.record.architecture)) + "\n修复沿用基底中的固定运行配置，不提交这些字段的替换补丁。",
+        taskInstructions: developmentExecutionGuide(developmentExecutionConfig(ctx.record.architecture)) + "\n修复沿用基底中的固定运行配置，不提交这些字段的替换补丁。" + (projection?.pageAcceptance ? "\n" + PAGE_IMPLEMENTATION_GUIDE : ""),
         context: { requirements: assignedTasks.length ? ctx.record.architecture.requirements.filter(item => requirementIds.has(item.id)) : ctx.record.architecture.requirements,
           fullRequirements: ctx.record.architecture.requirements, design: ctx.record.architecture.design,
           executionConfig: developmentExecutionConfig(ctx.record.architecture),
@@ -158,7 +163,8 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
           platformRules: ctx.record.architecture.platformSnapshot ? renderPlatformRules(ctx.record.architecture.platformSnapshot,
             { runtimeCapabilities: ctx.record.architecture.runtimeCapabilities }) : "以当前需求、架构和真实平台契约为准。",
           unresolvedIssues: unresolvedDevelopmentIssues(ctx.record),
-          plan: ctx.record.plan ?? null, task: assignedTasks.length ? { tasks: assignedTasks, allowedPaths: worker.group.paths }
+          ...(projection?.pageAcceptance ? { pageAcceptance: projection.pageAcceptance } : {}),
+          plan: projection ? { ...plan, application: projection.application } : plan ?? null, task: assignedTasks.length ? { tasks: assignedTasks, allowedPaths: worker.group.paths }
             : ctx.record.tasks.find(task => task.id === ctx.record.currentTaskId) ?? null, feedback } });
     } });
   controller.guard(ctx); return result;

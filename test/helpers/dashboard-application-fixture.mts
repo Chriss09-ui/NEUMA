@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { BrowserVerifier } from "../../src/verification/activation-browser-verification.mjs";
-import type { BrowserCheck, ValueSchema } from "../../src/contracts/application.mjs";
+import type { AssistantCheck, BrowserCheck, ValueSchema } from "../../src/contracts/application.mjs";
 import type { DevelopmentPlan } from "../../src/contracts/development.mjs";
 import type { RequirementItem, ArchitectureDesign, ArchitectureAcceptance } from "../../src/contracts/architecture.mjs";
 import type { RequirementDraft } from "../../src/contracts/requirements.mjs";
@@ -102,9 +102,12 @@ export function dashboardApplicationPlan(requirements: RequirementItem[], design
     assertions: [{ path: "status", expectedJson: JSON.stringify(status) }] });
   return { schemaVersion: 2, summary: "交付经营数据看板与页面助手", runtime: "node-action", entrypoint: "actions.mjs",
     application: { protocolVersion: 2, runtime: "node-action", entrypoint: "actions.mjs", page: { entrypoint: "ui/index.html",
+      browserChecks: [{ kind: "action", actionId: "setPeriod", input: { period: "year" } }, { kind: "assert-text", selector: "#period-label", value: "全年" }],
+      assistantCheck: { prompt: "请把当前看板切换到月度，并告诉我营业收入。", expectAction: "setPeriod",
+        expectPageChecks: [{ kind: "assert-text", selector: "#period-label", value: "月度" }, { kind: "assert-changed", selector: "#revenue" }] },
       resources: ["ui/index.html", "ui/app.css", "ui/app.js"].map(path => ({ path, sha256: "" })) },
       actions: [{ id: "setPeriod", title: "切换统计周期", inputSchema: object({ period: text }), outputSchema, connectionIds: [] }], stateVersion: 1, evidenceIds: [] },
-    tasks: [{ id: "dashboard", title: "开发看板与页面助手联动", description: "交付看板、上下文发布、真实周期动作及任务事件更新，旧结果不覆盖新筛选",
+    tasks: [{ id: "dashboard", title: "开发看板与页面助手联动", description: "使用 setPeriod 与当前快照切换周期，按同实例任务结果更新 #period-label 和 #revenue，旧结果不覆盖新筛选",
       requirementIds: requirements.map((item) => item.id), acceptanceIds: design.acceptance.map((item) => item.id), dependsOn: [], files: Object.keys(DASHBOARD_APPLICATION_FILES) }],
     cases: [cases("valid", "year", [mock("state.get", {}, { state: {}, version: 0, stateVersion: 1 }),
       mock("state.set", { state: { period: "year" }, expectedVersion: 0 }, { state: { period: "year" }, version: 1, stateVersion: 1 })], "ok"),
@@ -113,9 +116,11 @@ export function dashboardApplicationPlan(requirements: RequirementItem[], design
 }
 
 export function dashboardPlanReply(body: FixtureChatRequest, requirements: RequirementItem[], design: { acceptance: Pick<ArchitectureAcceptance, "id">[] },
-  browserChecks?: BrowserCheck[], schemaVersion = 2) {
+  browserChecks?: BrowserCheck[], schemaVersion = 2, assistantCheck?: AssistantCheck) {
   const { cases, ...index } = dashboardApplicationPlan(requirements, design);
   if (browserChecks) index.application.page!.browserChecks = browserChecks;
+  if (assistantCheck) index.application.page!.assistantCheck = assistantCheck;
+  index.tasks[0]!.description += '。页面验收选择器 ' + [...new Set(index.application.page!.browserChecks!.flatMap(step => 'selector' in step ? [step.selector] : []))].join('、');
   const files: Record<string, unknown> = { "index.json": { ...index, schemaVersion, caseFiles: ["cases.json"] }, "cases.json": cases };
   const written = body.messages.flatMap(message => message.tool_calls ?? []).filter(call => call.function.name === "write")
     .map(call => fixtureJsonObject(call.function.arguments).path);
@@ -125,7 +130,7 @@ export function dashboardPlanReply(body: FixtureChatRequest, requirements: Requi
 }
 
 export interface FixtureReply { name?: string; args?: unknown; reply?: string; json?: unknown }
-interface DashboardPage { html?: string; browserChecks?: BrowserCheck[];
+interface DashboardPage { html?: string; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck;
   respond?: (body: FixtureChatRequest, names: string[]) => Promise<FixtureReply | undefined> }
 export async function startDashboardApplicationModel(page: DashboardPage = {}) {
   const requests: { name: string; tools: string[]; userText?: string; applicationContext?: unknown; reply?: string | undefined }[] = [], errors: (string | undefined)[] = [];
@@ -150,10 +155,10 @@ export async function startDashboardApplicationModel(page: DashboardPage = {}) {
         applicationContext = raw ? fixtureJsonObject(raw) : null;
         const currentTask = userText.split("用户本轮任务：").at(-1)!;
         const toolResult = body.messages.slice(userIndex + 1).findLast((message: { role: string; }) => message.role === "tool");
-        if (/切换到全年/.test(currentTask) && !toolResult) { name = "run_application_action"; args = { actionId: "setPeriod", input: { period: "year" } }; }
+        if (/切换到(全年|月度)/.test(currentTask) && !toolResult) { name = "run_application_action"; args = { actionId: "setPeriod", input: { period: currentTask.includes("切换到月度") ? "month" : "year" } }; }
         else if (toolResult) {
           const result = fixtureJsonObject(textOf(toolResult.content));
-          reply = result.status === "completed" && objectFields(result.result).status === "ok" ? "已通过应用动作切换到全年，营业收入为 146.8 万元。看板会显示已保存的实际任务结果。" : "周期切换未完成，请保留当前筛选并查看任务记录。";
+          reply = result.status === "completed" && objectFields(result.result).status === "ok" ? (objectFields(result.result).period === "month" ? "已切换到月度，营业收入为 12.84 万元。" : "已通过应用动作切换到全年，营业收入为 146.8 万元。看板会显示已保存的实际任务结果。") : "周期切换未完成，请保留当前筛选并查看任务记录。";
         } else if (applicationContext) {
           const snapshot = objectFields(applicationContext.snapshot), value = objectFields(snapshot.values), metrics = objectFields(value.metrics);
           reply = `这里展示${value.displayedPeriod === "year" ? "全年" : "月度"}示例数据：营业收入 ${metrics.revenue} 元，访问人数 ${metrics.visitors}，转化率 ${metrics.conversion}%。当前选择${objectFields(snapshot.selection).period === "year" ? "全年" : "月度"}。`;
@@ -164,7 +169,7 @@ export async function startDashboardApplicationModel(page: DashboardPage = {}) {
         if (names.includes("submit_architecture")) { name = "submit_architecture"; args = dashboardApplicationDesign(fixtureRequirements(payload.requirements)); }
         else if (names.includes("submit_architecture_review")) { name = "submit_architecture_review"; args = passingReview(fixtureString(payload.candidateHash)); }
         else if (names.includes("submit_development_plan")) {
-          ({ name, args } = dashboardPlanReply(body, fixtureRequirements(payload.requirements), fixtureAcceptanceIds(payload.design), page.browserChecks));
+          ({ name, args } = dashboardPlanReply(body, fixtureRequirements(payload.requirements), fixtureAcceptanceIds(payload.design), page.browserChecks, 2, page.assistantCheck));
         }
         else if (names.includes("submit_development_review")) { name = "submit_development_review"; args = { subjectHash: payload.subjectHash, verdict: "pass", issues: [], summary: "固定看板验收的本机模拟评审，实际隔离用例已执行" }; }
         else if (names.includes("submit_development_work")) {

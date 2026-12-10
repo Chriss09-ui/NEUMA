@@ -2,9 +2,9 @@ import type { ToolSchema } from "../contracts/tools.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { DevelopmentPlan, DevelopmentCase, DevelopmentTask, DevelopmentArchitecture, DevelopmentIssue, DevelopmentReview, DevelopmentWork, FixtureBudget } from "../contracts/development.mjs";
 import { objectFields, isInteger } from "../runtime/type-boundary.mjs";
-interface PlanOptions { architecture?: DevelopmentArchitecture | undefined; previousPlan?: DevelopmentPlan | undefined; freshWorkspace?: boolean }
+interface PlanOptions { architecture?: DevelopmentArchitecture | undefined; previousPlan?: DevelopmentPlan | undefined; freshWorkspace?: boolean; stored?: boolean }
 import { validateApplicationManifest, validateActionInput, VALUE_SCHEMA_DESCRIPTION } from "../applications/application-contract.mjs";
-import { BROWSER_CHECKS_SCHEMA } from "../applications/browser-check-contract.mjs";
+import { ASSISTANT_CHECK_SCHEMA, BROWSER_CHECKS_SCHEMA, pageAcceptanceIssues } from "../applications/browser-check-contract.mjs";
 import { testingCapabilityIssues } from "./development-test-capabilities.mjs";
 import { createHash } from "node:crypto";
 import { InputError } from "../requirements/core.mjs";
@@ -28,7 +28,7 @@ const openObject = { type: "object", properties: {}, required: [], additionalPro
 const valueSchema = { ...openObject, description: VALUE_SCHEMA_DESCRIPTION };
 const applicationPlan = object({
   protocolVersion: { type: "integer", enum: [2, 3] }, runtime: choice("node-action", "managed-service"), entrypoint: text(500),
-  page: { anyOf: [{ type: "null" }, { ...object({ entrypoint: text(500), resources: list(object({ path: text(500), sha256: text(64, 0) }), 1, 200), browserChecks: BROWSER_CHECKS_SCHEMA }), required: ["entrypoint", "resources"] }] },
+  page: { anyOf: [{ type: "null" }, { ...object({ entrypoint: text(500), resources: list(object({ path: text(500), sha256: text(64, 0) }), 1, 200), browserChecks: BROWSER_CHECKS_SCHEMA, assistantCheck: ASSISTANT_CHECK_SCHEMA }), required: ["entrypoint", "resources"] }] },
   actions: list(object({ id: identifier, title: text(200), inputSchema: valueSchema, outputSchema: valueSchema, connectionIds: references() }), 0, 80),
   stateVersion: { type: "integer", minimum: 1 }, evidenceIds: list(text(100), 0, 200), service: openObject,
 });
@@ -317,8 +317,8 @@ export function activationCheckIssues(input: unknown, { architecture, previousPl
   return issues;
 }
 
-export function validatePlan(input: unknown, { architecture, previousPlan, freshWorkspace = false }: PlanOptions = {}): DevelopmentPlan {
-  return validatePlanValue(input, { architecture, previousPlan, freshWorkspace });
+export function validatePlan(input: unknown, options: PlanOptions = {}): DevelopmentPlan {
+  return validatePlanValue(input, options);
 }
 
 function caseValidationError(error: unknown, index: number, source: "development" | "activation") {
@@ -334,13 +334,18 @@ export function validatePlanningFragment(input: unknown, options: Pick<PlanOptio
   return validatePlanValue(input, options, budget);
 }
 
-function validatePlanValue(input: unknown, { architecture, previousPlan, freshWorkspace = false }: PlanOptions, fragmentBudget?: FixtureBudget): DevelopmentPlan {
+function validatePlanValue(input: unknown, { architecture, previousPlan, freshWorkspace = false, stored = false }: PlanOptions, fragmentBudget?: FixtureBudget): DevelopmentPlan {
   const raw = objectFields(input);
   if (architecture?.design?.schemaVersion === 3 && architecture.design.execution?.language === "none")
     fail("已评审方案无需代码研发，应返回架构层核对交付分流", { path: "plan.runtime", reason: "development_not_required" });
   if (architecture?.design?.schemaVersion === 3 && raw.schemaVersion !== 3) fail("v3 架构必须使用 v3 研发计划");
   if (architecture?.design?.schemaVersion === 2 && (raw.schemaVersion !== 2 || raw.runtime !== "node-action")) {
     fail("已批准的 v2 架构必须使用 schemaVersion=2 和 node-action，不能降级为旧执行协议");
+  }
+  if (!stored && (raw.schemaVersion === 2 || raw.schemaVersion === 3)) {
+    const app = objectFields(raw.application);
+    const issue = pageAcceptanceIssues(app.page, app.actions, architecture?.design?.interaction && architecture.design.interaction.assistant?.enabled === true)[0];
+    if (issue) fail(issue.remedy, { path: "plan.application.page." + issue.field, reason: issue.reason });
   }
   const schema = raw.schemaVersion === 3 ? PLAN_V3_SCHEMA : raw.schemaVersion === 2 ? PLAN_V2_SCHEMA : LEGACY_PLAN_SCHEMA;
   validateSchema(input, fragmentBudget ? { ...schema, properties: { ...schema.properties,
@@ -496,7 +501,22 @@ function validatePlanValue(input: unknown, { architecture, previousPlan, freshWo
   const activationIssues = fragmentBudget ? [] : activationCheckIssues(value, { architecture, previousPlan });
   if (activationIssues.length) fail("启用业务验收必须完整映射已有公开业务用例并覆盖同一需求，既有映射不能删除或减弱", activationIssues[0]);
   if (previousPlan !== undefined) {
-    const previous = validatePlan(previousPlan, { architecture });
+    const previous = validatePlan(previousPlan, { architecture, stored: true });
+    for (const field of ["browserChecks", "assistantCheck"] as const) {
+      const frozen = previous.application?.page?.[field];
+      if (field === "browserChecks" && previous.application?.page?.browserChecks &&
+        pageAcceptanceIssues(previous.application.page, previous.application.actions).some(issue => issue.field === field)) {
+        // An older assertion-only plan may gain an interaction without losing any recorded check.
+        const old = previous.application.page.browserChecks;
+        let kept = 0;
+        for (const step of value.application?.page?.browserChecks ?? []) {
+          if (kept < old.length && hashValue(step) === hashValue(old[kept])) kept++;
+        }
+        if (kept === old.length) continue;
+      }
+      if (frozen !== undefined && hashValue(value.application?.page?.[field] ?? null) !== hashValue(frozen))
+        fail(`修订计划须保留冻结的 page.${field}，其选择器、动作与断言由对应页面任务实现。`);
+    }
     const cases = new Map(allCases.map((entry) => [entry.test.id, entry]));
     for (const oldEntry of activationCaseEntries(previous)) {
       const old = oldEntry.test, currentEntry = cases.get(old.id), current = currentEntry?.test;

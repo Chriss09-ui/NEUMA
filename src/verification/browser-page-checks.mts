@@ -2,17 +2,23 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Frame, Locator, Page } from "playwright-core";
-import type { BrowserCheck } from "../contracts/application.mjs";
+import type { AssistantCheck, BrowserAssertion, BrowserCheck } from "../contracts/application.mjs";
+import { safeDiagnosticText } from "../projects/project-diagnostics.mjs";
+import { ASSISTANT_TIMEOUT_MS, type runCandidateAssistant } from "./activation-assistant-turn.mjs";
 import { assertRenderedVisibility, isRenderedVisible } from "./browser-visibility.mjs";
 import type { BrowserHost } from "./activation-browser-host.mjs";
 
 interface FrameBridge {
   state: { get(): Promise<{ stateVersion: number }> };
   actions: { run(id: string, input: unknown): Promise<{ taskId: string }> };
-  tasks: { get(id: string): Promise<{ task: { status: string; error?: string } }> };
+  tasks: { get(id: string): Promise<{ task: { status: string; error?: string } }>;
+    subscribe(listener: (event: FrameTaskEvent) => void): () => void };
+}
+interface FrameTaskEvent {
+  taskId: string; actionId: string; deliveryVersion: string; contextRevision: number; stale: boolean; status: string; sequence: number;
 }
 declare const window: Window & { neuma: FrameBridge };
-export interface BrowserCheckResult { kind: string; selector?: string; actionId?: string; status: "not_run" | "passed" | "failed"; detail?: string; observed?: Record<string, string | number>; elapsedMs?: number }
+export interface BrowserCheckResult { kind: string; phase?: string; selector?: string; actionId?: string; status: "not_run" | "passed" | "failed"; detail?: string; observed?: Record<string, string | number>; elapsedMs?: number }
 export const checkError = (error: unknown) => error instanceof Error ? error.message : String(error);
 const timeout = 5000;
 
@@ -131,10 +137,14 @@ async function runStep(frame: Frame, step: BrowserCheck, baselines: Map<string, 
   }
 }
 
-export function candidateChecks(steps: BrowserCheck[]): BrowserCheckResult[] {
+export function candidateChecks(steps: BrowserCheck[], assistant?: AssistantCheck): BrowserCheckResult[] {
   return [
     ...["页面桥握手", "主内容渲染", "隐藏状态"].map(kind => ({ kind })),
-    ...steps, ...(steps.length ? [{ kind: "交互后主内容" }] : []), { kind: "页面运行错误" },
+    ...steps, ...(steps.length ? [{ kind: "交互后主内容" }] : []),
+    ...(assistant ? [{ kind: "助手页面快照" }, { kind: "助手回复" }] : []),
+    ...(assistant?.expectAction ? [{ kind: "助手动作", actionId: assistant.expectAction }, { kind: "同实例任务通知" },
+      ...assistant.expectPageChecks.map(step => ({ ...step, phase: "assistant" })), { kind: "助手操作后画面更新" }] : []),
+    { kind: "页面运行错误" },
   ].map(row => ({ ...row, status: "not_run" }));
 }
 
@@ -145,7 +155,7 @@ export async function recordCheck(row: BrowserCheckResult, inspect: () => Promis
   finally { row.elapsedMs = Math.round(performance.now() - start); }
 }
 
-export async function inspectCandidatePage(page: Page, host: BrowserHost, stateVersion: number, steps: BrowserCheck[], rows: BrowserCheckResult[]) {
+export async function inspectCandidatePage(page: Page, host: BrowserHost, stateVersion: number, steps: BrowserCheck[], rows: BrowserCheckResult[], assistant?: AssistantCheck) {
   let frame: Frame;
   await recordCheck(rows[0]!, async () => {
     await page.locator("body[data-context-revision]").waitFor({ state: "attached", timeout });
@@ -166,6 +176,86 @@ export async function inspectCandidatePage(page: Page, host: BrowserHost, stateV
       contextRevision: Number(await page.locator("body").getAttribute("data-context-revision")) };
   });
   await inspectFrameChecks(frame!, steps, rows);
+  if (assistant) await inspectAssistant(page, frame!, host, assistant, rows.slice(3 + steps.length + Number(steps.length > 0)));
+}
+
+async function beforeAssertion(frame: Frame, step: BrowserAssertion, baselines: Map<string, string>) {
+  const target = frame.locator("css=" + step.selector);
+  if (step.kind === "assert-changed") { baselines.set(step.selector, await pixels(target)); return false; }
+  const visible = await isRenderedVisible(target);
+  const matched = step.kind === "assert-text" ? visible && (await target.textContent())?.includes(step.value) === true
+    : step.kind === "assert-visible" ? visible : !visible;
+  if (matched && visible) baselines.set(step.selector, await pixels(target));
+  return matched;
+}
+
+async function inspectAssistant(page: Page, frame: Frame, host: BrowserHost, check: AssistantCheck, rows: BrowserCheckResult[]) {
+  const panel = page.locator("#candidate-assistant"), output = panel.locator("output");
+  await recordCheck(rows[0]!, async () => {
+    try { await page.locator("body[data-assistant-context]").waitFor({ state: "attached", timeout }); }
+    catch { throw new Error("候选页面没有用 assistant.setContext 发布当前视图快照。"); }
+  });
+  // Observe at the receiving end of the actual iframe bridge. Earlier page-action tasks cannot satisfy the turn.
+  const events = await frame.evaluateHandle(() => {
+    const received: FrameTaskEvent[] = [];
+    const unsubscribe = window.neuma.tasks.subscribe(event => { if (event.status === "completed") received.push(event); });
+    return { received, unsubscribe };
+  });
+  try {
+    const baselines = new Map<string, string>(), alreadyMatched: boolean[] = [];
+    for (const [i, step] of (check.expectPageChecks ?? []).entries()) {
+      try { alreadyMatched.push(await beforeAssertion(frame, step, baselines)); }
+      catch (error) { await recordCheck(rows[4 + i]!, async () => { throw new Error("无法取得对话前画面：" + checkError(error)); }); }
+    }
+    let receipt: Awaited<ReturnType<typeof runCandidateAssistant>>;
+    await recordCheck(rows[1]!, async () => {
+      if (!await panel.evaluate(el => (el as HTMLDetailsElement).open)) await panel.locator("summary").click();
+      await panel.getByRole("textbox").fill(check.prompt);
+      const [response] = await Promise.all([
+        page.waitForResponse(res => res.url() === host.url + "/assistant" && res.request().method() === "POST", { timeout: ASSISTANT_TIMEOUT_MS + 2000 }),
+        panel.getByRole("button").click(),
+      ]);
+      await panel.locator("output[data-status]").waitFor({ state: "attached", timeout });
+      if (!response.ok()) throw new Error(await output.innerText() || "候选助手对话报错。");
+      receipt = await response.json();
+      if (!receipt.reply || await output.innerText() !== receipt.reply || receipt.instanceId !== host.instanceId)
+        throw new Error("浮窗没有显示当前候选助手的完整回复。");
+      rows[0]!.observed = { instanceId: receipt.instanceId, deliveryVersion: receipt.deliveryVersion, revision: receipt.revision, viewId: receipt.viewId };
+      rows[1]!.observed = { prompt: safeDiagnosticText(check.prompt), reply: safeDiagnosticText(receipt.reply), modelRequests: receipt.modelRequests };
+      await panel.locator("summary").click();
+    });
+    if (!check.expectAction) return;
+    await recordCheck(rows[2]!, async () => {
+      if (!receipt.taskId || receipt.actionId !== check.expectAction)
+        throw new Error(`预期助手调用 ${check.expectAction}，实际${receipt.actionId ?? "没有调用应用动作"}。`);
+      rows[2]!.observed = { actionId: receipt.actionId, taskId: receipt.taskId };
+    });
+    await recordCheck(rows[3]!, async () => {
+      const { taskId, actionId, deliveryVersion, revision } = receipt;
+      await until(async () => {
+        const event = await events.evaluate(({ received }, expected) => received.find(e => e.taskId === expected.taskId &&
+          e.actionId === expected.actionId && e.deliveryVersion === expected.deliveryVersion && e.contextRevision === expected.revision && !e.stale),
+          { taskId, actionId, deliveryVersion, revision });
+        if (!event) return false;
+        rows[3]!.observed = { taskId: event.taskId, sequence: event.sequence, contextRevision: event.contextRevision };
+        return true;
+      }, "跨源页面未收到本轮助手动作在当前实例和快照上的 tasks.changed 完成通知。");
+    });
+    for (const [i, step] of check.expectPageChecks.entries()) await recordCheck(rows[4 + i]!, async () => {
+      const observed = await runStep(frame, step, baselines);
+      if (observed) rows[4 + i]!.observed = observed;
+    });
+    await recordCheck(rows[4 + check.expectPageChecks.length]!, async () => {
+      if (alreadyMatched.every(Boolean)) {
+        let changed = false;
+        for (const [selector, before] of baselines) {
+          if (await pixels(frame.locator("css=" + selector)) !== before) { changed = true; break; }
+        }
+        if (!changed) throw new Error("发话前所有期望结果已成立，目标画面也未变化。请核对助手动作和页面更新。");
+      }
+      await checkHidden(frame);
+    });
+  } finally { await events.evaluate(observer => observer.unsubscribe()).catch(() => {}); await events.dispose(); }
 }
 
 export async function inspectFrameChecks(frame: Frame, steps: BrowserCheck[], rows: BrowserCheckResult[]) {

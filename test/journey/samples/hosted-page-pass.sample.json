@@ -150,7 +150,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "4de37921afb42b90e12f5d35aba8ff46f3f9a5ead70090a3b2a10536f9e25db2"
+        "sha256": "1e48732db776cc89f26199601118c7f3c5b17f92ac2fba705e07a097c863cc50"
       },
       "response": {
         "status": 200,
@@ -250,7 +250,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "300a792541631f32f8e0dd8be3b937ce62b5bc2090eda0d96ade0fadf74a455b"
+        "sha256": "69854137e21eab747e7e84ea8388fffb8aef6cc0fb06c907dcc9632245750bab"
       },
       "response": {
         "status": 200,
@@ -279,7 +279,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "bd50ec447ee74094ac77f8a50eea294536de0b7b78da58d6b3042d0bc2f320be"
+        "sha256": "e472427b97f063f1e67ee5c7a3d5a2950c85cc8fab66248f10877543a014ddd0"
       },
       "response": {
         "status": 200,
@@ -308,7 +308,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_draft",
-        "sha256": "9ff3aa0a3ea315144aaca170c5a02536448989511217ad27ea5413062260d936"
+        "sha256": "35a289789b25c2be46b86bd9480ba7c5cac7058c1c0d9b4fe488dee202369b76"
       },
       "response": {
         "status": 200,
@@ -379,7 +379,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_draft",
-        "sha256": "0f887966949162735fdb2072675b353bec81599d3c43b1dcaeed4b4a112c627d"
+        "sha256": "f6bc1a01d4675b30dc5555b002fc7eed369cd2e75218d6787105148a8056a625"
       },
       "response": {
         "status": 200,
@@ -450,7 +450,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_draft",
-        "sha256": "20c73654ca2ad689f071753f78e9289ac564862bee08cf0c67e4cd6abe02e407"
+        "sha256": "2780baedb4494da9be6e52c33848d84221855bbf73d760e8112b6fa0f90bff68"
       },
       "response": {
         "status": 200,
@@ -521,7 +521,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_review_parts",
-        "sha256": "3f69944269956cbd514ef4cb79d5fe2a592f92d9c0341aad48a98768578607d8"
+        "sha256": "03a6413355bc21bb3deefe578d95c450f46a6453a3d3f0626fa0245c6238fa39"
       },
       "response": {
         "status": 200,
@@ -592,7 +592,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_requirement_fidelity",
-        "sha256": "a10647c3aa245a67457a7b44a798f16076a97463cc77a584f3315e07efd2e388"
+        "sha256": "757b48b505db1877c96f205a38af525d24316954ca67ade23f043e320ef5abab"
       },
       "response": {
         "status": 200,
@@ -663,7 +663,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_blocker",
-        "sha256": "a2258c4ae15e0163552393c3041873056ecc3fa221a9f3def3e630fa09860214"
+        "sha256": "6d2d09b94d8e0b74ee0e2c18b8f3278dceaf26c3e1e772114e432ac634111aaf"
       },
       "response": {
         "status": 200,
@@ -692,7 +692,7 @@
                           "type": "function",
                           "function": {
                             "name": "write",
-                            "arguments": "{\"path\":\"index.json\",\"content\":\"{\\n  \\\"schemaVersion\\\": 3,\\n  \\\"summary\\\": \\\"交付经营数据看板与页面助手\\\",\\n  \\\"runtime\\\": \\\"node-action\\\",\\n  \\\"entrypoint\\\": \\\"actions.mjs\\\",\\n  \\\"application\\\": {\\n    \\\"protocolVersion\\\": 2,\\n    \\\"runtime\\\": \\\"node-action\\\",\\n    \\\"entrypoint\\\": \\\"actions.mjs\\\",\\n    \\\"page\\\": {\\n      \\\"entrypoint\\\": \\\"ui/index.html\\\",\\n      \\\"resources\\\": [\\n        {\\n          \\\"path\\\": \\\"ui/index.html\\\",\\n          \\\"sha256\\\": \\\"\\\"\\n        },\\n        {\\n          \\\"path\\\": \\\"ui/app.css\\\",\\n          \\\"sha256\\\": \\\"\\\"\\n        },\\n        {\\n          \\\"path\\\": \\\"ui/app.js\\\",\\n          \\\"sha256\\\": \\\"\\\"\\n        }\\n      ],\\n      \\\"browserChecks\\\": [\\n        {\\n          \\\"kind\\\": \\\"assert-text\\\",\\n          \\\"selector\\\": \\\"#period-label\\\",\\n          \\\"value\\\": \\\"月度\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"fill\\\",\\n          \\\"selector\\\": \\\"#note\\\",\\n          \\\"value\\\": \\\"季度复盘\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-text\\\",\\n          \\\"selector\\\": \\\"#echoNote\\\",\\n          \\\"value\\\": \\\"季度复盘\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"range\\\",\\n          \\\"selector\\\": \\\"#scale\\\",\\n          \\\"value\\\": 80\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-changed\\\",\\n          \\\"selector\\\": \\\"#plot\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"click\\\",\\n          \\\"selector\\\": \\\"#apply\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-text\\\",\\n          \\\"selector\\\": \\\"#status\\\",\\n          \\\"value\\\": \\\"已切换到月度\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"action\\\",\\n          \\\"actionId\\\": \\\"setPeriod\\\",\\n          \\\"input\\\": {\\n            \\\"period\\\": \\\"year\\\"\\n          }\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-text\\\",\\n          \\\"selector\\\": \\\"#period-label\\\",\\n          \\\"value\\\": \\\"全年\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-changed\\\",\\n          \\\"selector\\\": \\\"#revenue\\\"\\n        }\\n      ]\\n    },\\n    \\\"actions\\\": [\\n      {\\n        \\\"id\\\": \\\"setPeriod\\\",\\n        \\\"title\\\": \\\"切换统计周期\\\",\\n        \\\"inputSchema\\\": {\\n          \\\"type\\\": \\\"object\\\",\\n          \\\"properties\\\": {\\n            \\\"period\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            }\\n          },\\n          \\\"required\\\": [\\n            \\\"period\\\"\\n          ],\\n          \\\"additionalProperties\\\": false\\n        },\\n        \\\"outputSchema\\\": {\\n          \\\"type\\\": \\\"object\\\",\\n          \\\"properties\\\": {\\n            \\\"status\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            },\\n            \\\"period\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            },\\n            \\\"message\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            },\\n            \\\"metrics\\\": {\\n              \\\"type\\\": \\\"object\\\",\\n              \\\"properties\\\": {\\n                \\\"revenue\\\": {\\n                  \\\"type\\\": \\\"number\\\"\\n                },\\n                \\\"visitors\\\": {\\n                  \\\"type\\\": \\\"number\\\"\\n                },\\n                \\\"conversion\\\": {\\n                  \\\"type\\\": \\\"number\\\"\\n                }\\n              },\\n              \\\"required\\\": [\\n                \\\"revenue\\\",\\n                \\\"visitors\\\",\\n                \\\"conversion\\\"\\n              ],\\n              \\\"additionalProperties\\\": false\\n            }\\n          },\\n          \\\"required\\\": [\\n            \\\"status\\\",\\n            \\\"period\\\",\\n            \\\"message\\\",\\n            \\\"metrics\\\"\\n          ],\\n          \\\"additionalProperties\\\": false\\n        },\\n        \\\"connectionIds\\\": []\\n      }\\n    ],\\n    \\\"stateVersion\\\": 1,\\n    \\\"evidenceIds\\\": []\\n  },\\n  \\\"tasks\\\": [\\n    {\\n      \\\"id\\\": \\\"dashboard\\\",\\n      \\\"title\\\": \\\"开发看板与页面助手联动\\\",\\n      \\\"description\\\": \\\"交付看板、上下文发布、真实周期动作及任务事件更新，旧结果不覆盖新筛选\\\",\\n      \\\"requirementIds\\\": [\\n        \\\"goal\\\",\\n        \\\"scenario\\\",\\n        \\\"inputSource\\\",\\n        \\\"task\\\",\\n        \\\"deliverable\\\",\\n        \\\"successCriteria\\\",\\n        \\\"routingCondition\\\",\\n        \\\"usage\\\",\\n        \\\"externalAction\\\",\\n        \\\"interaction\\\",\\n        \\\"operation_1\\\"\\n      ],\\n      \\\"acceptanceIds\\\": [\\n        \\\"valid\\\",\\n        \\\"empty\\\",\\n        \\\"boundary\\\",\\n        \\\"tool_failure\\\"\\n      ],\\n      \\\"dependsOn\\\": [],\\n      \\\"files\\\": [\\n        \\\"actions.mjs\\\",\\n        \\\"ui/index.html\\\",\\n        \\\"ui/app.css\\\",\\n        \\\"ui/app.js\\\"\\n      ]\\n    }\\n  ],\\n  \\\"caseFiles\\\": [\\n    \\\"cases.json\\\"\\n  ]\\n}\"}"
+                            "arguments": "{\"path\":\"index.json\",\"content\":\"{\\n  \\\"schemaVersion\\\": 3,\\n  \\\"summary\\\": \\\"交付经营数据看板与页面助手\\\",\\n  \\\"runtime\\\": \\\"node-action\\\",\\n  \\\"entrypoint\\\": \\\"actions.mjs\\\",\\n  \\\"application\\\": {\\n    \\\"protocolVersion\\\": 2,\\n    \\\"runtime\\\": \\\"node-action\\\",\\n    \\\"entrypoint\\\": \\\"actions.mjs\\\",\\n    \\\"page\\\": {\\n      \\\"entrypoint\\\": \\\"ui/index.html\\\",\\n      \\\"browserChecks\\\": [\\n        {\\n          \\\"kind\\\": \\\"assert-text\\\",\\n          \\\"selector\\\": \\\"#period-label\\\",\\n          \\\"value\\\": \\\"月度\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"fill\\\",\\n          \\\"selector\\\": \\\"#note\\\",\\n          \\\"value\\\": \\\"季度复盘\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-text\\\",\\n          \\\"selector\\\": \\\"#echoNote\\\",\\n          \\\"value\\\": \\\"季度复盘\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"range\\\",\\n          \\\"selector\\\": \\\"#scale\\\",\\n          \\\"value\\\": 80\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-changed\\\",\\n          \\\"selector\\\": \\\"#plot\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"click\\\",\\n          \\\"selector\\\": \\\"#apply\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-text\\\",\\n          \\\"selector\\\": \\\"#status\\\",\\n          \\\"value\\\": \\\"已切换到月度\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"action\\\",\\n          \\\"actionId\\\": \\\"setPeriod\\\",\\n          \\\"input\\\": {\\n            \\\"period\\\": \\\"year\\\"\\n          }\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-text\\\",\\n          \\\"selector\\\": \\\"#period-label\\\",\\n          \\\"value\\\": \\\"全年\\\"\\n        },\\n        {\\n          \\\"kind\\\": \\\"assert-changed\\\",\\n          \\\"selector\\\": \\\"#revenue\\\"\\n        }\\n      ],\\n      \\\"assistantCheck\\\": {\\n        \\\"prompt\\\": \\\"请把当前看板切换到月度，并告诉我营业收入。\\\",\\n        \\\"expectAction\\\": \\\"setPeriod\\\",\\n        \\\"expectPageChecks\\\": [\\n          {\\n            \\\"kind\\\": \\\"assert-text\\\",\\n            \\\"selector\\\": \\\"#period-label\\\",\\n            \\\"value\\\": \\\"月度\\\"\\n          },\\n          {\\n            \\\"kind\\\": \\\"assert-changed\\\",\\n            \\\"selector\\\": \\\"#revenue\\\"\\n          }\\n        ]\\n      },\\n      \\\"resources\\\": [\\n        {\\n          \\\"path\\\": \\\"ui/index.html\\\",\\n          \\\"sha256\\\": \\\"\\\"\\n        },\\n        {\\n          \\\"path\\\": \\\"ui/app.css\\\",\\n          \\\"sha256\\\": \\\"\\\"\\n        },\\n        {\\n          \\\"path\\\": \\\"ui/app.js\\\",\\n          \\\"sha256\\\": \\\"\\\"\\n        }\\n      ]\\n    },\\n    \\\"actions\\\": [\\n      {\\n        \\\"id\\\": \\\"setPeriod\\\",\\n        \\\"title\\\": \\\"切换统计周期\\\",\\n        \\\"inputSchema\\\": {\\n          \\\"type\\\": \\\"object\\\",\\n          \\\"properties\\\": {\\n            \\\"period\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            }\\n          },\\n          \\\"required\\\": [\\n            \\\"period\\\"\\n          ],\\n          \\\"additionalProperties\\\": false\\n        },\\n        \\\"outputSchema\\\": {\\n          \\\"type\\\": \\\"object\\\",\\n          \\\"properties\\\": {\\n            \\\"status\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            },\\n            \\\"period\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            },\\n            \\\"message\\\": {\\n              \\\"type\\\": \\\"string\\\"\\n            },\\n            \\\"metrics\\\": {\\n              \\\"type\\\": \\\"object\\\",\\n              \\\"properties\\\": {\\n                \\\"revenue\\\": {\\n                  \\\"type\\\": \\\"number\\\"\\n                },\\n                \\\"visitors\\\": {\\n                  \\\"type\\\": \\\"number\\\"\\n                },\\n                \\\"conversion\\\": {\\n                  \\\"type\\\": \\\"number\\\"\\n                }\\n              },\\n              \\\"required\\\": [\\n                \\\"revenue\\\",\\n                \\\"visitors\\\",\\n                \\\"conversion\\\"\\n              ],\\n              \\\"additionalProperties\\\": false\\n            }\\n          },\\n          \\\"required\\\": [\\n            \\\"status\\\",\\n            \\\"period\\\",\\n            \\\"message\\\",\\n            \\\"metrics\\\"\\n          ],\\n          \\\"additionalProperties\\\": false\\n        },\\n        \\\"connectionIds\\\": []\\n      }\\n    ],\\n    \\\"stateVersion\\\": 1,\\n    \\\"evidenceIds\\\": []\\n  },\\n  \\\"tasks\\\": [\\n    {\\n      \\\"id\\\": \\\"dashboard\\\",\\n      \\\"title\\\": \\\"开发看板与页面助手联动\\\",\\n      \\\"description\\\": \\\"使用 setPeriod 与当前快照切换周期，按同实例任务结果更新 #period-label 和 #revenue，旧结果不覆盖新筛选。页面验收选择器 #period-label、#note、#echoNote、#scale、#plot、#apply、#status、#revenue\\\",\\n      \\\"requirementIds\\\": [\\n        \\\"goal\\\",\\n        \\\"scenario\\\",\\n        \\\"inputSource\\\",\\n        \\\"task\\\",\\n        \\\"deliverable\\\",\\n        \\\"successCriteria\\\",\\n        \\\"routingCondition\\\",\\n        \\\"usage\\\",\\n        \\\"externalAction\\\",\\n        \\\"interaction\\\",\\n        \\\"operation_1\\\"\\n      ],\\n      \\\"acceptanceIds\\\": [\\n        \\\"valid\\\",\\n        \\\"empty\\\",\\n        \\\"boundary\\\",\\n        \\\"tool_failure\\\"\\n      ],\\n      \\\"dependsOn\\\": [],\\n      \\\"files\\\": [\\n        \\\"actions.mjs\\\",\\n        \\\"ui/index.html\\\",\\n        \\\"ui/app.css\\\",\\n        \\\"ui/app.js\\\"\\n      ]\\n    }\\n  ],\\n  \\\"caseFiles\\\": [\\n    \\\"cases.json\\\"\\n  ]\\n}\"}"
                           }
                         }
                       ]
@@ -734,7 +734,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "cbc9ec6016ddbcea05077d85fdee809e87e77543ed1dee6a0ffd58b9fcca0c92"
+        "sha256": "e80c6ec5393f409499828e283d09763336e8528e56ed929e4c12d26331117fa6"
       },
       "response": {
         "status": 200,
@@ -805,7 +805,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "c944c28c81d71434533d4e9b745a8cd3801852d6b180e1f578ad1af46d091a6c"
+        "sha256": "845b1007cfecea0fd8f3f486c5bd61e7045be27f548688a4df4c13ecdf7da7ee"
       },
       "response": {
         "status": 200,
@@ -876,7 +876,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "943920e61aea994ee618ec922cc2df992a4320c2614bb5e5b0f7ce130dfac17d"
+        "sha256": "3de6e419aa67edd119f798f885d63ccd973360ffd362997dbc6abb6b98b40850"
       },
       "response": {
         "status": 200,
@@ -947,7 +947,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_work",
-        "sha256": "5912973486a36a3ced019a5108b41f8e899a09d3ca18d4a419da87b9ea24a2a1"
+        "sha256": "a9d21453db4286106bd0b7590b8b7fdffe31513bd915a50351c845c63b3e8182"
       },
       "response": {
         "status": 200,
@@ -1018,7 +1018,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "c65c466b45af348c850df4e2b4c95df3dde5b9e09f7341b58a9f28f635c7615a"
+        "sha256": "839b0a20ae03f9f5cf2895bbe4293713ade744cf01c5b8a08081eb16da2471a8"
       },
       "response": {
         "status": 200,
@@ -1089,7 +1089,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "d6443c296bc8b75ccb412939cefdb7d40e76e4ed9948b7d313f30eeac2abed09"
+        "sha256": "bbc59760f4ac3f43c73a20b19155e5ee0db58f038042f30f193a4bfaf413be89"
       },
       "response": {
         "status": 200,
@@ -1160,7 +1160,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "8cd9e766d8d41e8a75fc55e5271a377ce9cb5b28b997d1ca33502f9f286a21ad"
+        "sha256": "570d46a7cacc3a8dffffed78690f2030a5eb290c99f958d602623f7c163d4c5c"
       },
       "response": {
         "status": 200,
@@ -1231,7 +1231,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "164e56a4652fb3f1ac9b5140178bcae27da9637dac1c89ad65af6c2ed6c3c2ca"
+        "sha256": "049177d0d181f199d0b9095611d2d61f7cfc57bc20450593b037cf8448695b42"
       },
       "response": {
         "status": 200,
@@ -1302,7 +1302,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "25a36fbe307f4ab797837d1c0b7168a8e1eb0f57ea7447043702216c015df8e4"
+        "sha256": "3d967e3646e5afcb3f74126070a616a8c601654c62f7f4a585a2473a4d2652a1"
       },
       "response": {
         "status": 200,
@@ -1373,7 +1373,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "49a632678155196e09b293a18c9de758fbcc9e487d9fc0f3ef30c7d39bc523f7"
+        "sha256": "a42222de4ff7df13963845bd8aa5ba9534f909d41e40d60e6134339a4d5ffa00"
       },
       "response": {
         "status": 200,
@@ -1425,6 +1425,138 @@
                     "index": 0,
                     "delta": {},
                     "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "run_application_action",
+        "sha256": "ee8cb7d3d2af5181c09f68037b061802df15d96aabf199c9afc7243b9700c4be"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_22",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_22",
+                          "type": "function",
+                          "function": {
+                            "name": "run_application_action",
+                            "arguments": "{\"actionId\":\"setPeriod\",\"input\":{\"period\":\"month\"}}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_22",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool",
+        "stage": "run_application_action",
+        "sha256": "641f4e9730eb8a0f73dcf98de03f925dda3aa601d11c49c86095508350d08c5b"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_23",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "content": "已切换到月度，营业收入为 12.84 万元。"
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_23",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "stop"
                   }
                 ]
               },

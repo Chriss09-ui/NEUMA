@@ -5,7 +5,7 @@ import type { DevelopmentTask, DevelopmentCase } from "../contracts/development.
 import type { NeumaTool } from "../runtime/execution-port.mjs";
 import type { ContextEvent } from "../runtime/execution-port.mjs";
 import { objectFields, isArray } from "../runtime/type-boundary.mjs";
-interface ContextTask { id?: string; dependsOn?: string[]; requirementIds?: string[]; acceptanceIds?: string[]; feedback?: unknown;
+interface ContextTask { id?: string; files?: string[]; dependsOn?: string[]; requirementIds?: string[]; acceptanceIds?: string[]; feedback?: unknown;
   status?: unknown; attempts?: unknown; repairs?: unknown; turns?: unknown; integration?: unknown; title?: unknown; description?: unknown; goal?: unknown; summary?: unknown; nextAction?: unknown }
 interface ContextDesign { profile?: unknown; rationale?: unknown; execution?: unknown; decisions?: unknown; interaction?: unknown; connections?: unknown; capabilities?: unknown; state?: unknown; failureHandling?: unknown; unknowns?: unknown;
   coverage?: { requirementId: string; componentIds: string[] }[] | undefined; components?: { id: string }[] | undefined;
@@ -188,7 +188,7 @@ export function compactDevelopmentContext(input: unknown, maxChars = 16_000, kin
     let result = describeDelivery({ ...base, ...summaries(payload, limit, count) });
     if (encoded(result).length <= maxChars) {
       // For case groups, reserve space for the small fixture rules before expanding optional plan details.
-      for (const field of new Set(["caseRevision", "caseGuidance", "task", "caseAssignments", "reviewRound", ...(kind === "developer" ? ["feedback", "unresolvedIssues", "requirements"] : []),
+      for (const field of new Set(["pageAcceptance", "caseRevision", "caseGuidance", "task", "caseAssignments", "reviewRound", ...(kind === "developer" ? ["feedback", "unresolvedIssues", "requirements"] : []),
         "testCapabilities", "reviewScope", "feedback", "unresolvedIssues", "historyPolicy",
         ...(payload.caseAssignments ? caseFixtureFields : []), "report", "plan", "previousPlan", "historicalPlanningDraft", "requirements", "deferredObligations", "platformOverview", "design", "runtimeCapabilities", "verificationAssignments", "deferredVerifications", "runtime", "entrypoint", "application", "checkpoint", "admissionFacts", "caseFacts", "planningWorkspace", "acceptanceAdapterGuide", "developmentRevision", "planningFiles", "valueSchemaGuide", "jsonValueSchemaGuide", "planSchema", "serviceManifestSchema", "testFixtureSchema", "testFixtureLimits"])) {
         if (!Object.hasOwn(payload, field)) continue;
@@ -201,15 +201,37 @@ export function compactDevelopmentContext(input: unknown, maxChars = 16_000, kin
   throw new InputError("上下文上限不足以保留任务目标和失败摘要，请扩大上限");
 }
 
+export function ownsPageResources(task: ContextTask | null | undefined, page: unknown) {
+  const resources = objectFields(page).resources;
+  return !!page && (task?.integration === true || Array.isArray(resources)
+    && resources.some(resource => task?.files?.includes(String(objectFields(resource).path))));
+}
+
+export function withPageAcceptance(payload: DevelopmentContextPayload, kind?: string): DevelopmentContextPayload {
+  if (kind !== "developer" && kind !== "reviewer") return payload;
+  const source = kind === "reviewer" ? objectFields(payload.plan).application ?? payload.application : payload.application;
+  const app = objectFields(source), page = objectFields(app.page);
+  if (!page.browserChecks && !page.assistantCheck) return payload;
+  const { browserChecks, assistantCheck, ...resources } = page;
+  if ((kind === "developer" || payload.mode === "task" && payload.task) && !ownsPageResources(payload.task, page))
+    return { ...payload, application: { ...app, page: resources } };
+  return { ...payload, application: source, pageAcceptance: {
+    ...(browserChecks ? { browserChecks } : {}), ...(assistantCheck ? { assistantCheck } : {}) } };
+}
+
 export function developmentNodeContext(payload: DevelopmentContextPayload, kind: string) {
-  const fields = ["architectureRef", "executionConfig", "subjectHash", "mode", "modelBudget", "planningBlockerContract", "workAssignment", "caseAssignments", "reviewScope", "partSchema", "caseRevision", "caseGuidance", "task", "feedback", "submissionFeedback", "issues", "remaining", "unresolvedIssues", "historyPolicy",
+  const fields = ["architectureRef", "executionConfig", "subjectHash", "mode", "modelBudget", "planningBlockerContract", "workAssignment", "caseAssignments", "reviewScope", "partSchema", "pageAcceptance", "caseRevision", "caseGuidance", "task", "feedback", "submissionFeedback", "issues", "remaining", "unresolvedIssues", "historyPolicy",
     "requirements", "design", "verificationAssignments", "entrypoint", "runtime", "application", "checkpoint", "planningWorkspace", "testCapabilities"];
   if (kind === "planner") fields.push("previousPlan", "planningRepair", "historicalPlanningDraft", "caseFacts", "completedTasks", "planningFiles");
   if (kind === "planner" && payload.caseAssignments) fields.push(...caseFixtureFields);
   if (payload.workAssignment) fields.push("plan");
   if (kind === "developer") fields.push("cases", "activationCases", "activationChecks");
-  if (kind === "reviewer") fields.push("plan", "planHash", "report", "codeHash", "caseFacts", "admissionFacts", "reviewRound");
+  if (kind === "reviewer") fields.push("completedTaskIds", "plan", "planHash", "report", "codeHash", "caseFacts", "admissionFacts", "reviewRound");
   const result: DevelopmentContextPayload = Object.fromEntries(fields.filter(key => payload[key] !== undefined).map(key => [key, payload[key]]));
+  if (payload.pageAcceptance && result.application) {
+    const app = objectFields(result.application), { browserChecks, assistantCheck, ...resources } = objectFields(app.page);
+    result.application = { ...app, page: resources };
+  }
   if (payload.caseAssignments && result.design) {
     const rows = objectFields(payload.caseAssignments).rows;
     if (Array.isArray(rows)) {

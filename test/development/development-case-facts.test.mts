@@ -186,7 +186,7 @@ async function planningInput({rejectedPlan,developmentRevision}:{rejectedPlan?:D
   const controller = { workspace: { snapshot: async () => ({ hash: "a".repeat(64), files: [] }), tools: async () => [] },
     limits: { reviewerTurns: 12 }, phase: async () => {}, guard() {}, save: async () => {}, role: async () => handle,
     ask: async (_ctx:unknown, _handle:unknown, payload:DeliveredPayload) => { delivered = payload; return plan; }, review: async () => ({ verdict: "pass" }), dispose() {},
-    base: DevelopmentController.prototype.base };
+    base: DevelopmentController.prototype.base, acceptPlan: DevelopmentController.prototype.acceptPlan };
   await callFixture(DevelopmentController.prototype.plan,controller,[ctx]);
   return { delivered, record, plan };
 }

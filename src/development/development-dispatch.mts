@@ -53,6 +53,19 @@ function materialIdentity(identity: WorkIdentity) {
   return result;
 }
 
+/** Only used to verify an already issued outline's digest. Its worker receives the current tool schema. */
+function priorPageOutline(identity: WorkIdentity) {
+  const previous = structuredClone(identity);
+  for (const part of previous.assignments) for (const schema of [part.schema, part.payload.planSchema as ToolSchema]) {
+    const page = schema?.properties?.plan?.properties?.application?.properties?.page?.anyOf?.find(option => option.type === "object");
+    if (page?.properties?.browserChecks) {
+      delete page.properties.assistantCheck;
+      page.properties.browserChecks.description = "可选，按顺序在候选页面执行。selector 为 CSS。assert-text 等待文本包含 value；assert-changed 比较操作前后的真实绘制。";
+    }
+  }
+  return previous;
+}
+
 function originalIdentity(material: WorkIdentity, accounting: AccountingSnapshot[]) {
   const result = structuredClone(material);
   for (const part of result.assignments) {
@@ -103,6 +116,10 @@ export async function runDevelopmentParts<T, Budget = undefined>(controller: Dev
     instruction: part.instruction, payload: part.payload, allowBlocker: part.allowBlocker === true })), callLimit }));
   const saved = ctx.record.workDispatches?.[key];
   let material = materialIdentity(supplied), materialHash = repairHash(material);
+  if (key === "planning_outline" && saved?.version === 2 && materialHash !== saved.materialHash) {
+    const previous = priorPageOutline(supplied), original = materialIdentity(previous);
+    if (repairHash(original) === saved.materialHash) { supplied = previous; material = original; materialHash = saved.materialHash; }
+  }
   if (saved && (saved.version === 1 || materialHash !== saved.materialHash)) {
     // Reconstruct the exact pre-convergence identity for verification only. Workers receive today's live view.
     const historical = structuredClone(supplied);

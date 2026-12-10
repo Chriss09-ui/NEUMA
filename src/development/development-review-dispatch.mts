@@ -71,6 +71,7 @@ export async function reviewDevelopmentParts(controller: DevelopmentController, 
         ...(payload.report ? { fullReport: payload.report } : {}),
         ...(payload.admissionFacts ? { admissionFacts: payload.admissionFacts } : {}),
       },
+      ...(payload.task ? { delivery: { task: payload.task, completedTaskIds: ctx.record.tasks.filter(t => t.status === "verified").map(t => t.id) } } : {}),
       tools: [],
       validate: value => {
         const checked = validateReview(value, { subjectHash: partHash, plan: payload.plan });

@@ -222,6 +222,7 @@ export function architectureNodePrompt({ role, pipelineStage, submitName, bluepr
   return `你是NEUMA的${role}。${task}
 ${role === "reviewer" || pipelineStage === "review_slice" ? ARCHITECTURE_REVIEW_SCOPE : ARCHITECTURE_DESIGN_SCOPE}
 ${platformVersion === 4 ? renderPlatformBoundaries(hostedPage ? { page: HOSTED_PAGE_GUIDE } : {}) + "\n" : ""}${MODEL_CONTEXT_INSTRUCTIONS}
+${hostedPage ? "架构约定页面、动作和助手各自的职责，以及解释当前视图或通过动作更新页面的路径。具体选择器和浏览器用例由研发规划冻结，宿主负责上线前执行。" : ""}
 ${role !== "reviewer" && pipelineStage !== "review_slice" ? ARCHITECTURE_ID_READ_RULE : ""}
 按实际公开工具schema提交${submitName}；不要复制schema或编造字段。modelBudget记录请求用量，policy为task_rejections时依同一任务正式退回次数停止，提交后停止。roleGuide保留本角色详细规程，遇到具体协议疑问再读取。
 ${textHandoffs && pipelineStage === "blueprint" ? "给模块或专项顾问派单时，只把主责、上游输入、交付要求和例外写成一个handoffText，自然分段。编号、主题和依赖按工具单独提交。已确认的专属操作由宿主绑定，工具标明可省略时不用复写开关。" : ""}

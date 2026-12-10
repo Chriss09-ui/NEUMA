@@ -9,7 +9,7 @@ import type { DevelopmentContext } from "./development-controller-types.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
 import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mjs";
 import { jevMaterialOverflow } from "../runtime/jev-material.mjs";
-import { developmentJudgmentState, developmentJudgmentStateV4, developmentJudgmentStateV5, developmentJudgmentStateV6, type JudgmentPayload, type JudgmentScope, type JudgmentCode } from "./development-judgment-materials.mjs";
+import { developmentJudgmentState, developmentJudgmentStateV4, developmentJudgmentStateV5, developmentJudgmentStateV6, pageJudgmentMaterials, type JudgmentPayload, type JudgmentScope, type JudgmentCode } from "./development-judgment-materials.mjs";
 import { reviewerProbeReceipts } from "./development-review-probe.mjs";
 import type { DevelopmentReviewRound } from "./development-review-round.mjs";
 import { historicalDevelopmentTestCapabilities } from "./development-test-capabilities.mjs";
@@ -17,7 +17,7 @@ import { historicalDevelopmentTestCapabilities } from "./development-test-capabi
 interface Assessment { necessity: number; strictness: number; basis: string; route: "pass" | "revise" }
 interface Receipt { stateHash: string; attempts: number; longContextRetry?: true; formatFailures: number; responses: unknown[]; assessment: Assessment | null }
 export interface DevelopmentJudgmentCheckpoint {
-  version: 1 | 2 | 3 | 4 | 5 | 6; previousPolicy?: DevelopmentJudgmentCheckpoint; bindingHash: string; original: DevelopmentReview; receipts: Record<string, Receipt>;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7; previousPolicy?: DevelopmentJudgmentCheckpoint; bindingHash: string; original: DevelopmentReview; receipts: Record<string, Receipt>;
   effective: DevelopmentReview | null; hash: string;
 }
 const rubric = { version: "development-group-jev-v1", necessityAtLeast: 75, strictnessBelow: 50, questions: {
@@ -28,7 +28,7 @@ const rubric = { version: "development-group-jev-v1", necessityAtLeast: 75, stri
   basis: { type: "choice", instructions: "记录材料是否支持本条意见。只记录依据，不另设补查、置信度或暂停出口；合法评分仅产生通过或打回修改。程序实际测试结果保持原状。",
     criteria: { supported: "材料支持意见所述事实。", contradicted: "材料反证全部阻断主张。", unproven: "现有材料不足以确认意见。" } },
 } };
-const rubrics = { 1: rubric, 2: { ...rubric, version: "development-group-jev-v2", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE },
+const historicalRubrics = { 1: rubric, 2: { ...rubric, version: "development-group-jev-v2", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE },
   3: { ...rubric, version: "development-group-jev-v3", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE },
   4: { ...rubric, version: "development-group-jev-v4", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE },
   5: { ...rubric, version: "development-group-jev-v5", failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE },
@@ -37,6 +37,9 @@ const rubrics = { 1: rubric, 2: { ...rubric, version: "development-group-jev-v2"
     strictness: { ...rubric.questions.strictness, instructions: "task/integration 的计划和正式报告用例已冻结，开发者无权追加临时用例。冻结测试通过、常规输入和合理边界/回退已满足且局限已说明时，逆推内部步长、采样点、阈值的病态输入或额外数学完备性要求，过严分至少50（量表2）。与通过实测相冲突的无验证静态猜测、复审中无具体回归或已确认硬要求违反的新门槛，同样降为建议。按 reviewRound 的上轮阻断与文件变化判断。" },
     basis: { ...rubric.questions.basis, instructions: "按冻结计划、实测报告、代码路径和本组只读探针核对评语。探针只证明这个输入的观察结果，不能替代验收。输入输出的字节数超过摘录时只凭可见内容判断。反证选 contradicted，未核实选 unproven，有直接依据选 supported。" },
   } } };
+
+// Keep already issued receipts bound to the material and rubric they actually saw.
+const rubrics = { ...historicalRubrics, 7: { ...historicalRubrics[6], version: "development-group-jev-v7" } };
 
 function assess(response: unknown, version: DevelopmentJudgmentCheckpoint["version"]): Assessment {
   const answers = objectFields(objectFields(response).answers);
@@ -66,7 +69,7 @@ const seal = (value: DevelopmentJudgmentCheckpoint) => {
 };
 export function readDevelopmentJudgment(value: DevelopmentJudgmentCheckpoint) {
   const { hash, ...body } = value;
-  if (![1, 2, 3, 4, 5, 6].includes(value.version) || hash !== hashValue(body) || !/^[a-f0-9]{64}$/u.test(value.bindingHash)
+  if (![1, 2, 3, 4, 5, 6, 7].includes(value.version) || hash !== hashValue(body) || !/^[a-f0-9]{64}$/u.test(value.bindingHash)
     || !value.receipts || !value.original || !Array.isArray(value.original.issues)) throw new InputError("研发 JEV 判定记录无效。");
   for (const [id, receipt] of Object.entries(value.receipts)) {
     if (!value.original.issues.some(issue => issue.id === id && issue.blocking)
@@ -137,8 +140,9 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
     ...(version >= 3 ? { scope: scope ?? null, reportHash: payload.report ? hashValue(payload.report) : null } : {}),
     ...(version >= 6 ? { reviewEvidenceHash: hashValue({ probes, reviewRound: round ?? null }) } : {}),
     model: controller.config.jevModel || "jev-1.14.0", original });
+  const currentVersion = payload.plan.application?.page && (!saved || saved.version === 7) ? 7 : 6;
   let checkpoint = saved ? structuredClone(readDevelopmentJudgment(saved))
-    : seal({ version: 6, bindingHash: binding(6), original: structuredClone(original), receipts: {}, effective: null, hash: "" });
+    : seal({ version: currentVersion, bindingHash: binding(currentVersion), original: structuredClone(original), receipts: {}, effective: null, hash: "" });
   const persist = async () => {
     controller.guard(ctx); (ctx.record.reviewJudgments ??= {})[key] = seal(structuredClone(checkpoint)); await controller.save(ctx);
   };
@@ -152,7 +156,8 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
     if (version === 4) return developmentJudgmentStateV4(ctx, groupId, mode, issue, payload, code, scope);
     if (version === 5) return developmentJudgmentStateV5(ctx, groupId, mode, issue, payload, code, scope);
     const state = developmentJudgmentStateV6(ctx, groupId, mode, issue, payload, code, scope, probes, round);
-    return payload.caseRevision ? { ...state, caseRevision: payload.caseRevision } : state;
+    const material = version === 7 ? pageJudgmentMaterials(state, mode, payload) : state;
+    return payload.caseRevision ? { ...material, caseRevision: payload.caseRevision } : material;
   };
   const verifySource = (source: DevelopmentJudgmentCheckpoint) => {
     if (source.previousPolicy) verifySource(source.previousPolicy);
@@ -165,13 +170,13 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
     }
   };
   verifySource(checkpoint);
-  if (checkpoint.version !== 6 && checkpoint.effective === null) {
+  if (checkpoint.version !== currentVersion && checkpoint.effective === null) {
     const previousPolicy = structuredClone(checkpoint);
     for (const issue of issues) {
       const receipt = checkpoint.receipts[issue.id];
-      if (receipt && !receipt.assessment) receipt.stateHash = hashValue(stateFor(6, issue));
+      if (receipt && !receipt.assessment) receipt.stateHash = hashValue(stateFor(currentVersion, issue));
     }
-    checkpoint = seal({ ...checkpoint, version: 6, bindingHash: binding(6), previousPolicy });
+    checkpoint = seal({ ...checkpoint, version: currentVersion, bindingHash: binding(currentVersion), previousPolicy });
     await persist();
   }
   for (const issue of issues) {

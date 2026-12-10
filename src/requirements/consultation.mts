@@ -187,7 +187,7 @@ function prescribesPageAdapter(text: string) {
 // Subjective usability and an actual user's conversation still need runtime observation.
 function requiresUserPageObservation(text: string, includeRuntime = false) {
   return obligationClauses(text).some(clause => {
-    const match = /(?:滑块|拖动|操作)手感|用户(?:主观体验|实际对话)|真实(?:用户|浮窗)对话|subjective (?:usability|experience)/iu.exec(clause);
+    const match = /(?:滑块|拖动|操作)手感|用户(?:主观体验|实际对话)|真实用户对话|subjective (?:usability|experience)/iu.exec(clause);
     if (!match || !includeRuntime && /运行期|runtime|用户打开/iu.test(clause)) return false;
     const before = clause.slice(0, match.index);
     if (/(?:不(?:会|必|用|需要|要求|负责|应|得)?|无[须需]|禁止|避免|跳过)(?:在?激活(?:时|阶段)?)?(?:实际|现场|实时)?(?:验证|验收|测试|观察|核验|检查|实测|探测|评估)|(?:do not|without|skip) (?:verify|check|test)/iu.test(before)) return false;

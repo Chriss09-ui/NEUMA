@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { BrowserCheck } from "../../src/contracts/application.mjs";
+import type { AssistantCheck, BrowserCheck } from "../../src/contracts/application.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { DASHBOARD_APPLICATION_HTML as dashboard, DASHBOARD_AGENT_ID as id, startDashboardApplicationFixture } from "../helpers/dashboard-application-fixture.mjs";
 import { testBrowser } from "../helpers/browser.mjs";
@@ -13,7 +13,7 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
     <svg id="plot" viewBox="0 0 100 40" width="100" height="40"><circle id="dot" cx="20" cy="20" r="8"/></svg>
     <input type="range" id="scale" min="10" max="90" oninput="if(event.isTrusted) document.querySelector('#dot').setAttribute('cx',this.value)">
     <button id="hide" onclick="document.querySelector('#plot').style.display='none'">隐藏图形</button>`;
-  const page: { html: string; browserChecks?: BrowserCheck[] } = { html: dashboard.replace("<main>", "<main>" + controls).replace('<script src="app.js">', '<script type="module" src="app.js">'), browserChecks: [
+  const page: { html: string; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck } = { html: dashboard.replace("<main>", "<main>" + controls).replace('<script src="app.js">', '<script type="module" src="app.js">'), browserChecks: [
     { kind: "wait-visible", selector: "#note" }, { kind: "fill", selector: "#note", value: "六月" },
     { kind: "assert-text", selector: "#echo", value: "六月" }, { kind: "assert-visible", selector: "#plot" }, { kind: "range", selector: "#scale", value: 75 },
     { kind: "assert-changed", selector: "#plot" }, { kind: "click", selector: "#hide" }, { kind: "assert-hidden", selector: "#plot" },
@@ -39,7 +39,17 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
   const good = await evidence(active.developmentRef!.id);
   assert.equal(good.report.browserVerified, true);
   assert.equal(history[0]?.browserEvidenceId, good.report.evidenceId);
-  assert.deepEqual(good.report.checks.map((row: {status: string}) => row.status), Array(page.browserChecks!.length + 5).fill("passed"));
+  assert.ok(good.report.checks.every((row: {status: string}) => row.status === "passed"));
+  const observation = (kind: string) => good.report.checks.find((row: {kind: string}) => row.kind === kind).observed;
+  assert.equal(observation("助手页面快照").instanceId, good.report.checks[0].observed.instanceId);
+  assert.equal(observation("助手页面快照").revision, observation("同实例任务通知").contextRevision);
+  assert.equal(observation("助手动作").taskId, observation("同实例任务通知").taskId);
+  assert.equal(observation("助手动作").actionId, "setPeriod");
+  assert.match(observation("助手回复").reply, /12.84/);
+  const change = good.report.checks.find((row: {phase?: string; kind: string}) => row.phase === "assistant" && row.kind === "assert-changed").observed;
+  assert.notEqual(change.beforeSha256, change.afterSha256);
+  assert.deepEqual((await f.agents.library.listConversations(id)).conversations, []);
+  assert.equal(f.agents.sessions.size, 0);
   const drawing = good.report.checks.find((row: {kind: string}) => row.kind === "assert-changed").observed;
   assert.match(drawing.beforeSha256, /^[a-f0-9]{64}$/);
   assert.match(drawing.afterSha256, /^[a-f0-9]{64}$/);
@@ -52,9 +62,12 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
   delete page.browserChecks;
   for (const [kind, extra] of [["hidden", '<svg id="broken"></svg><script>document.querySelector("#broken").hidden=true</script>'],
     ["resource", '<script>console.error("看板资源加载异常")</script><img src="missing-graph.png">'],
-    ["blank", ""], ["interaction", ""]] as const) {
+    ["blank", ""], ["interaction", ""], ["replyOnly", ""], ["unchanged", ""]] as const) {
     page.html = kind === "blank" ? '<!doctype html><main style="min-height:400px">正在加载…</main>' : dashboard.replace("</main>", extra + "</main>");
-    if (kind === "interaction") page.browserChecks = [{ kind: "assert-hidden", selector: "#apply" }];
+    delete page.browserChecks;
+    if (kind === "interaction") page.browserChecks = [{ kind: "click", selector: "#apply" }, { kind: "assert-hidden", selector: "#apply" }];
+    if (kind === "replyOnly" || kind === "unchanged") page.assistantCheck = { expectAction: "setPeriod",
+      prompt: kind === "replyOnly" ? "解释当前指标。" : "把看板切换到全年。", expectPageChecks: [{ kind: "assert-text", selector: "#period-label", value: "全年" }] };
     const result = await f.agents.develop(id);
     assert.equal(result.development?.delivery, "blocked");
     const { report, record, check } = await evidence(result.development!.id);
@@ -71,9 +84,20 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
       assert.ok(report.httpErrors.some((row: {status: number; url: string}) => row.status === 404 && row.url.endsWith("/missing-graph.png")));
       assert.ok(report.consoleErrors.some((row: {message: string; sourceUrl: string}) => row.message.includes("看板资源加载异常") && row.sourceUrl.endsWith("index.html")));
     } else if (kind === "blank") assert.match(report.summary, /主内容区未出现可见内容/);
+    else if (kind === "replyOnly") assert.match(report.summary, /助手动作.*没有调用/);
+    else if (kind === "unchanged") assert.match(report.summary, /发话前所有期望结果已成立/);
     else assert.match(report.summary, /assert-hidden.*仍可见/);
     assert.deepEqual((await f.agents.requireAgent(id)).developmentRef, active.developmentRef);
     assert.deepEqual(await f.agents.deliveryHistory(id), history);
     assert.equal((await f.agents.applications.summary(id)).deliveryVersion, good.report.deliveryVersion);
   }
+  page.assistantCheck = { prompt: "解释当前看板的指标。" };
+  const qa = await f.agents.develop(id);
+  const answer = await evidence(qa.development!.id);
+  assert.equal(answer.report.browserVerified, true, answer.report.summary);
+  const reply = answer.report.checks.find((row: { kind: string }) => row.kind === "助手回复");
+  assert.match(reply.observed.reply, /全年.*1468000/);
+  assert.equal(reply.observed.modelRequests, 1);
+  assert.deepEqual(await f.agents.applications.store.list(id), []);
+  assert.deepEqual((await f.agents.library.listConversations(id)).conversations, []);
 });

@@ -1,3 +1,6 @@
+import { hashValue } from "../../src/development/development-contract.mjs";
+import { readDevelopmentRunRecord } from "../../src/development/development-record.mjs";
+import { candidateChecks } from "../../src/verification/browser-page-checks.mjs";
 import type { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import type { DevelopmentRunRecord } from "../../src/development/development-controller-types.mjs";
 import test from "node:test";
@@ -56,4 +59,34 @@ test("激活按候选保存浏览器实证，失败和缺浏览器保留原线�
   assert.deepEqual(await f.agents.deliveryHistory(id), [legacy]);
   await assert.rejects(f.agents.rollbackDelivery(id, legacy.deliveryVersion), /没有可用的验收浏览器/);
   assert.deepEqual((await f.agents.requireAgent(id)).developmentRef, active.developmentRef);
+});
+
+test("历史托管交付按原计划摘要激活，仅执行基础体检；新包丢失冻结声明被拒绝", { timeout: 60_000 }, async t => {
+  let seenLegacy = false;
+  const f = await startDashboardApplicationFixture({ browserVerifier: async runtime => {
+    const page = runtime.candidate.manifest.page!;
+    if (!page.browserChecks && !page.assistantCheck) {
+      seenLegacy = true;
+      assert.deepEqual(candidateChecks([], page.assistantCheck).map(row => row.kind), ["页面桥握手", "主内容渲染", "隐藏状态", "页面运行错误"]);
+    }
+    return passingBrowserVerifier(runtime);
+  } });
+  t.after(f.close);
+  const active = await f.agents.requireAgent(id);
+  const current = (await f.agents.readDevelopmentRun(active.developmentRef!.id))!;
+  const stripped = structuredClone(current);
+  delete stripped.package!.application!.page!.assistantCheck;
+  await assert.rejects(f.agents.activateDevelopment(stripped, AbortSignal.timeout(10_000)), /assistantCheck/);
+  const legacy = structuredClone(current);
+  for (const obj of [legacy.plan!.application!, legacy.package!.application!]) {
+    delete obj.page!.browserChecks; delete obj.page!.assistantCheck;
+  }
+  delete legacy.package!.pageAcceptanceVersion;
+  legacy.planHash = legacy.package!.planHash = hashValue(legacy.plan);
+  const bytes = JSON.stringify(legacy);
+  const restored = readDevelopmentRunRecord(JSON.parse(bytes));
+  const result = await f.agents.activateDevelopment(restored, AbortSignal.timeout(10_000));
+  assert.equal(result.delivery, "ready"); assert.ok(seenLegacy);
+  assert.equal(hashValue(restored.plan), legacy.planHash);
+  assert.equal(JSON.stringify(restored), bytes);
 });

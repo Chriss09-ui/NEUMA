@@ -46,6 +46,17 @@ export function playbackConfig(model: ModelRecipe) {
 export function matchRequest(path: Route, body: unknown, bindings: RequestBindings): Match {
   const normalized = bindings.normalize(body, true);
   const obj = objectFields(normalized), messages = obj.messages ?? obj.input, tools = obj.tools;
+  // Pi appends its actual working directory to the system prompt. Bind only this host-owned temporary root.
+  const systemCwd = (text: string) => text.replace(/(<cwd>\n)(?:\/private)?<TEMP>[/\\]neuma-activation-page-[a-zA-Z0-9]{6}(?=[/\\]agents[/\\][^\n]+[/\\]workspace\n<\/cwd>)/g, "$1<CANDIDATE_TEMP>");
+  const normalizeParts = (parts: unknown) => {
+    if (Array.isArray(parts)) for (const part of parts) if (isPlainRecord(part) && typeof part.text === "string") part.text = systemCwd(part.text);
+  };
+  if (Array.isArray(messages)) for (const message of messages) if (isPlainRecord(message) && ["system", "developer"].includes(String(message.role))) {
+    if (typeof message.content === "string") message.content = systemCwd(message.content);
+    else normalizeParts(message.content);
+  }
+  if (typeof obj.instructions === "string") obj.instructions = systemCwd(obj.instructions);
+  normalizeParts(objectFields(obj.systemInstruction).parts);
   const roles = Array.isArray(messages) ? messages.map(m => String(objectFields(m).role ?? objectFields(m).type ?? "input")).join(",") : "";
   const names = Array.isArray(tools) ? tools.map(t => String(objectFields(objectFields(t).function).name ?? objectFields(t).name ?? "")) : [];
   const stage = names.find(n => n.startsWith("submit_")) ?? names[0] ?? (path === "/v1/systemone" ? "jev" : "dialog");

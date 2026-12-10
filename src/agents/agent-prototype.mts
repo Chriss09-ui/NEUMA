@@ -51,6 +51,8 @@ import { AgentConnectionStore } from "./agent-connections.mjs";
 import { WebCapabilities, createWebTools, networkAllowed, WEB_RUNTIME_PROMPT, PUBLIC_CAPABILITY_VERSION } from "../runtime/web-capabilities.mjs";
 import { ApplicationService } from "../applications/application-service.mjs";
 import { readTaskArtifactBytes, readTaskArtifactSnapshot, registerTaskArtifact, removeTaskArtifact, saveTaskArtifact } from "../applications/task-artifacts.mjs";
+import { pageAcceptanceIssues } from "../applications/browser-check-contract.mjs";
+import { hashValue } from "../development/development-contract.mjs";
 import { validateApplicationManifest } from "../applications/application-contract.mjs";
 import { authorizeConfirmedRequirement, validateRequirementReceipt } from "../requirements/consultation.mjs";
 import { contentHash } from "../requirements/task-spec.mjs";
@@ -614,15 +616,23 @@ export class PrototypeAgents {
   }
 
   private async checkCandidatePage(record: DevelopmentRunRecord, snapshot: DevelopmentPackage["snapshot"], agent: AgentDefinition,
-    manifest: ApplicationManifest | null, signal: AbortSignal) {
+    manifest: ApplicationManifest | null, signal: AbortSignal, connectionProfile?: string) {
     const planned = record.plan?.application?.page;
-    if (planned && !manifest?.page) throw new InputError("冻结计划的托管页面缺少交付清单");
+    if ((planned || record.package?.pageAcceptanceVersion === 1) && !manifest?.page) throw new InputError("冻结计划的托管页面缺少交付清单");
     if (!manifest?.page) return null;
-    if (planned?.browserChecks !== undefined) {
-      if (manifest.page.browserChecks !== undefined && contentHash(manifest.page.browserChecks) !== contentHash(planned.browserChecks))
-        throw new InputError("候选页面浏览器检查与冻结计划不一致");
-      if (manifest.page.browserChecks === undefined)
-        manifest = validateApplicationManifest({ ...manifest, page: { ...manifest.page, browserChecks: planned.browserChecks } }, { snapshot });
+    const strict = record.package?.pageAcceptanceVersion === 1;
+    if (strict) {
+      const issue = pageAcceptanceIssues(manifest.page, manifest.actions, record.architecture.design.interaction?.assistant?.enabled === true)[0];
+      if (issue) throw new InputError(`候选清单缺少有效的 ${issue.field}。${issue.remedy}`);
+      if (!planned || hashValue(record.plan) !== record.planHash) throw new InputError("候选页面与冻结计划摘要不一致。");
+    } else if (planned?.browserChecks && manifest.page.browserChecks === undefined) {
+      // Previously issued packages could omit this array. Recover only the in-memory verification view.
+      manifest = validateApplicationManifest({ ...manifest, page: { ...manifest.page, browserChecks: planned.browserChecks } }, { snapshot, stored: true });
+    }
+    for (const field of ["browserChecks", "assistantCheck"] as const) {
+      if (!strict && planned?.[field] === undefined) continue;
+      if (contentHash(manifest.page![field] ?? null) !== contentHash(planned?.[field] ?? null))
+        throw new InputError(`候选页面 ${field} 与冻结计划不一致，请核对交付清单。`);
     }
     if (!matchesDevelopmentActivation(record, developmentActivationBinding(record), agent.id)
       || agent.developmentRef?.id !== record.id || agent.developmentRef.planHash !== record.planHash
@@ -632,6 +642,13 @@ export class PrototypeAgents {
     const candidate: ApplicationDescriptor = { agent, manifest, snapshot, record: readDevelopmentDeliveryRecord(record),
       architecture: { design: { interaction: record.architecture.design.interaction } }, deliveryVersion: record.id + ":" + snapshot.hash };
     return recordActivationBrowser({ candidate, packageId: record.package.id, executor: this.development.executor, services: this.services,
+      openAssistantSession: async options => {
+        const bindings = await this.connections.snapshot(agent.id, connectionProfile ? { profile: connectionProfile } : {});
+        const config = await this.connections.modelConfig(bindings, this.config);
+        if (!config.llmConfigured) throw new InputError("候选助手没有可用的工作模型配置。");
+        return this.sessionFactory({ ...options, config, systemPrompt: runtimeInstructions(agent.instructions, options.customTools?.[0]?.name),
+          beforeModelRequest: () => this.connections.resolveKind(bindings, "model") });
+      },
       fileHost: options => this.activationBusinessHost(options), signal }, this.storage, this.browserVerifier);
   }
 
@@ -728,7 +745,7 @@ export class PrototypeAgents {
         && !isHostDeliveryCapability(item.id, architecture!.runtimeCapabilities)).map((item) => item.id), application ? "run_application_action" : "run_developed_workflow"],
       revision: prior?.developmentRef?.id === record.id && prior.developmentRef!.codeHash === snapshot.hash ? prior.revision : (prior?.revision ?? 0) + 1,
       createdAt: prior?.createdAt ?? now, updatedAt: now };
-    const browserCheck = await this.checkCandidatePage(record, snapshot, agent, manifest, signal);
+    const browserCheck = await this.checkCandidatePage(record, snapshot, agent, manifest, signal, connectionProfile);
     signal.throwIfAborted();
     if (browserCheck && !browserCheck.browserVerified)
       return { delivery: "blocked", summary: browserCheck.summary, runtimeCheck: browserCheck, reason: "activation_browser_failed" };
@@ -907,7 +924,7 @@ export class PrototypeAgents {
       if (record?.status !== "completed" || !["ready", "needs_connection"].includes(record.delivery)) throw new InputError("这个版本没有通过交付验收");
       const snapshot = await this.development.workspace.validateSnapshot(record.package!.snapshot, id);
       const manifest = validateApplicationManifest(record.package!.application!, { snapshot, stored: true });
-      const browserCheck = await this.checkCandidatePage(record, snapshot, saved.agent, manifest, activeSignal);
+      const browserCheck = await this.checkCandidatePage(record, snapshot, saved.agent, manifest, activeSignal, saved.connectionProfile);
       activeSignal.throwIfAborted();
       if (browserCheck && !browserCheck.browserVerified)
         throw Object.assign(new InputError(browserCheck.summary), { reason: "activation_browser_failed", evidenceId: browserCheck.evidenceId });

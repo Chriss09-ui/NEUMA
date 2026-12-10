@@ -6,6 +6,7 @@ import { objectFields, isPlainRecord, isInteger } from "../runtime/type-boundary
 interface ManifestDiagnostic { path: string; reason: string; remedy: string; [key: string]: unknown }
 import { Ajv } from "ajv";
 import { isDeepStrictEqual } from "node:util";
+import { pageAcceptanceIssues } from "../applications/browser-check-contract.mjs";
 import { validateApplicationManifest, validateValueSchema, VALUE_SCHEMA_RULES } from "../applications/application-contract.mjs";
 import { validateServiceManifest, SERVICE_MANIFEST_SCHEMA, SERVICE_CAPABILITIES } from "../services/service-contract.mjs";
 import { SERVICE_HOSTS, SERVICE_LANGUAGES } from "../services/service-runtime-options.mjs";
@@ -97,7 +98,7 @@ function packageBase(language: string) {
     sha256: "0".repeat(64), filename };
 }
 
-export function diagnoseApplicationManifest(value: unknown, { root = "plan.application", schema, plan, snapshot, allowUnverified = true, limit = 64 }: { root?: string; schema?: ToolSchema | undefined; plan?: { entrypoint?: unknown; runtime?: unknown } | undefined; snapshot?: ApplicationSnapshot | undefined; allowUnverified?: boolean; limit?: number } = {}) {
+export function diagnoseApplicationManifest(value: unknown, { root = "plan.application", schema, plan, snapshot, assistantEnabled, allowUnverified = true, limit = 64 }: { root?: string; schema?: ToolSchema | undefined; assistantEnabled?: boolean | undefined; plan?: { entrypoint?: unknown; runtime?: unknown } | undefined; snapshot?: ApplicationSnapshot | undefined; allowUnverified?: boolean; limit?: number } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 128) throw new TypeError("应用诊断额度无效");
   const issues: ManifestDiagnostic[] = [], seen = new Set<string>(); let total = 0, nodes = 0;
   const add = (path: string, reason: string, extra: UnknownRecord | undefined = {}) => {
@@ -108,6 +109,8 @@ export function diagnoseApplicationManifest(value: unknown, { root = "plan.appli
       : "修正应用索引骨架中该字段，保持公开契约、服务与实际交付一致；不要修改用例掩盖骨架错误。"), ...extra });
   };
   if (!ordinaryJson(value)) { add(root, "application_invalid"); return { valid: false, issues, total, retained: issues.length, truncated: false }; }
+  if (plan && plain(value)) for (const { field, reason, remedy } of pageAcceptanceIssues(value.page, value.actions, assistantEnabled))
+    add(`${root}.page.${field}`, reason, { remedy });
   const structural = (current: unknown, definition: ToolSchema | undefined, path: string) => {
     if (!definition) return;
     let validate = validators.get(definition); if (!validate) { validate = ajv.compile(definition); validators.set(definition, validate); }
@@ -228,7 +231,7 @@ export function diagnoseApplicationManifest(value: unknown, { root = "plan.appli
   if (value.page !== null) {
     const page = objectFields(value.page), pagePath = `${root}.page`;
     const probeHash = allowUnverified ? "" : "0".repeat(64);
-    fields(value.page, ["entrypoint", "resources", ...(page && Object.hasOwn(page, "browserChecks") ? ["browserChecks"] : [])], pagePath);
+    fields(value.page, ["entrypoint", "resources", ...(page && Object.hasOwn(page, "browserChecks") ? ["browserChecks"] : []), ...(Object.hasOwn(page, "assistantCheck") ? ["assistantCheck"] : [])], pagePath);
     try { validateApplicationManifest({ ...application(), page: { entrypoint: page?.entrypoint,
       resources: [{ path: page?.entrypoint, sha256: "" }] } }, { allowUnverified: true }); }
     catch { add(`${pagePath}.entrypoint`, "page_entrypoint_invalid", { expectedExtensions: [".html"] }); }

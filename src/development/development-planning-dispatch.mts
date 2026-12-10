@@ -7,6 +7,7 @@ import { networkAllowed } from "../runtime/web-capabilities.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { activationBusinessAcceptanceItems } from "../verification/acceptance-contract.mjs";
 import { PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, hashValue, nextReadyDevelopmentTask, validatePlan, validatePlanningFragment } from "./development-contract.mjs";
+import { pageAcceptanceIssues } from "../applications/browser-check-contract.mjs";
 import { FIXTURE_LIMITS } from "./development-fixtures.mjs";
 import { CASE_MATERIAL_BYTES, planningCaseAllowances } from "./development-planning-capacity.mjs";
 import { PLAN_ARTIFACT_LIMITS } from "./development-artifacts.mjs";
@@ -30,9 +31,10 @@ function savedOutlines(ctx: DevelopmentContext) {
     .filter(update => update.path === "/parts/outline").map(update => update.value as Outline) ?? []);
 }
 
-function outlineResponsibilities(outline: Outline) {
+function outlineResponsibilities(outline: Outline, priorPageFields: string[] = []) {
   const copy = structuredClone(outline), application = copy.plan.application!;
   // Explanatory prose follows the interface revision; assignments and executable configuration remain bound.
+  if (application.page) for (const field of priorPageFields) Reflect.deleteProperty(application.page, field);
   Reflect.deleteProperty(copy.plan, "summary");
   for (const task of copy.plan.tasks) {
     Reflect.deleteProperty(task, "title"); Reflect.deleteProperty(task, "description");
@@ -107,7 +109,10 @@ export function validatePlanningOutline(input: unknown, architecture: Developmen
   const outline = input as Outline;
   if (Buffer.byteLength(JSON.stringify(outline)) > 1024 * 1024) throw new InputError("规划骨架超过1 MiB，请缩小重复说明。");
   const plan = validatePlanningFragment({ ...outline.plan, cases: [] }, { architecture });
-  if (previous && outlineResponsibilities(previous) !== outlineResponsibilities(outline)) throw new PlanningInputConflict([{
+  const earlierPage = previous?.plan.application?.page;
+  const missing = earlierPage ? pageAcceptanceIssues(earlierPage, previous!.plan.application!.actions, architecture.design.interaction?.assistant?.enabled === true)
+    .filter(issue => earlierPage[issue.field] === undefined).map(issue => issue.field) : [];
+  if (previous && outlineResponsibilities(previous, missing) !== outlineResponsibilities(outline, missing)) throw new PlanningInputConflict([{
     path: "plan", reason: "planning_scope_changed", remedy: "本轮可修正输入输出契约、摘要、标题和任务说明；保留任务编号、依赖、动作、文件授权、运行配置和验收分配，避免使已收分组失去归属。" }]);
   checkPlanningInputAdmission(plan, architecture);
   if (new Set(plan.tasks.flatMap(task => task.files)).size > 200) throw new InputError("任务授权文件合计不能超过200个。");

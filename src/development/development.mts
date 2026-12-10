@@ -68,10 +68,11 @@ import { SERVICE_MANIFEST_SCHEMA } from "../services/service-contract.mjs";
 import { TEST_FIXTURE_SCHEMA, FIXTURE_LIMITS } from "./development-fixtures.mjs";
 import { serviceErrorMessage } from "../services/service-errors.mjs";
 import { DevelopmentStore } from "./development-store.mjs";
+import { pageAcceptanceIssues } from "../applications/browser-check-contract.mjs";
 import { DevelopmentWorkspace } from "./development-workspace.mjs";
 import { DevelopmentExecutor } from "./development-executor.mjs";
 import { PLAN_PROMPT, CODE_PROMPT, REVIEW_PROMPT, developmentNodePrompt, developmentPartGuide } from "./development-prompts.mjs";
-import { compactDevelopmentContext, developmentContextMessage, restoreDevelopmentContext, createContextReadTool } from "./development-context.mjs";
+import { compactDevelopmentContext, developmentContextMessage, ownsPageResources, withPageAcceptance, restoreDevelopmentContext, createContextReadTool } from "./development-context.mjs";
 import { developmentCaseFacts } from "./development-case-facts.mjs";
 import { bindApplicationManifest, VALUE_SCHEMA_DESCRIPTION } from "../applications/application-contract.mjs";
 import { WebCapabilities, createWebTools, WEB_RUNTIME_PROMPT, networkAllowed } from "../runtime/web-capabilities.mjs";
@@ -325,7 +326,12 @@ export class DevelopmentController {
     const freshWorkspace = filePlan && ctx.planningWorkspace?.empty === true;
     const submitSchema = filePlan ? { type: "object", properties: { indexPath: { type: "string", minLength: 1, maxLength: 500,
       description: "独立规划目录内的 JSON 索引相对路径；计划和用例已用 write/edit 保存" } }, required: ["indexPath"], additionalProperties: false } : resultSchema;
-    const handle = { kind, submitName: name, accepting: false, submitted: false, result: undefined, counter, limit, failed: false, turnsInPrompt: 0, disposed: false, submissionCalls: new Map<string, { value: unknown; recorded: boolean }>(),
+    const pageTask = ctx.record.tasks?.find(task => task.id === ctx.record.currentTaskId);
+    const hostedPage = ctx.record.architecture.design.interaction?.page === true
+      && !(kind === "planner" && submission && !submission.schema.properties?.plan)
+      && (kind !== "developer" && !(kind === "reviewer" && ctx.record.pendingReview?.mode === "task")
+        || ownsPageResources(pageTask, ctx.record.plan?.application?.page));
+    const handle = { kind, hostedPage, submitName: name, accepting: false, submitted: false, result: undefined, counter, limit, failed: false, turnsInPrompt: 0, disposed: false, submissionCalls: new Map<string, { value: unknown; recorded: boolean }>(),
       compactionAllowed: compaction !== false && kind === "developer",
       ...(submission ? { nodeGuide: developmentPartGuide(kind, name, submission.instruction) } : {}) } as DevelopmentHandle;
     const planningBlocker = kind === "planner" && blocker !== false ? createDevelopmentPlanningBlocker(ctx.record, {
@@ -409,7 +415,7 @@ export class DevelopmentController {
       return issues;
     };
     const submit: NeumaTool = { name, label: "提交阶段结果", description: "提交经过结构校验的阶段结果；提交不表示整体通过。",
-      parameters: kind === "planner" && !filePlan ? developmentExecutionInputSchema(submitSchema, executionConfig) : submitSchema,
+      parameters: kind === "planner" && !filePlan ? developmentExecutionInputSchema(submitSchema, executionConfig, ctx.record.architecture.design.interaction) : submitSchema,
       ...(kind === "planner" && !filePlan ? { prepareArguments: (input: unknown) => applyDevelopmentExecution(input, resultSchema, executionConfig) } : {}),
       executionMode: "sequential" as const, execute: async (_id: string, value: unknown) => {
         this.guard(ctx);
@@ -571,7 +577,7 @@ export class DevelopmentController {
       if (toolName === name && kind === "planner" && !filePlan) args = applyDevelopmentExecution(args, resultSchema, executionConfig);
       const structural = toolInputValidation(args, tool.parameters as ToolSchema, { root: toolName === name ? root : toolName });
       if (structural.valid) return;
-      const issues = toolName === name ? submissionIssues(args, submitSchema, { root, sdk: true })
+      const issues = toolName === name ? submissionIssues(args, submitSchema, { root, sdk: true, architecture: ctx.record.architecture })
         : planningToolIssues(args, tool.parameters as ToolSchema, toolName);
       const boundIssue = (entry: SubmissionIssue): SubmissionIssue => {
         const result = { ...entry };
@@ -595,7 +601,7 @@ export class DevelopmentController {
     handle.session = await this.sessionFactory({ config: this.config, cwd: await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id),
       reasoningMode: kind === "reviewer" ? "off" : "auto",
       dataDir: await this.storage.directory(ctx.record.agentId, "", { create: true }),
-      systemPrompt: developmentNodePrompt(kind, ctx.record.architecture.design?.interaction?.page === true)
+      systemPrompt: developmentNodePrompt(kind, hostedPage, ctx.record.architecture.design.interaction?.assistant?.enabled === true, ctx.record.pendingReview?.mode)
         + "\n" + developmentExecutionGuide(executionConfig)
         + (submission ? "\n本次分派优先规则：" + submission.instruction : "")
         + (webTools.length ? "\n" + WEB_RUNTIME_PROMPT : "")
@@ -679,17 +685,17 @@ export class DevelopmentController {
     this.guard(ctx);
     handle.checkToolInputs?.();
     ctx.lastRole = handle.kind;
-    handle.payload = clone({ ...payload, ...(handle.planningBlocker ? { planningBlockerContract: handle.planningBlocker } : {}) });
+    handle.payload = clone({ ...withPageAcceptance(payload, handle.kind), ...(handle.planningBlocker ? { planningBlockerContract: handle.planningBlocker } : {}) });
     const executionConfig = developmentExecutionConfig(ctx.record.architecture);
     handle.payload.executionConfig = executionConfig;
     handle.payload.runtime ??= executionConfig.runtime;
     if (handle.payload.planSchema) handle.payload.planSchema = withTestCapabilityGuide(withAssertionPathGuide(
-      developmentExecutionInputSchema(handle.payload.planSchema as ToolSchema, executionConfig)));
+      developmentExecutionInputSchema(handle.payload.planSchema as ToolSchema, executionConfig, ctx.record.architecture.design.interaction)));
     if (handle.payload.serviceManifestSchema) {
       if (executionConfig.runtime === "managed-service") handle.payload.serviceManifestSchema = developmentServiceInputSchema(handle.payload.serviceManifestSchema as ToolSchema, executionConfig);
       else delete handle.payload.serviceManifestSchema;
     }
-    handle.payload.testCapabilities = developmentTestCapabilities();
+    handle.payload.testCapabilities = developmentTestCapabilities({ hostedPage: handle.hostedPage });
     handle.payload.roleGuide = handle.nodeGuide ?? { planner: PLAN_PROMPT, developer: CODE_PROMPT, reviewer: REVIEW_PROMPT }[handle.kind];
     if (ctx.record.architecture.platformSnapshot) handle.payload.platformGuide = renderPlatformRules(ctx.record.architecture.platformSnapshot,
       { runtimeCapabilities: ctx.record.architecture.runtimeCapabilities });
@@ -1218,7 +1224,7 @@ export class DevelopmentController {
         throw new Stop("已评审方案只使用现有工具，应返回架构层核对交付方式；当前代码和进度已保留。", "blocked",
           { stage: "architecture", phase: "intake", reason: "development_not_required" });
       if (resume && ctx.record.plan) {
-        validatePlan(ctx.record.plan, { architecture });
+        validatePlan(ctx.record.plan, { architecture, stored: true });
         if (ctx.record.planHash !== hashValue(ctx.record.plan)) throw new InputError("研发计划与保存摘要不一致，不能恢复旧会话或验收状态");
         for (const task of ctx.record.tasks.filter((item) => !item.integration)) {
           const definition = ctx.record.plan!.tasks.find((item) => item.id === task.id);
@@ -1229,6 +1235,18 @@ export class DevelopmentController {
         if (ctx.record.planningArtifact && !ctx.record.needsReplan) {
           const frozen = await this.artifacts.validateSnapshot(ctx.record.planningArtifact, ctx.record.agentId);
           if (hashValue(frozen.plan) !== ctx.record.planHash) throw new InputError("研发规划材料与冻结计划不一致");
+        }
+      }
+      const sourcePlan = ctx.record.pendingPlan?.plan ?? ctx.record.plan;
+      if (resume && !ctx.record.package && sourcePlan?.application?.page) {
+        const issues = pageAcceptanceIssues(sourcePlan.application.page, sourcePlan.application.actions, architecture.design.interaction?.assistant?.enabled === true);
+        if (issues.length) {
+          if (ctx.record.pendingPlan && hashValue(sourcePlan) !== ctx.record.pendingPlan.planHash)
+            throw new InputError("待评审计划与保存摘要不一致，不能恢复。");
+          ctx.record.feedback = { ...ctx.record.feedback, rejectedPlan: sourcePlan, reason: issues.map(issue => issue.remedy).join(" ") };
+          ctx.record.needsReplan = true;
+          ctx.record.pendingPlan = null;
+          await this.save(ctx);
         }
       }
       await this.workspace.create(ctx.record.agentId, ctx.record.id);
@@ -1309,7 +1327,8 @@ export class DevelopmentController {
         ctx.record.package = { id: `pkg_${randomUUID()}`, buildId: ctx.record.id, architectureRef: ctx.record.architectureRef, codeHash: snapshot.hash,
           planHash: ctx.record.planHash!, entrypoint: ctx.record.plan!.entrypoint, runtime: ctx.record.plan!.runtime, snapshot,
           ...(["node-action", "managed-service"].includes(ctx.record.plan!.runtime) ? { protocolVersion: ctx.record.plan!.application!.protocolVersion,
-            application: bindApplicationManifest(ctx.record.plan!.application, snapshot, [result.report.id]) } : {}),
+            ...(ctx.record.plan!.application!.page ? { pageAcceptanceVersion: 1 as const } : {}),
+            application: bindApplicationManifest(ctx.record.plan!.application, snapshot, [result.report.id], ctx.record.architecture.design.interaction?.assistant?.enabled === true) } : {}),
           verificationId: result.report.id, ...(ctx.record.acceptanceLedger ? { acceptanceLedger: clone(ctx.record.acceptanceLedger) } : {}) };
         (ctx.record.deliveries ??= []).push({ package: clone(ctx.record.package!), status: "verified" });
         await this.save(ctx);

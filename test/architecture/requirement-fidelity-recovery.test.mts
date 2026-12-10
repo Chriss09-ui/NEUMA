@@ -359,7 +359,7 @@ test("full-v2实际wire使用ID selector，原生成功回执恢复canonical证�
     assert.ok(recordArray(message.contextIndex).some((item) => item.section === "deferredVerifications" && item.delivery === "paged"));
     assert.ok(schema.properties.restrictions!.items.anyOf.some((item) => item.properties?.claimRef));
     const system = body.messages.filter((item) => item.role === "system").map((item) => textOf(item.content)).join("\n");
-    assert.match(system, /原本合法输入被候选排除/u); assert.match(system, /合法延期至development/u);
+    assert.match(system, /原本合法输入被候选排除/u); assert.match(system, /安排在研发或激活阶段/u);
     const value = fidelityResult(message, "narrowed");
     assert.deepEqual(Object.keys(value.restrictions[0]!).sort(), ["candidatePath", "claimRef", "reason"]);
     assert.deepEqual(value.restrictions![0]!.claimRef, { source: "requirements", requirementId: recordArray(message.requirements)[0]!.id });

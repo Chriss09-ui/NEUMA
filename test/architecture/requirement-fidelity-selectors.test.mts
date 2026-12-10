@@ -37,7 +37,7 @@ test("full-v2的ID短行通过实际SDK校验，只保存明确选择的位置�
     assert.deepEqual(options.customTools!.map(({ name }) => name), ["submit_requirement_fidelity", "read_model_context", "read_architecture_file"]);
     assert.match(options.systemPrompt!, /原本合法输入被候选排除、用户被要求新增资料或确认义务、原承诺输出或覆盖程度被减少/u);
     assert.match(options.systemPrompt!, /实现选择、无损协议包装、系统自选验收见证、系统承担的技术证明义务，本身不构成用户新限制/u);
-    assert.match(options.systemPrompt!, /合法延期至development的验证，不因尚未执行就自动判unproven或narrowed/u);
+    assert.match(options.systemPrompt!, /研发或激活阶段的验证.*不因尚未执行就自动判unproven或narrowed/u);
     assert.match(options.systemPrompt!, /不继承主设计者或主评审者的pass/u);
     assert.doesNotMatch(options.systemPrompt!, /已知不成立的验收约束判narrowed/u);
     assert.deepEqual(await callFixture(options.rawInputValidators![tool!.name]!,undefined,[{ args: value, toolCallId: "wire" }]), { valid: true });

@@ -1,3 +1,4 @@
+import { withPageAcceptance } from "../../src/development/development-context.mjs";
 import { fixtureJsonObject, fixtureString } from "../helpers/http-model.mjs";
 import { recordArray, callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
@@ -51,6 +52,19 @@ test("开发首包只给当前任务及依赖接口，完整回归和指南仍�
   assert.equal(JSON.parse((await call(tool, { section: "planSchema", pointer: "/properties/cases/description" })).text), "用例结构");
   assert.deepEqual(payload, original);
   assert.ok(JSON.stringify(packet).length <= 24000);
+});
+
+test("页面验收只直接投给拥有资源的开发任务及整合任务，后台仍有动作契约", () => {
+  const checks = { browserChecks: [{ kind: "click", selector: "#run" }, { kind: "assert-visible", selector: "#result" }],
+    assistantCheck: { prompt: "解释当前结果" } };
+  const app = { page: { entrypoint: "ui.html", resources: [{ path: "ui.html" }, { path: "view.mjs" }], ...checks }, actions: [{ id: "analyze" }] };
+  for (const task of [{ files: ["actions.mjs"] }, { files: ["view.mjs"] }, { files: [], integration: true }]) {
+    const payload = withPageAcceptance({ task, application: app }, "developer");
+    const packet = JSON.parse(developmentContextMessage(payload, 16000, { kind: "developer" }).message);
+    assert.deepEqual(packet.application.actions, app.actions);
+    if (task.files[0] === "actions.mjs") assert.doesNotMatch(JSON.stringify(packet), /browserChecks|assistantCheck|pageAcceptance/);
+    else assert.deepEqual(packet.pageAcceptance, checks);
+  }
 });
 
 test("用例组首包只带本组任务、验收和当前接口，其他设计仍能按需读取", async () => {

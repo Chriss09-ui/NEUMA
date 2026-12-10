@@ -1,3 +1,4 @@
+import { disclosureChecks } from "../helpers/activation-browser.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import type { DevelopmentCase } from "../../src/contracts/development.mjs";
 import test from "node:test";
@@ -11,7 +12,7 @@ function setup(version: number) {
   const action = { id: "run", title: "执行", inputSchema: empty, outputSchema: empty, connectionIds: [] };
   const architecture = { requirements: [{ id: "goal" }], design: { acceptance: [{ id: "works" }] } };
   const plan = { schemaVersion: version, summary: "验证用例结构", runtime: "node-action", entrypoint: "actions.mjs",
-    application: { protocolVersion: 2, runtime: "node-action", entrypoint: "actions.mjs", page: { entrypoint: "index.html", resources: [{ path: "index.html", sha256: "" }] },
+    application: { protocolVersion: 2, runtime: "node-action", entrypoint: "actions.mjs", page: { entrypoint: "index.html", browserChecks: disclosureChecks(), resources: [{ path: "index.html", sha256: "" }] },
       actions: [action], stateVersion: 1, evidenceIds: [] },
     tasks: [{ id: "task", title: "执行", description: "实现实际功能", requirementIds: ["goal"], acceptanceIds: ["works"], dependsOn: [], files: ["actions.mjs", "index.html", "checks/page.mjs"] }],
     cases: [actionCase()] as DevelopmentCase[] };

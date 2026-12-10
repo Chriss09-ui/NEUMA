@@ -1,7 +1,7 @@
 import type { ApplicationAction, ApplicationManifest, ApplicationSnapshot, ValueKind, ValueSchema } from "../contracts/application.mjs";
 import type { JsonValue, UnknownRecord } from "../contracts/json.mjs";
 import { isPlainRecord as plain, isArray, isInteger } from "../runtime/type-boundary.mjs";
-import { validBrowserChecks } from "./browser-check-contract.mjs";
+import { pageAcceptanceIssues, validAssistantCheck, validBrowserChecks } from "./browser-check-contract.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { validateServiceManifest } from "../services/service-contract.mjs";
@@ -124,7 +124,9 @@ export function validateApplicationManifest(value: unknown, { snapshot, allowUnv
   if (files && !files.has(entrypoint)) fail("后端入口不在验收快照中");
   if (value.page !== null) {
     const hasChecks = plain(value.page) && Object.hasOwn(value.page, "browserChecks");
-    fields(value.page, ["entrypoint", "resources", ...(hasChecks ? ["browserChecks"] : [])], "page");
+    const hasAssistant = plain(value.page) && Object.hasOwn(value.page, "assistantCheck");
+    fields(value.page, ["entrypoint", "resources", ...(hasChecks ? ["browserChecks"] : []), ...(hasAssistant ? ["assistantCheck"] : [])], "page");
+    if (hasAssistant && !validAssistantCheck(value.page.assistantCheck)) fail("page.assistantCheck 对话验收结构无效");
     if (hasChecks && !validBrowserChecks(value.page.browserChecks)) fail("page.browserChecks 浏览器检查项无效");
     safePath(value.page.entrypoint);
     if (!/\.html$/.test(value.page.entrypoint as string) || !isArray(value.page.resources) || !value.page.resources.length || value.page.resources.length > 200) fail("页面入口或资源数量无效");
@@ -153,6 +155,7 @@ export function validateApplicationManifest(value: unknown, { snapshot, allowUnv
     if (!action) fail("page.browserChecks 引用了未声明的应用动作");
     validateActionInput(action, check.input);
   }
+  if (page?.assistantCheck?.expectAction && !actions.some(action => action.id === page.assistantCheck!.expectAction)) fail("page.assistantCheck.expectAction 引用了未声明的应用动作");
   const publicOperations = service?.operations.filter((operation) => operation.visibility !== "internal");
   if (service && service.dataVersion !== value.stateVersion) fail("服务数据版本与应用状态版本必须一致");
   if (service && (publicOperations!.length !== value.actions.length || publicOperations!.some((operation) => {
@@ -166,8 +169,10 @@ export function validateApplicationManifest(value: unknown, { snapshot, allowUnv
   return structuredClone(value) as ApplicationManifest;
 }
 
-export function bindApplicationManifest(value: unknown, snapshot: ApplicationSnapshot, evidenceIds: string[]) {
+export function bindApplicationManifest(value: unknown, snapshot: ApplicationSnapshot, evidenceIds: string[], assistantEnabled?: boolean) {
   const manifest = validateApplicationManifest(value, { snapshot, allowUnverified: true });
+  const issue = pageAcceptanceIssues(manifest.page, manifest.actions, assistantEnabled)[0];
+  if (issue) fail(`page.${issue.field} ${issue.remedy}`);
   const files = new Map(snapshot.files.map((file) => [file.path, file]));
   if (manifest.page) manifest.page.resources = manifest.page.resources.map(({ path }) => ({ path, sha256: files.get(path)!.hash }));
   manifest.evidenceIds = [...evidenceIds];

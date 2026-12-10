@@ -1,3 +1,4 @@
+import { disclosureChecks, disclosurePage } from "../helpers/activation-browser.mjs";
 import { fixtureString } from "../helpers/http-model.mjs";
 import type { DevelopmentApplication, DevelopmentPlan, TestMock } from "../../src/contracts/development.mjs";
 import type { ValueSchema } from "../../src/contracts/application.mjs";
@@ -25,7 +26,7 @@ async function fixture(t: test.TestContext, source: string|NodeJS.ArrayBufferVie
   const root = await realpath(await mkdtemp(join(tmpdir(), "neuma-action-test-")));
   const codeDir = join(root, "code"); await mkdir(codeDir);
   await writeFile(join(codeDir, "actions.mjs"), source);
-  if (page) await writeFile(join(codeDir, "index.html"), '<!doctype html><title>Tool</title><button>Analyze</button>');
+  if (page) await writeFile(join(codeDir, "index.html"), disclosurePage);
   t.after(() => rm(root, { recursive: true, force: true }));
   const snapshot = await inspectDevelopmentCode(codeDir);
   return { root, codeDir, snapshot, entrypoint: "actions.mjs" };
@@ -42,7 +43,7 @@ async function native(t: test.TestContext) {
 
 test("v2 manifest binds resource bytes and evidence; action input rejects extra identities", async (t) => {
   const input = await fixture(t, "export const actions={}", { page: true });
-  const plan = { ...manifest(), page: { entrypoint: "index.html", resources: [{ path: "index.html", sha256: "" }] } };
+  const plan = { ...manifest(), page: { entrypoint: "index.html", browserChecks: disclosureChecks(), resources: [{ path: "index.html", sha256: "" }] } };
   const delivered = bindApplicationManifest(plan, input.snapshot, ["verification_1"]);
   assert.equal(delivered.page!.resources[0]!.sha256, input.snapshot.files.find((item) => item.path === "index.html")!.hash);
   assert.deepEqual(validateApplicationManifest(delivered, { snapshot: input.snapshot }), delivered);
@@ -54,7 +55,7 @@ test("v2 manifest binds resource bytes and evidence; action input rejects extra 
 
 test("page-only delivery retains an empty backend module without inventing public actions", async (t) => {
   const input = await fixture(t, "export const actions={};", { page: true });
-  const source = { ...manifest(), actions: [], page: { entrypoint: "index.html", resources: [{ path: "index.html", sha256: "" }] } };
+  const source = { ...manifest(), actions: [], page: { entrypoint: "index.html", browserChecks: disclosureChecks(), resources: [{ path: "index.html", sha256: "" }] } };
   const delivered = bindApplicationManifest(source, input.snapshot, ["page_checks"]);
   assert.deepEqual(validateApplicationManifest(delivered, { snapshot: input.snapshot }).actions, []);
   assert.throws(() => validateApplicationManifest({ ...delivered, page: null }, { snapshot: input.snapshot }), /动作清单/);

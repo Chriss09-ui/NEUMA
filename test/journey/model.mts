@@ -44,6 +44,7 @@ export function startJourneyModel(scenario: JourneyScenario) {
     }
     if (names.includes("open_agent_requirements")) return { name: "open_agent_requirements", args: { mode: "new" } };
     if (names.includes("submit_requirement_route")) return { name: "submit_requirement_route", args: { route: "continue", quote: "" } };
+    if (names.includes("run_application_action")) return undefined;
     const payload = fixtureJsonObject(first);
     if (Array.isArray(payload.requirements)) requirements = fixtureRequirements(payload.requirements);
     const design = designFor(requirements);

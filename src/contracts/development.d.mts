@@ -41,7 +41,7 @@ export interface DevelopmentArchitecture {
   draft?: {taskSpec?:RequirementDraft["taskSpec"];interaction?:Pick<NonNullable<RequirementDraft["interaction"]>,"operations">}; deferredVerifications?: { issues?: { requirementId: string; stage?: string }[] } | null | undefined;
   agentId?: string; version?: number; candidateHash?: string; sourceFingerprint?: string; platformHash?: string;
   requirements?: { id: string }[];
-  design?: { schemaVersion?: number; execution?: { language: string; hosting: string }; interaction?: { page?:boolean; operations?:boolean };
+  design?: { schemaVersion?: number; execution?: { language: string; hosting: string }; interaction?: { page?:boolean; operations?:boolean; assistant?: { enabled: boolean } };
     connections?: { id: string }[]; acceptance?: { id: string; requirementIds?: string[]; verification?: unknown }[] };
   runtimeCapabilities?: unknown; confirmedRequirementContext?: unknown;
 }

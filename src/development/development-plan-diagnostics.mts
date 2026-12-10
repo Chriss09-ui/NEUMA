@@ -257,7 +257,7 @@ export function diagnosePlanningPlan(input: unknown, schema: ToolSchema, { archi
   const application = objectFields(value.application);
   const service = objectFields(application.service);
   const operations = list(service.operations ?? application.actions).map(objectFields), fixtureBudget = { bytes: 0 };
-  if (Number(value?.schemaVersion) >= 2) for (const { path, reason, ...extra } of diagnoseApplicationManifest(value.application, { schema: schema.properties?.application, plan: value }).issues) add(path, reason, extra);
+  if (Number(value?.schemaVersion) >= 2) for (const { path, reason, ...extra } of diagnoseApplicationManifest(value.application, { schema: schema.properties?.application, plan: value, assistantEnabled: architecture?.design?.interaction && architecture.design.interaction.assistant?.enabled === true }).issues) add(path, reason, extra);
   for (const { test, index, source } of allCases) {
     const group = source === "activation" ? "activationCases" : "cases", path = `plan.${group}[${index}]`, task = byId.get(test?.taskId);
     if (safeId(test?.taskId) && !task) add(`${path}.taskId`, "invalid_reference", { referenceId: test.taskId });

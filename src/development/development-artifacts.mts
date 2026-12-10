@@ -32,6 +32,7 @@ import { validateActionInput } from "../applications/application-contract.mjs";
 import { resolveCaseValues, inputContractRejection } from "./development-fixtures.mjs";
 import { auditCaseMaterials, assertCaseMaterials } from "./development-test-material-audit.mjs";
 import { acceptanceCaseMatches, validateAcceptanceVerification } from "../verification/acceptance-contract.mjs";
+import { pageAcceptanceIssues } from "../applications/browser-check-contract.mjs";
 import { diagnoseApplicationManifest } from "./application-manifest-diagnostics.mjs";
 
 export const PLAN_ARTIFACT_LIMITS = Object.freeze({ fileBytes: 2 * 1024 * 1024,
@@ -85,10 +86,12 @@ function declaredIndexPath(schema: ToolSchema, pointer: string, missing?: string
   return { path, schema: current };
 }
 
-function indexIssues(value: unknown, schema: ToolSchema | undefined, file: string): PlanDiagnosticIssue[] {
+function indexIssues(value: unknown, schema: ToolSchema | undefined, file: string, assistantEnabled?: boolean): PlanDiagnosticIssue[] {
   const contract = indexContract(schema);
   if (!contract) return [];
-  const issues: PlanDiagnosticIssue[] = [];
+  const app = objectFields(objectFields(value).application);
+  const issues: PlanDiagnosticIssue[] = pageAcceptanceIssues(app.page, app.actions, assistantEnabled).map(({ field, reason, remedy }) =>
+    ({ path: "plan.application.page." + field, reason, remedy, source: { path: file } }));
   if (!contract.validate(value)) for (const error of contract.validate.errors ?? []) {
     const selected = declaredIndexPath(contract.schema, error.instancePath, error.params?.missingProperty);
     const rule = ["required", "type", "enum", "const", "minItems", "maxItems", "additionalProperties", "minLength", "maxLength", "pattern", "anyOf"].includes(error.keyword) ? error.keyword : "schema";
@@ -381,7 +384,7 @@ function diagnoseBundle(source: PlanningSource, indexPath: string, { schema, arc
     catch (error) { add(field, "planning_material_json", { source: location, ...(jsonLocation(error, text) ? { location: jsonLocation(error, text) } : {}), remedy: "修正该文件的JSON语法；其他可读取材料仍已独立检查。" }); }
   };
   const rawIndex = parse(indexPath, "planningFiles.index"), index = objectFields(rawIndex);
-  const skeletonIssues = rawIndex === undefined ? [] : indexIssues(rawIndex, schema, indexPath);
+  const skeletonIssues = rawIndex === undefined ? [] : indexIssues(rawIndex, schema, indexPath, architecture?.design?.interaction?.assistant?.enabled);
   initialIssues.push(...skeletonIssues);
   let plan;
   if (!rawIndex || typeof rawIndex !== "object" || Array.isArray(rawIndex) || Object.hasOwn(index, "cases") || Object.hasOwn(index, "activationCases") || !Array.isArray(index.caseFiles)
@@ -513,7 +516,7 @@ function checkCaseDraft(source: PlanningSource, path: string, cases: Development
   };
   if (indexes.length !== 1) reject([{ path: "planningFiles.index", reason: "planning_index_required",
     remedy: "先保存完整任务与应用契约骨架，并让唯一索引的caseFiles引用本文件；不要先生成大量脱离动作契约的用例。" }]);
-  const skeletonIssues = indexIssues(indexes[0]!.value, schema, indexes[0]!.file);
+  const skeletonIssues = indexIssues(indexes[0]!.value, schema, indexes[0]!.file, architecture.design?.interaction?.assistant?.enabled);
   if (skeletonIssues.length) reject(skeletonIssues);
   checkedIndex = indexes[0]!.value as PlanIndex & { tasks: DevelopmentTask[]; application: DevelopmentApplication; runtime: string };
   const { caseFiles, activationCaseFiles, ...ordinary } = indexes[0]!.value;
@@ -522,7 +525,7 @@ function checkCaseDraft(source: PlanningSource, path: string, cases: Development
   const caseField = indexes[0]!.caseField, caseSchema = schema.properties?.[caseField];
   if (!caseSchema || !caseAjv.compile({ ...caseSchema, minItems: 0 })(cases)) reject([{ path: `planningFiles.${caseField}`,
     reason: "case_schema_invalid", source: { path }, remedy: "用例批次须符合其索引分组的公开结构；激活专用用例不要求taskId，只绑定host-business。" }]);
-  const applicationDiagnostic = diagnoseApplicationManifest(skeleton.application, { schema: schema.properties?.application, plan: skeleton });
+  const applicationDiagnostic = diagnoseApplicationManifest(skeleton.application, { schema: schema.properties?.application, plan: skeleton, assistantEnabled: architecture.design?.interaction && architecture.design.interaction.assistant?.enabled === true });
   const issues: PlanDiagnosticIssue[] = [], fixtureBudget = { bytes: 0 }, actionList = skeleton.application.service?.operations ?? skeleton.application.actions;
   for (const [localIndex, entry] of cases.entries()) {
     const location = { path, localIndex, caseId: entry.id }, casePath = `planningFiles.${caseField}[${localIndex}]`;
@@ -606,7 +609,7 @@ async function freezeBundle(source: PlanningSource, parent: string, signal?: Abo
 
 export class DevelopmentArtifacts {
   storage: Pick<AgentStorage, "directory">;
-  indexContracts: Map<string, { schema: ToolSchema; paths: Set<string>; executionConfig?: DevelopmentExecutionConfig }>;
+  indexContracts: Map<string, { schema: ToolSchema; paths: Set<string>; assistantEnabled?: boolean; executionConfig?: DevelopmentExecutionConfig }>;
   constructor({ dataDir, storage }: { dataDir?: string; storage?: Pick<AgentStorage, "directory"> }) {
     if (!dataDir && !storage) throw new InputError("缺少研发存储目录");
     this.storage = storage ?? new AgentStorage({ dataDir: dataDir! });
@@ -620,8 +623,10 @@ export class DevelopmentArtifacts {
       bound = { schema, paths: new Set(["index.json"]) }; this.indexContracts.set(root, bound);
     }
     if (indexPath !== undefined) bound.paths.add(planPath(indexPath));
-    if (architecture?.design && (architecture.design.schemaVersion !== undefined || !schema.properties?.schemaVersion))
+    if (architecture?.design && (architecture.design.schemaVersion !== undefined || !schema.properties?.schemaVersion)) {
+      bound.assistantEnabled = architecture.design?.interaction?.assistant?.enabled === true;
       bound.executionConfig = developmentExecutionConfig(architecture);
+    }
   }
 
   async directory(agentId: string, id: string, { create = true } = {}) {
@@ -659,7 +664,7 @@ export class DevelopmentArtifacts {
           if (JSON.stringify(assembled) !== JSON.stringify(value)) savedContent = JSON.stringify(assembled, null, 2) + "\n";
           value = assembled;
         }
-        const issues = indexIssues(value, bound.schema, file);
+        const issues = indexIssues(value, bound.schema, file, bound.assistantEnabled);
         if (issues.length) throw rejectIndex(issues);
       }
     }

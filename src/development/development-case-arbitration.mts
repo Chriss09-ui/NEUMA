@@ -26,7 +26,7 @@ function revisedPlan(record: DevelopmentRunRecord, caseId: string, decision: Cas
   const patch = validateRepairResult({ baseHash: hashValue(original), issueIds: [caseId], summary: decision.reason, updates: decision.updates },
     { issueIds: [caseId], paths }, original);
   const corrected = applyRepairUpdates(original, patch.updates);
-  const candidate = validatePlan({ ...plan, cases: plan.cases.map((test, i) => i === index ? corrected : test) }, { architecture: record.architecture });
+  const candidate = validatePlan({ ...plan, cases: plan.cases.map((test, i) => i === index ? corrected : test) }, { architecture: record.architecture, stored: true });
   if (candidate.cases[index]!.assertions.length < original.assertions.length) throw new InputError("用例订正须保留原断言覆盖。");
   const unchanged = { ...candidate, cases: candidate.cases.map((row, i) => i === index ? plan.cases[index]! : row) };
   if (hashValue(unchanged) !== record.planHash) throw new InputError("局部修订改变了争议用例以外的冻结内容。");

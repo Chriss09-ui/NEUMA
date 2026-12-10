@@ -63,15 +63,26 @@ export function developmentServiceInputSchema(schema: ToolSchema, config: Develo
 }
 
 /** Keep the saved group contract unchanged; specialize only its delivery to the model. */
-export function developmentExecutionInputSchema(schema: ToolSchema, config: DevelopmentExecutionConfig): ToolSchema {
+export function developmentExecutionInputSchema(schema: ToolSchema, config: DevelopmentExecutionConfig,
+  interaction?: NonNullable<DevelopmentArchitecture["design"]>["interaction"]): ToolSchema {
   if (schema.properties?.plan?.properties?.runtime) return { ...schema, properties: { ...schema.properties,
-    plan: developmentExecutionInputSchema(schema.properties.plan, config) } };
+    plan: developmentExecutionInputSchema(schema.properties.plan, config, interaction) } };
   if (!schema.properties?.runtime) return schema;
   const result = supplied(schema, { runtime: config.runtime, ...(config.schemaVersion !== undefined ? { schemaVersion: config.schemaVersion } : {}) });
   if (config.protocolVersion !== undefined && result.properties?.application) {
     const application = supplied(result.properties.application, { runtime: config.runtime, protocolVersion: config.protocolVersion });
     if (config.runtime === "managed-service" && application.properties?.service)
       application.properties.service = developmentServiceInputSchema(application.properties.service, config);
+    const page = application.properties?.page?.anyOf?.find(option => option.type === "object");
+    if (page?.properties?.browserChecks && interaction?.page !== undefined) {
+      if (interaction.page) {
+        page.required = ["entrypoint", "resources", "browserChecks"];
+        page.properties.browserChecks.minItems = 2;
+        if (interaction.assistant?.enabled) page.required.push("assistantCheck");
+        else delete page.properties.assistantCheck;
+        application.properties!.page = page;
+      } else application.properties!.page = { type: "null" };
+    }
     result.properties.application = application;
   }
   return result;

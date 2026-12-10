@@ -274,7 +274,7 @@ function diagnoseSubmission(input: unknown, schema: ToolSchema, { root, error: e
     return diagnoseSubmission(raw.plan, schema.properties.plan, { root, error: errorInput, sdk, architecture });
   }
   if (root === "plan" && Number(raw.schemaVersion) >= 2 && Object.hasOwn(schema.properties ?? {}, "application")) {
-    const application = diagnoseApplicationManifest(raw.application, { schema: schema.properties?.application, plan: raw, limit: 12 });
+    const application = diagnoseApplicationManifest(raw.application, { schema: schema.properties?.application, plan: raw, assistantEnabled: architecture?.design?.interaction && architecture.design.interaction.assistant?.enabled === true, limit: 12 });
     if (!application.valid) return application.issues;
   }
   const structural = toolInputValidation(input, schema, { root });

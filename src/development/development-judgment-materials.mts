@@ -8,6 +8,8 @@ import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mj
 import { historicalDevelopmentTestCapabilities as developmentTestCapabilities, developmentTestCapabilities as currentTestCapabilities } from "./development-test-capabilities.mjs";
 import { hashValue } from "./development-contract.mjs";
 import { probeExcerpt, type ReviewProbeReceipt } from "./development-review-probe.mjs";
+import { ownsPageResources } from "./development-context.mjs";
+import { pageReviewGuide } from "./development-prompts.mjs";
 import type { DevelopmentReviewRound } from "./development-review-round.mjs";
 
 export interface JudgmentPayload { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; task?: TaskProgress | null;
@@ -485,6 +487,17 @@ function judgmentReviewRound(round: DevelopmentReviewRound | undefined, issue: I
     changedFiles: round.changedFiles && within(round.changedFiles.filter(path => files.has(path)), 768),
     priorBlockingIssues: within(prior.map(row => ({ id: row.id, kind: row.kind, taskIds: within(row.taskIds.filter(id => tasks.has(id)), 160),
       files: within(row.files.filter(path => files.has(path)), 256), description: probeExcerpt(row.description, 256), remedy: probeExcerpt(row.remedy, 192) })), 3000) };
+}
+
+export function pageJudgmentMaterials(state: ReturnType<typeof developmentJudgmentStateV6>, mode: string, payload: JudgmentPayload) {
+  const page = payload.plan.application!.page!;
+  if (mode === "task" && payload.task && !ownsPageResources(payload.task, page))
+    return { ...state, testCapabilities: currentTestCapabilities({ hostedPage: false }) };
+  const checks = { browserChecks: page.browserChecks, assistantCheck: page.assistantCheck };
+  const pageAcceptance = Buffer.byteLength(JSON.stringify(checks)) <= 4096 ? checks : {
+    stepCount: page.browserChecks?.length, assistant: page.assistantCheck?.expectAction ?? Boolean(page.assistantCheck),
+    notice: "此处仅列规模和助手职责，具体争议以 materials 中引用的冻结计划字段为准。" };
+  return { ...state, testCapabilities: currentTestCapabilities(), pageReview: pageReviewGuide(mode), pageAcceptance };
 }
 
 export function developmentJudgmentStateV6(ctx: DevelopmentContext, groupId: string, mode: string, issue: Issue, payload: JudgmentPayload,

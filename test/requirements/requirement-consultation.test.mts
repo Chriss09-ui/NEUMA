@@ -1175,6 +1175,9 @@ test("托管页面预审接受激活期实机与桥接检查，主观体验留�
   assert.deepEqual(validatePreflight({ ...assessment, issues: [runtime] }, hosted).issues, [runtime]);
 
   hosted.interaction!.assistant = { enabled: true, purpose: "解释当前选择" };
+  assert.doesNotThrow(() => validatePreflight({ ...assessment, issues: [{ ...manifest,
+    question: "在候选的隔离环境验证真实浮窗对话、同实例动作通知和页面更新。" }] }, hosted));
+  assert.throws(() => validatePreflight({ ...assessment, issues: [{ ...manifest, question: "激活时评估真实用户对话体验。" }] }, hosted), /实际验证阶段/);
   const decision = { issueId: manifest.id, owner: manifest.owner, stage: manifest.stage, status: "open", checks, reason: manifest.impact, evidence: [] };
   const real = scriptedPreflight([await assessmentWith([{ ...manifest, impact: visual.question }]), assessment, assessment,
     { decisions: [{ ...decision, reason: "激活时评估用户主观体验" }] }, { decisions: [decision] }], {

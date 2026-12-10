@@ -18,8 +18,9 @@ export const TEST_CAPABILITY_GUIDE = renderPlatformBoundaries() + mockGuidance;
 // v5 receipts bind the pre-existing guide byte for byte.
 const judgmentV5Guide = renderPlatformBoundaries({ includeDelivery: false, page: FROZEN_PAGE_JUDGMENT_BOUNDARY }) + mockGuidance;
 
-export function developmentTestCapabilities({ frozenJudgmentV5 = false } = {}) {
-  return { mockableTools: [...ACTION_CAPABILITIES], guide: frozenJudgmentV5 ? judgmentV5Guide : TEST_CAPABILITY_GUIDE };
+export function developmentTestCapabilities({ frozenJudgmentV5 = false, hostedPage = true } = {}) {
+  const guide = hostedPage ? TEST_CAPABILITY_GUIDE : renderPlatformBoundaries({ page: "" }).trimStart() + mockGuidance;
+  return { mockableTools: [...ACTION_CAPABILITIES], guide: frozenJudgmentV5 ? judgmentV5Guide : guide };
 }
 
 export function testCapabilityIssue(capability: unknown, path: string, architecture?: DevelopmentArchitecture): SubmissionIssue | undefined {

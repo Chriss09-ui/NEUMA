@@ -44,6 +44,8 @@
 | `assessment` | `PreflightAssessment`（服务端生成） | 本轮交付前评估，见 1.2 输出表 | `verdict:"sufficient"` |
 | `systemChecks[]` | `SystemCheck` | 当轮读取的宿主事实。`verified` 表示读取成功，`unavailable` 表示冻结版本未声明能力，`unknown` 表示未取得所需事实 | `{id:"page_activation_check",status:"verified",message:"已核对托管入口",evidence:[{source:"platform",reference:"platform.deliveryRoutes.hostedApplication",detail:"支持托管页面"}]}` |
 
+新托管页面的核心交互和候选助手隔离对话由系统在激活阶段验证。预审和问题复核只确认平台能否承载。实际用户的现场对话与主观手感留在运行期。
+
 当前 v4 的 `platform.deliveryRoutes.hostedApplication` 同时返回 `platform.applicationExperience`。页面用 `assistant.setContext` 提供快照。浮窗或仍持有快照的私聊调用已验收动作后，同实例页面可订阅 `tasks.changed`，检查版本及过期标记，再按任务编号读取结果并绘制。单独的聊天回复只进入对话。没有页面绑定的私聊任务，以及旧实例的任务，都不会向新实例发送当前视图事件；页面可主动选取本助手的私人任务。文档重载会清快照，关闭实例会释放当前视图。已提交的任务仍绑定原实例，可继续执行；任务与对话记录可以跨会话保留。宿主没有打开即投递一次、用后自动清理的机制。
 
 ### 1.2 输出（最全形态）
@@ -369,7 +371,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 #### 接收条件与执行分流
 
-完整程序检查、独立评审及范围复核均已通过，研发才接收绑定同一 Agent、需求、架构版本和候选摘要的方案。架构决定业务职责、输入输出、主要失败响应和验证方向，研发规划负责文件、函数、任务、可执行用例和模拟数据。业务范围、权限或交付选择要变更时，回到负责该问题的架构节点。业务明确要求的异常处理仍须验收，纯代码和平台运行机制本身不会增加业务工具故障义务。上游重查形成修正验收后，研发各阶段承接同一版。[架构资料与评审](../ARCHITECTURE.md#47-模型输入投影与提交通道) · [架构退回](../ARCHITECTURE.md#阶段设计的退回计数) · [修订路径](../ARCHITECTURE.md#45-修订路径)
+完整程序检查、独立评审及范围复核均已通过，研发才接收绑定同一 Agent、需求、架构版本和候选摘要的方案。架构决定业务职责、输入输出、主要失败响应和验证方向，研发规划负责文件、函数、任务、可执行用例和模拟数据。托管页面的架构设计、独立评审和范围复核只确认页面、动作与助手的职责，以及结果如何回到当前页面。稳定选择器与用例明细由研发规划确定。业务范围、权限或交付选择要变更时，回到负责该问题的架构节点。业务明确要求的异常处理仍须验收，纯代码和平台运行机制本身不会增加业务工具故障义务。上游重查形成修正验收后，研发各阶段承接同一版。[架构资料与评审](../ARCHITECTURE.md#47-模型输入投影与提交通道) · [架构退回](../ARCHITECTURE.md#阶段设计的退回计数) · [修订路径](../ARCHITECTURE.md#45-修订路径)
 
 接收时沿用冻结的业务动作、必须验证的场景和每项后续义务的原验证阶段。通过架构的交接失败时保留原评审结论。旧接收停点只有与原完整通过快照匹配、且尚未开始规划时才可继续，另存原失败快照。
 
@@ -416,7 +418,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `cases[].mocks[]` | 能力替身 | `{capability,argsJson,resultJson}`，回执只填业务或验收用到的字段 | `[{"capability":"files.write","argsJson":"{\"file\":\"report.txt\",\"content\":\"OK\"}","resultJson":"{\"saved\":true}"}]` |
 | `cases[].materialChecks[]` | 材料度量 | `{source:"input",pointer,measure,encoding?,expected}` | `[{"source":"input","pointer":"/clauses/0","measure":"utf8-bytes","encoding":"text","expected":39}]` |
 | `activationChecks[]` | 启用前检查 | `{acceptanceId,executionScope:"isolated"\|"shared",caseIds[]}` | `[{ acceptanceId:"acc-host-01", executionScope:"isolated", caseIds:["case-act-001"] }]` |
-| `application.page.browserChecks[]` | 可选的候选页面交互，依次执行 | `{"kind":"assert-visible","selector":"#chart"}` |
+| `application.page.browserChecks[]` | 页面步骤 | 新规划的托管页面须依次执行核心交互和结果断言 | `[{"kind":"click","selector":"#apply"},{"kind":"assert-text","selector":"#result","value":"已更新"}]` |
+| `application.page.assistantCheck` | 一轮发话 | 启用页面助手时必填。问答只填 prompt，驱动页面更新时再给公开动作和 1–8 条断言 | `{"prompt":"请切到月度","expectAction":"setPeriod","expectPageChecks":[{"kind":"assert-changed","selector":"#revenue"}]}` |
 | `activationCases[]` | 启用前专用用例 | 绑定 host-business 验收，不计研发覆盖 | `[{ id:"case-act-001", acceptanceId:"acc-host-01", input:…, assertions:… }]` |
 | `application` | `DevelopmentApplication` | 应用清单（见节点 6） | `{ protocolVersion:3, runtime:"managed-service", entrypoint:"src/main.js", page:{…}, actions:[…], stateVersion:1, evidenceIds:["ev-01"], service:{…} }` |
 
@@ -470,7 +473,7 @@ v2/v3 规划者只在独立的 `development/workspaces/<runId>/planning/` 目录
 
 ### 4.3 阶段节点：implementing 开发（每任务一个会话）
 
-**输入**：当前任务（按依赖选择）+ 精确文件授权 + 上游交接。
+开发者收到当前任务、授权文件与上游交接。拥有页面资源的任务和整合任务直接收到 `pageAcceptance` 中的冻结选择器、步骤与助手声明。页面使用同一组选择器，SVG 显隐通过属性或 CSS 实现。
 **输出（最全形态）**：
 
 | 字段 | 类型 | 含义 | 示例 |
@@ -497,7 +500,7 @@ v2/v3 规划者只在独立的 `development/workspaces/<runId>/planning/` 目录
 
 Node 动作和 `node-check` 使用真实操作系统隔离，只读代码快照及受控可写临时范围；设置 cwd 或过滤命令字符串不构成隔离。生成代码通过可信 stdin/stdout NDJSON 启动层调用已授权的 `ctx` 能力，不直接联网、监听端口、启动任意子进程或读取用户凭据。运行生成的 `.mjs` / `.js` / `.cjs` 文件仍是协议允许格式，TypeScript 源码迁移不改变交付协议。 兼容旧 `node-json` 交付时，固定启动层从 stdin 还原 `process.argv[2]` 并读取单个 JSON 结果。
 
-已批准 `interaction.page=true` 时，规划（含骨架和用例组）、开发与独立评审的系统提示都带同一份页面桥契约与验证分工。纯前端可提交空动作清单。有后台动作时用 `action` 运行并核对结果，用 `input-contract` 检查入参。打包绑定页面资源，激活自动核对清单和各资源的 SHA-256，`host-runtime` 检查隔离运行与交付绑定。浏览器渲染、滑块手感和浮窗对话交给用户打开页面后的 `runtime/conversation`。[三阶段验证分工](../ARCHITECTURE.md#42-平台契约与能力目录)
+研发规划及其骨架先定页面验收契约，用例组沿用已定接口。页面开发、整合与独立评审使用同一套页面桥和验证分工。纯前端可提交空动作清单。有后台动作时用 `action` 运行并核对结果，用 `input-contract` 检查入参。打包绑定页面资源，激活自动核对清单和各资源的 SHA-256，`host-runtime` 检查隔离运行与交付绑定。`host-browser` 在激活前验证实际渲染、冻结交互与已声明的助手闭环，用户打开页面后的手感和现场对话归 `runtime/conversation`。[三阶段验证分工](../ARCHITECTURE.md#42-平台契约与能力目录)
 
 页面通过宿主 `state` 恢复草稿，后台业务数据由独立的 `ctx.state` 管理。启用助手时，页面等待 `setContext` 或 `clearContext` 返回 `{revision}`，仅采用修订号相符且 `stale=false` 的任务事件。计算 16,384 字节上限时要计入宿主补齐的字段及外层实例、交付版本和修订号。完整方法签名与错误回执由同一来源投递。[页面桥契约](../src/runtime/platform-boundaries.mts) · [iframe 实现](../public/application-frame-bridge.ts)
 
@@ -534,7 +537,9 @@ Node 动作和 `node-check` 使用真实操作系统隔离，只读代码快照�
 
 #### 独立评审与探针
 
-规划和编码使用独立会话。评审检查冻结的计划、任务或整体交付，按本组职责提交完整报告。配置 JEV 时，各组的阻断逐条以 `development-group-jev-v6` 评分，采用[架构与研发共用的 JEV 评分门槛](../ARCHITECTURE.md#jev-评分规则)。实际探针反证所称输出时，依据为 `contradicted`，必要分归零。控制器汇总生效报告，正式测试、环境、隔离、权限和存储校验仍独立决定能否交付。没有 JEV 配置时使用普通评审，已开始的判定保留原停点。
+计划评审核对稳定选择器、动作和任务说明能覆盖核心路径。边缘按钮和主观样式偏好不作为打回依据。任务及整合评审按冻结检查核对 DOM、桥接和动作；Node 报告的 `browserVerified:false` 属于正常阶段交接。
+
+规划和编码使用独立会话。评审检查冻结的计划、任务或整体交付，按本组职责提交完整报告。配置 JEV 时，新托管页面的逐项评分使用 `development-group-jev-v7`，按当前阶段和冻结的页面声明判断。其余沿用 v6，已有判定按原材料核验，采用[架构与研发共用的 JEV 评分门槛](../ARCHITECTURE.md#jev-评分规则)。实际探针反证所称输出时，依据为 `contradicted`，必要分归零。控制器汇总生效报告，正式测试、环境、隔离、权限和存储校验仍独立决定能否交付。没有 JEV 配置时使用普通评审，已开始的判定保留原停点。
 
 代码评审可对声明动作或旧文本入口调用 `probe_action`。输入最多 16 KiB UTF-8，回传最多 4 KiB 输出。分组各有 3 次，单组有 6 次，同组同快照的相同动作与输入复用回执。控制器仅通过隔离验证器运行，使用空替身、全新临时范围和 8 秒执行期限。受管服务核验已准备的本地验证工件，缺件即报告未执行。探针既不追加正式用例，也不产生验收台账项。
 
@@ -641,6 +646,7 @@ Node 动作和 `node-check` 使用真实操作系统隔离，只读代码快照�
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
+| `pageAcceptanceVersion` | `1` | 宿主打包新托管页面时写入。激活核对清单与冻结检查，历史包按原字段读取 | `1` |
 | `id` / `buildId` | string | 交付包 / 构建 ID | `"pkg-31"` / `"bld-77"` |
 | `architectureRef` | 引用 | `{version:3, candidateHash:"9f86d081…0a08"}` | — |
 | `codeHash` / `planHash` | sha256 | 代码 / 计划哈希 | `"9f86d081…0a08"` |
@@ -789,13 +795,15 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 有 `application.page` 的交付在正式切换和手动回退前运行 `host-browser`。控制器以研发批次、交付包、计划和代码摘要绑定候选快照。两台短生命周期的回环服务分别提供验证宿主和经 SHA-256 复核的资源。宿主通过 `sandbox="allow-scripts"` 的跨源 iframe 接收 `document.ready`，经正式页面桥读取该候选的状态。动作经正式应用 HTTP 路由和隔离执行器运行。验证中的任务、草稿、业务状态和文件写入临时目录。
 
-每个页面都要出现有布局盒的主内容，隐藏属性与实际显示须一致。页面异常、控制台错误、请求失败或 HTTP 400 及以上响应都会拦住候选。计划可以在 `application.page.browserChecks` 依次声明 CSS 选择器的 `wait-visible`、`click`、`fill`、`range`、`assert-visible`、`assert-hidden`、`assert-text` 和 `assert-changed`。`action` 使用 `actionId` 和 `input` 通过页面桥提交并等待动作完成。例如：
+每个页面都要出现有布局盒的主内容，隐藏属性与实际显示须一致。页面异常、控制台错误、请求失败或 HTTP 400 及以上响应都会拦住候选。新页面规划须在 `application.page.browserChecks` 声明至少一个交互及其结果断言。支持 CSS 选择器的 `wait-visible`、`click`、`fill`、`range`、`assert-visible`、`assert-hidden`、`assert-text` 和 `assert-changed`。`action` 使用 `actionId` 和 `input` 通过页面桥提交并等待动作完成。例如：
 
 ```json
 [{"kind":"range","selector":"#period","value":6},{"kind":"assert-changed","selector":"#chart"}]
 ```
 
-`assert-text` 等待可见元素的文本包含 `value`。`assert-changed` 比较该元素在整组操作开始前后的渲染截图。旧页面省略该数组时仍运行通用检查。无页面交付沿原路径激活。
+`assert-text` 等待可见元素的文本包含 `value`。`assert-changed` 比较该元素在整组操作开始前后的渲染截图。历史交付省略该数组时仍运行通用体检，读取保留冻结摘要、证据和计数。无页面交付沿原路径激活。
+
+启用助手的新页面同时执行冻结的 `assistantCheck`。验证浮窗在发话时取得页面发布的快照。候选工作模型在独立临时目录内回答，仅有隔离的候选应用动作可用。一轮限 45 秒，最多两次模型请求和一次动作。问答核对正常结束、有内容的回复；更新型助手还要成功执行 `expectAction`，iframe 收到同一任务、交付和快照修订号的 `tasks.changed` 完成事件，`expectPageChecks` 的目标须实际发生变化。`assert-changed` 的基线取自发话前。报告可分别定位快照、回复、动作、事件和画面失败。历史清单没有助手声明时沿用原有页面检查。
 
 运行层把结果交回 `runtimeCheck`，研发控制器同步到 `deliveries[].runtimeCheck`。其中 `deliveryId`、`packageId`、`deliveryVersion`、`architectureRef`、`planHash`、`codeHash` 标明对象，`evidenceId` 和 `reportPath` 指向智能体数据目录下的 `development/verification/browser_<UUID>.json`。报告记录浏览器名称、路径、探活来源及跳过项、耗时、分项结果、四类错误、截图位置和中文原因。页面可截图时，失败 PNG 与报告同目录。缺少浏览器时记录探活原因和无法截图的原因。
 
@@ -909,9 +917,9 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 | 4.1 intake | PassedDevelopmentArchitecture | running/intake 记录 + 工作区 | development/records/ |
 | 4.2 planning | 冻结架构、需求、托管页面桥契约（有页面时），分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.2 规划分组修复 | 评审问题、本组授权路径、基底摘要 | 原位替换或数组末尾追加，合并后校验计划 | 研发记录的 `repairBatches` |
-| 4.3 implementing | 任务、授权、当前需求和最近完整评审的阻断 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
+| 4.3 implementing | 任务、授权、当前需求和最近完整评审的阻断，页面及整合任务加 `pageAcceptance` | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
 | 4.3 自测转规划 | `caseRevision`、原报告、代码快照和可选异议 | 代码指引或单例订正，独立计划评审通过后重验 | `reports,caseArbitrations,planAttempts,reviews` |
 | 4.4 verifying | 固定快照、冻结用例，代码复审另收 `reviewRound` | 正式测试、独立评审及适用的验收台账 | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
 | 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
-| 5 激活 | package、activationChecks，含页面时加清单摘要与 host-browser 实证 | 通过后切换定义，失败返回 blocked 和 runtimeCheck，研发查询公开同版浏览器实证编号 | definition.json、development/verification/ |
+| 5 激活 | package、activationChecks，含页面时加核心交互与按需助手对话的 host-browser 实证 | 通过后切换定义，失败返回 blocked 和 runtimeCheck，研发查询公开同版浏览器实证编号 | definition.json、development/verification/ |
 | 6 运行交付 | `ApplicationTaskInput` | `ApplicationTask`（result + artifacts） | 任务存储（`TaskRecord`） |

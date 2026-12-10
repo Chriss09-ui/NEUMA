@@ -35,7 +35,7 @@ export interface VerificationFeedback { passed?: boolean; report: DevelopmentEvi
 export interface TaskProgress extends DevelopmentTask { status: string; attempts: number; repairs: number; turns: number; integration?: boolean; taskHash?: string;
   feedback?: VerificationFeedback; nextAction: string; summary?: string; verifiedCodeHash?: string }
 export interface DevelopmentPackage { id: string; buildId: string; architectureRef: ArchitectureReference; codeHash: string; planHash: string; entrypoint: string;
-  runtime: string; snapshot: DevelopmentSnapshot; protocolVersion?: number; application?: ApplicationManifest; verificationId: string; acceptanceLedger?: AcceptanceLedger }
+  runtime: string; snapshot: DevelopmentSnapshot; pageAcceptanceVersion?: 1; protocolVersion?: number; application?: ApplicationManifest; verificationId: string; acceptanceLedger?: AcceptanceLedger }
 export interface DevelopmentDiagnostic extends UnknownRecord { stage: string; phase: string; reason: unknown; role?: string; modelTransport?: Partial<IdleTimeoutDiagnostic> }
 export interface HistoricalReview { sourceRunId: string; reviewedPlanHash: string; review: DevelopmentReview & { subjectVersion?: number }; instruction: string }
 export interface PlanningDraft { bindingHash: string; snapshot: PlanningDraftSnapshot; historicalReview?: HistoricalReview }
@@ -68,6 +68,7 @@ export type DevelopmentRole = "planner" | "developer" | "reviewer";
 export interface DevelopmentSession extends PiSessionPort { sessionFile?: string | undefined; modelCallAccounting?: boolean; model?: { contextWindow?: number } | undefined }
 export interface DevelopmentHandle<Result = unknown> {
   compactionAllowed?: boolean;
+  hostedPage: boolean;
   nodeGuide?: string;
   kind: DevelopmentRole; submitName: string; accepting: boolean; submitted: boolean; result: Result | undefined; counter: { turns: number }; limit: number | null; failed: boolean;
   turnsInPrompt: number; disposed: boolean; submissionCalls: Map<string, { value: unknown; recorded: boolean }>; planningBlocker?: unknown;

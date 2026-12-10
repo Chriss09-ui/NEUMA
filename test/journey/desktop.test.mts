@@ -30,6 +30,10 @@ test("空白工作台经两轮主聊、确认、实际制作与上线前验收�
       assert.ok(receipt.checks.some((row: { kind: string; status: string }) => row.kind === "assert-hidden" && row.status === "failed"));
     } else {
       assert.equal(receipt.deliveryVersion, r.ids.deliveryVersion);
+      const event = receipt.checks.find((row: { kind: string }) => row.kind === "同实例任务通知");
+      const action = receipt.checks.find((row: { kind: string }) => row.kind === "助手动作");
+      assert.equal(action.observed.actionId, "setPeriod"); assert.equal(event.observed.taskId, action.observed.taskId);
+      assert.equal(receipt.checks.find((row: { kind: string }) => row.kind === "助手操作后画面更新").status, "passed");
       assert.deepEqual(r.errors, { pageErrors: [], consoleErrors: [], requestFailures: [], httpErrors: [] });
       assert.ok(r.checks.every(row => row.status === "passed"));
       const drawing = r.checks.find(row => row.selector === "#plot" && row.kind === "assert-changed")!.observed!;
