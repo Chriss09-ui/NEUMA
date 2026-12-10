@@ -112,6 +112,13 @@ test("static delivery review needs both existing independent current-version rev
   current.planReview.subjectVersion = 2;
   current.planReview.subjectHash = hashValue({ mode: "plan", architectureRef, plan: value.plan, planHash, admissionFacts: [] });
   assert.doesNotThrow(() => recordIndependentAcceptance(ledger, current));
+  const correction = structuredClone(options), caseRevisionHash = hash("数值订正依据");
+  correction.planReview.subjectVersion = 3;
+  correction.planReview.caseRevisionHash = caseRevisionHash;
+  correction.planReview.subjectHash = hashValue({ mode: "plan", architectureRef, plan: value.plan, planHash, caseRevisionHash });
+  assert.doesNotThrow(() => recordIndependentAcceptance(ledger, correction));
+  correction.planReview.caseRevisionHash = hash("另一条用例");
+  assert.throws(() => recordIndependentAcceptance(ledger, correction));
   const transitional = structuredClone(current); delete transitional.planReview.subjectVersion;
   assert.doesNotThrow(() => recordIndependentAcceptance(ledger, transitional));
   for (const mutate of [(entry:MutableIndependent) => { entry.planReview!.subjectVersion = 3; },

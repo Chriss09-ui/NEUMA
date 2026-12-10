@@ -11,7 +11,7 @@ import type { DevelopmentReviewRound } from "./development-review-round.mjs";
 import { developmentReviewTools } from "./development-review-probe.mjs";
 
 interface ReviewPayload { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; codeHash?: string;
-  task?: TaskProgress | null; admissionFacts?: unknown; caseFacts?: unknown }
+  task?: TaskProgress | null; admissionFacts?: unknown; caseFacts?: unknown; caseRevision?: { caseId: string; [key: string]: unknown } }
 interface ReviewScope { kind: "requirements" | "cases" | "files" | "interfaces"; ids: string[] }
 const chunks = <T,>(rows: T[], size: number) => Array.from({ length: Math.ceil(rows.length / size) }, (_, index) => rows.slice(index * size, index * size + size));
 
@@ -60,6 +60,9 @@ export async function reviewDevelopmentParts(controller: DevelopmentController, 
           state: architecture.design.state, interaction: architecture.design.interaction,
           acceptance: architecture.design.acceptance.filter(row => acceptanceIds.has(row.id)
             || scope.kind === "requirements" && row.requirementIds.some(id => scope.ids.includes(id))) },
+        ...(payload.caseRevision ? scope.kind === "cases" && scope.ids.includes(payload.caseRevision.caseId)
+          ? { caseRevision: payload.caseRevision } : { caseRevision: { caseId: payload.caseRevision.caseId,
+            instruction: payload.caseRevision.instruction, fullSection: "fullCaseRevision" }, fullCaseRevision: payload.caseRevision } : {}),
         ...(selectedReport ? { report: selectedReport } : {}),
         ...(scope.kind === "cases" ? { measuredPlanFragment, caseFacts: {
           ...developmentCaseFacts(measuredPlanFragment, { signal: ctx.signal }), planSource: "measuredPlanFragment", sourcePlanHash: payload.planHash,

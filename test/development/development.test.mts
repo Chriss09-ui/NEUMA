@@ -15,6 +15,7 @@ import { chmod, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { judgeDevelopmentReview, readDevelopmentJudgment, type DevelopmentJudgmentCheckpoint } from "../../src/development/development-review-judgment.mjs";
+import { selfTestSignature } from "../../src/development/development-self-test.mjs";
 import { DevelopmentController, developmentSummary } from "../../src/development/development.mjs";
 import { agentDevelopmentState } from "../../public/agent-runtime.js";
 import { createAcceptanceLedger } from "../../src/verification/acceptance-contract.mjs";
@@ -52,11 +53,12 @@ type PromptHandler = (context: PromptContext) => unknown | Promise<unknown>;
 function modelFactory(records: ModelRecord[], onPrompt?: PromptHandler) {
   return async (options: PiSessionOptions) => {
     const tools = fixtureTools(options.customTools);
-    const role = (Object.keys(submissionNames) as FixtureRole[]).find((key) => tools[submissionNames[key]]);
+    const role = tools.submit_case_arbitration ? "planner" : (Object.keys(submissionNames) as FixtureRole[]).find((key) => tools[submissionNames[key]]);
     assert.ok(role, "模拟模型会话必须有当前职责的结构化提交工具");
     const record: ModelRecord = { role, options, tools, prompts: [], disposed: false, aborted: false, usagePercent: 10 };
     let listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0] | null = null;
     const submit = async (value: unknown) => {
+      if (tools.submit_case_arbitration) return tools.submit_case_arbitration.execute("fixture-arbitration", value);
       if (role === "planner" && objectFields(objectFields(tools[submissionNames[role]]!.parameters).properties).indexPath) {
         const { cases, ...index } = objectFields(value);
         await tools.write!.execute("fixture-cases", { path: "cases.json", content: JSON.stringify(cases) });
@@ -1417,4 +1419,189 @@ test("评审结果已保存但任务尚未消费时中断，恢复复用原评�
   assert.equal(f.executor.calls.verify.filter(call => call.snapshot.hash === report.codeHash
     && call.cases.length === report.results.length).length, 1);
   assert.deepEqual(resumed.retryPolicy!.content, {});
+});
+
+test("失败签名保留业务差异，忽略断言顺序、计时与无关输出", () => {
+  const expected = [{ path: "boundary", value: { bytes: 16385 } }, { path: "error", value: "oversize" }];
+  const first = { caseId: "size", status: "failed", reason: "assertion_mismatch: boundary, error", expected,
+    actual: { error: null, boundary: { bytes: 16413, timestamp: 10 } } };
+  const second = { ...first, reason: "assertion_mismatch", expected: [...expected].reverse(),
+    actual: { boundary: { timestamp: 50, bytes: 16413 }, error: null, randomId: "abc" } };
+  assert.equal(selfTestSignature(first), selfTestSignature(second));
+  for (const changed of [{ ...second, actual: { boundary: second.actual.boundary } },
+    { ...second, actual: { ...second.actual, boundary: { bytes: 16414 } } }, { ...second, caseId: "other" },
+    { ...second, reason: "timeout" }]) assert.notEqual(selfTestSignature(changed), selfTestSignature(first));
+});
+
+const codeDecision = { kind: "code", reason: "冻结用例依据需求要求返回实测长度。", guidance: "请把返回值改为补齐后的 UTF-8 字节数。", updates: [] };
+const boundary = developmentPlan().cases[0]!;
+const rawBytes = 16384, measuredBytes = rawBytes + Buffer.byteLength(',"selection":null,"values":{}');
+const expectedBoundary = (bytes: number) => ({ bytes, published: false });
+const caseDecision = { kind: "case", reason: "完整信封补入两个默认字段增加 29 字节，仍必须拒绝超限快照。", guidance: "",
+  updates: [{ path: "/assertions/0/expectedJson", value: JSON.stringify(expectedBoundary(measuredBytes)) }] };
+
+function boundaryPlan() {
+  const plan = developmentPlan();
+  plan.cases[0]!.assertions = [{ path: "boundary", expectedJson: JSON.stringify(expectedBoundary(rawBytes + 1)) }];
+  return plan;
+}
+function failBoundary(report: VerifyReport, bytes: number, time: number) {
+  return { ...report, status: "failed", results: report.results.map(row => row.caseId === boundary.id
+    ? { ...row, status: "failed", reason: "assertion_mismatch: boundary", actual: { boundary: expectedBoundary(bytes), unrelatedDigest: time,
+      timestamp: new Date(time).toISOString() }, stderr: `t=${time}` } : row) };
+}
+
+for (const fixed of [true, false]) test(`自测连续失败转交规划，代码指引后${fixed ? "修复并完成独立验收" : "同签名复现即真实失败"}`, async t => {
+  let checks = 0, arbitrations = 0, guidanceDelivered = false;
+  const f = await fixture(t, {
+    onVerify(_options, report) {
+      checks++;
+      // A different actual value and a passing run both break the streak. Timestamp, logs and unasserted output vary every time.
+      if (checks === 4 || fixed && guidanceDelivered) return report;
+      return failBoundary(report, checks <= 2 ? measuredBytes - 2 : measuredBytes, checks);
+    },
+    onPrompt: async ({ record, payload, write, respond, submit }) => {
+      if (record.tools.submit_case_arbitration) {
+        arbitrations++;
+        assert.equal(checks, 7); assert.equal(objectFields(payload.caseRevision).consecutive, 3);
+        return submit(codeDecision);
+      }
+      if (record.role === "planner") return submit(boundaryPlan());
+      if (record.role !== "developer" || payload.task?.id !== "core") return respond();
+      await write();
+      if (payload.caseGuidance) {
+        assert.equal(objectFields(payload.caseGuidance).guidance, codeDecision.guidance);
+        guidanceDelivered = true;
+        return submit(developmentWork(payload.task, { continue: false }));
+      }
+      const check = record.tools.run_development_checks!;
+      await check.execute("test", {});
+      if (checks === 7) {
+        await assert.rejects(check.execute("extra", {}));
+        await assert.rejects(submit(developmentWork(payload.task, { continue: true })));
+        return;
+      }
+      return submit(developmentWork(payload.task, { continue: true }));
+    },
+  });
+  const result = await f.controller.run(f.architecture);
+  assert.equal(arbitrations, 1); assert.equal(guidanceDelivered, true);
+  assert.equal(result.status, fixed ? "completed" : "failed", result.summary);
+  const reports = result.reports.filter(row => row.mode === "self_test");
+  assert.equal(reports.length, 8); assert.ok(new Set(reports.slice(4, 7).map(row => row.codeHash)).size > 1);
+  if (!fixed) {
+    assert.equal(result.diagnostic?.reason, "self_test_guidance_failed");
+    assert.equal(result.tasks.find(row => row.id === "core")?.status, "failed");
+    assert.equal(developmentSummary(result)?.continuation?.mode, "blocked");
+    const again = await f.controller.run(f.architecture, { resume: true });
+    assert.equal(again.diagnostic?.reason, result.diagnostic?.reason);
+    assert.equal(again.reports.length, result.reports.length); assert.equal(arbitrations, 1);
+  }
+});
+
+test("研发异议只交失败证据，规划局部修订经独立评审后重验已验证责任任务", async t => {
+  let failRegression = false, reviewed = false, verifiedCore = 0;
+  const original = boundaryPlan();
+  let promptFailure: unknown;
+  const f = await fixture(t, {
+    onVerify(options, report) {
+      if (options.cases.every(row => row.taskId === "core")) verifiedCore++;
+      if (failRegression && options.cases[0]!.assertions[0]!.expectedJson === original.cases[0]!.assertions[0]!.expectedJson)
+        return failBoundary(report, measuredBytes, 0);
+      return report;
+    },
+    onPrompt: async ({ record, payload, write, respond, submit }) => {
+      try {
+        if (record.tools.submit_case_arbitration) {
+          assert.equal(objectFields(payload.caseRevision).objection, "原断言漏算默认字段");
+          assert.ok(record.tools.read_code_file); assert.equal(record.tools.write_code_file, undefined);
+          await assert.rejects(submit({ ...caseDecision, updates: [{ path: "/tasks/0/files", value: [] }] }), /授权/u);
+          return submit(caseDecision);
+        }
+        if (record.role === "planner") return submit(original);
+        if (record.role === "reviewer" && payload.mode === "plan" && payload.caseRevision) {
+          assert.deepEqual(objectFields(payload.caseRevision).originalCase, original.cases[0]);
+          assert.equal(objectFields(payload.caseRevision).rationale, caseDecision.reason); reviewed = true;
+        }
+        if (record.role === "developer" && payload.task?.id === "guard" && !failRegression) {
+          failRegression = true; await write();
+          await record.tools.run_development_checks!.execute("check", {});
+          const work = developmentWork(payload.task, { continue: true, caseObjection: { caseId: boundary.id, reason: "原断言漏算默认字段" } });
+          await assert.rejects(submit({ ...work, cases: [] }), /additionalProperties/u);
+          await assert.rejects(submit({ ...work, caseObjection: { caseId: "other", reason: "无对应失败" } }), /实际失败/u);
+          return submit(work);
+        }
+        return respond();
+      } catch (error) { promptFailure = error; throw error; }
+    },
+  });
+  const result = await f.controller.run(f.architecture);
+  if (promptFailure) throw promptFailure;
+  assert.equal(result.status, "completed", result.summary); assert.ok(reviewed); assert.equal(verifiedCore, 2);
+  assert.equal(result.caseArbitrations?.length, 1); assert.equal(result.caseArbitrations[0]!.outcome, "revised");
+  const corrected = structuredClone(original);
+  corrected.cases[0]!.assertions[0]!.expectedJson = JSON.stringify(expectedBoundary(measuredBytes));
+  assert.deepEqual(result.plan, corrected);
+  assert.deepEqual(result.planAttempts.map(row => row.planHash), [hashValue(original), hashValue(corrected)]);
+  assert.equal(readDevelopmentRunRecord(result).planHash, hashValue(corrected));
+});
+
+test("独立评审打回降低标准的订正，任务仲裁额度跨重启保留", async t => {
+  let count = 0;
+  const f = await fixture(t, { onVerify: (_options, report) => failBoundary(report, measuredBytes, 0),
+    onPrompt: async ({ record, payload, write, respond, submit }) => {
+      if (record.tools.submit_case_arbitration) {
+        if (count++) assert.ok(payload.feedback);
+        return submit({ ...caseDecision, updates: [{ path: "/assertions/0/expectedJson", value: '{"published":true}' }] });
+      }
+      if (record.role === "planner") return submit(boundaryPlan());
+      if (record.role === "reviewer" && payload.caseRevision) return submit(developmentReview(payload.subjectHash!, { verdict: "revise",
+        issues: [developmentIssue("plan", "must_reject_oversize")], summary: "超限必须拒绝，候选降低了验收标准。" }));
+      if (record.role === "developer") {
+        await write(); await record.tools.run_development_checks!.execute("check", {});
+        return submit(developmentWork(payload.task!, { caseObjection: { caseId: boundary.id, reason: "请核对原预期" } }));
+      }
+      return respond();
+    } });
+  const first = await f.controller.run(f.architecture);
+  assert.equal(first.diagnostic?.reason, "self_test_arbitration_limit", first.summary);
+  assert.equal(count, 2); assert.equal(first.planHash, hashValue(boundaryPlan()));
+  assert.deepEqual(first.caseArbitrations?.map(row => row.outcome), ["rejected", "rejected"]);
+  const again = await new DevelopmentController(f.config).run(f.architecture, { resume: true });
+  assert.equal(again.diagnostic?.reason, first.diagnostic?.reason); assert.equal(count, 2);
+  assert.deepEqual(again.planAttempts, first.planAttempts);
+});
+
+test("旧研发记录已在规划五退处停止，按无任务编号的自测历史先仲裁，保留原额度与哈希", async t => {
+  let paused = false, arbitrations = 0;
+  const f = await fixture(t, { onVerify(options, report) {
+    return paused && options.cases[0]!.assertions[0]!.expectedJson === boundaryPlan().cases[0]!.assertions[0]!.expectedJson
+      ? failBoundary(report, measuredBytes, 0) : report;
+  }, onPrompt: async ({ record, payload, submit, respond, write }) => {
+    if (record.tools.submit_case_arbitration) {
+      arbitrations++; assert.equal(objectFields(payload.caseRevision).consecutive, 21);
+      return submit(caseDecision);
+    }
+    if (record.role === "planner") return submit(boundaryPlan());
+    if (record.role === "developer" && payload.task?.id === "guard" && !paused) {
+      paused = true; await write(); await record.tools.run_development_checks!.execute("check", {});
+      throw new Error("模拟旧控制器中断");
+    }
+    return respond();
+  } });
+  const old = await f.controller.run(f.architecture);
+  assert.equal(old.status, "failed"); const sample = old.reports.pop()!;
+  assert.equal(sample.mode, "self_test"); delete sample.taskId;
+  for (let n = 0; n < 21; n++) old.reports.push({ ...sample, id: `old-self-test-${n}` });
+  old.phase = "planning"; old.needsReplan = true;
+  for (let n = 0; n < 5; n++) noteDevelopmentRejection(old, "plan", { oldRejection: n });
+  old.diagnostic = { stage: "development", phase: "planning", reason: "content_rejection_limit", owner: "plan", attempts: 5 };
+  await f.controller.store.save(old);
+  assert.notEqual(developmentSummary(old)?.continuation?.mode, "blocked", "制作面板可从原记录继续仲裁");
+  const resumed = await new DevelopmentController(f.config).run(f.architecture, { resume: true });
+  assert.equal(resumed.status, "completed", resumed.summary); assert.equal(arbitrations, 1);
+  assert.equal(resumed.id, old.id); assert.deepEqual(resumed.retryPolicy!.content.plan, old.retryPolicy!.content.plan);
+  assert.deepEqual(resumed.reports.slice(0, old.reports.length), old.reports);
+  assert.deepEqual(resumed.planAttempts[0], old.planAttempts[0]);
+  assert.deepEqual(resumed.handoffs.slice(0, old.handoffs.length), old.handoffs);
 });

@@ -317,7 +317,7 @@ export function recordIndependentAcceptance(ledger: AcceptanceLedger, { plan, pl
     && Array.isArray(review.issues) && !review.issues.some((issue) => issue.blocking)
     && review.planHash === ledger.binding.planHash && review.codeHash === codeHash;
   const boundPlanReview = () => (planReview!.subjectVersion === undefined ? [1, 2] : [planReview!.subjectVersion])
-    .some((version) => planReview!.subjectHash === acceptanceEvidenceHash(planReviewSubject(architectureRef, plan!, ledger.binding.planHash, version)));
+    .some((version) => planReview!.subjectHash === acceptanceEvidenceHash(planReviewSubject(architectureRef, plan!, ledger.binding.planHash, version, planReview!.caseRevisionHash)));
   if (!plan || acceptanceEvidenceHash(plan) !== ledger.binding.planHash || !validReview(planReview, "plan", null)
     || !validReview(integrationReview, "integration", ledger.binding.codeHash)
     || report?.mode !== "integration" || report.status !== "passed" || report.codeHash !== ledger.binding.codeHash

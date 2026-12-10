@@ -424,6 +424,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 分组工具同时接收原生 JSON 数组 `cases` 和 `activationCases`，空的一项填 `[]`。每验收点通常 1～2 例，每例通常 2～6 条关键断言。普通样本用简短字面量，明确检验长度或体积的边界用夹具生成大文本。评审核对核心正常、必要异常和安全边界的证据。
 
 `submit_development_plan_part` 返回的用例诊断最多 12 项。`path` 定位到 `plan.cases[i]`、`plan.activationCases[i]` 的字段或 `caseAssignments.rows[i]` 的缺项，单例封存文件超过 2 MiB 时指向对应的用例下标，超出累计字节额度时指向 `caseAssignments` 相应额度字段。误传坏 JSON 容器文本时，`remedy` 先指明所需的原生数组或对象，`location` 给出零基字符偏移及一基行列，不附材料原值。例如 `plan.cases[0].input.fixture.fields.html.items[1]` 可定位到 `concat` 收到了数组。
+开发自测触发仲裁时，规划接收 `caseRevision` 中的原用例、失败差异、原计划与代码哈希、报告编号、连续次数、相关代码摘录和已有的研发说明。可读取同一快照的代码文件及 `caseResult` 原始结果。规划通过 `submit_case_arbitration` 返回 `kind,reason,guidance,updates`。例如用例订正可提交 `{"kind":"case","reason":"补齐默认字段增加 29 字节","guidance":"","updates":[{"path":"/assertions/0/expectedJson","value":"16413"}]}`。路径相对于这一条原用例。独立计划评审核对订正依据、原需求和覆盖标准。该评审的 `subjectVersion=3`，`caseRevisionHash` 绑定订正证据。通过后控制器保存新计划哈希，保留旧稿和评审记录。
+
 **输出（最全形态）** `DevelopmentPlan`（`src/contracts/development.d.mts:33`）：
 
 | 字段 | 类型 | 含义 | 示例 |
@@ -461,7 +463,16 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `TaskProgress.taskHash` / `verifiedCodeHash` | sha256 | 任务/已验证代码哈希 | `"9f86d081…0a08"` |
 | `TaskProgress.nextAction` / `summary` | string | 下一步 / 摘要 | `"等待验收"` / `"分级器已实现并自测"` |
 | `handoffs[].summary/changedFiles/knownIssues/nextAction/continue` | `DevelopmentWork` 交接（`development.d.mts:39`） | 给下一任务的接口与未决问题 | `{ summary:"分级器完成", changedFiles:["src/classify.js"], knownIssues:["长合同截断待观察"], nextAction:"接入报告组装", continue:true }` |
+| `handoffs[].caseObjection` / `selfTestReportId` | 可选异议与程序绑定的自测报告 | 开发引用本任务最新自测中的失败用例并说明依据 | `{"caseId":"snapshot_defaults","reason":"补齐的两个字段应计入总字节数"}` |
 | `snapshot` | `DevelopmentSnapshot` | 代码快照 files 清单 | `[{ path:"src/classify.js", hash:"9f86d081…0a08", … }]` |
+
+#### 自测失败与规划仲裁
+
+控制器按任务和冻结计划检查自测报告。签名取用例编号、错误类别及实际不符的断言值，忽略时刻、日志和代码版本。同一签名连续三次出现，当前开发轮立即结束。开发也可在首次失败后随交接提交异议。两种情况都由规划裁决，每任务最多两次，先保存占额再调用模型。
+
+规划判为代码问题时，原任务收到 `caseGuidance` 的用例编号、报告编号、依据和修复指引。交接时如尚未复测，控制器执行冻结自测。原计数继续累计，再次卡在已指引的同一失败时任务结束为失败。用例订正进入完整计划校验和独立计划评审，拒绝的候选及意见保存在 `planAttempts`。通过后，用例所属任务、依赖它的任务及本次中断的任务重新验收。自测和仲裁均保留原报告。
+
+从原研发记录继续时，控制器按已运行的用例归属和此前通过的任务测试识别未标任务编号的旧自测。普通规划的退回上限继续有效，已卡死的用例可用本任务的仲裁额度单独核对。`caseArbitrations` 保存每次裁决、来源报告和评审后的候选哈希。使用文件封存的计划另记进入仲裁时的材料哈希 `previousArtifactHash` 和通过后的 `approvedArtifactHash`。
 
 ### 4.4 阶段节点：verifying 验收
 
@@ -592,6 +603,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 4.2 planning | 冻结架构、需求、托管页面桥契约（有页面时），分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.2 规划分组修复 | 评审问题、本组授权路径、基底摘要 | 原位替换或数组末尾追加，合并后校验计划 | 研发记录的 `repairBatches` |
 | 4.3 implementing | 任务、授权、当前需求和最近完整评审的阻断 | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
+| 4.3 自测转规划 | `caseRevision`、原报告、代码快照和可选异议 | 代码指引或单例订正，独立计划评审通过后重验 | `reports,caseArbitrations,planAttempts,reviews` |
 | 4.4 verifying | 固定快照、冻结用例，代码复审另收 `reviewRound` | 正式测试、独立评审及适用的验收台账 | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
 | 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
 | 5 激活 | package（含页面时核对清单与资源 SHA-256）+ activationChecks + 激活证据 | `AgentDefinition`（designed）+ 事务 | definition.json |

@@ -11,7 +11,7 @@ const INPUT_VALIDATION_GUIDE = "输入检查的分工以本项已批准验收为
 
 export function developmentNodePrompt(kind: string, hostedPage = false) {
   const task = kind === "planner" ? `把已批准架构拆为有依赖顺序的任务，冻结具体输入和预期断言，通过本轮工具提交计划。先按需读取planSchema及planningFiles的相关结构。真实架构或环境缺口可按planningBlockerContract正式报告。设计用例时，${CASE_DESIGN_GUIDE}`
-    : kind === "developer" ? "仅实现当前task授权文件和验收，修复已有失败；保持冻结输入、预期及其他任务行为。run_development_checks执行当前任务及已完成任务的回归，整体验收另查全量用例。提交真实变更与未完成事项。"
+    : kind === "developer" ? "仅实现当前task授权文件和验收，修复已有失败；保持冻结输入、预期及其他任务行为。run_development_checks执行当前任务及已完成任务的回归，整体验收另查全量用例。提交真实变更与未完成事项。对实际失败的冻结用例有异议时，交接可附 caseObjection（caseId、reason），说明与需求或宿主事实的矛盾，交规划核实。"
       : "独立审查当前mode的确认需求、代码和真实报告。代码评审的计划与用例已冻结，具体动作反例用probe_action核实。收到reviewRound时先复核上轮阻断和变更文件，新增阻断须有具体回归或确认的硬要求、安全边界依据。按本轮subjectHash提交。";
   return `你是NEUMA研发${kind}。${task}${kind === "planner" ? `\n${TASK_ACCEPTANCE_GUIDE}\n${OUTLINE_OWNERSHIP_GUIDE}\n${PLANNING_HANDOFF_GUIDE}` : ""}
 ${hostedPage ? HOSTED_PAGE_GUIDE + "\n" : ""}${INPUT_VALIDATION_GUIDE}
@@ -109,6 +109,7 @@ admissionFacts 为宿主实测的拒绝目标、字节数与限额。input-rejec
 原样返回本轮 subjectHash，以防评审对应错版本。调用 submit_development_review 提交；pass 不得携带阻断问题。`;
 
 export function developmentPartGuide(kind: string, submitName: string, instruction: string) {
+  if (submitName === "submit_case_arbitration") return instruction;
   if (kind === "reviewer") return REVIEW_PROMPT.replaceAll("submit_development_review", submitName) + "\n" + instruction;
   if (kind === "developer") return CODE_PROMPT.replaceAll("submit_development_work", submitName) + "\n" + instruction;
   return `${BOUNDARY}

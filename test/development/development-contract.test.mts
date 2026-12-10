@@ -71,10 +71,10 @@ test("Node checks cannot replace action verification and their kind and entrypoi
   assert.throws(() => check(switched, { previousPlan }), /不能删除或替换/);
 });
 
-test("structured submit schemas disallow extra properties and require all fields", () => {
+test("结构化提交仅接受已声明字段，开发异议可选", () => {
   for (const schema of [PLAN_SCHEMA, REVIEW_SCHEMA, WORK_SCHEMA]) {
     assert.equal(schema.additionalProperties, false);
-    assert.deepEqual(schema.required, Object.keys(schema.properties));
+    assert.deepEqual(new Set(schema.required), new Set(Object.keys(schema.properties).filter(key => schema !== WORK_SCHEMA || key !== "caseObjection")));
   }
   const original = plan(), checked = check(original);
   assert.equal(checked.cases![1]!.input, "");

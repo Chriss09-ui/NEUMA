@@ -40,6 +40,7 @@ export interface DevelopmentDiagnostic extends UnknownRecord { stage: string; ph
 export interface HistoricalReview { sourceRunId: string; reviewedPlanHash: string; review: DevelopmentReview & { subjectVersion?: number }; instruction: string }
 export interface PlanningDraft { bindingHash: string; snapshot: PlanningDraftSnapshot; historicalReview?: HistoricalReview }
 export interface DevelopmentRunRecord extends SubmissionRecord {
+  caseArbitrations?: import("./development-self-test.mjs").CaseArbitration[];
   retryPolicy?: import("./development-policy.mjs").DevelopmentRetryPolicy;
   reviewProbes?: Record<string, import("./development-review-probe.mjs").ReviewProbeCheckpoint>;
   reviewJudgments?: Record<string, import("./development-review-judgment.mjs").DevelopmentJudgmentCheckpoint>;
@@ -52,7 +53,7 @@ export interface DevelopmentRunRecord extends SubmissionRecord {
   budgets: { corrections: number; planRevisions: number; integrationRepairs: number }; planning: { turns: number }; tasks: TaskProgress[];
   plan: DevelopmentPlan | null; planHash: string | null; planAttempts: { plan: DevelopmentPlan; planHash: string; review: DevelopmentReview & { subjectVersion?: number } }[];
   reviews: SavedDevelopmentReview[]; reports: DevelopmentEvidence[];
-  handoffs: (DevelopmentWork & { taskId: string; codeHash: string; files: DevelopmentSnapshot["files"] })[];
+  handoffs: (DevelopmentWork & { selfTestReportId?: string; recheckAfterReportId?: string; taskId: string; codeHash: string; files: DevelopmentSnapshot["files"] })[];
   currentTaskId: string | null; snapshot?: DevelopmentSnapshot | null; verifiedSnapshot?: DevelopmentSnapshot | null; package: DevelopmentPackage | null;
   deliveries: { package: DevelopmentPackage; status: string; failureReportId?: string; runtimeCheck?: unknown }[]; feedback: DevelopmentFeedback | null;
   diagnostic?: DevelopmentDiagnostic | null; acceptanceLedger?: AcceptanceLedger; sessions?: Record<string, DevelopmentSessionReference>;

@@ -173,11 +173,7 @@ export async function repairDevelopmentPlan(controller: DevelopmentController, c
   const validate = (value: unknown) => validatePlan(value, {
     architecture: ctx.record.architecture, previousPlan: ctx.record.plan ?? undefined, freshWorkspace: ctx.planningWorkspace?.empty === true });
   const candidate = validate(await dispatch(controller, ctx, key, binding, plan, issues, feedback, undefined, validate));
-  if (Number(candidate.schemaVersion) >= 2) {
-    const saved = await controller.artifacts.saveRepairCandidate(ctx.record.agentId, ctx.record.id, candidate, { signal: ctx.signal });
-    if (repairHash(saved.plan) !== repairHash(candidate)) throw new InputError("修复规划材料与候选不一致。");
-    ctx.record.planningArtifact = saved.snapshot;
-  }
+  await controller.freezeRepairPlan(ctx, candidate);
   ctx.record.repairBatches![key]!.applied = true;
   ctx.record.pendingPlan = { plan: candidate, planHash: repairHash(candidate) };
   delete ctx.record.pendingPlanRepair;

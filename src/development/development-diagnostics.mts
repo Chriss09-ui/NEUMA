@@ -33,6 +33,7 @@ const remedies: Readonly<Record<string, string>> = Object.freeze({
   invalid_json: "将用例输入、断言或替身填写为合法 JSON 文本。",
   invalid_entrypoint: "使用所选语言的入口文件，并将它列入对应任务 files。",
   application_invalid: "按应用清单和服务清单核对协议、字段与动作契约。",
+  case_objection_invalid: "请从本任务最新自测中选择实际失败的用例，核对 caseId 并说明异议依据。",
   contract_invalid: "根据本阶段契约核对引用、覆盖、依赖与交付一致性。",
   sdk_validation: "按提交工具公开的结构重新提交，不能用自然语言代替。",
   protocol_mismatch: "计划、应用与已批准架构必须使用同一执行协议和版本。",
@@ -298,6 +299,7 @@ function diagnoseSubmission(input: unknown, schema: ToolSchema, { root, error: e
     }
     if (misplaced.length) return misplaced;
   }
+  if (root === "work" && error.reason === "case_objection_invalid") return [issue("work.caseObjection.caseId", "case_objection_invalid")];
   if (root === "work" && error?.reason === "work_file_unauthorized") return [issue("work.changedFiles", "work_file_unauthorized")];
   if (root === "plan") {
     const issues = caseSubmissionIssues(error);

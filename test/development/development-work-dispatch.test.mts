@@ -694,3 +694,59 @@ test("格式恢复接受凭据落盘失败时不发布成功，重启仍从原�
   const resumed = await f.restart().run(f.architecture, { resume: true });
   assert.equal(resumed.status, "completed", resumed.summary); assert.equal(f.requests.length, 4);
 });
+
+test("v3 动作自测异议经分组计划评审，中断后复用原裁决并保留两份封存材料", async t => {
+  let caseId = "", decisions = 0, interrupted = false, reviewed = false;
+  const f = await fixture(t, false, true, false, false, undefined, false, async part => {
+    const target = part.cases.find(test => test.acceptanceId === "acceptance_0");
+    if (target) { caseId = target.id; target.assertions[0]!.expectedJson = "999"; }
+  });
+  if (!f) return;
+  const original = f.controller.sessionFactory;
+  const factory: SessionFactory = async options => {
+    const tools = fixtureTools(options.customTools), session = await original(options);
+    const prompt = session.prompt.bind(session);
+    session.prompt = async message => {
+      const payload = objectFields(JSON.parse(message));
+      if (tools.submit_case_arbitration) {
+        decisions++;
+        await tools.submit_case_arbitration.execute("decision", { kind: "case", reason: "确认需求是返回输入的整数 1。", guidance: "",
+          updates: [{ path: "/assertions/0/expectedJson", value: "1" }] }); return;
+      }
+      if (tools.submit_development_work && !decisions) {
+        const task = payload.task as TaskProgress;
+        await tools.write!.execute("write", { path: "main.mjs", content: "export const actions={async echo(input){return {n:input.n};}};" });
+        await tools.run_development_checks!.execute("test", {});
+        await tools.submit_development_work.execute("work", developmentWork(task, { caseObjection: { caseId, reason: "回声动作输入 1，应返回 1。" } })); return;
+      }
+      if (tools.submit_development_review_part && payload.mode === "plan" && decisions) {
+        const page = JSON.parse(toolText(await tools.read_development_context!.execute("evidence", { section: "caseRevision", limit: 10000 })));
+        const revision = JSON.parse(page.text);
+        if (revision.originalCase?.id === caseId) {
+          if (!interrupted) { interrupted = true; throw new Error("模拟修订评审中断"); }
+          assert.equal(revision.originalCase.assertions[0].expectedJson, "999");
+          assert.deepEqual(revision.failure.mismatches, [{ path: "n", expected: 999, actual: 1 }]); reviewed = true;
+        }
+      }
+      await prompt(message);
+    };
+    return session;
+  };
+  f.controller.sessionFactory = factory;
+  const stopped = await f.controller.run(f.architecture);
+  assert.equal(stopped.status, "failed", stopped.summary); assert.ok(interrupted);
+  const frozen = stopped.planningArtifact!;
+  assert.equal(stopped.caseArbitrations?.[0]?.outcome, undefined);
+  const resumed = f.restart(); resumed.sessionFactory = factory;
+  const result = await resumed.run(f.architecture, { resume: true });
+  assert.equal(result.status, "completed", result.summary); assert.ok(reviewed); assert.equal(decisions, 1);
+  assert.equal(result.caseArbitrations?.length, 1); assert.notEqual(frozen.hash, result.planningArtifact!.hash);
+  assert.equal(result.caseArbitrations[0]!.previousArtifactHash, frozen.hash);
+  assert.equal(result.caseArbitrations[0]!.approvedArtifactHash, result.planningArtifact!.hash);
+  for (const [snapshot, expected] of [[frozen, "999"], [result.planningArtifact!, "1"]] as const) {
+    const { plan } = await resumed.artifacts.validateSnapshot(snapshot, result.agentId);
+    const assertions = plan.cases.find(row => row.id === caseId)?.assertions;
+    assert.ok(Array.isArray(assertions)); assert.equal(objectFields(assertions[0]).expectedJson, expected);
+  }
+  assert.deepEqual(result.reports[0], stopped.reports[0]);
+});

@@ -151,7 +151,8 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
     if (version === 3) return developmentJudgmentState(ctx, groupId, mode, issue, payload, code, scope);
     if (version === 4) return developmentJudgmentStateV4(ctx, groupId, mode, issue, payload, code, scope);
     if (version === 5) return developmentJudgmentStateV5(ctx, groupId, mode, issue, payload, code, scope);
-    return developmentJudgmentStateV6(ctx, groupId, mode, issue, payload, code, scope, probes, round);
+    const state = developmentJudgmentStateV6(ctx, groupId, mode, issue, payload, code, scope, probes, round);
+    return payload.caseRevision ? { ...state, caseRevision: payload.caseRevision } : state;
   };
   const verifySource = (source: DevelopmentJudgmentCheckpoint) => {
     if (source.previousPolicy) verifySource(source.previousPolicy);

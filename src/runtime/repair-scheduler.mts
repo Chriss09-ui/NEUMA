@@ -68,7 +68,7 @@ export function applyRepairUpdates(base: unknown, updates: RepairUpdate[]): unkn
   return result;
 }
 
-export function validateRepairResult(input: unknown, group: RepairGroup, base: unknown): RepairResult {
+export function validateRepairResult(input: unknown, group: Pick<RepairGroup, "paths" | "issueIds">, base: unknown): RepairResult {
   const value = objectFields(input);
   if (Object.keys(value).sort().join() !== "baseHash,issueIds,summary,updates" || value.baseHash !== repairHash(base)
     || !Array.isArray(value.issueIds) || repairHash([...value.issueIds].sort()) !== repairHash([...group.issueIds].sort())

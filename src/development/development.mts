@@ -6,7 +6,9 @@ import { developmentTestCapabilities, withTestCapabilityGuide } from "./developm
 import { createFormatRecovery, readFormatRecovery, noteFormatRejection, resolveFormatRecovery, deliverFormatFeedback,
   formatCorrectionFeedback, formatRecoveryExhausted, formatFailureCount, type FormatIssue } from "../runtime/format-recovery.mjs";
 import { needsDevelopmentRepairDispatch, repairDevelopmentPlan, repairDevelopmentCode } from "./development-repair.mjs";
-import { repairableDevelopmentReport } from "./development-failures.mjs";
+import { canResumeCaseWork, selfTestFailure, taskCaseGuidance, taskSelfTests } from "./development-self-test.mjs";
+import { arbitrateSelfTest } from "./development-case-arbitration.mjs";
+import { repairableDevelopmentResult, repairableDevelopmentReport } from "./development-failures.mjs";
 import { planDevelopmentParts, shouldDistributeDevelopmentPlanning, planningResolverTools } from "./development-planning-dispatch.mjs";
 import { reviewDevelopmentParts, shouldDistributeDevelopmentReview } from "./development-review-dispatch.mjs";
 import { judgeDevelopmentReview } from "./development-review-judgment.mjs";
@@ -47,7 +49,7 @@ interface ActivationResult { delivery: string; summary?: string; repair?: Omit<D
 interface RunOptions { signal?: AbortSignal | undefined; onProgress?: (value: UnknownRecord) => void; resume?: boolean;
   activate?: (record: DevelopmentRunRecord, signal: AbortSignal) => Promise<ActivationResult> }
 type RoleOptions<T> = { kind: DevelopmentRole; tools?: RegisteredTool[]; validate: (value: unknown) => T | Promise<T>; counter: { turns: number }; limit: number | null; scope: unknown;
-  submission?: { name: string; schema: ToolSchema; instruction: string }; blocker?: boolean; compaction?: false;
+  submission?: { name: string; schema: ToolSchema; instruction: string }; blocker?: boolean; contentOwner?: string; yieldForSelfTest?: () => boolean; compaction?: false;
   diagnose?: (value: unknown, error: unknown) => SubmissionIssue[];
   onModelCall?: (event: { purpose?: string; retryAttempt?: number }) => Promise<void> };
 import { randomUUID } from "node:crypto";
@@ -115,7 +117,7 @@ function historicalPlanReview(record: DevelopmentRunRecord) {
   if (!attempt || attempt.review?.verdict !== "revise" || attempt.planHash !== hashValue(attempt.plan)) return;
   try {
     const versions = attempt.review.subjectVersion === undefined ? [1, 2] : [attempt.review.subjectVersion];
-    if (!versions.some((version) => attempt.review.subjectHash === hashValue(planReviewSubject(record.architectureRef, attempt.plan, attempt.planHash, version)))) return;
+    if (!versions.some((version) => attempt.review.subjectHash === hashValue(planReviewSubject(record.architectureRef, attempt.plan, attempt.planHash, version, attempt.review.caseRevisionHash)))) return;
   } catch { return; }
   return { sourceRunId: record.id, reviewedPlanHash: attempt.planHash, review: clone(attempt.review),
     instruction: "这是旧计划版本的独立评语，不能当作当前材料已验证或所有结论仍成立；依据当前材料及程序实测逐项核对，保留真实业务问题，明确已修复或不成立的依据。不能改动架构或验收承诺以通过。" };
@@ -127,6 +129,8 @@ class Stop extends Error {
 }
 
 class StageSubmitted extends Error {}
+class SelfTestHandoff extends Error {}
+const terminalSelfTestReasons = new Set(["self_test_guidance_failed", "self_test_arbitration_limit", "case_revision_blocked"]);
 
 function checkContent(ctx: DevelopmentContext, owner: string) {
   const count = ctx.record.retryPolicy?.content[owner]?.count ?? 0;
@@ -143,10 +147,13 @@ function modelStop(ctx: DevelopmentContext, handle: DevelopmentHandle, value: un
   });
 }
 
-function validateTaskWork(value: unknown, task: TaskProgress) {
+function validateTaskWork(value: unknown, task: TaskProgress, record: DevelopmentRunRecord) {
   const work = validateWork(value);
   if (work.changedFiles.some((file) => !task.files.includes(file))) throw Object.assign(
     new InputError("开发结果声明了任务授权范围之外的改动，需要修订任务"), { reason: "work_file_unauthorized" });
+  if (work.caseObjection && !taskSelfTests(record, task.id).at(-1)?.results.some(row =>
+    row.caseId === work.caseObjection!.caseId && repairableDevelopmentResult(row)))
+    throw Object.assign(new InputError("异议须引用本任务最新自测报告中实际失败的冻结用例。"), { reason: "case_objection_invalid" });
   return work;
 }
 
@@ -170,7 +177,9 @@ export function developmentSummary(record: DevelopmentRunRecord | DevelopmentSum
   const formatLocked = Object.values(record.sessions ?? {}).some(session => formatRecoveryExhausted(session.formatRecovery))
     || Object.values(record.repairBatches ?? {}).some(batch => batch.checkpoint.groups.some(group => formatRecoveryExhausted(group.formatRecovery)));
   const cannotResume = !freshPlanningRound && (exhaustedWork || exhaustedRepairs || formatLocked
-    || Object.entries(record.retryPolicy?.content ?? {}).some(([owner, row]) => row.count >= developmentContentLimit(record, owner))
+    || terminalSelfTestReasons.has(String(record.diagnostic?.reason))
+    || Object.entries(record.retryPolicy?.content ?? {}).some(([owner, row]) => row.count >= developmentContentLimit(record, owner)
+      && !(owner === "plan" && canResumeCaseWork(record)))
     || ["review_judgment_format", ...(!record.retryPolicy ? ["content_rejection_limit", "turn_limit", "correction_limit"] : [])].includes(String(record.diagnostic?.reason)));
   return clone({ id: record.id, agentId: record.agentId, name: record.name, version: record.version,
     architectureRef: record.architectureRef, status: record.status, phase: record.phase, summary: record.summary,
@@ -296,7 +305,7 @@ export class DevelopmentController {
   async role(ctx: DevelopmentContext, options: RoleOptions<DevelopmentPlan> & { kind: "planner" }): Promise<DevelopmentHandle<DevelopmentPlan | { report: PlanningBlockerReport }>>;
   async role(ctx: DevelopmentContext, options: RoleOptions<DevelopmentWork> & { kind: "developer" }): Promise<DevelopmentHandle<DevelopmentWork>>;
   async role(ctx: DevelopmentContext, options: RoleOptions<DevelopmentReview> & { kind: "reviewer" }): Promise<DevelopmentHandle<DevelopmentReview>>;
-  async role(ctx: DevelopmentContext, { kind, tools = [], validate, counter, limit, scope, submission, blocker, compaction, onModelCall, diagnose }: RoleOptions<unknown>): Promise<DevelopmentHandle> {
+  async role(ctx: DevelopmentContext, { kind, tools = [], validate, counter, limit, scope, submission, blocker, compaction, onModelCall, diagnose, contentOwner, yieldForSelfTest }: RoleOptions<unknown>): Promise<DevelopmentHandle> {
     limit = null;
     validatePlatformMetadata(ctx.record.architecture);
     const platform = ctx.record.architecture.platformSnapshot;
@@ -332,6 +341,7 @@ export class DevelopmentController {
       if (noteFormatRejection(recovery, toolName, counter.turns, callHash, issues)) await this.save(ctx);
     };
     const checkToolInputs = () => {
+      if (yieldForSelfTest?.()) throw new SelfTestHandoff();
       const exhausted = formatRecoveryExhausted(recovery);
       if (exhausted) throw new Stop("模型收到具体错误反馈后已实际纠正三次，仍未通过；原会话、稿件和全部失败记录已保存。", "failed", {
         stage: "development", phase: ctx.record.phase, role: kind, reason: "repeated_tool_error", attempts: 3,
@@ -339,7 +349,7 @@ export class DevelopmentController {
         corrections: exhausted.corrections,
       });
       if (ctx.record.retryPolicy && kind !== "reviewer") checkContent(ctx,
-        kind === "planner" ? "plan" : ctx.record.tasks.find(task => task.id === ctx.record.currentTaskId)?.integration ? "integration" : `task:${ctx.record.currentTaskId}`);
+        kind === "planner" ? contentOwner ?? "plan" : ctx.record.tasks.find(task => task.id === ctx.record.currentTaskId)?.integration ? "integration" : `task:${ctx.record.currentTaskId}`);
     };
     const clearToolInputFailure = async (toolName: string, submitted = false) => {
       if (resolveFormatRecovery(recovery, toolName, counter.turns, submitted)) await this.save(ctx);
@@ -384,7 +394,7 @@ export class DevelopmentController {
           await noteFormat(name, id, issues);
         else if (ctx.record.retryPolicy && objectFields(error).reason !== "repair_content_rejected") {
           await clearToolInputFailure(name);
-          noteDevelopmentRejection(ctx.record, "plan", { formalSubmission: id, session: persistent.key, turn: counter.turns });
+          noteDevelopmentRejection(ctx.record, contentOwner ?? "plan", { formalSubmission: id, session: persistent.key, turn: counter.turns });
         }
       }
       await this.save(ctx);
@@ -448,7 +458,9 @@ export class DevelopmentController {
         if (artifact) ctx.record.planningArtifact = artifact.snapshot;
         const acceptedSnapshot = kind === "developer" ? await this.workspace.snapshot(ctx.record.agentId, ctx.record.id) : null;
         persistent.reference.pendingResult = { result: clone(result), subjectHash: handle.payload?.subjectHash ?? null,
-          planHash: ctx.record.planHash ?? null, codeHash: acceptedSnapshot?.hash ?? null };
+          planHash: ctx.record.planHash ?? null, codeHash: acceptedSnapshot?.hash ?? null,
+          ...(kind === "developer" && typeof objectFields(handle.payload.caseGuidance).reportId === "string"
+            ? { guidanceReportId: String(objectFields(handle.payload.caseGuidance).reportId) } : {}) };
         await this.save(ctx);
         this.guard(ctx);
         handle.result = result; handle.submitted = true;
@@ -580,7 +592,7 @@ export class DevelopmentController {
         + (submission ? "\n本次分派优先规则：" + submission.instruction : "")
         + (webTools.length ? "\n" + WEB_RUNTIME_PROMPT : "")
         + "\n" + renderPiSubmissionContract({ role: kind, submitName: name, tools: sessionTools, alternativeTools: blockerTool ? [blockerTool.name] : [], structuredResponse: true }),
-      customTools: sessionTools, sessionStorage: persistent.options, onModelCall: charge, stopAfterTurn: () => handle.submitted,
+      customTools: sessionTools, sessionStorage: persistent.options, onModelCall: charge, stopAfterTurn: () => handle.submitted || Boolean(yieldForSelfTest?.()),
       transformContext: (messages) => {
         const projected = handle.contextMessage && handle.historyProjection ? restoreDevelopmentContext(
           handle.historyProjection(messages, handle.contextMessage.message), handle.payload, handle.contextMaxChars, handle.contextMessage) : messages;
@@ -723,6 +735,7 @@ export class DevelopmentController {
           if (!ctx.signal.aborted && handle.submitted && isPlanningBlockerOutcome(handle.result)) {
             await this.current(ctx); return handle.result;
           }
+          if (!ctx.signal.aborted && error instanceof SelfTestHandoff) throw error;
           if (ctx.signal.aborted || error instanceof InputError || error instanceof Stop) throw error;
           throw modelStop(ctx, handle, error);
         }
@@ -797,11 +810,12 @@ export class DevelopmentController {
       unresolvedIssues: unresolvedDevelopmentIssues(r), remaining: developmentPolicyBudget(r) };
   }
 
-  async review(ctx: DevelopmentContext, mode: string, payload: { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; codeHash?: string; task?: TaskProgress | null; admissionFacts?: unknown; caseFacts?: unknown }, snapshot?: DevelopmentSnapshot) {
-    const subjectVersion = mode === "plan" && Number(payload.plan?.schemaVersion) >= 2 ? 2 : 1;
-    const subject = mode === "plan" ? planReviewSubject(ctx.record.architectureRef, payload.plan, payload.planHash, subjectVersion)
+  async review(ctx: DevelopmentContext, mode: string, payload: { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; codeHash?: string; task?: TaskProgress | null; admissionFacts?: unknown; caseFacts?: unknown; caseRevision?: { caseId: string; [key: string]: unknown } }, snapshot?: DevelopmentSnapshot) {
+    const caseRevisionHash = payload.caseRevision ? hashValue(payload.caseRevision) : undefined;
+    const subjectVersion = caseRevisionHash ? 3 : mode === "plan" && Number(payload.plan?.schemaVersion) >= 2 ? 2 : 1;
+    const subject = mode === "plan" ? planReviewSubject(ctx.record.architectureRef, payload.plan, payload.planHash, subjectVersion, caseRevisionHash)
       : { mode, architectureRef: ctx.record.architectureRef, ...payload };
-    if (subjectVersion === 2) payload = { ...payload, admissionFacts: subject.admissionFacts };
+    if (subject.admissionFacts) payload = { ...payload, admissionFacts: subject.admissionFacts };
     const subjectHash = hashValue(subject);
     if (mode === "plan") payload = { ...payload, caseFacts: { ...developmentCaseFacts(payload.plan, { planHash: payload.planHash, signal: ctx.signal }),
       planSource: "plan", trust: "measurement-only" } };
@@ -815,12 +829,13 @@ export class DevelopmentController {
       const { mode: _mode, planHash: _planHash, codeHash: _codeHash, owner: _owner, ...review } = completed;
       return review;
     }
+    const reviewBinding = caseRevisionHash ? { subjectVersion, caseRevisionHash } : subjectVersion === 2 ? { subjectVersion } : {};
     const owner = codeReviewOwner(mode, payload.task);
     const reviewRound = owner ? developmentReviewRound(ctx.record, owner, snapshot) : undefined;
     const metadata = { mode, codeHash: snapshot?.hash ?? null, planHash: payload.planHash ?? null, ...(owner ? { owner } : {}) };
     if (shouldDistributeDevelopmentReview(ctx, payload, snapshot)) {
       const result = await reviewDevelopmentParts(this, ctx, mode, subjectHash, payload, snapshot, reviewRound);
-      const checked = subjectVersion === 2 ? { ...result, subjectVersion } : result;
+      const checked = { ...result, ...reviewBinding };
       ctx.record.reviews.push({ ...checked, ...metadata });
       await this.save(ctx); return checked;
     }
@@ -831,11 +846,47 @@ export class DevelopmentController {
     try {
       const original = await this.ask(ctx, handle, { ...this.base(ctx), mode, subjectHash, ...payload, ...(reviewRound?.isReReview ? { reviewRound } : {}) });
       let result = await judgeDevelopmentReview(this, ctx, "single", mode, original, payload, snapshot, undefined, reviewRound);
-      if (subjectVersion === 2) result = { ...result, subjectVersion };
+      result = { ...result, ...reviewBinding };
       ctx.record.reviews.push({ ...result, ...metadata });
       delete handle.reference.pendingResult;
       await this.save(ctx); return result;
     } finally { await this.dispose(ctx, handle); }
+  }
+
+  async freezeRepairPlan(ctx: DevelopmentContext, plan: DevelopmentPlan) {
+    if (plan.schemaVersion === undefined) return;
+    const saved = await this.artifacts.saveRepairCandidate(ctx.record.agentId, ctx.record.id, plan, { signal: ctx.signal });
+    if (hashValue(saved.plan) !== hashValue(plan)) throw new InputError("修复规划材料与候选不一致。");
+    ctx.record.planningArtifact = saved.snapshot;
+  }
+
+  acceptPlan(ctx: DevelopmentContext, plan: DevelopmentPlan, planHash: string, revisedCaseOwner?: string) {
+    const record = ctx.record;
+    closeDevelopmentFindings(record, "plan");
+    const previous = new Map(record.tasks.map(task => [task.id, task]));
+    if (revisedCaseOwner) {
+      // The patch cannot change task definitions. Recheck the case owner, its dependants and the interrupted task.
+      const affected = new Set([revisedCaseOwner]);
+      for (let size = -1; size !== affected.size;) {
+        size = affected.size;
+        for (const task of record.tasks) if (task.dependsOn.some(id => affected.has(id))) affected.add(task.id);
+      }
+      for (const task of record.tasks) if (affected.has(task.id) || task.id === record.currentTaskId || task.integration) {
+        task.status = "pending"; task.nextAction = "verify"; delete task.verifiedCodeHash;
+      }
+      record.verifiedSnapshot = null;
+      if (record.currentTaskId) closeDevelopmentFindings(record, `case:${record.currentTaskId}`);
+      record.currentTaskId = null;
+    } else {
+      record.tasks = plan.tasks.map(task => {
+        const prior = previous.get(task.id), taskHash = hashValue(task);
+        return { ...task, taskHash, status: prior?.taskHash === taskHash ? prior.status : "pending",
+          attempts: prior?.attempts ?? 0, repairs: prior?.repairs ?? 0, turns: prior?.turns ?? 0,
+          summary: prior?.summary ?? "", nextAction: "implement" };
+      });
+    }
+    Object.assign(record, { plan, planHash, feedback: null, needsReplan: false, pendingPlan: null });
+    delete record.pendingPlanRepair;
   }
 
   async plan(ctx: DevelopmentContext) {
@@ -912,15 +963,7 @@ export class DevelopmentController {
         ctx.record.pendingReview = null;
         ctx.record.planAttempts.push({ plan, planHash, review });
         if (review.verdict === "pass") {
-          closeDevelopmentFindings(ctx.record, "plan");
-          const previous = new Map(ctx.record.tasks.map((task) => [task.id, task]));
-          ctx.record.tasks = plan.tasks.map((task) => {
-            const prior = previous.get(task.id), taskHash = hashValue(task);
-            return { ...task, taskHash, status: prior?.taskHash === taskHash ? prior.status : "pending",
-              attempts: prior?.attempts ?? 0, repairs: prior?.repairs ?? 0, turns: prior?.turns ?? 0,
-              summary: prior?.summary ?? "", nextAction: "implement" };
-          });
-          Object.assign(ctx.record, { plan, planHash, feedback: null, needsReplan: false, pendingPlan: null });
+          this.acceptPlan(ctx, plan, planHash);
           await this.save(ctx); return;
         }
         ctx.record.feedback = { review, rejectedPlan: plan };
@@ -974,10 +1017,34 @@ export class DevelopmentController {
     return this.executor.verify!(options);
   }
 
+  async selfTest(ctx: DevelopmentContext, task: TaskProgress) {
+    const snapshot = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
+    const report = await this.verifyExecution(ctx, { snapshot, entrypoint: ctx.record.plan!.entrypoint,
+      cases: this.verificationCases(ctx, task), validateResources: Boolean(task.integration), runtime: ctx.record.plan!.runtime,
+      application: ctx.record.plan!.application, stateful: ctx.record.architecture.design.state.mode === "persistent", signal: ctx.signal });
+    this.guard(ctx);
+    if (report.codeHash !== snapshot.hash) throw new Stop("自测证据对应的代码版本不一致", "failed");
+    const evidence = { ...report, id: randomUUID(), mode: "self_test", taskId: task.id, planHash: ctx.record.planHash };
+    ctx.record.reports.push(evidence); ctx.record.snapshot = snapshot;
+    await this.save(ctx); return evidence;
+  }
+
+  async resolveSelfTest(ctx: DevelopmentContext, task: TaskProgress) {
+    const failure = selfTestFailure(ctx.record, task.id);
+    if (!failure) return false;
+    const stop = await arbitrateSelfTest(this, ctx, task, failure);
+    if (stop) {
+      if (stop.status === "failed") { task.status = "failed"; task.summary = stop.message; }
+      throw new Stop(stop.message, stop.status, stop.diagnostic);
+    }
+    return true;
+  }
+
   async task(ctx: DevelopmentContext, task: TaskProgress) {
     checkContent(ctx, task.integration ? "integration" : `task:${task.id}`);
     let handle: DevelopmentHandle<DevelopmentWork> | undefined;
-    const create = async () => this.role(ctx, { kind: "developer", counter: task, limit: this.limits.developerTurns,
+    let yieldForSelfTest = false;
+    const create = async () => this.role(ctx, { kind: "developer", yieldForSelfTest: () => yieldForSelfTest, counter: task, limit: this.limits.developerTurns,
       scope: { taskId: task.id, taskHash: task.taskHash ?? hashValue({ id: task.id, title: task.title, files: task.files,
         requirementIds: task.requirementIds, acceptanceIds: task.acceptanceIds, dependsOn: task.dependsOn }),
       planHash: ctx.record.planHash!, filesHash: hashValue(task.files) },
@@ -986,22 +1053,25 @@ export class DevelopmentController {
         { name: "run_development_checks", label: "运行开发自测", description: "在隔离环境运行已确认的验收用例，自测不代表独立验收通过。",
           parameters: { type: "object", properties: {}, required: [], additionalProperties: false }, executionMode: "sequential",
           execute: async () => {
-            const snapshot = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
-            const report = await this.verifyExecution(ctx, { snapshot, entrypoint: ctx.record.plan!.entrypoint,
-              cases: this.verificationCases(ctx, task), validateResources: Boolean(task.integration), runtime: ctx.record.plan!.runtime,
-              application: ctx.record.plan!.application, stateful: ctx.record.architecture.design.state.mode === "persistent", signal: ctx.signal });
-            this.guard(ctx);
-            const evidence = { ...report, id: randomUUID(), mode: "self_test", planHash: ctx.record.planHash };
-            ctx.record.reports.push(evidence); await this.save(ctx);
+            const evidence = await this.selfTest(ctx, task);
+            yieldForSelfTest = Boolean(selfTestFailure(ctx.record, task.id));
+            if (yieldForSelfTest) return { ...toolResult({ status: evidence.status, reportId: evidence.id, nextAction: "控制器已转交规划核对失败用例。" }), terminate: true };
             handle!.payload.selfTest = evidence;
             return toolResult({ status: evidence.status, ...compactDevelopmentContext({ summary: evidence.summary, selfTest: evidence }, 12_000) });
-          } }], validate: (value) => validateTaskWork(value, task) });
+          } }], validate: (value) => validateTaskWork(value, task, ctx.record) });
     try {
       task.status = "active"; ctx.record.currentTaskId = task.id;
       if (!task.attempts) { task.attempts = 1; task.nextAction = "implement"; }
       await this.save(ctx);
       for (;;) {
-        if (task.nextAction !== "verify" && task.feedback && (task.integration || task.repairs > 0)
+        if (selfTestFailure(ctx.record, task.id)) return;
+        const guided = taskCaseGuidance(ctx.record, task.id);
+        const guidedTestId = guided && taskSelfTests(ctx.record, task.id).at(-1)?.id;
+        if (guidedTestId && ctx.record.handoffs.at(-1)?.recheckAfterReportId === guidedTestId) {
+          await this.selfTest(ctx, task);
+          continue;
+        }
+        if (!guided && task.nextAction !== "verify" && task.feedback && (task.integration || task.repairs > 0)
           && needsDevelopmentRepairDispatch(ctx, task.feedback)) {
           await this.phase(ctx, "implementing", `正在按问题分组修复「${task.title}」…`);
           await repairDevelopmentCode(this, ctx, task, task.feedback);
@@ -1009,19 +1079,26 @@ export class DevelopmentController {
         if (task.nextAction !== "verify") {
           await this.phase(ctx, "implementing", `正在${task.repairs ? "修复" : "开发"}「${task.title}」…`);
           if (!handle) handle = await create();
+          // A historical accepted handoff can precede the planner's decision. Consume it once, then actually deliver the guidance.
+          const pending = handle.reference.pendingResult;
+          const awaitingGuidance = guided && pending && pending.guidanceReportId !== guided.reportId;
           const work = await this.ask(ctx, handle, { ...this.base(ctx), task, feedback: task.feedback ?? null,
+            ...(guided ? { caseGuidance: { caseId: guided.caseId, reportId: guided.reportId, reason: guided.decision!.reason, guidance: guided.decision!.guidance } } : {}),
             cases: ctx.record.plan!.cases,
             ...(ctx.record.plan!.activationCases ? { activationCases: ctx.record.plan!.activationCases } : {}),
             ...(ctx.record.plan!.activationChecks ? { activationChecks: ctx.record.plan!.activationChecks } : {}),
             checkpoint: ctx.record.snapshot ? { hash: ctx.record.snapshot.hash, files: ctx.record.snapshot.files } : null });
           if (work.changedFiles.some((file) => !task.files.includes(file))) throw new Stop("开发结果声明了任务授权范围之外的改动，需要修订任务", "blocked");
           const snapshot = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
-          const handoff = { taskId: task.id, ...work, codeHash: snapshot.hash, files: snapshot.files };
+          const lastTest = taskSelfTests(ctx.record, task.id).at(-1);
+          const handoff = { taskId: task.id, ...work, codeHash: snapshot.hash, files: snapshot.files,
+            ...(guidedTestId && !awaitingGuidance && lastTest?.id === guidedTestId ? { recheckAfterReportId: guidedTestId } : {}),
+            ...(work.caseObjection && lastTest ? { selfTestReportId: lastTest.id } : {}) };
           ctx.record.handoffs.push(handoff); ctx.record.snapshot = snapshot;
-          task.summary = work.summary; task.nextAction = work.continue ? "implement" : "verify";
+          task.summary = work.summary; task.nextAction = work.continue || awaitingGuidance ? "implement" : "verify";
           delete handle.reference.pendingResult;
           await this.save(ctx);
-          if (work.continue) continue;
+          if (work.continue || work.caseObjection || handoff.recheckAfterReportId || awaitingGuidance) continue;
         }
         const snapshot = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
         ctx.record.snapshot = snapshot;
@@ -1045,6 +1122,8 @@ export class DevelopmentController {
         }
         await this.correction(ctx, "task", task, () => { task.attempts++; task.nextAction = "implement"; });
       }
+    } catch (error) {
+      if (!(error instanceof SelfTestHandoff) || ctx.signal.aborted) throw error;
     } finally { await this.dispose(ctx, handle); }
   }
 
@@ -1074,6 +1153,7 @@ export class DevelopmentController {
         if (!previous || previous.architectureRef.version !== architecture.version || previous.architectureRef.candidateHash !== architecture.candidateHash)
           throw new InputError("没有与当前架构版本对应的可恢复研发记录");
         ctx.record = previous!;
+        if (terminalSelfTestReasons.has(String(previous.diagnostic?.reason))) return clone(previous);
         if (previous.status === "completed" && (previous.delivery === "ready" || !activate && previous.package)) return clone(previous!);
         Object.assign(ctx.record, { status: "running", delivery: "blocked", diagnostic: null, summary: "正在核对检查点并继续研发…" });
         await this.save(ctx);
@@ -1121,7 +1201,9 @@ export class DevelopmentController {
       }
       ensureDevelopmentPolicy(ctx.record);
       await this.save(ctx);
-      for (const owner of Object.keys(ctx.record.retryPolicy!.content)) checkContent(ctx, owner);
+      for (const [owner, row] of Object.entries(ctx.record.retryPolicy!.content)) {
+        if (row.count >= developmentContentLimit(ctx.record, owner) && !(owner === "plan" && resume && canResumeCaseWork(ctx.record))) checkContent(ctx, owner);
+      }
       await this.current(ctx);
       await this.phase(ctx, "intake");
       if (architecture.design.schemaVersion === 3 && architecture.design.execution?.language === "none")
@@ -1175,6 +1257,11 @@ export class DevelopmentController {
         await this.save(ctx);
       }
       for (;;) {
+        const activeTask = ctx.record.tasks.find(task => task.id === ctx.record.currentTaskId && task.status !== "verified");
+        if (activeTask && await this.resolveSelfTest(ctx, activeTask)) continue;
+        if (activeTask && ctx.record.needsReplan && taskCaseGuidance(ctx.record, activeTask.id)) {
+          await this.task(ctx, activeTask); continue;
+        }
         if (!ctx.record.plan || ctx.record.needsReplan) await this.plan(ctx);
         if (ctx.record.status === "blocked") return clone(ctx.record);
         const pending = ctx.record.tasks.filter((task) => task.status !== "verified");

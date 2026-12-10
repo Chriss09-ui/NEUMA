@@ -11,7 +11,7 @@ import { probeExcerpt, type ReviewProbeReceipt } from "./development-review-prob
 import type { DevelopmentReviewRound } from "./development-review-round.mjs";
 
 export interface JudgmentPayload { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; task?: TaskProgress | null;
-  admissionFacts?: unknown; caseFacts?: unknown }
+  admissionFacts?: unknown; caseFacts?: unknown; caseRevision?: { caseId: string; [key: string]: unknown } }
 export type JudgmentScope = { kind: string; ids: string[] };
 type Issue = DevelopmentReview["issues"][number];
 export type JudgmentCode = Awaited<ReturnType<typeof inspectDevelopmentCode>> | null;

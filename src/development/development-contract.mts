@@ -104,8 +104,9 @@ REVIEW_SCHEMA.properties.issues.items.required = ["id", "blocking", "kind", "des
 
 export const WORK_SCHEMA = object({
   summary: text(), changedFiles: paths(), knownIssues: list(text()), nextAction: text(4000, 0),
-  continue: { type: "boolean" },
+  continue: { type: "boolean" }, caseObjection: object({ caseId: identifier, reason: text(2000) }),
 });
+WORK_SCHEMA.required = WORK_SCHEMA.required.filter(key => key !== "caseObjection");
 
 function fail(message: string, issue?: DevelopmentIssue): never {
   const error = new InputError(`研发契约无效：${message}`);

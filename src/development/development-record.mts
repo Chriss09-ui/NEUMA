@@ -9,6 +9,8 @@ import { validateApplicationManifest } from "../applications/application-contrac
 import { PLANNING_BLOCKER_SCHEMA } from "./development-planning-blocker.mjs";
 import type { ToolSchema } from "../contracts/tools.mjs";
 import type { DevelopmentRunRecord, DevelopmentDeliveryRecord } from "./development-controller-types.mjs";
+import { caseDecisionSchema } from "./development-case-arbitration.mjs";
+import { selfTestSignature, TASK_ARBITRATION_LIMIT } from "./development-self-test.mjs";
 import { readDevelopmentPolicy } from "./development-policy.mjs";
 import { readDevelopmentJudgment } from "./development-review-judgment.mjs";
 import { readReviewProbeCheckpoint } from "./development-review-probe.mjs";
@@ -30,7 +32,7 @@ const snapshot = object({ agentId: string, path: string, hash: string, files: ar
 const planningSnapshot = object({ ...snapshot.properties, runId: string, indexPath: string, version: integer, kind: string }, [...snapshot.required!, "runId", "indexPath"]);
 const plan = { anyOf: [LEGACY_PLAN_SCHEMA, PLAN_V2_SCHEMA, PLAN_V3_SCHEMA] };
 const review = { ...REVIEW_SCHEMA, additionalProperties: true, properties: { ...REVIEW_SCHEMA.properties,
-  subjectVersion: integer, mode: string, owner: string, codeHash: nullable(string), planHash: nullable(string) } };
+  subjectVersion: integer, caseRevisionHash: { type: "string", pattern: "^[a-f0-9]{64}$" }, mode: string, owner: string, codeHash: nullable(string), planHash: nullable(string) } };
 const report = object({ id: string, status: string, codeHash: nullable(string), summary: string, mode: string, taskId: nullable(string), planHash: nullable(string), architectureRef: reference,
   results: array(object({ caseId: string, status: string }, ["caseId", "status"])) }, ["id", "status", "codeHash", "results"]);
 const blockerSourceFields = { agentId: string, runId: string, architectureRef: nullable(reference), architectureHash: string,
@@ -62,7 +64,7 @@ const packageSchema = object({ id: string, buildId: string, architectureRef: ref
 const historicalReview = object({ sourceRunId: string, reviewedPlanHash: string, review, instruction: string }, ["sourceRunId", "reviewedPlanHash", "review", "instruction"]);
 const draft = object({ bindingHash: string, snapshot: planningSnapshot, historicalReview }, ["bindingHash", "snapshot"]);
 const session = object({ bindingHash: string, role: string, file: nullable(string), turns: integer, limit: integer, retryAttempts: integer,
-  compactions: integer, submissionContinuations: integer, pendingResult: object({ result: {}, subjectHash: nullable(string), planHash: nullable(string), codeHash: nullable(string) }, ["result", "subjectHash", "planHash", "codeHash"]),
+  compactions: integer, submissionContinuations: integer, pendingResult: object({ guidanceReportId: string, result: {}, subjectHash: nullable(string), planHash: nullable(string), codeHash: nullable(string) }, ["result", "subjectHash", "planHash", "codeHash"]),
   planningDraftSubmission: object({ toolName: string, toolCallId: string, turn: integer, value: {}, trust: { const: "unvalidated" } }, ["toolName", "toolCallId", "turn", "value", "trust"]),
   toolInputFailure: object({ toolName: string, fingerprint: string, schemaHash: string, callHash: string, count: integer }, ["toolName", "fingerprint", "callHash", "count"]),
   contextDelivery: object({ version: integer, bindingHash: string, sections: array(object({ section: string, contentHash: string, messageHash: string }, ["section", "contentHash", "messageHash"])) }, ["version", "bindingHash", "sections"]) },
@@ -92,7 +94,11 @@ const properties = {
   budgets: object({ corrections: integer, planRevisions: integer, integrationRepairs: integer }, ["corrections", "planRevisions", "integrationRepairs"]),
   planning: object({ turns: integer }, ["turns"]), tasks: array(task), plan: nullable(plan), planHash: nullable(string),
   planAttempts: array(object({ plan, planHash: string, review }, ["plan", "planHash", "review"])), reviews: array(object(review.properties!, [...review.required!, "mode", "codeHash", "planHash"])), reports: array(report),
-  handoffs: array(object({ ...WORK_SCHEMA.properties, taskId: string, codeHash: string, files: array(file) }, [...WORK_SCHEMA.required, "taskId", "codeHash", "files"])),
+  handoffs: array(object({ ...WORK_SCHEMA.properties, selfTestReportId: string, recheckAfterReportId: string, taskId: string, codeHash: string, files: array(file) }, [...WORK_SCHEMA.required, "taskId", "codeHash", "files"])),
+  caseArbitrations: array(object({ taskId: string, caseId: string, reportId: string, planHash: string, signature: string,
+    previousArtifactHash: { type: "string", pattern: "^[a-f0-9]{64}$" }, approvedArtifactHash: { type: "string", pattern: "^[a-f0-9]{64}$" },
+    objection: string, decision: caseDecisionSchema, outcome: { enum: ["guided", "revised", "rejected", "blocked"] }, reviewedHash: string },
+    ["taskId", "caseId", "reportId", "planHash", "signature"])),
   currentTaskId: nullable(string), snapshot: nullable(snapshot), verifiedSnapshot: nullable(snapshot), package: nullable(packageSchema),
   deliveries: array(object({ package: packageSchema, status: string, failureReportId: string }, ["package", "status"])), feedback: nullable(feedback),
   diagnostic: nullable(object({ stage: string, phase: string, reason: string, role: string, modelTransport }, ["stage", "phase", "reason"])), acceptanceLedger: ledger,
@@ -116,6 +122,20 @@ export function readDevelopmentRunRecord(value: unknown): DevelopmentRunRecord {
     const error = valid.errors?.[0];
     throw Object.assign(new InputError(`研发检查点字段校验未通过：${error?.instancePath || "/"} [${error?.keyword ?? "schema"}]；已有记录保留。`),
       { reason: "development_record_invalid", diagnostic: { path: error?.instancePath || "/", keyword: error?.keyword ?? "schema" } });
+  }
+  const arbitrations = value.caseArbitrations ?? [];
+  for (const [index, row] of arbitrations.entries()) {
+    const report = value.reports.find(item => item.id === row.reportId && item.mode === "self_test" && item.planHash === row.planHash);
+    const reviewed = row.reviewedHash && value.planAttempts.find(item => item.planHash === row.reviewedHash && item.review.subjectVersion === 3
+      && (row.outcome === "revised" ? item.review.verdict === "pass" : item.review.verdict !== "pass"));
+    if (!report || report.taskId && report.taskId !== row.taskId || !report.results.some(item => item.caseId === row.caseId && selfTestSignature(item) === row.signature)
+      || !/^[a-f0-9]{64}$/u.test(row.signature) || !/^[a-f0-9]{64}$/u.test(row.planHash)
+      || arbitrations.slice(0, index).filter(item => item.taskId === row.taskId).length >= TASK_ARBITRATION_LIMIT
+      || !row.outcome && (index !== arbitrations.length - 1 || row.planHash !== value.planHash)
+      || row.decision?.kind === "code" && (!row.decision.guidance.trim() || row.decision.updates.length !== 0)
+      || row.outcome === "guided" && row.decision?.kind !== "code"
+      || row.outcome && row.outcome !== "guided" && (row.decision?.kind !== "case" || !reviewed))
+      throw new InputError("自测仲裁与原报告、计划评审或任务额度不一致。");
   }
   if (value.retryPolicy !== undefined) readDevelopmentPolicy(value.retryPolicy);
   if (value.reviewProbes !== undefined) {
