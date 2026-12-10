@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkflowController } from "../../src/services/workflow-controller.mjs";
 import { validateWorkflowDefinition } from "../../src/services/workflow-contract.mjs";
+import { validateServiceManifest } from "../../src/services/service-contract.mjs";
 import { httpCall } from "../../src/connections/http-adapter.mjs";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -23,6 +24,9 @@ test("workflow contracts reject undeclared dependencies, cycles, and side-effect
   assert.throws(() => validateWorkflowDefinition({ schemaVersion: 1, entryActionId: "whole", steps: [{ ...step, dependsOn: ["a"] }], outputs: ["a"] }));
   assert.throws(() => validateWorkflowDefinition({ schemaVersion: 1, entryActionId: "whole", steps: [{ ...step, input: { $step: "b" } }], outputs: ["a"] }));
   assert.throws(() => validateWorkflowDefinition({ schemaVersion: 1, entryActionId: "whole", steps: [{ ...step, idempotent: false, maxRetries: 1 }], outputs: ["a"] }));
+  assert.throws(() => validateServiceManifest({ schemaVersion: 1, language: "javascript", host: "managed", entrypoint: "work.mjs",
+    operations: ["whole", "run"].map(id => ({ id, idempotent: false, inputSchema: { type: "null" }, outputSchema: { type: "null" } })),
+    workflow: { schemaVersion: 1, entryActionId: "whole", steps: [step], outputs: ["a"] } }), { reason: "workflow_idempotence_conflict" });
 });
 test("workflow persists batch checkpoints, waits for user input, and resumes without repeating completed actions", async (t) => {
   const calls: ((unknown))[] = [];
@@ -78,6 +82,32 @@ test("workflow retry budget persists and recovery marks in-flight side effects f
   const changed = await workflow.get(record.id); changed.status = "running"; changed.steps![0]!.items[0]!.status = "running";
   await writeFile(join(rootDir, record.id, "record.json"), JSON.stringify(changed));
   assert.equal((await workflow.recover())[0]!.status, "interrupted");
+});
+
+test("旧流程的步骤声明与操作冲突时只执行一次，回执未知须人工核实", async t => {
+  let effects = 0;
+  let stop: AbortController | undefined;
+  const { workflow } = await setup(t, async ({ execution }) => {
+    effects++;
+    await execution!.markUnknown();
+    stop?.abort();
+    return { status: "error", reason: "execution_outcome_unknown" };
+  });
+  const operations = [{ id: "send", idempotent: false, inputSchema: { type: "null" as const }, outputSchema: { type: "null" as const } }];
+  const request = { ...options, operations, input: null, definition: { schemaVersion: 1, entryActionId: "whole",
+    steps: [{ id: "step", actionId: "send", dependsOn: [], idempotent: true, maxRetries: 1 }], outputs: ["step"] } };
+  const record = await workflow.start(request);
+  assert.equal(effects, 1); assert.equal(record.status, "needs_review");
+  const resolved = await workflow.resume({ id: record.id, resolution: { attemptId: record.waiting!.attemptId,
+    stepId: "step", index: 0, outcome: "completed", output: null } });
+  assert.equal(resolved.status, "completed"); assert.equal(effects, 1);
+  // A checkpoint written by the old controller records the step flag alone.
+  stop = new AbortController();
+  const interrupted = await workflow.start({ ...request, operations: undefined, signal: stop.signal });
+  assert.equal(interrupted.status, "interrupted");
+  const resumed = await workflow.resume({ id: interrupted.id, operations });
+  assert.equal(resumed.status, "needs_review"); assert.equal(effects, 2);
+  assert.equal(resumed.waiting!.attemptId, interrupted.steps[0]!.items[0]!.executions![0]!.id);
 });
 
 test("workflow request IDs are idempotent and preserve input and delivery bindings", async (t) => {

@@ -12,7 +12,7 @@ export function serviceDelivery(value: unknown): DeliveryRecord {
   identity(item);
   if (item.schemaVersion !== 1 || ["directory", "codeDir", "sourceHash", "manifestHash", "createdAt"].some((key) => typeof item[key] !== "string")
     || ["path", "hash", "treeHash"].some((key) => typeof dependencies[key] !== "string") || typeof isolation.available !== "boolean") throw invalid();
-  const manifest = validateServiceManifest(item.manifest);
+  const manifest = validateServiceManifest(item.manifest, { stored: true });
   if (manifest.host === "docker") {
     const docker = objectFields(item.docker);
     if (["imageId", "seccompPath", "buildHash"].some((key) => typeof docker[key] !== "string")) throw invalid();

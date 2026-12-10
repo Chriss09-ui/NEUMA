@@ -28,7 +28,7 @@ function integer(value: unknown, min: number, max: number) {
   return value;
 }
 
-export function validateServiceManifest(input: unknown): ServiceManifest {
+export function validateServiceManifest(input: unknown, { stored = false } = {}): ServiceManifest {
   keys(input, ["schemaVersion", "language", "host", "entrypoint", "operations", "dependencies", "resources", "docker", "dataVersion", "capabilities", "workflow", "migration"]);
   if (input.schemaVersion !== 1 || typeof input.language !== "string" || !SERVICE_LANGUAGES.includes(input.language) || typeof input.host !== "string" || !SERVICE_HOSTS.includes(input.host)) throw new ServiceError("unsupported_service_runtime");
   if (typeof input.entrypoint !== "string" || input.entrypoint.length > 500 || /[\\\x00-\x1f\x7f:*?"<>|]/.test(input.entrypoint) || input.entrypoint.split("/").some((part) => !part || part.startsWith(".") || /^(?:metadata|node_modules|credentials?|secrets?|tokens?|passwords?)$/i.test(part))) throw new ServiceError("invalid_service_entrypoint");
@@ -81,6 +81,8 @@ export function validateServiceManifest(input: unknown): ServiceManifest {
     if (entry!.visibility === "internal") throw new ServiceError("workflow_entry_must_be_public");
     for (const step of result.workflow.steps) {
       const operation = operations.find((operation) => operation.id === step.actionId);
+      if (!stored && step.idempotent && operation!.idempotent === false)
+        throw new ServiceError("workflow_idempotence_conflict", `流程步骤 ${step.id} 不能将非幂等操作 ${step.actionId} 声明为可重复执行`);
       if (operation!.connectionIds?.some((id) => !entry!.connectionIds?.includes(id))) throw new ServiceError("workflow_entry_connections_incomplete");
     }
   }

@@ -1,5 +1,6 @@
 import { resourceBytes } from "./application-resources.mjs";
 import { operationView } from "../runtime/operation-view.mjs";
+import { TASK_ARTIFACT_PAGE_BYTES } from "./task-artifacts.mjs";
 import type { ServerAgents } from "../server-port.mjs";
 import type { HttpRouteContext } from "../runtime/http-port.mjs";
 import type { PrototypeAgents } from "../agents/agent-prototype.mjs";
@@ -84,20 +85,17 @@ export async function routeApplication({ request, response, address, agents, rea
       }
       if ([offset, limit].some((value) => value !== null && !/^(?:0|[1-9][0-9]*)$/.test(value))) throw new InputError("产物读取位置或分页大小无效");
       const options = { ...(offset === null ? {} : { offset: Number(offset) }), ...(limit === null ? {} : { limit: Number(limit) }), signal };
-      const page = await agents.readTaskArtifact!(id, taskId, Number(index), options);
-      if (address.searchParams.get("download") !== "1") return send(page);
+      if (address.searchParams.get("download") !== "1") return send(await agents.readTaskArtifact!(id, taskId, Number(index), options));
       if (options.offset !== undefined && options.offset !== 0) throw new InputError("下载完整产物不能指定续读位置");
+      if (options.limit !== undefined && (options.limit < 1 || options.limit > TASK_ARTIFACT_PAGE_BYTES)) throw new InputError("产物读取位置或分页大小无效");
+      const registered = task.artifacts[Number(index)];
+      if (!registered || task.agentId !== id || task.id !== taskId) throw new InputError("没有找到当前任务已登记的产物");
+      const file = await agents.downloadTaskArtifact!(id, taskId, registered, signal);
       signal?.throwIfAborted();
-      response.writeHead(200, { "content-type": "application/octet-stream", "content-length": page.size,
-        "content-disposition": `attachment; filename="artifact"; filename*=UTF-8''${encodeURIComponent(page.name).replace(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)}`,
+      response.writeHead(200, { "content-type": "application/octet-stream", "content-length": file.size,
+        "content-disposition": `attachment; filename="artifact"; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)}`,
         "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      let current = page;
-      for (;;) {
-        signal?.throwIfAborted(); response.write!(Buffer.from(current.data, "base64"));
-        if (current.nextOffset === null) break;
-        current = await agents.readTaskArtifact!(id, taskId, Number(index), { ...options, offset: current.nextOffset });
-      }
-      response.end(); return true;
+      response.end(file.bytes); return true;
     }
     const operation = suffix.match(/^([\w-]{1,80})(?:\/(events|cancel|resume|view))?$/);
     if (operation) {

@@ -62,7 +62,7 @@ async function fixture(t: test.TestContext) {
     return artifact;
   };
   const artifactPath = (taskId: unknown, index:string|number = 0, agentId = id) => `/api/agents/${agentId}/tasks/${taskId}/artifacts/${index}`;
-  return { root, workspace, store, request, api, runtime, createTask, save, artifactPath };
+  return { root, workspace, storage, store, request, api, runtime, createTask, save, artifactPath };
 }
 
 test("real HTTP download preserves full snapshot bytes beyond preview and byte-page limits", async (t) => {
@@ -121,6 +121,24 @@ test("real HTTP download preserves full snapshot bytes beyond preview and byte-p
   assert.deepEqual(Buffer.from(await oldDownload.arrayBuffer()), bytes);
   assert.deepEqual(Buffer.from(await newDownload.arrayBuffer()), replacement);
   assert.deepEqual(Buffer.from(await (await f.runtime.downloadFile(id, path)).arrayBuffer()), replacement);
+});
+
+test("进行中的 HTTP 下载始终来自请求开始时的同一快照", async t => {
+  const f = await fixture(t), task = await f.createTask(), path = "report.bin";
+  const register = async (data: Buffer) => {
+    const artifact = await saveTaskArtifact({ storage: f.storage, id, taskId: task.id, path, data });
+    await f.store.appendArtifact(id, task.id, artifact);
+  };
+  const original = Buffer.alloc(512 * 1024, 65);
+  await register(original);
+  const response = await f.request(`${f.artifactPath(task.id)}?download=1&limit=1024`);
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader(), first = await reader.read();
+  assert.ok(first.value?.length);
+  await register(Buffer.alloc(original.length, 66));
+  const chunks = [first.value];
+  for (;;) { const part = await reader.read(); if (part.done) break; chunks.push(part.value); }
+  assert.equal(sha256(Buffer.concat(chunks)), sha256(original));
 });
 
 test("real HTTP artifact downloads stay bound to registered Agent, task, index and private scope", async (t) => {

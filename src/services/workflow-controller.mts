@@ -1,5 +1,6 @@
 import type { UnknownRecord } from "../contracts/json.mjs";
-import type { WorkflowRecord, WorkflowReference, WorkflowStartOptions, WorkflowResumeOptions, WorkflowContextOptions, WorkflowActionOptions, ServiceResult } from "./service-port.mjs";
+import type { WorkflowRecord, WorkflowReference, WorkflowItem, WorkflowStepState, WorkflowStartOptions, WorkflowResumeOptions, WorkflowContextOptions, WorkflowActionOptions, ServiceResult } from "./service-port.mjs";
+import type { ServiceOperation, WorkflowStep } from "../contracts/service.mjs";
 import { isWorkflowRecordEnvelope } from "./workflow-records.mjs";
 import { objectFields, errorField, isRecord, isArray } from "../runtime/type-boundary.mjs";
 import { randomUUID } from "node:crypto";
@@ -42,6 +43,14 @@ function completedOutputs(record: WorkflowRecord) {
   })) throw new ServiceError("invalid_workflow_result_reference");
   return outputs;
 }
+function repeatable(step: WorkflowStep, operations?: ServiceOperation[]) {
+  return step.idempotent && (!operations || operations.some(operation => operation.id === step.actionId && operation.idempotent !== false));
+}
+function requireResolution(record: WorkflowRecord, state: WorkflowStepState, item: WorkflowItem, reason: string) {
+  const attempt = item.executions?.at(-1);
+  record.status = state.status = "needs_review";
+  record.waiting = { stepId: state.id, index: item.index, ...(attempt ? { attemptId: attempt.id } : {}), reason };
+}
 export class WorkflowController<Context = unknown> {
   declare rootDir: string; declare runAction: (options: WorkflowActionOptions<Context>) => Promise<ServiceResult>; declare onChange: (record: WorkflowRecord) => void | Promise<void>;
   running: Map<string, { controller: AbortController; run: Promise<WorkflowRecord> }>; starting: Map<string, Promise<WorkflowRecord>>; closed: boolean;
@@ -82,7 +91,7 @@ export class WorkflowController<Context = unknown> {
     const pending = this.create({ ...options, id }); this.starting.set(id, pending);
     try { return await pending; } finally { if (this.starting.get(id) === pending) this.starting.delete(id); }
   }
-  async create({ id, agentId, deliveryVersion, scopeId = "private", definition: inputDefinition, input, signal, context }: WorkflowStartOptions<Context> & { id: string }) {
+  async create({ id, agentId, deliveryVersion, scopeId = "private", definition: inputDefinition, input, signal, context, operations }: WorkflowStartOptions<Context> & { id: string }) {
     if (this.closed) throw new ServiceError("workflow_controller_closed");
     [agentId, deliveryVersion, scopeId].forEach(checkedIdentity); const definition = validateWorkflowDefinition(inputDefinition);
     const existingInput = await readJSON(join(this.directory(id), "record.json"));
@@ -93,13 +102,13 @@ export class WorkflowController<Context = unknown> {
     }
     const record: WorkflowRecord = { schemaVersion: 1, id, agentId, deliveryVersion, scopeId, definition, definitionHash: serviceHash(definition), status: "pending", createdAt: new Date().toISOString(), steps: definition.steps.map((step) => ({ id: step.id, status: "pending", items: [], responseRef: null })), waiting: null, resultRefs: {} };
     await privateDirectory(this.directory(record.id)); record.inputRef = await this.resultFile(record, input); await this.save(record);
-    return this.execute(record, { signal, context });
+    return this.execute(record, { signal, context, operations });
   }
   async readOutput(record: WorkflowRecord) {
     const outputs = await Promise.all(completedOutputs(record).map(async id => [id, await this.readResult(record, record.resultRefs[id])] as const));
     return outputs.length === 1 ? outputs[0]![1] : Object.fromEntries(outputs);
   }
-  async resume({ id, input, resolution: rawResolution, waitKey, signal, context }: WorkflowResumeOptions<Context>) {
+  async resume({ id, input, resolution: rawResolution, waitKey, signal, context, operations }: WorkflowResumeOptions<Context>) {
     if (this.running.has(id)) throw new ServiceError("workflow_busy");
     const record = await this.get(id), resolution = objectFields(rawResolution);
     // The parent task can still be interrupted after the workflow committed its outputs.
@@ -126,23 +135,26 @@ export class WorkflowController<Context = unknown> {
     } else {
       for (const state of record.steps) for (const item of state.items) if (["failed", "running"].includes(item.status)) {
         const step = record.definition.steps.find((entry) => entry.id === state.id);
-        if (!step!.idempotent && executionOutcome(item.executions?.at(-1)) !== "not_started") throw new ServiceError("workflow_resolution_required");
+        if (!repeatable(step!, operations) && executionOutcome(item.executions?.at(-1)) !== "not_started") {
+          requireResolution(record, state, item, item.reason ?? "execution_interrupted");
+          await this.save(record); return record;
+        }
         item.status = "pending"; state.status = "pending";
         // A deliberate continuation may retry an interrupted idempotent attempt once.
         // Keep the recorded attempt count; ordinary failures still exhaust their budget.
         if (record.status === "interrupted") item.explicitRetry = true;
       }
     }
-    record.status = "pending"; await this.save(record); return this.execute(record, { signal, context });
+    record.status = "pending"; await this.save(record); return this.execute(record, { signal, context, operations });
   }
-  async execute(record: WorkflowRecord, { signal, context }: WorkflowContextOptions<Context> = {}) {
+  async execute(record: WorkflowRecord, { signal, context, operations }: WorkflowContextOptions<Context> = {}) {
     if (this.closed) throw new ServiceError("workflow_controller_closed");
     if (this.running.has(record.id)) throw new ServiceError("workflow_busy");
     const controller = new AbortController(), abort = () => controller.abort(); signal?.addEventListener("abort", abort, { once: true }); if (signal?.aborted) abort();
-    const run = this.advance(record, { signal: controller.signal, context }); this.running.set(record.id, { controller, run });
+    const run = this.advance(record, { signal: controller.signal, context, operations }); this.running.set(record.id, { controller, run });
     try { return await run; } finally { signal?.removeEventListener("abort", abort); this.running.delete(record.id); }
   }
-  async advance(record: WorkflowRecord, { signal, context }: WorkflowContextOptions<Context> & { signal: AbortSignal }) {
+  async advance(record: WorkflowRecord, { signal, context, operations }: WorkflowContextOptions<Context> & { signal: AbortSignal }) {
     const input = await this.readResult(record, record.inputRef); record.status = "running"; await this.save(record);
     try {
       while (true) {
@@ -187,7 +199,7 @@ export class WorkflowController<Context = unknown> {
             if (result.status === "passed") { item.resultRef = await this.resultFile(record, result.output); item.status = "completed";
               Object.assign(attempt, { phase: "completed", resultRef: item.resultRef }); await this.save(record); signal.throwIfAborted(); continue; }
             item.reason = result.reason ?? "workflow_action_failed"; item.status = "failed";
-            if (!pending.idempotent) { record.status = "needs_review"; state.status = "needs_review"; record.waiting = { stepId: pending.id, index: item.index, attemptId: attempt.id, reason: item.reason }; await this.save(record); return structuredClone(record); }
+            if (!repeatable(pending, operations)) { requireResolution(record, state, item, item.reason); await this.save(record); return structuredClone(record); }
             if (signal.aborted) throw new ServiceError("cancelled");
             await this.save(record);
           }
@@ -206,7 +218,7 @@ export class WorkflowController<Context = unknown> {
       record.status = "interrupted";
       for (const state of record.steps) for (const item of state.items) if (item.status === "running") {
         const step = record.definition.steps.find((entry) => entry.id === state.id);
-        if (!step!.idempotent && executionOutcome(item.executions?.at(-1)) !== "not_started") { record.status = "needs_review"; state.status = "needs_review"; record.waiting = { stepId: step!.id, index: item.index, ...(item.executions?.at(-1) ? { attemptId: item.executions.at(-1)!.id } : {}), reason: "execution_interrupted" }; }
+        if (!step!.idempotent && executionOutcome(item.executions?.at(-1)) !== "not_started") requireResolution(record, state, item, "execution_interrupted");
       }
       await this.save(record); changed.push(record);
     }

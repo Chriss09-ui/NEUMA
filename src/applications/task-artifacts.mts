@@ -58,14 +58,14 @@ export async function registerTaskArtifact(input: Parameters<typeof saveTaskArti
   }
 }
 
-export async function readTaskArtifactSnapshot({ storage, id, taskId, artifact, offset = 0, limit = TASK_ARTIFACT_PAGE_BYTES, signal }: ArtifactInput & { artifact: TaskArtifact; offset?: number | undefined; limit?: number | undefined; signal?: AbortSignal | undefined }) {
+type SnapshotInput = ArtifactInput & { artifact: TaskArtifact; signal?: AbortSignal | undefined };
+
+export async function readTaskArtifactBytes({ storage, id, taskId, artifact, signal }: SnapshotInput) {
   agentId(id); agentId(taskId); signal?.throwIfAborted();
   if (!snapshotId(artifact?.snapshotId)) throw unavailable();
   if (typeof artifact.path !== "string" || !artifact.path || typeof artifact.name !== "string" || !artifact.name
     || typeof artifact.size !== "number" || !Number.isSafeInteger(artifact.size) || artifact.size < 0 || artifact.size > MAX_RUNTIME_FILE_BYTES
     || typeof artifact.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw invalid();
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset > artifact.size || !Number.isSafeInteger(limit)
-    || limit < 1 || limit > TASK_ARTIFACT_PAGE_BYTES) throw new InputError("产物读取位置或分页大小无效");
   let handle;
   try {
     handle = await open(await storage.path(id, snapshotPath(taskId, artifact.snapshotId)), constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -73,12 +73,18 @@ export async function readTaskArtifactSnapshot({ storage, id, taskId, artifact, 
     if (!info.isFile() || info.nlink !== 1 || info.size !== artifact.size) throw invalid();
     const bytes = await handle.readFile(); signal?.throwIfAborted();
     if (bytes.length !== artifact.size || sha256(bytes) !== artifact.sha256) throw invalid();
-    const end = Math.min(offset + limit, bytes.length);
-    return { name: artifact.name, path: artifact.path, size: artifact.size, sha256: artifact.sha256,
-      offset, nextOffset: end < bytes.length ? end : null, encoding: "base64", data: bytes.subarray(offset, end).toString("base64") };
+    return { name: artifact.name, path: artifact.path, size: artifact.size, sha256: artifact.sha256, bytes };
   } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
     if (error instanceof InputError) throw error;
     throw invalid();
   } finally { await handle?.close(); }
+}
+
+export async function readTaskArtifactSnapshot({ offset = 0, limit = TASK_ARTIFACT_PAGE_BYTES, ...input }: SnapshotInput & { offset?: number | undefined; limit?: number | undefined }) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || typeof input.artifact?.size === "number" && offset > input.artifact.size
+    || !Number.isSafeInteger(limit) || limit < 1 || limit > TASK_ARTIFACT_PAGE_BYTES) throw new InputError("产物读取位置或分页大小无效");
+  const { bytes, ...info } = await readTaskArtifactBytes(input);
+  const end = Math.min(offset + limit, bytes.length);
+  return { ...info, offset, nextOffset: end < bytes.length ? end : null, encoding: "base64", data: bytes.subarray(offset, end).toString("base64") };
 }

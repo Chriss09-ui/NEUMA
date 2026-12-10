@@ -172,7 +172,7 @@ export function readDevelopmentRunRecord(value: unknown): DevelopmentRunRecord {
     throw new InputError("已分派的修复进度缺失，不能重新分派刷新额度。");
   if (value.architecture.draft !== undefined) checkedStoredDraft(value.architecture.draft);
   for (const delivery of [value.package, ...value.deliveries.map(item => item.package)]) {
-    if (delivery?.application !== undefined) validateApplicationManifest(delivery.application);
+    if (delivery?.application !== undefined) validateApplicationManifest(delivery.application, { stored: true });
   }
   return value;
 }

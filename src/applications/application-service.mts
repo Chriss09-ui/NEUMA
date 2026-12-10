@@ -106,7 +106,7 @@ export class ApplicationService {
       || record.architectureRef.version !== agent.architectureRef.version
       || record.architectureRef.candidateHash !== agent.architectureRef.candidateHash) throw new InputError("应用交付与当前 Agent 版本不一致");
     const snapshot = await this.agents.development.workspace.validateSnapshot(record.package!.snapshot, id);
-    const manifest = validateApplicationManifest(record.package!.application, { snapshot });
+    const manifest = validateApplicationManifest(record.package!.application, { snapshot, stored: true });
     return { agent, architecture, record, manifest, snapshot, deliveryVersion: `${record.id}:${snapshot.hash}` };
   }
   async summary(id: string) {
@@ -261,9 +261,10 @@ export class ApplicationService {
           await this.workflowReady;
           task.workflowId ??= `workflow_${task.id}`;
           await this.store.update(task.agentId, task.id, { workflowId: task.workflowId });
-          const workflow = item.resume ? await this.workflows.resume({ id: task.workflowId, ...item.resume, signal, context: { item } })
+          const options = { operations: descriptor.manifest.service.operations, signal, context: { item } };
+          const workflow = item.resume ? await this.workflows.resume({ id: task.workflowId, ...item.resume, ...options })
             : await this.workflows.start({ id: task.workflowId, agentId: task.agentId, deliveryVersion: task.deliveryVersion,
-              scopeId: task.source.scope, definition, input: task.input, signal, context: { item } });
+              scopeId: task.source.scope, definition, input: task.input, ...options });
           await this.check(item);
           if (workflow.status !== "completed") {
             const waiting = this.workflowWaiting(workflow, descriptor.manifest);

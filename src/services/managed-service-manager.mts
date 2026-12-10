@@ -261,7 +261,7 @@ export class ManagedServiceManager {
   async checkRecord(record: DeliveryRecord) {
     if (!record || !inside(await realpath(this.rootDir), record.directory) || !inside(record.directory, record.codeDir)
       || !inside(await realpath(this.runtimeStore.rootDir), record.dependencies.path)) throw new ServiceError("invalid_service_record");
-    if (serviceHash(validateServiceManifest(record.manifest)) !== record.manifestHash || (await inspectDevelopmentCode(record.codeDir)).hash !== record.sourceHash) throw new ServiceError("service_delivery_changed");
+    if (serviceHash(validateServiceManifest(record.manifest, { stored: true })) !== record.manifestHash || (await inspectDevelopmentCode(record.codeDir)).hash !== record.sourceHash) throw new ServiceError("service_delivery_changed");
     if ((await directoryBytes(record.dependencies.path, { hash: true })).hash !== record.dependencies.treeHash) throw new ServiceError("dependencies_changed");
     return record;
   }

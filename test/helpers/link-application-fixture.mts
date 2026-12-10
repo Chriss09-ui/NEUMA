@@ -140,12 +140,21 @@ export async function startLinkApplicationModel({ businessArchive = false, input
       if (names.includes("submit_architecture")) { name = "submit_architecture"; args = designOf(payload.requirements); }
       else if (names.includes("submit_architecture_review")) { name = "submit_architecture_review"; args = passingReview(payload.candidateHash); }
       else if (names.includes("submit_development_plan")) {
-        const { cases, ...index } = planOf(payload.requirements, payload.design);
-        const files: Record<string, unknown> = { "index.json": { ...index, caseFiles: ["cases.json"] }, "cases.json": cases };
-        const written = new Set(calls.filter((call) => call.function.name === "write").map((call) => JSON.parse(call.function.arguments).path));
-        const path = Object.keys(files).find(path => !written.has(path));
-        if (path) { name = "write"; args = { path, content: JSON.stringify(files[path], null, 2) }; }
-        else { name = "submit_development_plan"; args = { indexPath: "index.json" }; }
+        const reads = new Set(calls.filter(call => call.function.name === "read_development_context").map(call => call.id));
+        const pages = body.messages.filter(message => message.role === "tool" && reads.has(message.tool_call_id))
+          .map(message => JSON.parse(textOf(message.content)));
+        const last = pages.at(-1);
+        if (!Array.isArray(payload.design?.acceptance) && last?.nextOffset !== null) {
+          name = "read_development_context"; args = last?.nextRequest ?? { section: "design", pointer: "/acceptance" };
+        } else {
+          const acceptance = payload.design?.acceptance ?? JSON.parse(pages.map(page => page.text).join(""));
+          const { cases, ...index } = planOf(payload.requirements, { acceptance });
+          const files: Record<string, unknown> = { "index.json": { ...index, caseFiles: ["cases.json"] }, "cases.json": cases };
+          const written = new Set(calls.filter((call) => call.function.name === "write").map((call) => JSON.parse(call.function.arguments).path));
+          const path = Object.keys(files).find(path => !written.has(path));
+          if (path) { name = "write"; args = { path, content: JSON.stringify(files[path], null, 2) }; }
+          else { name = "submit_development_plan"; args = { indexPath: "index.json" }; }
+        }
       }
       else if (names.includes("submit_development_review")) { name = "submit_development_review"; args = { subjectHash: payload.subjectHash, verdict: "pass", issues: [], summary: "本机模拟模型评审；实际隔离用例已经执行，不代表真实业务模型质量" }; }
       else if (names.includes("submit_development_work")) {

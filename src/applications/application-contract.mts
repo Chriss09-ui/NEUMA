@@ -112,14 +112,13 @@ export function validateActionValue(value: unknown, schemaInput: unknown, path =
 export const validateActionInput = (action: { inputSchema: unknown }, value: unknown) => validateActionValue(value, action.inputSchema, "input");
 export const validateActionOutput = (action: { outputSchema: unknown }, value: unknown) => validateActionValue(value, action.outputSchema, "output");
 
-export function validateApplicationManifest(value: unknown, { snapshot, allowUnverified = false }: { snapshot?: ApplicationSnapshot; allowUnverified?: boolean } = {}): ApplicationManifest {
+export function validateApplicationManifest(value: unknown, { snapshot, allowUnverified = false, stored = false }: { snapshot?: ApplicationSnapshot; allowUnverified?: boolean; stored?: boolean } = {}): ApplicationManifest {
   const managed = plain(value) && value.protocolVersion === 3;
   fields(value, ["protocolVersion", "runtime", "entrypoint", "page", "actions", "stateVersion", "evidenceIds", ...(managed ? ["service"] : [])], "manifest");
   if (!(managed ? value.runtime === "managed-service" : value.protocolVersion === 2 && value.runtime === "node-action")
     || !isInteger(value.stateVersion) || value.stateVersion < 1) fail("协议或状态版本无效");
   const entrypoint = safePath(value.entrypoint);
-  // The unchanged service validator is the M5 boundary; only these checked fields are consumed here.
-  const service: { entrypoint: string; dataVersion: number; operations: { id: string; visibility?: string; inputSchema: unknown; outputSchema: unknown; connectionIds?: string[] }[] } | null = managed ? validateServiceManifest(value.service) : null;
+  const service = managed ? validateServiceManifest(value.service, { stored }) : null;
   if (managed ? service!.entrypoint !== value.entrypoint : !/\.(mjs|js)$/.test(entrypoint)) fail("后端入口与运行协议不一致");
   const files = snapshot ? new Map(snapshot.files.map((file) => [file.path, file])) : null;
   if (files && !files.has(entrypoint)) fail("后端入口不在验收快照中");

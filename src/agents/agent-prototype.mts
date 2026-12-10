@@ -8,7 +8,7 @@ import type { UnknownRecord } from "../contracts/json.mjs";
 import type { RequirementDraft, Consultation } from "../contracts/requirements.mjs";
 import type { ToolSchema, ToolResult } from "../contracts/tools.mjs";
 import type { ExecutionOptions, SessionFactory, PiSessionPort, NeumaTool, Progress } from "../runtime/execution-port.mjs";
-import type { ApplicationManifest, ApplicationTask, ApplicationAction } from "../contracts/application.mjs";
+import type { ApplicationManifest, ApplicationTask, ApplicationAction, TaskArtifact } from "../contracts/application.mjs";
 import type { ApplicationDescriptor } from "../applications/application-service.mjs";
 import type { ApplicationContext } from "../applications/application-context.mjs";
 type PromptImages = NonNullable<NonNullable<Parameters<PiSessionPort["prompt"]>[1]>["images"]>;
@@ -50,7 +50,7 @@ import { isHostDeliveryCapability } from "../runtime/runtime-capability-contract
 import { AgentConnectionStore } from "./agent-connections.mjs";
 import { WebCapabilities, createWebTools, networkAllowed, WEB_RUNTIME_PROMPT, PUBLIC_CAPABILITY_VERSION } from "../runtime/web-capabilities.mjs";
 import { ApplicationService } from "../applications/application-service.mjs";
-import { readTaskArtifactSnapshot, registerTaskArtifact, removeTaskArtifact, saveTaskArtifact } from "../applications/task-artifacts.mjs";
+import { readTaskArtifactBytes, readTaskArtifactSnapshot, registerTaskArtifact, removeTaskArtifact, saveTaskArtifact } from "../applications/task-artifacts.mjs";
 import { validateApplicationManifest } from "../applications/application-contract.mjs";
 import { authorizeConfirmedRequirement, validateRequirementReceipt } from "../requirements/consultation.mjs";
 import { contentHash } from "../requirements/task-spec.mjs";
@@ -906,7 +906,7 @@ export class PrototypeAgents {
       const record = await this.readDevelopmentRun(saved.agent.developmentRef!.id);
       if (record?.status !== "completed" || !["ready", "needs_connection"].includes(record.delivery)) throw new InputError("这个版本没有通过交付验收");
       const snapshot = await this.development.workspace.validateSnapshot(record.package!.snapshot, id);
-      const manifest = validateApplicationManifest(record.package!.application!, { snapshot });
+      const manifest = validateApplicationManifest(record.package!.application!, { snapshot, stored: true });
       const browserCheck = await this.checkCandidatePage(record, snapshot, saved.agent, manifest, activeSignal);
       activeSignal.throwIfAborted();
       if (browserCheck && !browserCheck.browserVerified)
@@ -1896,6 +1896,10 @@ export class PrototypeAgents {
       throw new InputError("没有找到当前任务已登记的产物");
     return readTaskArtifactSnapshot({ storage: this.storage, id, taskId, artifact: task.artifacts[index]!,
       offset: options.offset, limit: options.limit, signal: options.signal });
+  }
+
+  downloadTaskArtifact(id: string, taskId: string, artifact: TaskArtifact, signal: AbortSignal) {
+    return readTaskArtifactBytes({ storage: this.storage, id, taskId, artifact, signal });
   }
 
   async previewTaskArtifact(id: string, taskId: string, index: number, { signal }: { signal?: AbortSignal | undefined } = {}) {

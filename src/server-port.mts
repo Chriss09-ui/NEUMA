@@ -35,6 +35,7 @@ export interface ServerAgents extends ForwardedMethods, Omit<MainAgentAgents, "s
   uploadAttachment?: PrototypeAgents["uploadAttachment"];
   downloadFile?: PrototypeAgents["downloadFile"];
   readTaskArtifact?: PrototypeAgents["readTaskArtifact"];
+  downloadTaskArtifact?: PrototypeAgents["downloadTaskArtifact"];
   connectionRequirements?: PrototypeAgents["connectionRequirements"];
   connectionRequirementSets?: PrototypeAgents["connectionRequirementSets"];
   requireAgent?: (...args: Parameters<PrototypeAgents["requireAgent"]>) => unknown | Promise<unknown>;

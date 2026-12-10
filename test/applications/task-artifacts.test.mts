@@ -121,7 +121,11 @@ test("management task-artifact API downloads full original bytes and denies grou
   const artifact = await saveTaskArtifact({ storage: agents.storage, id: "agent_1", taskId: task.id, path: "full.csv", data: Buffer.from(content) });
   await store.appendArtifact("agent_1", task.id, artifact);
   let headers: Record<string, string | number | string[]> | undefined, code: number | undefined, json: unknown; const parts: Uint8Array[] = [];
-  const response = { writeHead(status: number, value: Record<string, string | number | string[]>) { code = status; headers = value; }, write(value: Uint8Array) { parts.push(value); }, end() {} };
+  const response = {
+    writeHead(status: number, value: Record<string, string | number | string[]>) { code = status; headers = value; },
+    write(value: Uint8Array) { parts.push(value); },
+    end(value?: Uint8Array) { if (value) parts.push(value); },
+  };
   const route = (suffix: string, query = "", current = response) => callFixture(routeApplication, undefined, [{ request: { method: "GET" }, response: current,
     address: new URL(`http://127.0.0.1/api/agents/agent_1/tasks/${suffix}${query}`), agents, sendJson(_response: HttpResponse, status: number, value: unknown) { code = status; json = value; } }]);
   assert.equal(await route(`${task.id}/artifacts/0`, "?download=1"), true);
