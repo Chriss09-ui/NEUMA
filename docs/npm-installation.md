@@ -56,12 +56,12 @@ npm start
 当前交付按已评审方案选择运行方式：
 
 - **内置 Node 操作**：`node-action` 仅使用 Node 内置模块，单次最多 120 秒；旧 `node-json` 交付保留兼容。
-- **受管服务**：`managed-service` 支持 JavaScript/Python，可由平台准备已锁定、来源与摘要经过校验的依赖。JavaScript 直接托管只接受无安装脚本的纯 JavaScript 包；Python 直接托管使用兼容 wheel，首次需要时准备受管 Python，无需复用系统 Python。默认每请求 10 分钟，清单允许 1 毫秒至 60 分钟，修改需独立评审。
+- **受管服务**使用 JavaScript 或 Python，平台准备经过校验的锁定依赖。首次使用 Python 时会准备受管环境。依赖类型、请求时限及隔离要求见[受管服务与流程](node-flow-and-fields.md#受管服务与流程)及[开发执行环境](node-flow-and-fields.md#开发执行环境)。
 - **Docker 托管**：需要本机已经安装并启动 Docker 引擎；使用经核实并固定摘要的镜像和锁定依赖。它是条件支持路径，实际交付前仍需环境检查与执行验收。
 
 生成程序通过平台授予的能力访问外部服务，不直接联网、监听端口或自行安装包。已有本机项目使用其自身环境和依赖，仍按用户明确启动时的当前账户权限运行。两种权限边界不复用，隔离探测失败会阻止生成程序执行。
 
-连接支持 HTTP 与 Streamable HTTP MCP，以及匿名、访问令牌、请求头密钥、账号密码和登录授权。具体配置与测试方式见 [连接指南](connections-guide.md)；服务、流程检查点与本机 API/MCP 接口见 [智能体能力、连接与运行](agent-capabilities-and-services.md)。
+配置外部业务服务见[连接配置流程](connections-guide.md#配置流程)。服务数据版本的迁移和回退见[激活与版本回退](node-flow-and-fields.md#激活与版本回退)。向 Codex 或本机程序开放助手时，见[本机接口指南](connections-guide.md#从-codex-调用智能体)。
 
 ## 4. 显式迁移源码版数据
 
@@ -77,6 +77,12 @@ neuma --data-dir <同一目标目录>
 模型配置、凭据文件和 SDK 临时数据不复制，需在新设置页重新配置。未保存的浏览器或内存内容不属于文件迁移。链接文件、坏元数据、快照摘要不一致或超过预算时拒绝迁移；失败清理临时目录，可修正问题后重试。
 
 默认迁移限制：总量 256 MiB、单文件 16 MiB、控制器 JSON 8 MiB、最多 20000 条目，按 64 KiB 分块复制。扩大限制需要先评估实际数据和迁移预算，不能通过跳过验证取得成功。
+
+### 项目登记库容量与恢复
+
+项目登记保存在数据目录的 `projects.json`。常规写入上限为 2,000,000 个 UTF-8 字节。达到上限后，原有登记仍可使用。旧版本写出的超限文件在 8 MiB 以内仍可打开，可以逐个移除登记，缩小到上限以内后再添加项目。
+
+超过 8 MiB 时，工作台其他功能仍可启动。恢复项目列表时先关闭 NEUMA，将 `projects.json` 完整备份到数据目录以外。在副本中保留顶层 `version: 1` 和 `projects` 数组，按项目移出暂时不用的完整条目，保留每条的原编号、路径及启动配置。确认副本是有效 JSON 且不超过 2,000,000 字节，再将副本放回数据目录并重启。项目源文件在各自的项目文件夹，备份保留全部原登记。
 
 ## 5. 构建、测试与打包
 
@@ -151,7 +157,7 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 
 仓库中的两份样本由本地模型上游经真实录制器生成。`pass` 核对画面变化和浏览器错误。`blocked` 在填写备注后检查 `#plot` 隐藏，候选仍显示该图形时退出码为 1，报告指向候选失败截图。样本和旅程工具随源码提供。[样本格式](../test/journey/cassette.mts) · [场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
 
-源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发检查点与恢复](development-layer-design.md#7-检查点恢复与关闭)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
+源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发续测](node-flow-and-fields.md#研发续测)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
 
 发布包只包括白名单中的编译后程序、前端与运行资源、命令入口、必要发布检查、README 演示图和依赖清单。实际文件检查拒绝 TypeScript 源码、用户数据、凭据、会话、材料、测试、开发日志及捆绑的本机 `node_modules`。依赖通过 npm-shrinkwrap 锁定，保留 SDK 正常 ESM 布局。
 
@@ -161,7 +167,7 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 
 TypeScript M8 的本地验收已在 Mac ARM64 上用 Node 22.22.2、24.15.0、26.3.0 分别执行同包 smoke 和独立生产依赖安装，并检查只读程序目录、任意 cwd、网页资源、SDK、原生材料解析、设置保存、重启及 Ctrl+C。证据与当时的包摘要见 [M6–M8 实施与验收](history/typescript-m6-m8-results-2026-10-24.md)。这些是对应代码和安装包的历史结果，后续源码或依赖变化需要重新验证。
 
-最低 Node 分支的上述安装验证已经完成；最低 macOS 与完整系统认证仍待补齐。现有受管 Python 执行证据不代表任意 Python 依赖都通过；当前文档也不声称真实 Docker 引擎验收已完成。Linux/Windows 原生历史检查不扩展当前 Mac 安装包的支持范围。
+最低 Node 分支的上述安装验证已经完成；最低 macOS 与完整系统认证仍待补齐。现有受管 Python 执行证据不代表任意 Python 依赖都通过；当前文档也不声称真实 Docker 引擎验收已完成。Linux/Windows 原生历史检查不扩展当前 Mac 安装包的支持范围。 2026-10-18 的 Apple 芯片 Mac 验收记录覆盖 Node 和受管 Python、暂停继续、隔离、迁移和回退，该次 Docker 路径使用模拟控制。[当日验收记录](history/three-stage-implementation-2026-10-18.md)
 
 Linux 和 Windows 的手动原生检查使用 `.github/workflows/native-check.yml`。它在目标架构安装锁定的构建依赖，生成原生辅助程序后运行 `npm run build`，再从同一编译目录执行原生测试、`doctor` 和失败诊断。
 
