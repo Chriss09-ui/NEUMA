@@ -128,6 +128,7 @@ npm run check:hygiene        # 检查模块边界、测试登记和文档引用
 npm run typecheck            # 严格类型检查
 npm run test:unit            # 模块、界面和 API 单元测试
 npm run test:integration     # 本机模拟模型、进程和隔离执行测试
+npm run test:browser         # 自动探活本机浏览器，验桌面布局、页面错误和 SVG 显示
 npm test                     # 全量回归，外部浏览器测试需显式启用
 npm run release:preview:check
 npm run package:pack         # 编译并生成试用安装包到 dist/npm/

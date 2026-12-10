@@ -88,6 +88,7 @@ neuma --data-dir <同一目标目录>
 | `npm run check:hygiene` | 检查源码依赖、测试登记、维护文档链接与误生成文件 |
 | `npm run build` | 编译到 `dist/ts-build/package/`，生成源码与产物摘要 |
 | `npm run test:unit` / `npm run test:integration` | 先构建，再运行对应层的产物测试 |
+| `npm run test:browser` | 启用外部浏览器并运行桌面页面回归，记录实际浏览器与跳过原因 |
 | `npm test` | 先构建，再执行全量回归，默认不启动外部浏览器 |
 | `npm run package:prepare` | 同步 shrinkwrap 并生成编译 stage |
 | `npm run package:pack` | 构建并检查编译 stage，打包到 `dist/npm/` |
@@ -96,6 +97,10 @@ neuma --data-dir <同一目标目录>
 | `npm run release:preview:check` | 检查源码配置和编译产物符合 Mac ARM64 preview 范围 |
 
 测试按领域放在 `test/` 子目录，由 `scripts/run-tests.mts` 显式登记并递归发现；Node 测试文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止使用过期产物。外部浏览器只在明确启用时运行，规则见 AGENTS.md。
+
+浏览器驱动使用生产依赖 `playwright-core`。在源码目录运行 `npm run test:browser` 即可。驱动先查 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。每个候选限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。同一进程在相同选择条件下复用成功结果。指定 `NEUMA_TEST_BROWSER` 时填写可执行文件路径，启动失败会直接报出该路径与原因。全部候选不可用时，可自行运行 `npx playwright-core install chromium` 安装缓存浏览器。
+
+默认视口为 1440 × 900。报告包含实际路径、来源、探活耗时和逐项跳过原因。桌面夹具遇到宿主或子帧的未捕获异常、控制台错误、请求失败或 HTTP 4xx/5xx 即失败。控制台警告单独记录，截图只写入调用方指定的位置。
 
 源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发检查点与恢复](development-layer-design.md#7-检查点恢复与关闭)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
 

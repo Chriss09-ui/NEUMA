@@ -2,11 +2,12 @@ import type { ArchitectureView, DevelopmentView, RuntimeState, AgentRequirement 
 import { validDraft, validDesign } from "../helpers/architecture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentMakingState } from "../../public/agent-build-view.js";
 import { agentBuildState } from "../../public/agent-runtime.js";
+import type { BrowserSelection } from "../../src/verification/browser-discovery.mjs";
 import { browserPageResult, testBrowser } from "../helpers/browser.mjs";
 import { createServer } from "node:http";
 import { createRequestHandler } from "../../src/server.mjs";
@@ -184,7 +185,7 @@ const browserPrelude = `
   }));
 `;
 
-async function makingBrowserResult(t: test.TestContext, browser: string, script: string) {
+async function makingBrowserResult(t: test.TestContext, browser: BrowserSelection, script: string, reducedMotion: "reduce" | "no-preference" = "no-preference") {
   const directory = await mkdtemp(join(tmpdir(), "neuma-making-page-"));
   const handler = createRequestHandler({ config: {}, providers: {}, projects: {}, projectAgent: {}, prototypeAgents: {}, skillManager: {}, dataDir: directory });
   const markup = (await readFile(new URL("../../public/index.html", import.meta.url), "utf8"))
@@ -210,23 +211,12 @@ async function makingBrowserResult(t: test.TestContext, browser: string, script:
   });
   await handler.ready;
   await new Promise<void>((done, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", done); });
-  return browserPageResult(t, browser, `http://127.0.0.1:${listeningAddress(server).port}/making-fixture`);
-}
-
-async function desktopBrowser(t: test.TestContext, { reducedMotion = false } = {}) {
-  const browser = await testBrowser(t);
-  if (!browser) return null;
-  const directory = await mkdtemp(join(tmpdir(), "neuma-making-browser-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const wrapper = join(directory, "browser");
-  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-  const flags = ["--window-size=1440,1000", ...(reducedMotion ? ["--force-prefers-reduced-motion"] : [])];
-  await writeFile(wrapper, `#!/bin/sh\nexec ${[browser, ...flags].map(quote).join(" ")} "$@"\n`, { mode: 0o700 });
-  return wrapper;
+  return browserPageResult(t, browser, `http://127.0.0.1:${listeningAddress(server).port}/making-fixture`,
+    { windowSize: { width: 1440, height: 1000 }, reducedMotion });
 }
 
 test("真实桌面浏览器制作组件保留阶段布局、动画及按钮行为", { timeout: 20_000 }, async (t) => {
-  const browser = await desktopBrowser(t);
+  const browser = await testBrowser(t);
   if (!browser) return;
   const facts = await makingBrowserResult(t, browser, `
     const view = render({ status: "building", label: "正在核实技术资料…", operation: { controller: new AbortController(), phase: "researching" } });
@@ -261,7 +251,7 @@ test("真实桌面浏览器制作组件保留阶段布局、动画及按钮行�
 });
 
 test("真实浏览器减少动态效果时停止动画，失败文字安全展示并可重新生成", { timeout: 20_000 }, async (t) => {
-  const browser = await desktopBrowser(t, { reducedMotion: true });
+  const browser = await testBrowser(t);
   if (!browser) return;
   const unsafeText = '<img src="x" onerror="window.makingInjected=true"><script>window.makingInjected=true</script>';
   const facts = await makingBrowserResult(t, browser, `
@@ -276,7 +266,7 @@ test("真实浏览器减少动态效果时停止动画，失败文字安全展�
       state: view.root.dataset.state, stop: view.stop, start: view.start.textContent };
     view.start.click();
     return { reduced: matchMedia("(prefers-reduced-motion: reduce)").matches, animations, failed, started };
-  `);
+  `, "reduce");
   assert.equal(facts.reduced, true);
   assert.ok(facts.animations.length > 0);
   assert.deepEqual(facts.animations, Array(facts.animations.length).fill("none"));

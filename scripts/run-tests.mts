@@ -72,7 +72,7 @@ export const TEST_LAYERS = Object.freeze({
     "architecture/requirement-fidelity-recovery.test.mjs", "architecture/requirement-fidelity-reference-contract.test.mjs",
     "architecture/requirement-fidelity-selectors.test.mjs", "architecture/requirement-fidelity.test.mjs", "build/build-pipeline.test.mjs",
     "build/hygiene-graph.test.mjs", "build/prepare-package.test.mjs", "collaboration/agent-collaboration-runtime.test.mjs",
-    "collaboration/controller-storage-boundaries.test.mjs", "collaboration/group-layout.test.mjs", "collaboration/groups-integration.test.mjs",
+    "collaboration/controller-storage-boundaries.test.mjs", "collaboration/groups-integration.test.mjs",
     "collaboration/main-context-integration.test.mjs", "collaboration/prompt-identity.test.mjs", "development-executor.test.mjs",
     "development/acceptance-delivery-integration.test.mjs", "development/acceptance-execution-facts.test.mjs", "development/acceptance-verification.test.mjs",
     "development/activation-business-verification.test.mjs", "development/conversation-verification.test.mjs", "development/development-activation-checks.test.mjs",
@@ -94,8 +94,9 @@ export const TEST_LAYERS = Object.freeze({
     "services/python-gateway-integration.test.mjs", "services/service-data-migrations.test.mjs", "services/service-dependencies.test.mjs",
     "services/service-gateway.test.mjs", "services/service-workflows.test.mjs", "ui/rich-text-assets.test.mjs", "ui/sidebar-motion.test.mjs"
   ]),
-  // The build-view file also has two state checks, and is intentionally present in integration.
-  browser: Object.freeze(["agents/agent-artifact-document.test.mjs", "agents/agent-build-view.test.mjs", "agents/agent-layout.test.mjs", "ui/sidebar-layout.test.mjs", "ui/streaming-cursor.test.mjs", "services/workflow-form-browser.test.mjs"]),
+  // The build-view file also checks state without a browser and intentionally runs in integration.
+  browser: Object.freeze(["agents/agent-artifact-document.test.mjs", "agents/agent-build-view.test.mjs", "agents/agent-layout.test.mjs",
+    "collaboration/group-layout.test.mjs", "ui/browser-page.test.mjs", "ui/sidebar-layout.test.mjs", "ui/streaming-cursor.test.mjs", "services/workflow-form-browser.test.mjs"]),
 });
 
 export function selectTestFiles(layer: string, availableFiles: Iterable<string>) {

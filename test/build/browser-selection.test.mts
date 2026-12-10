@@ -1,81 +1,88 @@
-import test from "node:test";
 import assert from "node:assert/strict";
-import { constants } from "node:fs";
-import { join } from "node:path";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { firefox } from "playwright-core";
+import { BrowserSelectionError, createBrowserSelector } from "../../src/verification/browser-discovery.mjs";
 import { testBrowser } from "../helpers/browser.mjs";
-import type { PathLike } from "fs";
 
-const dia = "/Applications/Dia.app/Contents/MacOS/Dia";
-const edge = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge";
-const browserBin = join("/browser", "bin");
-const diaOnPath = join(browserBin, "dia");
-
-function selection({ platform = "darwin", env = { NEUMA_REQUIRE_BROWSER_TESTS: "1" }, installed = [], failure }: {platform?:string;env?:NodeJS.ProcessEnv;installed?:string[];failure?:unknown} = {}) {
-  const checked: string[] = [], skipped: (string|undefined)[] = [];
-  const run = () => testBrowser({ skip: (reason) => skipped.push(reason) }, {
-    platform, env,
-    checkExecutable: async (path, mode) => {
-      assert.equal(mode, constants.X_OK);
-      checked.push(path);
-      if (failure) throw failure;
-      if (!installed.includes(path)) throw Object.assign(new Error("不可执行"), { code: "ENOENT" });
-    },
-  });
-  return { run, checked, skipped };
+function setEnv(t: test.TestContext, key: string, value?: string) {
+  const previous = process.env[key];
+  if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
 }
 
-test("默认不探测或启动外部浏览器，页面检查留在 Codex 内置浏览器", async () => {
-  for (const platform of ["darwin", "win32", "linux"]) {
-    const browser = selection({ platform, env: {}, installed: [dia, edge] });
-    assert.equal(await browser.run(), null);
-    assert.deepEqual<NonNullable<typeof browser>["checked"]>(browser.checked, []);
-    assert.match(browser.skipped[0]!, /默认关闭.*手动启用/);
+test("默认测试在探活前跳过外部浏览器", async () => {
+  let skipped = false;
+  assert.equal(await testBrowser({ skip: () => { skipped = true; } }, {}), null);
+  assert.ok(skipped);
+});
+
+test("PATH 候选探活失败后继续，同条件并发与后续调用共享成功探活", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "neuma-browser-choice-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  setEnv(t, "PATH", dir);
+  setEnv(t, "NEUMA_TEST_BROWSER");
+  const paths = ["google-chrome", "google-chrome-stable"].map(name => join(dir, process.platform === "win32" ? name + ".exe" : name));
+  for (const path of paths) await writeFile(path, "", { mode: 0o700 });
+  const calls: string[] = [];
+  const select = createBrowserSelector(async candidate => {
+    calls.push(candidate.executablePath);
+    if (candidate.executablePath === paths[0]) throw new Error("协议握手失败");
+  });
+  const options = { probeTimeoutMs: 40 };
+  const [first, concurrent] = await Promise.all([select(options), select(options)]);
+  assert.deepEqual(first, concurrent);
+  assert.deepEqual(await select(options), first);
+  assert.equal(first.executablePath, paths[1]); assert.equal(first.channel, "path");
+  assert.deepEqual(first.skippedCandidates.map(c => [c.executablePath, c.status]), paths.slice(0, 1).map(path => [path, "skipped"]));
+  assert.match(first.skippedCandidates[0]!.reason, /协议握手失败/);
+  assert.deepEqual(calls, paths);
+  const explicit = await select({ browserPath: paths[1]! });
+  assert.equal(explicit.channel, "explicit");
+  assert.deepEqual(calls, [...paths, paths[1]]);
+});
+
+test("显式环境路径失败时给出原路径与原因，修复后可重试，参数可覆盖环境", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "neuma-browser-explicit-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const chosen = join(dir, "custom");
+  setEnv(t, "NEUMA_TEST_BROWSER", chosen);
+  const calls: string[] = [];
+  const select = createBrowserSelector(async c => { calls.push(c.executablePath); });
+  await assert.rejects(select(), (error: Error) => error instanceof BrowserSelectionError
+    && error.skippedCandidates[0]?.executablePath === chosen && error.message.includes("ENOENT"));
+  assert.deepEqual(calls, []);
+  await writeFile(chosen, "", { mode: 0o700 });
+  assert.equal((await select()).executablePath, chosen);
+  assert.equal((await select({ browserPath: process.execPath })).executablePath, process.execPath);
+  assert.deepEqual(calls, [chosen, process.execPath]);
+});
+
+test("桌面候选不可用时先用缓存 Chromium，移除后重新发现缓存 Firefox", async t => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-pw-cache-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  setEnv(t, "NEUMA_TEST_BROWSER");
+  setEnv(t, "PLAYWRIGHT_BROWSERS_PATH", root);
+  const shell = join(root, "chromium_headless_shell-1", "chrome-headless-shell",
+    process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell");
+  const firefoxLayout = firefox.executablePath().split(/[/\\]firefox-\d+[/\\]/)[1]!;
+  const cachedFirefox = join(root, "firefox-1", firefoxLayout);
+  for (const path of [shell, cachedFirefox]) {
+    await mkdir(dirname(path), { recursive: true }); await writeFile(path, "", { mode: 0o700 });
   }
+  const select = createBrowserSelector(async candidate => {
+    if (candidate.channel !== "playwright-cache") throw new Error("桌面候选不可用");
+  });
+  assert.equal((await select()).executablePath, shell);
+  await rm(shell);
+  const fallback = await select();
+  assert.equal(fallback.executablePath, cachedFirefox); assert.equal(fallback.engine, "firefox");
 });
 
-test("手动启用后，macOS 同时安装 Dia 和 Edge 时只选择 Dia", async () => {
-  const browser = selection({ installed: [dia, edge] });
-  assert.equal(await browser.run(), dia);
-  assert.deepEqual(browser.checked, [dia]);
-  assert.deepEqual<NonNullable<typeof browser>["skipped"]>(browser.skipped, []);
-});
-
-test("手动启用后，macOS 未安装 Dia 时明确失败，不自动调用 Edge", async () => {
-  const browser = selection({ env: { NEUMA_REQUIRE_BROWSER_TESTS: "1", PATH: browserBin },
-    installed: [edge, join(browserBin, "microsoft-edge")] });
-  await assert.rejects(browser.run(), /未找到 Dia/);
-  assert.deepEqual(browser.checked, [dia, diaOnPath]);
-  assert.deepEqual<NonNullable<typeof browser>["skipped"]>(browser.skipped, []);
-});
-
-test("macOS 可从 PATH 找到 Dia，显式指定的浏览器仍优先", async () => {
-  const fromPath = selection({ env: { NEUMA_REQUIRE_BROWSER_TESTS: "1", PATH: browserBin }, installed: [diaOnPath] });
-  assert.equal(await fromPath.run(), diaOnPath);
-  const explicit = selection({ env: { NEUMA_TEST_BROWSER: "/custom/browser" }, installed: [dia, "/custom/browser"] });
-  assert.equal(await explicit.run(), "/custom/browser");
-  assert.deepEqual(explicit.checked, ["/custom/browser"]);
-});
-
-test("显式指定无效浏览器或要求浏览器测试时，缺失浏览器不能静默跳过", async () => {
-  for (const env of [{ NEUMA_TEST_BROWSER: "/missing/browser" }, { NEUMA_REQUIRE_BROWSER_TESTS: "1" }]) {
-    const browser = selection({ env, installed: [edge] });
-    await assert.rejects(browser.run(), /未找到 Dia/);
-    assert.deepEqual<NonNullable<typeof browser>["skipped"]>(browser.skipped, []);
-  }
-});
-
-test("其他平台保留原有浏览器发现顺序", async () => {
-  for (const [platform, name] of [["win32", "chrome.exe"], ["linux", "chromium"]] as const) {
-    const path = join(browserBin, name);
-    const browser = selection({ platform, env: { NEUMA_REQUIRE_BROWSER_TESTS: "1", PATH: browserBin }, installed: [path] });
-    assert.equal(await browser.run(), path);
-    assert.deepEqual(browser.checked, [path]);
-  }
-});
-
-test("浏览器探测的意外系统错误不被当成浏览器缺失", async () => {
-  const failure = Object.assign(new Error("探测失败"), { code: "EIO" });
-  const browser = selection({ failure });
-  await assert.rejects(browser.run(), (error) => error === failure);
-  assert.deepEqual<NonNullable<typeof browser>["skipped"]>(browser.skipped, []);
+test("本机和缓存候选均不可用时报告手动安装命令", async t => {
+  setEnv(t, "NEUMA_TEST_BROWSER");
+  const select = createBrowserSelector(async () => { throw new Error("不支持此协议"); });
+  await assert.rejects(select(), /npx playwright-core install chromium/);
 });
