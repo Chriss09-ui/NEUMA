@@ -26,7 +26,6 @@ export const HANDOFF_REFERENCE_SCHEMA = { type: "object", additionalProperties: 
   path: { type: "string", maxLength: 500 }, quote: { type: "string", minLength: 1, maxLength: 1000 },
 } };
 export const HANDOFF_POLICY = "返需是候选提案，须经独立必要性复核。业务内容尚未明确，或已确认的保存、清理、执行要求确实超出宿主能力且须重新确认可交付范围时，返回需求层询问业务取舍。技术问题禁止返回用户，包括实现选型、框架、容量与精度、接口与权限、工具是否可用、验收如何构造、平台事实和运行时的具体输入；这些留在当前会话，用检索、未知项、阻断或修订处理，不能改写成用户的新选择。候选自行增加的限制和已经回答的事项同样留在当前会话。request_requirements须引用requirements/confirmedRequirementContext/draft的真实逐字依据，指出受影响的业务要求和待确认的取舍。review 的 needs_input 适用相同边界。";
-const ajv = new Ajv({ strict: false, allErrors: true, coerceTypes: false });
 const identifier = /^[A-Za-z][A-Za-z0-9_-]{0,79}$/;
 
 function at(value: unknown, pointer: unknown): { found: false } | { found: true; value: unknown } {
@@ -77,6 +76,7 @@ export async function verifyArchitectureHandoff({ issues, context, sessionFactor
       },
     } },
   } };
+  const ajv = new Ajv({ strict: false, allErrors: true, coerceTypes: false });
   const validate = ajv.compile<HandoffResult>(schema);
   let session: VerificationSessionPort | undefined, result: HandoffResult | undefined, calls = 0, active = true, incomplete = false, lastSubmission: { submitted: false; reason: string; remedy: string } | undefined;
   const submissionRemedy = "必要性决定必须逐项绑定当前材料和逐字依据；用户缺口或已回答判断须引用当前已确认来源";

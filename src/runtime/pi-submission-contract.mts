@@ -1,16 +1,13 @@
-import { Ajv } from "ajv";
-import type { ValidateFunction } from "ajv";
+import { createSchemaCompiler } from "./schema-compiler.mjs";
 import type { ToolSchema } from "../contracts/tools.mjs";
 import { modelSubmissionArguments } from "./model-submission-arguments.mjs";
 import { objectFields, isArray, isRecord } from "./type-boundary.mjs";
 interface SubmissionTool { name: string; parameters: object; prepareArguments?: (input: unknown) => unknown }
 
 const identifier = /^[A-Za-z][A-Za-z0-9_-]{0,119}$/;
-const ajv = new Ajv({ strict: false, coerceTypes: false });
-const validators = new WeakMap<object, ValidateFunction<unknown>>();
+const compileArguments = createSchemaCompiler({ strict: false, coerceTypes: false });
 function matchesArguments(value: unknown, schema: object) {
-  if (!validators.has(schema)) validators.set(schema, ajv.compile(schema));
-  return validators.get(schema)!(value);
+  return compileArguments(schema)(value);
 }
 
 /** Explicit submit-only controllers describe their registered terminal tools without changing execution. */

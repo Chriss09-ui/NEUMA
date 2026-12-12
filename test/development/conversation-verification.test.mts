@@ -39,6 +39,24 @@ function model(run: (input: { record: ModelRecord; session: ModelSession; tool: 
   return { factory, records };
 }
 
+test("同一助手连续验收后，已经结束的轮次释放动态提交规则", { skip: !globalThis.gc }, async () => {
+  const rules: WeakRef<object>[] = [];
+  let disposed = 0;
+  const reply = { role: "assistant", stopReason: "stop", content: [{ type: "text" as const, text: JSON.stringify({ results: [item()] }) }] };
+  for (let turn = 0; turn < 300; turn++) {
+    const result = await verifyConversationTurn({ ...observed(), sessionFactory: async options => {
+      rules.push(new WeakRef(options.customTools![0]!.parameters));
+      const messages: SessionMessage[] = [];
+      return { messages, async prompt() { messages.push(reply); }, dispose() { disposed++; } };
+    } });
+    assert.equal(result.results[0]!.status, "passed");
+  }
+  assert.equal(disposed, 300);
+  await new Promise<void>(done => setImmediate(done));
+  globalThis.gc!();
+  assert.equal(rules.filter(rule => rule.deref()).length, 0);
+});
+
 for (const wrapped of [false, true]) test(`对话验收${wrapped ? "显式包装" : "完整参数"}JSON单轮执行原正式校验，不扩原三轮`, async () => {
   const fake = model(async ({ session }) => {
     const args = { results: [item()] };

@@ -2,16 +2,16 @@ import type { ConnectionRuntimeConfiguration, ConnectionOperation, ConnectionMap
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ConnectionFileResolver } from "./connection-port.mjs";
 import { objectFields, isRecord, isArray } from "../runtime/type-boundary.mjs";
-import { Ajv } from "ajv";
+import { createSchemaCompiler } from "../runtime/schema-compiler.mjs";
 import type { ExecutionDispatch } from "../runtime/execution-attempt.mjs";
 
-const ajv = new Ajv({ strict: false, allErrors: false, validateFormats: false });
+const compile = createSchemaCompiler({ strict: false, allErrors: false, validateFormats: false });
 const fail = (reason: string, message: string) => Object.assign(new Error(message), { reason });
 const forbiddenHeaders = /^(?:authorization|host|content-length|connection|transfer-encoding|cookie|set-cookie|origin|referer|proxy-.*)$/i;
 export function validateSchema(schema: unknown, value: unknown, reason = "invalid_input") {
-  if (!schema) return;
+  if (!schema || schema === true) return;
   let valid;
-  try { valid = ajv.compile(typeof schema === "boolean" ? schema : objectFields(schema))(value); } catch { throw fail("invalid_operation", "已设计的接口数据格式无效，请重新检查方案"); }
+  try { valid = compile(objectFields(schema))(value); } catch { throw fail("invalid_operation", "已设计的接口数据格式无效，请重新检查方案"); }
   if (!valid) throw fail(reason, reason === "invalid_response" ? "接口返回内容不符合已设计的数据格式" : "输入内容不符合已设计的数据格式");
 }
 export function connectionHeaders(connection: Pick<ConnectionRuntimeConfiguration, "authType" | "secret" | "username" | "headerName">): Record<string, string> {

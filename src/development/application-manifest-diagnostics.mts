@@ -1,17 +1,16 @@
-import type { ValidateFunction } from "ajv";
 import type { ToolSchema } from "../contracts/tools.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ApplicationSnapshot } from "../contracts/application.mjs";
 import { objectFields, isPlainRecord, isInteger } from "../runtime/type-boundary.mjs";
 interface ManifestDiagnostic { path: string; reason: string; remedy: string; [key: string]: unknown }
-import { Ajv } from "ajv";
+import { createSchemaCompiler } from "../runtime/schema-compiler.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { pageAcceptanceIssues } from "../applications/browser-check-contract.mjs";
 import { validateApplicationManifest, validateValueSchema, VALUE_SCHEMA_RULES } from "../applications/application-contract.mjs";
 import { validateServiceManifest, SERVICE_MANIFEST_SCHEMA, SERVICE_CAPABILITIES } from "../services/service-contract.mjs";
 import { SERVICE_HOSTS, SERVICE_LANGUAGES } from "../services/service-runtime-options.mjs";
 
-const ajv = new Ajv({ strict: false, allErrors: true, coerceTypes: false }), validators = new WeakMap<ToolSchema, ValidateFunction>();
+const compile = createSchemaCompiler({ strict: false, allErrors: true, coerceTypes: false });
 const propertyNamePattern = new RegExp(VALUE_SCHEMA_RULES.propertyNamePattern);
 const plain = isPlainRecord;
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
@@ -113,7 +112,7 @@ export function diagnoseApplicationManifest(value: unknown, { root = "plan.appli
     add(`${root}.page.${field}`, reason, { remedy });
   const structural = (current: unknown, definition: ToolSchema | undefined, path: string) => {
     if (!definition) return;
-    let validate = validators.get(definition); if (!validate) { validate = ajv.compile(definition); validators.set(definition, validate); }
+    const validate = compile(definition);
     if (!validate(current)) for (const error of validate.errors ?? []) add(path + declaredPath(definition, error.instancePath, error.params?.missingProperty),
       ["required", "type", "enum", "const", "minItems", "maxItems", "additionalProperties"].includes(error.keyword) ? error.keyword : "schema_invalid");
   };

@@ -45,7 +45,6 @@ import { prepareExecutionHistory } from "../runtime/execution-history.mjs";
 import { toolInputValidation } from "../runtime/tool-input-diagnostics.mjs";
 import { REQUIREMENT_LIMITS } from "../requirements/requirement-limits.mjs";
 
-const ajv = new Ajv({ strict: false, allErrors: true, coerceTypes: false });
 const sources = ["requirements", "draft", "confirmedRequirementContext"];
 const diagnosticLimit = 40;
 const fullContextVersion = "full-v2";
@@ -326,6 +325,7 @@ function fidelitySubmissionContract(input: unknown, { schemaHash: expectedSchema
     });
     return { value: { ...value, restrictions: restrictions as FidelityRestriction[] }, issues };
   };
+  const ajv = new Ajv({ strict: false, allErrors: true, coerceTypes: false });
   return { current, contextHash, ids, schema: toolSchema, canonicalSchema: schema, schemaHash, validate: ajv.compile<FidelityValue>(schema),
     wireValidate: ajv.compile<FidelityWireValue>(toolSchema), normalize, contextVersion };
 }

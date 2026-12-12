@@ -21,7 +21,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
-import { Ajv } from "ajv";
+import { createSchemaCompiler } from "../runtime/schema-compiler.mjs";
 import { AgentStorage } from "../agents/agent-storage.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { validateCodePath } from "./development-workspace.mjs";
@@ -46,9 +46,9 @@ export const PLAN_ARTIFACT_GUIDE = Object.freeze({
   limits: PLAN_ARTIFACT_LIMITS,
 });
 const operations = new Map<string, Promise<unknown>>();
-const caseAjv = new Ajv({ strict: false, allErrors: true }), caseValidators = new WeakMap<ToolSchema, ValidateFunction<DevelopmentCase[]>>();
+const compileCases = createSchemaCompiler<DevelopmentCase[]>({ strict: false, allErrors: true });
 const indexValidators = new WeakMap<ToolSchema, { schema: ToolSchema; validate: ValidateFunction<PlanIndex> }>();
-const indexAjv = new Ajv({ strict: false, allErrors: true, verbose: true });
+const compileIndex = createSchemaCompiler<PlanIndex>({ strict: false, allErrors: true, verbose: true });
 const digest = (value: BinaryLike) => createHash("sha256").update(value).digest("hex");
 const abort = (...signals: (AbortSignal | undefined)[]) => { for (const signal of signals) signal?.throwIfAborted(); };
 const CASE_FILE_GROUPS = [["caseFiles", "cases"], ["activationCaseFiles", "activationCases"]] as const;
@@ -63,7 +63,7 @@ function indexContract(schema: ToolSchema | undefined) {
     const definition = { ...schema, properties: { ...properties, caseFiles: references,
       ...(schema.properties?.activationCases ? { activationCaseFiles: references } : {}) },
       required: [...(schema.required ?? []).filter((key) => !["cases", "activationCases"].includes(key)), "caseFiles"] };
-    contract = { schema: definition, validate: indexAjv.compile<PlanIndex>(definition) }; indexValidators.set(schema, contract);
+    contract = { schema: definition, validate: compileIndex(definition) }; indexValidators.set(schema, contract);
   }
   return contract;
 }
@@ -523,7 +523,7 @@ function checkCaseDraft(source: PlanningSource, path: string, cases: Development
   const skeleton = { ...ordinary, tasks: checkedIndex.tasks, application: checkedIndex.application, runtime: checkedIndex.runtime, cases: [],
     ...(activationCaseFiles === undefined ? {} : { activationCases: [] }) };
   const caseField = indexes[0]!.caseField, caseSchema = schema.properties?.[caseField];
-  if (!caseSchema || !caseAjv.compile({ ...caseSchema, minItems: 0 })(cases)) reject([{ path: `planningFiles.${caseField}`,
+  if (!caseSchema || !compileCases({ ...caseSchema, minItems: 0 })(cases)) reject([{ path: `planningFiles.${caseField}`,
     reason: "case_schema_invalid", source: { path }, remedy: "用例批次须符合其索引分组的公开结构；激活专用用例不要求taskId，只绑定host-business。" }]);
   const applicationDiagnostic = diagnoseApplicationManifest(skeleton.application, { schema: schema.properties?.application, plan: skeleton, assistantEnabled: architecture.design?.interaction && architecture.design.interaction.assistant?.enabled === true });
   const issues: PlanDiagnosticIssue[] = [], fixtureBudget = { bytes: 0 }, actionList = skeleton.application.service?.operations ?? skeleton.application.actions;
@@ -685,8 +685,7 @@ export class DevelopmentArtifacts {
       throw new InputError("规划工具缺少当前公开用例结构");
     const writableCasesSchema: ToolSchema = planSchema?.properties?.activationCases ? { ...casesSchema,
       items: { anyOf: [casesSchema.items, planSchema.properties!.activationCases!.items!] } } : casesSchema;
-    let validateCases = caseValidators.get(writableCasesSchema);
-    if (!validateCases) { validateCases = caseAjv.compile<DevelopmentCase[]>(writableCasesSchema); caseValidators.set(writableCasesSchema, validateCases); }
+    const validateCases = compileCases(writableCasesSchema);
     const root = await this.directory(agentId, id), lock = <T,>(operation: () => Promise<T>) => this.serial(agentId, id, operation);
     const history = historicalDraft && !previousPlan ? structuredClone(historicalDraft) : null;
     if (history) await this.draftSource(history!, agentId, id, { signal });

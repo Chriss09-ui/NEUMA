@@ -1,4 +1,3 @@
-import type { ValidateFunction } from "ajv";
 import type { ToolSchema } from "../contracts/tools.mjs";
 import type { UnknownRecord, JsonValue } from "../contracts/json.mjs";
 import type { DevelopmentPlan, DevelopmentCase, DevelopmentArchitecture, FixtureBudget } from "../contracts/development.mjs";
@@ -9,7 +8,7 @@ export interface PlanDiagnosticIssue { path: string; reason: string; remedy?: st
 interface PlanDiagnosticGroup { reason: string; count: number; path: string; source?: PlanDiagnosticSource; remedy: string }
 interface PlanDiagnosticOptions { architecture?: DevelopmentArchitecture | undefined; previousPlan?: DevelopmentPlan | undefined; freshWorkspace?: boolean; sources?: PlanDiagnosticSource[]; activationSources?: PlanDiagnosticSource[]; indexSource?: PlanDiagnosticSource; initialIssues?: PlanDiagnosticIssue[] }
 import { createHash } from "node:crypto";
-import { Ajv } from "ajv";
+import { createSchemaCompiler } from "../runtime/schema-compiler.mjs";
 import { validateActionInput } from "../applications/application-contract.mjs";
 import { resolveTestJson, resolveCaseInput, FIXTURE_LIMITS, TEST_FIXTURE_SCHEMA, inputContractRejection, inputContractMeasurement } from "./development-fixtures.mjs";
 import { testCapabilityIssue } from "./development-test-capabilities.mjs";
@@ -24,8 +23,8 @@ import { acceptanceCaseMatches, developmentAcceptanceItems, requiredDevelopmentR
   validateAcceptanceVerification } from "../verification/acceptance-contract.mjs";
 
 export const PLAN_DIAGNOSTIC_LIMITS = Object.freeze({ retained: 2048, page: 40 });
-const ajv = new Ajv({ strict: false, allErrors: true, coerceTypes: false }), validators = new WeakMap<ToolSchema, ValidateFunction>();
-const fixtureShape = ajv.compile(TEST_FIXTURE_SCHEMA);
+const compile = createSchemaCompiler({ strict: false, allErrors: true, coerceTypes: false });
+const fixtureShape = compile(TEST_FIXTURE_SCHEMA);
 const safeId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(value);
 function list<T>(value: readonly T[] | null | undefined): T[];
 function list(value: unknown): unknown[];
@@ -173,8 +172,7 @@ export function diagnosePlanningPlan(input: unknown, schema: ToolSchema, { archi
     const match = /^plan\.(cases|activationCases)\[([0-9]+)\]/.exec(path), source = match ? sourceFor(Number(match[2]), match[1]) : indexSource;
     ledger.add({ path, reason, ...(source ? { source } : {}), ...extra });
   };
-  let validate = validators.get(schema);
-  if (!validate) { validate = ajv.compile(schema); validators.set(schema, validate); }
+  const validate = compile(schema);
   let includeAcceptanceIds = false;
   if (!validate(input)) for (const error of validate.errors ?? []) {
     const path = declaredPath(schema, error.instancePath, error.params?.missingProperty);

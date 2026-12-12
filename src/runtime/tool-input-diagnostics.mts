@@ -1,12 +1,11 @@
-import { Ajv } from "ajv";
-import type { ErrorObject, ValidateFunction } from "ajv";
+import { createSchemaCompiler } from "./schema-compiler.mjs";
+import type { ErrorObject } from "ajv";
 import type { ToolSchema, DiagnosticHint, ToolInputIssue, ToolInputValidation } from "../contracts/tools.mjs";
 import { objectFields } from "./type-boundary.mjs";
 import { modelJsonSyntaxIssue } from "./model-json-recovery.mjs";
 type DiagnosticError = Omit<ErrorObject<string, Record<string, unknown>>, "parentSchema"> & { parentSchema: ToolSchema };
 
-const ajv = new Ajv({ strict: false, allErrors: true, coerceTypes: false, verbose: true });
-const validators = new WeakMap<ToolSchema, ValidateFunction<unknown>>();
+const compile = createSchemaCompiler({ strict: false, allErrors: true, coerceTypes: false, verbose: true });
 const types = new Set(["object", "array", "string", "boolean", "number", "integer", "null"]);
 const remedies: Readonly<Record<string, string>> = Object.freeze({
   required: "补齐这个已声明的必填字段。", additionalProperties: "该对象只保留allowedFields列出的字段；不要重复提交未修改的参数。",
@@ -140,8 +139,7 @@ function relevantErrors(errors: DiagnosticError[]) {
 export function toolInputValidation(value: unknown, schema: ToolSchema, { root = "root", limit = 12 } = {}): ToolInputValidation {
   if (typeof root !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]{0,119}$/.test(root) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
     throw new TypeError("工具参数诊断选项无效");
-  let validate = validators.get(schema);
-  if (!validate) { validate = ajv.compile(schema); validators.set(schema, validate); }
+  const validate = compile(schema);
   if (validate(value)) return { valid: true, issues: [] };
   const selected = relevantErrors((validate.errors ?? []) as DiagnosticError[]), issues: ToolInputIssue[] = [], seen = new Set<string>();
   let total = 0, retainedCharacters = 0;
