@@ -12,7 +12,7 @@ import { FIXTURE_LIMITS } from "./development-fixtures.mjs";
 import { CASE_MATERIAL_BYTES, planningCaseAllowances } from "./development-planning-capacity.mjs";
 import { PLAN_ARTIFACT_LIMITS } from "./development-artifacts.mjs";
 import type { DevelopmentController } from "./development.mjs";
-import type { DevelopmentContext } from "./development-controller-types.mjs";
+import type { DevelopmentContext, DevelopmentRunRecord } from "./development-controller-types.mjs";
 import { readDevelopmentWorkCheckpoint, runDevelopmentParts, type DevelopmentPart } from "./development-dispatch.mjs";
 import { submissionIssues } from "./development-diagnostics.mjs";
 import { checkPlanningInputAdmission, PlanningInputConflict } from "./development-input-admission.mjs";
@@ -85,7 +85,7 @@ export function outlineSchema(schema: ToolSchema) {
     activationScopes: { type: "array", maxItems: 80, items: object({ acceptanceId: id, executionScope: { type: "string", enum: ["isolated", "shared"] } }) } });
 }
 
-function caseGroups(outline: Outline, legacy = false) {
+function caseGroups(outline: Outline, architecture: DevelopmentRunRecord["architecture"], version: 1 | 2 | 3) {
   const jobs: Assignment[] = outline.plan.tasks.flatMap(task => task.acceptanceIds.flatMap(acceptanceId => {
     const actions = outline.actionOwners.filter(owner => owner.taskId === task.id && owner.acceptanceId === acceptanceId).map(owner => owner.actionId);
     return Array.from({ length: Math.max(1, Math.ceil(actions.length / 4)) }, (_, index) => ({ taskId: task.id, acceptanceId, actionIds: actions.slice(index * 4, index * 4 + 4) }));
@@ -98,7 +98,16 @@ function caseGroups(outline: Outline, legacy = false) {
     } else groups.push({ assignments: [job], activation: false, minimum: weight });
   }
   for (const scope of outline.activationScopes) groups.push({ assignments: [{ acceptanceId: scope.acceptanceId, actionIds: [] }], activation: true, minimum: 1 });
-  const allowances = planningCaseAllowances(groups.map(group => group.minimum), legacy);
+  const acceptance = new Map(architecture.design.acceptance.map(item => [item.id, item]));
+  const mixedGroups = version !== 3 ? [] : groups.map(({ assignments }) => assignments.some(row => {
+    const normal = acceptance.get(row.acceptanceId);
+    if (!row.taskId || normal?.kind !== "success" || (normal.verification?.adapterId ?? "action") !== "action") return false;
+    return assignments.some(other => {
+      const kind = acceptance.get(other.acceptanceId)?.kind;
+      return other.taskId === row.taskId && (kind === "boundary" || kind === "missing_input" || kind === "tool_failure");
+    });
+  }));
+  const allowances = planningCaseAllowances(groups.map(group => group.minimum), version === 1, mixedGroups);
   return groups.map((group, index) => ({ ...group, ...allowances[index]! }));
 }
 
@@ -136,8 +145,18 @@ export function validatePlanningOutline(input: unknown, architecture: Developmen
       && !available.has(plan.entrypoint)) throw new InputError(`任务${task.id}需要执行代码，入口必须包含在当前或已完成任务的文件授权中。`);
     task.status = "verified";
   }
-  caseGroups(outline);
+  caseGroups(outline, architecture, 3);
   return structuredClone(outline);
+}
+
+export function planningCaseDispatch(original: Outline, record: Pick<DevelopmentRunRecord, "architecture" | "workDispatches" | "dispatchedWork">) {
+  const outlineHash = hashValue(original);
+  // The original schema, quotas and instruction are part of an issued dispatch's binding.
+  const issued = (key: string) => Object.hasOwn(record.workDispatches ?? {}, key) || record.dispatchedWork?.includes(key) === true;
+  const legacyKey = `planning_cases_${outlineHash}`, v2Key = `planning_cases_v2_${outlineHash}`;
+  const version = issued(legacyKey) ? 1 : issued(v2Key) ? 2 : 3;
+  const key = version === 1 ? legacyKey : version === 2 ? v2Key : `planning_cases_v3_${outlineHash}`;
+  return { key, outlineHash, legacy: version === 1, groups: caseGroups(original, record.architecture, version) };
 }
 
 export async function planDevelopmentParts(controller: DevelopmentController, ctx: DevelopmentContext) {
@@ -153,12 +172,8 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
       planningRepair: "沿用最新稿和上一轮反馈修正输入输出契约及测试可行性，可同步摘要、标题和任务说明。错误输入要能到达约定检查方，错误结果须能通过输出契约；故障触发手段以testCapabilities为准，不能把待开发代码当作可模拟工具。真实架构缺口按planningBlockerContract报告。相关既有样本和预期按需读取；任务编号、依赖、动作、文件授权、运行配置及验收分配保持。" } } : {}),
     tools: planningResolverTools(controller, ctx), allowBlocker: true, validate: validateOutline }], 12);
   // Bind groups to their original assignments; deliver the latest validated interface and recheck saved results against it.
-  const original = savedOutlines(ctx)[0] ?? outline!, outlineHash = hashValue(original);
-  // The original schema, quotas and instruction are part of an issued dispatch's binding.
-  const legacyKey = `planning_cases_${outlineHash}`;
-  const legacy = Object.hasOwn(ctx.record.workDispatches ?? {}, legacyKey) || ctx.record.dispatchedWork?.includes(legacyKey) === true;
-  const key = legacy ? legacyKey : `planning_cases_v2_${outlineHash}`;
-  const groups = caseGroups(original, legacy);
+  const original = savedOutlines(ctx)[0] ?? outline!;
+  const { key, outlineHash, legacy, groups } = planningCaseDispatch(original, ctx.record);
   const createBudget = () => ({ material: 0, expanded: 0, text: 0 });
   const parts: DevelopmentPart<CasePart, ReturnType<typeof createBudget>>[] = groups.map((group, index) => {
     const partId = `cases_${index}`, prefix = `g${index}_`, caseSchema = structuredClone(planSchema.properties.cases.items!);

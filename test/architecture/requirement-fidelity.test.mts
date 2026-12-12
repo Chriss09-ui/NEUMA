@@ -71,6 +71,10 @@ test("保守实现理由不能把已检出的新增输入限制改成preserved",
 
 test("验收输入和交付前提的新增约束沿原checks提交，依据须匹配原文及实际候选路径", async () => {
   const scenarios = [
+    { text: "支持单条和批量导入，逐条返回处理结果。",
+      candidate: { instructions: "仅单条返回结果，批量导入一律降级为操作提示。" },
+      candidatePath: "/instructions", admissionPreserved: true,
+      reason: "正常批量输入可以提交，但操作提示替代了原本承诺的逐条处理结果。" },
     { text: "输入数量、每项字段长度和总体大小同时受已确认边界约束，总体大小不超过声明上限。",
       candidate: { instructions: "保持原受理范围", acceptance: [{ input: "合法样本必须在其他约束下达到或接近总体大小上限", expected: "完整处理" }] },
       candidatePath: "/acceptance/0/input", admissionPreserved: true,
@@ -92,6 +96,7 @@ test("验收输入和交付前提的新增约束沿原checks提交，依据须�
         await options.onModelCall!({}); const payload = JSON.parse(String(text)), tool = fixtureToolAt(options.customTools, 0);
         assert.deepEqual(options.customTools!.map(({ name }) => name), ["submit_requirement_fidelity", "read_model_context", "read_architecture_file"]);
         assert.match(options.systemPrompt!, /acceptance\.input、acceptance\.expected及decisions/u);
+        assert.match(options.systemPrompt!, /有证据.*正常输入类别被排除.*正常交付被降级响应替代.*判narrowed/u);
         assert.match(options.systemPrompt!, /按交集核对样本可达性/u);
         assert.match(options.systemPrompt!, /无代理对字符.*无控制字符/u);
         assert.deepEqual(Object.keys(tool.parameters.properties!).sort(), ["checks", "contextHash", "restrictions", "verdict"]);
@@ -115,17 +120,22 @@ test("验收输入和交付前提的新增约束沿原checks提交，依据须�
   }
 });
 
-test("影响业务范围的关键可行性缺口可用unproven返回，合法自选样本不增加用户确认步骤", async () => {
-  for (const classification of ["unproven", "preserved"]) {
+test("关键可行性或正常覆盖不明可判unproven，合法自选样本不增加用户确认步骤", async () => {
+  for (const [classification, input, expected] of [
+    ["unproven", "已确认最大输入超过所选通道容量，尚无保留完整业务范围的可行路径", "完整输出"],
+    ["unproven", "常规单条与批量输入", "以实现和验收为准"],
+    ["preserved", "系统自行选取满足全部原约束的代表性样本", "正常输入完整输出，仅在已约定的服务中断时返回重试提示"],
+  ] as const) {
     const current = { requirements: [{ id: "input", text: "按已确认边界完整处理合法输入。" }], draft: {}, confirmedRequirementContext: {},
-      candidate: { instructions: "保持原约束，不增加字符限制。", acceptance: [{ input: classification === "unproven"
-        ? "已确认最大输入超过所选通道容量，尚无保留完整业务范围的可行路径" : "系统自行选取满足全部原约束的代表性样本", expected: "完整输出" }] } };
+      candidate: { instructions: "保持原约束，不增加字符限制。", acceptance: [{ input, expected }] } };
     let charges = 0;
     const result = await invoke({ context: current, charge() { charges++; }, sessionFactory: async (options) => ({
       modelCallAccounting: true, dispose() {}, async prompt(text: string) {
         await options.onModelCall!({}); const payload = JSON.parse(String(text)), value = fidelityResult(payload, classification);
         assert.match(options.systemPrompt!, /不要求用户提供具体样本或逐一确认可选质量提升/u);
+        assert.match(options.systemPrompt!, /正常能力和合理降级.*判preserved.*以实现和验收为准.*无法判断关键业务覆盖.*判unproven/u);
         assert.match(options.systemPrompt!, /只有业务映射不明或关键技术缺口使原承诺能否保持无法确认时才用unproven/u);
+        assert.match(options.systemPrompt!, /托管页面.*node-action.*managed-service.*研发规划.*resolve_service_dependencies.*仅缺具体包版本.*不构成.*unproven.*禁网/u);
         assert.deepEqual(options.customTools!.map(({ name }) => name), ["submit_requirement_fidelity", "read_model_context", "read_architecture_file"]);
         if (classification === "unproven") value.checks[0]!.deliveryPreserved = false;
         await fixtureToolAt(options.customTools, 0)!.execute("classification", value);

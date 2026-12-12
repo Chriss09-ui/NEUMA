@@ -49,6 +49,18 @@ export function reviewerProbeReceipts(record: DevelopmentRunRecord, binding: Pro
   return saved ? readReviewProbeCheckpoint(key, saved) : [];
 }
 
+function businessStatus({ outputExcerpt, outputBytes }: ReviewProbeReceipt) {
+  if (outputExcerpt === null || Buffer.byteLength(outputExcerpt) !== outputBytes) return null;
+  let output: unknown;
+  try { output = JSON.parse(outputExcerpt); } catch { return null; }
+  const fields = objectFields(output);
+  const states = ["status", "mode", "outcome"].flatMap(field => {
+    const value = fields[field];
+    return typeof value === "string" && value.trim() ? [{ field, value }] : [];
+  });
+  return states.length === 1 ? states[0] : null;
+}
+
 export async function developmentReviewTools(controller: DevelopmentController, ctx: DevelopmentContext, mode: string, subjectHash: string,
   groupId: string, plan: DevelopmentPlan, snapshot?: DevelopmentSnapshot): Promise<NeumaTool[]> {
   if (!snapshot) return [];
@@ -58,6 +70,9 @@ export async function developmentReviewTools(controller: DevelopmentController, 
   const reviewSubject = ctx.record.pendingReview?.subjectHash;
   const result = (status: Status, fields: object) => ({ content: [{ type: "text" as const,
     text: JSON.stringify({ readOnly: true, formalAcceptance: false, codeHash: snapshot.hash, ok: status === "passed", status, ...fields }) }], details: {} });
+  const display = (receipt: ReviewProbeReceipt) => result(receipt.status, { ...receipt,
+    statusMeaning: "passed 仅表示执行与契约检查通过，本次无业务断言。businessStatus 只展示原始值，null 表示未知。",
+    businessStatus: businessStatus(receipt) });
   const persist = async (receipts: ReviewProbeReceipt[]) => {
     controller.guard(ctx);
     const pending = ctx.record.pendingReview;
@@ -87,7 +102,7 @@ export async function developmentReviewTools(controller: DevelopmentController, 
       const inputHash = hashValue(input), actionId = action?.id ?? null;
       const receipts = reviewerProbeReceipts(ctx.record, binding);
       const saved = receipts.find(row => row.actionId === actionId && row.inputHash === inputHash);
-      if (saved) return result(saved.status, saved);
+      if (saved) return display(saved);
       if (receipts.length >= limitFor(groupId)) return result("rejected", { reason: "probe_limit", limit: limitFor(groupId) });
       // Reserve before executing. A crash leaves an explicit unknown outcome and consumes the original slot.
       const receipt: ReviewProbeReceipt = { actionId, inputHash, inputBytes, inputExcerpt: probeExcerpt(input, inputExcerptLimit),
@@ -123,6 +138,6 @@ export async function developmentReviewTools(controller: DevelopmentController, 
       const completed = { ...receipt, ...(deadline.aborted ? emptyObservation("error", "probe_timeout") : observation) };
       const updated = [...reviewerProbeReceipts(ctx.record, binding)]; updated[slot] = completed;
       await persist(updated);
-      return result(completed.status, completed);
+      return display(completed);
     } }];
 }

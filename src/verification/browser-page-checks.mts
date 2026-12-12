@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Frame, Locator, Page } from "playwright-core";
 import type { AssistantCheck, BrowserAssertion, BrowserCheck } from "../contracts/application.mjs";
 import { safeDiagnosticText } from "../projects/project-diagnostics.mjs";
-import { ASSISTANT_TIMEOUT_MS, type runCandidateAssistant } from "./activation-assistant-turn.mjs";
+import { ASSISTANT_TIMEOUT_MS, type CandidateRequestTrace, type runCandidateAssistant } from "./activation-assistant-turn.mjs";
 import { assertRenderedVisibility, isRenderedElementVisible, isRenderedVisible } from "./browser-visibility.mjs";
 import type { BrowserHost } from "./activation-browser-host.mjs";
 
@@ -18,7 +18,8 @@ interface FrameTaskEvent {
   taskId: string; actionId: string; deliveryVersion: string; contextRevision: number; stale: boolean; status: string; sequence: number;
 }
 declare const window: Window & { neuma: FrameBridge };
-export interface BrowserCheckResult { kind: string; phase?: string; selector?: string; actionId?: string; status: "not_run" | "passed" | "failed"; detail?: string; observed?: Record<string, string | number>; elapsedMs?: number }
+export interface BrowserCheckResult { kind: string; phase?: string; selector?: string; actionId?: string; status: "not_run" | "passed" | "failed";
+  detail?: string; requestTrace?: CandidateRequestTrace[]; observed?: Record<string, string | number>; elapsedMs?: number }
 export const checkError = (error: unknown) => error instanceof Error ? error.message : String(error);
 const timeout = 5000;
 

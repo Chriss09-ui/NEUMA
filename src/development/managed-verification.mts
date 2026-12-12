@@ -161,12 +161,12 @@ export async function verifyManagedApplication({ services, executor, agentId, sn
         }
         }
       }
-      const result: ManagedCaseResult = { caseId: item.id, taskId: item.taskId, acceptanceId: item.acceptanceId,
-        actionId: item.actionId, status: run.status, reason: run.reason ?? "", mockCalls, ...(workflowEvidence ? { workflow: workflowEvidence } : {}),
+      const result: ManagedCaseResult = { caseId: item.id, ...(item.taskId === undefined ? {} : { taskId: item.taskId }), acceptanceId: item.acceptanceId,
+        ...(item.actionId === undefined ? {} : { actionId: item.actionId }), status: run.status, reason: run.reason ?? "", mockCalls, ...(workflowEvidence ? { workflow: workflowEvidence } : {}),
         ...(item.kind === "node-check" ? { kind: "node-check", entrypoint: item.entrypoint!, evidenceMode: "node_check", browserVerified: false } : {}),
         ...rejectionEvidence, ...(!rejectionEvidence && item.kind !== "node-check" && run.status === "passed" ? { actionExecuted: true } : {}),
         ...(resolved.fixtures ? { fixtures: resolved.fixtures } : {}),
-        actual: run.output, expected: resolved.assertions };
+        ...(run.output === undefined ? {} : { actual: run.output }), expected: resolved.assertions };
       if (run.status === "passed" && resolved.assertions.some((assertion) => !matches(run.output, assertion))) {
         result.status = "failed"; result.reason = "assertion_mismatch";
       }
@@ -185,7 +185,7 @@ export async function verifyManagedApplication({ services, executor, agentId, sn
     const reason = /^[a-z_]{1,80}$/.test(String(errorField(error, "reason") ?? "")) ? String(errorField(error, "reason")) : "service_verification_failed";
     if (!signal?.aborted && repairableDevelopmentResult({ status: "error", reason }) && !report.results.length)
       return { ...report, status: "error", reason, summary: "生成服务代码未完成本轮执行，需要修复后重新验收",
-        results: cases.map(item => ({ caseId: item.id, taskId: item.taskId, status: "error", reason })) };
+        results: cases.map(item => ({ caseId: item.id, ...(item.taskId === undefined ? {} : { taskId: item.taskId }), status: "error", reason })) };
     return { ...report, status: "error", summary: signal?.aborted ? "服务验收已取消" : "服务验收未完成；运行环境、契约或执行结果需要检查",
       reason };
   } finally {

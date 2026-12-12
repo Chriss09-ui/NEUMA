@@ -5,7 +5,7 @@ interface RuntimeLock { version: string; url: string; sha256: string; maxBytes?:
 interface RuntimeOptions { rootDir?: string | undefined; nodePath?: string; platform?: NodeJS.Platform; arch?: string; fetchImpl?: typeof fetch; pythonLock?: RuntimeLock; sandboxPath?: string }
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
-import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { ServiceError, serviceHash } from "./service-contract.mjs";
 import { atomicJSON, directoryBytes, inside, privateDirectory, readJSON } from "./service-files.mjs";
@@ -33,7 +33,8 @@ async function downloadLocked(lock: Pick<DependencyLock, "url" | "sha256" | "max
 }
 
 // npm artifacts are extracted as regular files only; archive links and path traversal are refused.
-export async function extractPackageTar(bytes: Buffer, destination: string) {
+function packageFiles(bytes: Buffer) {
+  const entries: { name: string; directory: boolean; content: Buffer }[] = [];
   const archive = gunzipSync(bytes, { maxOutputLength: 512 * 1024 * 1024 }); let offset = 0, count = 0, nextName;
   while (offset + 512 <= archive.length) {
     const header = archive.subarray(offset, offset + 512); offset += 512;
@@ -60,8 +61,30 @@ export async function extractPackageTar(bytes: Buffer, destination: string) {
     if (!name.startsWith("package/") && name !== "package") throw new ServiceError("invalid_package_archive_root");
     name = name.slice(8); if (!name) continue;
     if (name.includes("\\") || /[\x00-\x1f]/.test(name) || name.split("/").some((part) => !part || part === "." || part === "..")) throw new ServiceError("invalid_package_archive_path");
+    entries.push({ name, directory: type === "5", content });
+  }
+  return entries;
+}
+
+export function managedPackageFiles(bytes: Buffer, pkg: Pick<DependencyLock, "name" | "version">) {
+  const entries = packageFiles(bytes);
+  const manifests = entries.filter(entry => entry.name === "package.json" && !entry.directory);
+  if (manifests.length !== 1 || manifests[0]!.content.length > 8 * 1024 * 1024) throw new ServiceError("invalid_dependency_metadata");
+  let metadata;
+  try { metadata = objectFields(JSON.parse(manifests[0]!.content.toString("utf8"))); }
+  catch { throw new ServiceError("invalid_dependency_metadata"); }
+  if (metadata.name !== pkg.name || metadata.version !== pkg.version) throw new ServiceError("package_identity_mismatch");
+  // Registry archives are already packed. Never run prepare or any other script during extraction.
+  if (metadata.gypfile || Object.keys(objectFields(metadata.scripts)).some(name => ["preinstall", "install", "postinstall"].includes(name))
+    || entries.some(entry => /\.(?:node|dylib|so|dll|exe)$/i.test(entry.name) || entry.name === "binding.gyp"))
+    throw new ServiceError("native_dependency_requires_docker");
+  return entries;
+}
+
+export async function extractPackageTar(bytes: Buffer, destination: string, managed?: DependencyLock) {
+  for (const { name, directory, content } of managed ? managedPackageFiles(bytes, managed) : packageFiles(bytes)) {
     const target = join(destination, name); if (!inside(destination, target)) throw new ServiceError("invalid_package_archive_path");
-    if (type === "5") await mkdir(target, { recursive: true, mode: 0o700 });
+    if (directory) await mkdir(target, { recursive: true, mode: 0o700 });
     else { await mkdir(dirname(target), { recursive: true, mode: 0o700 }); await writeFile(target, content, { flag: "wx", mode: 0o600 }); }
   }
 }
@@ -152,12 +175,7 @@ export class ServiceRuntimeStore {
         }
         if (manifest.language === "javascript") {
           const target = await privateDirectory(join(packages, pkg.installPath ?? `node_modules/${pkg.name}`));
-          await extractPackageTar(await readFile(artifact), target);
-          const metadata = objectFields(await readJSON(join(target, "package.json")));
-          if (metadata?.name !== pkg.name || metadata?.version !== pkg.version) throw new ServiceError("package_identity_mismatch");
-          if (Object.keys(objectFields(metadata.scripts)).some((name) => ["preinstall", "install", "postinstall", "prepare"].includes(name)) || metadata.gypfile) throw new ServiceError("native_dependency_requires_docker");
-          const checkPure = async (directory: string): Promise<void> => { for (const file of await readdir(directory, { withFileTypes: true })) { if (file.isDirectory()) await checkPure(join(directory, file.name)); else if (/\.(?:node|dylib|so|dll|exe)$/i.test(file.name)) throw new ServiceError("native_dependency_requires_docker"); } };
-          await checkPure(target);
+          await extractPackageTar(await readFile(artifact), target, pkg);
           await directoryBytes(target);
         } else {
           if (!/(?:py3|py2\.py3)-none-any\.whl$/.test(pkg.filename) && !/(?:cp313-cp313|cp3\d+-abi3)-macosx_[0-9_]+_(?:arm64|universal2)\.whl$/.test(pkg.filename)) throw new ServiceError("incompatible_python_wheel");

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { tar, npmRegistry } from "../helpers/npm-registry.mjs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,26 +11,27 @@ import { DockerServiceRuntime } from "../../src/services/service-docker.mjs";
 import { validateServiceManifest } from "../../src/services/service-contract.mjs";
 import type { BinaryLike } from "crypto";
 
-function tar(files: [string, string, string?][]) {
-  const blocks = [];
-  for (const [name, text, type = "0"] of files) {
-    const bytes = Buffer.from(text), header = Buffer.alloc(512); header.write(name, 0, 100); header.write(bytes.length.toString(8).padStart(11, "0") + "\0", 124, 12); header.write(type, 156, 1);
-    blocks.push(header, bytes, Buffer.alloc((512 - bytes.length % 512) % 512));
-  }
-  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
-}
 const hash = (bytes: BinaryLike|NonSharedBuffer) => createHash("sha256").update(bytes).digest("hex");
 async function setup(t: test.TestContext) { const root = await mkdtemp(join(tmpdir(), "neuma-dependencies-test-")); t.after(() => rm(root, { recursive: true, force: true })); return root; }
 test("official npm metadata resolver locks recursive scoped packages and independently hashes bytes", async () => {
-  const metadata: Record<string, unknown> = {}, artifacts = new Map<string, Uint8Array<ArrayBuffer>>();
-  for (const [name, version, dependencies] of [["@scope/root", "1.0.0", { leaf: "^2.0.0" }], ["leaf", "2.1.0", {}]] as const) {
-    const bytes = tar([["package/package.json", JSON.stringify({ name, version, dependencies })]]), url = `https://registry.npmjs.org/${name}/package.tgz`;
-    metadata[name] = { versions: { [version]: { dependencies, dist: { tarball: url, integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}` } } } }; artifacts.set(url, new Uint8Array(bytes));
-  }
-  const fetchImpl: typeof fetch = async (url: Parameters<typeof fetch>[0]) => { assert.ok(typeof url === "string" || url instanceof URL); return artifacts.has(String(url)) ? new Response(artifacts.get(String(url))) : new Response(JSON.stringify(metadata[decodeURIComponent(new URL(url).pathname.slice(1))])); };
+  const fetchImpl = npmRegistry([{ name: "@scope/root", version: "1.0.0", dependencies: { leaf: "^2.0.0" }, files: {} },
+    { name: "leaf", version: "2.1.0", files: {} }]);
   const result = await resolveNodeDependencies([{ name: "@scope/root", version: "1.0.0" }], { fetchImpl });
   assert.equal(result.length, 2); assert.equal(result[0]!.filename, "scope-root-1.0.0.tgz"); assert.equal(result[1]!.installPath, "node_modules/@scope/root/node_modules/leaf");
-  assert.equal(result[0]!.sha256, hash(artifacts.get(result[0]!.url)!));
+  assert.equal(result[0]!.sha256, hash(Buffer.from(await (await fetchImpl(result[0]!.url)).arrayBuffer())));
+});
+test("规划锁定前识别安装钩子和原生文件，已发布的纯 JS 包不执行 prepare", async t => {
+  const pkg = { name: "example", version: "1.0.0" };
+  for (const extra of [{ scripts: { postinstall: "exit 1" } }, { files: { "lib/native.node": "" } }, { files: { "binding.gyp": "" } }]) {
+    const fetchImpl = npmRegistry([{ ...pkg, files: {}, ...extra }]);
+    await assert.rejects(resolveNodeDependencies([pkg], { fetchImpl }), { reason: "native_dependency_requires_docker" });
+    assert.equal((await resolveNodeDependencies([pkg], { fetchImpl, host: "docker" })).length, 1);
+  }
+  const fetchImpl = npmRegistry([{ ...pkg, scripts: { prepare: "exit 1" }, files: { "index.js": "module.exports = 1" } }]);
+  const packages = await resolveNodeDependencies([pkg], { fetchImpl });
+  const store = new ServiceRuntimeStore({ rootDir: await setup(t), fetchImpl });
+  const installed = await store.prepareDependencies({ language: "javascript", host: "managed", dependencies: { packages } }, null);
+  assert.equal(await readFile(join(installed.path, "node_modules/example/index.js"), "utf8"), "module.exports = 1");
 });
 test("npm archive extraction rejects traversal and all archive links", async (t) => {
   const root = await setup(t);

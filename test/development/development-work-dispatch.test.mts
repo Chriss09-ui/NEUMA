@@ -22,7 +22,7 @@ import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { piSessionManager } from "../../src/runtime/pi-session-state.mjs";
 import { createDevelopmentTaskCheckpoint, repairHash, runDevelopmentTaskSchedule } from "../../src/runtime/repair-scheduler.mjs";
 import { runDevelopmentParts, type DevelopmentPart } from "../../src/development/development-dispatch.mjs";
-import { validatePlanningOutline } from "../../src/development/development-planning-dispatch.mjs";
+import { planningCaseDispatch, validatePlanningOutline } from "../../src/development/development-planning-dispatch.mjs";
 import { planningCaseAllowances } from "../../src/development/development-planning-capacity.mjs";
 import { planningAdmissionFacts } from "../../src/development/development-fixtures.mjs";
 import { developmentSessionBinding } from "../../src/development/development-sessions.mjs";
@@ -165,7 +165,7 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
   const options = { config: { llmConfigured: true }, cwd: root, dataDir: join(root, "data"), executor, sessionFactory: factory, getArchitecture: async () => architecture };
   const controllers = [new DevelopmentController(options)];
   t.after(async () => {
-    for (const controller of controllers) await controller.close();
+    for (const controller of controllers) { await controller.close(); await controller.store.ready; }
     const unseal = async (path: string) => { await chmod(path, 0o700); for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await unseal(join(path, entry.name)); };
     await unseal(root); await rm(root, { recursive: true, force: true });
   });
@@ -184,6 +184,34 @@ test("按必需用例分配各组上限，总额紧张时先保留每组必需�
   assert.equal(legacy.capacity, 12);
   assert.equal(legacy.expandedBytes, Math.floor(16 * 1024 * 1024 * 12 / 200));
   assert.equal(legacy.materialBytes, Math.floor(8 * 1024 * 1024 * 12 / 200));
+});
+
+test("v3 只用首轮分配后的余额轮流补给混合组，不能挤占其他组或突破总额", () => {
+  const allocate = (minimums: number[]) => planningCaseAllowances(minimums, false, [true, true]).map(group => group.capacity);
+  assert.deepEqual(allocate([2, 3, 1, 4]), [6, 9, 3, 8]);
+  const tight = [2, 3, ...Array<number>(16).fill(6)];
+  assert.deepEqual(allocate(tight), planningCaseAllowances(tight).map(group => group.capacity));
+  const scarce = allocate([2, 3, ...Array<number>(15).fill(6), 4]);
+  assert.deepEqual(scarce, [5, 7, ...Array<number>(15).fill(12), 8]);
+  assert.equal(scarce.reduce((sum, value) => sum + value), 200);
+});
+
+test("同任务正常动作与边界才扩容，跨任务、页面检查和激活组维持原上限，旧派单沿用旧额度", async t => {
+  const f = await fixture(t, false, true); if (!f) return;
+  const { architecture, outline } = f, rows = architecture.design.acceptance;
+  rows[1]!.kind = "boundary";
+  rows[4]!.kind = "missing_input"; rows[5]!.kind = "tool_failure";
+  rows[8]!.verification!.adapterId = "page-resources";
+  for (const row of rows.slice(9, 12)) row.kind = "boundary";
+  const current = planningCaseDispatch(outline, { architecture });
+  assert.equal(current.key, `planning_cases_v3_${current.outlineHash}`);
+  assert.deepEqual(current.groups.map(group => group.capacity), [12, 8, 8, 3]);
+  for (const [prefix, expected] of [["planning_cases_v2_", [8, 8, 8, 3]], ["planning_cases_", [12, 12, 12, 12]]] as const) {
+    const key = prefix + current.outlineHash;
+    const resumed = planningCaseDispatch(outline, { architecture, dispatchedWork: [key] });
+    assert.equal(resumed.key, key);
+    assert.deepEqual(resumed.groups.map(group => group.capacity), expected);
+  }
 });
 
 async function expectCaseRejection(submit: Pick<NeumaTool, "execute">, part: ReturnType<typeof fixtureCases>, reason: string, path: string) {
@@ -437,6 +465,61 @@ test("用例组的输入错误用冻结接口定位具体用例，不再误报�
     /^plan\.cases\[\d+\]\.input$/.test(issue.path) && issue.reason === "action_input_invalid")), JSON.stringify(failures));
 });
 
+test("规划各组复审收到上轮阻断，只归并跨组同责任同路径的重复意见", async t => {
+  const f = await fixture(t); if (!f) return;
+  const original = f.controller.sessionFactory;
+  const rounds = new Map<number, Set<string>>(), judged: number[] = [];
+  f.controller.config.jevApiKey = "local-jev-fixture";
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const { state } = JSON.parse(String(init.body));
+    judged.push(state.reviewRound.round);
+    return Response.json(developmentJevResponse(4, 0));
+  });
+  let patches = 0;
+  f.controller.sessionFactory = async options => {
+    const tools = fixtureTools(options.customTools);
+    if (tools.submit_repair_patch) return {
+      sessionFile: join(options.sessionStorage!.directory, randomUUID() + ".jsonl"), abort() {}, dispose() {},
+      async prompt(message) {
+        const { repairAssignment: assignment } = JSON.parse(message);
+        const paths = (assignment.allowedPaths as string[]).filter(path => path.startsWith("/tasks/"));
+        await tools.submit_repair_patch!.execute("patch", { baseHash: assignment.baseHash, summary: "补齐本轮任务说明",
+          issueIds: assignment.issues.map((row: { id: string }) => row.id),
+          updates: paths.map(path => ({ path, value: "补齐整数动作的输入范围说明，第" + (++patches) + "次" })) });
+      },
+    };
+    const session = await original(options), prompt = session.prompt.bind(session);
+    session.prompt = async message => {
+      const payload = JSON.parse(message);
+      if (!tools.submit_development_review_part || payload.mode !== "plan") return prompt(message);
+      const round = payload.reviewRound?.round ?? 1, kind = payload.reviewScope.kind;
+      if (!rounds.has(round)) rounds.set(round, new Set());
+      rounds.get(round)!.add(kind);
+      if (round > 1) {
+        assert.equal(payload.reviewRound.isReReview, true);
+        assert.equal(payload.reviewRound.changedFiles, null);
+        assert.deepEqual(payload.reviewRound.priorBlockingIssues.map((issue: { taskIds: string[] }) => issue.taskIds),
+          round === 2 ? [["task_0"], ["task_1"]] : [["task_0"]]);
+      }
+      const issue = (index: number) => ({ ...developmentIssue("plan", payload.workAssignment.id + "_" + index),
+        taskIds: ["task_" + index], candidatePaths: ["/tasks/" + index + "/description"] });
+      const issues = round < 3 ? [issue(0)] : [];
+      if (round === 1 && kind === "interfaces") issues.push(issue(1));
+      await tools.submit_development_review_part.execute("review", developmentReview(payload.subjectHash,
+        { verdict: issues.length ? "revise" : "pass", issues }));
+    };
+    return session;
+  };
+  const result = await f.controller.run(f.architecture);
+  assert.equal(result.status, "completed", result.summary);
+  assert.deepEqual(result.planAttempts.map(row => row.review.issues.length), [2, 1, 0]);
+  assert.deepEqual([...rounds.keys()], [1, 2, 3]);
+  for (const scopes of rounds.values()) assert.deepEqual(scopes, new Set(["requirements", "cases", "interfaces"]));
+  assert.equal(result.retryPolicy!.content.plan!.count, 2);
+  assert.equal(patches, 3);
+  assert.deepEqual(judged, [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2]);
+});
+
 test("每组 JEV 只收到本组冻结探针，评分中断恢复同一材料且不重做已收评审", async t => {
   let unavailable = true, interruptProbeJudgment = true, returned = false, attempts = 0;
   const states: Record<string, unknown>[] = [];
@@ -464,7 +547,7 @@ test("每组 JEV 只收到本组冻结探针，评分中断恢复同一材料且
   assert.equal(frozen.groupId, probeState.groupId);
   assert.deepEqual(frozen.receipts.map(row => JSON.parse(row.outputExcerpt!)), [{ n: 19 }, { n: 20 }, { n: 21 }]);
   const probeJudgment = Object.values(interrupted.reviewJudgments!).find(row => row.original.subjectHash === frozen.subjectHash)!;
-  assert.equal(probeJudgment.version, 6); assert.equal(probeJudgment.receipts.style!.stateHash, repairHash(probeState));
+  assert.equal(probeJudgment.version, 9); assert.equal(probeJudgment.receipts.style!.stateHash, repairHash(probeState));
   const stateIndex = states.length;
   interruptProbeJudgment = false;
   const result = await f.restart().run(f.architecture, { resume: true });
@@ -496,6 +579,7 @@ test("规划分组中断后重建控制器仅续跑未完成组，原调用与�
   const f = await fixture(t, true); if (!f) return;
   const stopped = await f.controller.run(f.architecture);
   assert.equal(stopped.status, "failed", stopped.summary);
+  assert.ok(stopped.dispatchedWork!.some(key => key.startsWith("planning_cases_v3_")));
   const checkpoint = Object.values(stopped.workDispatches!).find(item => item.dispatch.groups.length === 3)!.dispatch;
   assert.equal(checkpoint.groups.filter(group => group.result).length, 2); assert.equal(checkpoint.calls, 3);
   const result = await f.restart().run(f.architecture, { resume: true });

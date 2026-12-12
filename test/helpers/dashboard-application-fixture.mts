@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
+import { ManagedServiceManager } from "../../src/services/managed-service-manager.mjs";
 import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
 import { createApp } from "../../src/server.mjs";
 import { requirementItems } from "../../src/architecture/architecture-contract.mjs";
@@ -200,11 +201,13 @@ async function unseal(path: string) {
   await chmod(path, 0o700);
   for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await unseal(join(path, entry.name));
 }
-export async function startDashboardApplicationFixture({ page, browserVerifier }: { page?: DashboardPage; browserVerifier?: BrowserVerifier } = {}) {
+export async function startDashboardApplicationFixture({ page, browserVerifier, serviceFetch }: { page?: DashboardPage; browserVerifier?: BrowserVerifier; serviceFetch?: typeof fetch } = {}) {
   const probe = await new DevelopmentExecutor().probe();
   if (!probe.available) throw Object.assign(new Error(probe.reason), { reason: "isolation_unavailable" });
   const root = await mkdtemp(join(tmpdir(), "neuma-dashboard-fixture-")), dataDir = join(root, "data"), model = await startDashboardApplicationModel(page);
-  const agents = new PrototypeAgents({ config: model.config, cwd: root, dataDir, ...(browserVerifier ? { browserVerifier } : {}) });
+  const agents = new PrototypeAgents({ config: model.config, cwd: root, dataDir,
+    ...(serviceFetch ? { services: new ManagedServiceManager({ rootDir: join(dataDir, "services"), fetchImpl: serviceFetch }) } : {}),
+    ...(browserVerifier ? { browserVerifier } : {}) });
   let server: ReturnType<typeof createApp>, closed = false;
   const close = async () => {
     if (closed) return; closed = true;
@@ -213,7 +216,7 @@ export async function startDashboardApplicationFixture({ page, browserVerifier }
   };
   try {
     const result = await agents.build({ id: DASHBOARD_AGENT_ID, name: "经营数据看板", draft: dashboardApplicationDraft() });
-    if (result.development?.status !== "completed" || result.agent?.execution?.kind !== "node-action") throw new Error(`看板夹具未交付：${JSON.stringify({ development: result.development, architecture: result.architecture?.status, errors: model.errors })}`);
+    if (result.development?.status !== "completed" || result.agent?.execution?.kind !== (serviceFetch ? "managed-service" : "node-action")) throw new Error(`看板夹具未交付：${JSON.stringify({ development: result.development, architecture: result.architecture?.status, errors: model.errors })}`);
     server = createApp({ config: model.config, dataDir, envPath: join(root, "fixture-settings"), prototypeAgents: agents, providers: {},
       projects: { dispose: async () => {}, list: async () => [], failures: async () => [], runtime: async () => ({ checkedAt: new Date().toISOString(),
         ports: [], projects: [], summary: { total: 0, running: 0, stopped: 0, unknown: 0 }, warnings: [] }) },

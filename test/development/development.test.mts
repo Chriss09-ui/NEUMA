@@ -25,6 +25,7 @@ import { DevelopmentStore } from "../../src/development/development-store.mjs";
 import { DevelopmentWorkspace } from "../../src/development/development-workspace.mjs";
 import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
 import { developmentReviewRound } from "../../src/development/development-review-round.mjs";
+import { DEVELOPMENT_SCOPE_RULE, pageReviewGuide } from "../../src/development/development-prompts.mjs";
 import { readDevelopmentPolicy, sealDevelopmentPolicy, noteDevelopmentRejection } from "../../src/development/development-policy.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { InputError, ProviderError } from "../../src/requirements/core.mjs";
@@ -193,11 +194,13 @@ for (const repairNode of ["plan", "task", "integration"] as const) test(`${repai
   f.controller.sessionFactory = async options => {
     const tools = fixtureTools(options.customTools);
     if (!tools.submit_repair_patch) return originalFactory(options);
+    assert.ok(options.systemPrompt!.includes(DEVELOPMENT_SCOPE_RULE));
     return { sessionFile: join(options.sessionStorage!.directory, `child-${assignments.length}-${Math.random().toString(16).slice(2)}.jsonl`),
       async prompt(text) {
         const input = JSON.parse(text), assignment = input.repairAssignment;
         assert.equal(input.preparedContext.unresolvedIssues.length, 10, "子组保留全部未解决问题，仍只修改本组授权范围");
         if (repairNode === "plan") {
+          assert.match(options.systemPrompt!, /action 适配器只能提交 action.*不能用 node-check.*关键业务数值/);
           assert.ok(assignment.allowedPaths.includes("/cases/-"));
           assert.equal(input.materialReady, true, "数组末尾没有旧值需要补读");
         }
@@ -895,6 +898,10 @@ test("计划评审修订把拒绝版本和具体意见交回同一规划会话",
   const planners = sessions.filter((item) => item.role === "planner");
   assert.equal(planners.length, 1); assert.equal(planners[0]!.prompts.length, 2);
   assert.equal(planners[0]!.prompts[1]!.issues!.review.issues[0]!.id, "plan_scope");
+  const reviews = sessions.filter(session => session.role === "reviewer" && session.payload?.mode === "plan");
+  assert.equal(reviews[0]!.payload!.reviewRound, undefined);
+  assert.deepEqual(reviews[1]!.payload!.reviewRound, { round: 2, isReReview: true, changedFiles: null,
+    priorBlockingIssues: [{ id: "plan_scope", kind: "plan", taskIds: [], files: [], description: developmentIssue().description, remedy: developmentIssue().remedy }] });
   assert.deepEqual(planners[0]!.prompts[1]!.issues!.rejectedPlan, result.planAttempts![0]!.plan);
   assert.equal(result.budgets.planRevisions, 0); assert.equal(result.budgets.corrections, 5);
   assert.notEqual(result.planAttempts![0]!.planHash, result.planAttempts![1]!.planHash);
@@ -1024,6 +1031,39 @@ test("单组文本探针按 UTF-8 限量，冻结代码只读，隔离失败没�
   assert.equal(list.receipts.length, 6); assert.equal(list.codeHash, result.handoffs[0]!.codeHash);
   list.receipts[0]!.outputExcerpt = "different";
   assert.throws(() => readDevelopmentRunRecord(result), /探针回执/);
+});
+
+test("探针执行通过仍可返回业务降级，原始状态仅供展示，重复读取不增回执", async t => {
+  const outputs = [{ status: "fallback" }, { mode: "partial" }, { outcome: "待复核" },
+    { status: "fallback", detail: "长".repeat(2000) }, { status: "ready", mode: "preview" }, { message: "fallback" }];
+  let calls = 0;
+  const f = await fixture(t, { onPrompt: async ({ record, payload, respond }) => {
+    if (record.role === "reviewer" && payload.mode === "task" && payload.task?.id === "core") {
+      const probe = async (input: string) => JSON.parse(toolText(await record.tools.probe_action!.execute("test", { input })));
+      for (const [index, output] of outputs.entries()) {
+        const input = String(index), observed = await probe(input);
+        assert.equal(observed.status, "passed"); assert.equal(observed.ok, true); assert.equal(observed.formalAcceptance, false);
+        assert.match(observed.statusMeaning, /passed.*仅表示执行与契约检查通过.*无业务断言/);
+        const [field, value] = Object.entries(output)[0]!;
+        assert.deepEqual(observed.businessStatus, index < 3 ? { field, value } : null);
+        if (index === 0) assert.deepEqual(JSON.parse(observed.outputExcerpt), { status: "fallback" });
+        assert.deepEqual(await probe(input), observed);
+      }
+    }
+    return respond();
+  } });
+  const verify = f.controller.verifyExecution.bind(f.controller);
+  t.mock.method(f.controller, "verifyExecution", async (ctx: Parameters<typeof verify>[0], options: VerifyInput) => {
+    if (!options.reviewProbe) return verify(ctx, options);
+    const sample = options.cases[0]!;
+    assert.deepEqual(sample.assertions, []); calls++;
+    return { status: "passed", codeHash: options.snapshot.hash, results: [{ caseId: sample.id, status: "passed", actual: outputs[Number(sample.input)] }] };
+  });
+  const result = await f.controller.run(f.architecture);
+  assert.equal(result.status, "completed", result.summary); assert.equal(calls, outputs.length);
+  const saved = Object.values(readDevelopmentRunRecord(result).reviewProbes!)[0]!;
+  assert.equal(saved.receipts.length, outputs.length);
+  assert.ok(saved.receipts.every(row => !("businessStatus" in row) && !("statusMeaning" in row)));
 });
 
 test("探针占额后中断，恢复同一输入只返回未知结果，额度和冻结报告不重跑", async t => {
@@ -1240,6 +1280,85 @@ test("大型研发架构只投递本条的任务、用例、实测与相关代�
   const effective = await callFixture(judgeDevelopmentReview, undefined, [controller, ctx, "file-group", "task", review,
     { plan, planHash, report }, snapshot, { kind: "files", ids: ["guard.mjs", "other.mjs"] }]);
   assert.equal(effective.verdict, "revise"); assert.equal(requests, 1);
+});
+
+test("v9 区分普通输入的能力缺失、额外要求和同入口同输入已被实测反证的意见", async t => {
+  const f = await fixture(t), architecture = f.architecture, agentId = architecture.agentId;
+  architecture.requirements[0]!.text = "支持单条和批量录入，返回所有已录入的记录。";
+  const plan = developmentPlan(architecture), planHash = hashValue(plan);
+  const root = await f.workspace.create(agentId, "coverage");
+  await writeFile(join(root, "main.mjs"), 'const rows=JSON.parse(process.argv[2]); console.log(JSON.stringify(rows.length>1 ? {status:"fallback"} : {rows}));');
+  const snapshot = await f.workspace.snapshot(agentId, "coverage");
+  const issues = [
+    ["batch", "批量录入多条有效记录一律降级，未返回记录。"],
+    ["extra", "要求支持未约定的嵌套批次。"],
+    ["single", "同一录入入口输入单条记录 A 也没有返回该记录。"],
+  ].map(([id, description]) => ({ ...developmentIssue("code", id), description: description!, taskIds: ["core"], files: ["main.mjs"] }));
+  const original = developmentReview(planHash, { verdict: "revise", issues });
+  const input = '["A"]', output = '{"rows":["A"]}', groupId = "single";
+  const binding = { subjectHash: original.subjectHash, groupId, codeHash: snapshot.hash };
+  const probes = { version: 1, ...binding, receipts: [{ actionId: null, inputHash: hashValue(input), inputBytes: Buffer.byteLength(input),
+    inputExcerpt: input, status: "passed", reason: "", outputBytes: Buffer.byteLength(output), outputExcerpt: output }] };
+  const record = { id: "coverage", agentId, architecture, architectureRef: { version: 1, candidateHash: architecture.candidateHash }, tasks: [],
+    reviewProbes: { [hashValue(binding)]: { ...probes, hash: hashValue(probes) } }, reviewJudgments: {} as Record<string, DevelopmentJudgmentCheckpoint> };
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const { state, questions } = JSON.parse(String(init.body));
+    assert.equal(state.reviewerProbes[0].outputExcerpt, output); assert.equal(state.pageReview, undefined);
+    assert.match(questions.necessity.instructions, /实测或完整代码路径.*常规有效输入.*拒绝、降级.*承诺入口.*3–4档.*冻结样例通过不能反证不同输入/);
+    assert.match(questions.strictness.instructions, /合理边界.*约定降级.*至少50.*能力缺失.*不适用/);
+    assert.match(questions.basis.instructions, /仅同一输入、同一入口、同一业务主张.*实际结果反证.*contradicted/);
+    const id = state.objection.id, response = developmentJevResponse(id === "batch" ? 3 : 4, id === "extra" ? 2 : 1);
+    if (id === "single") response.answers.basis = { type: "choice", choice: "contradicted", probabilities: { supported: 0, contradicted: 1, unproven: 0 } };
+    if (id === "batch") response.answers.basis = { type: "choice", choice: "supported", probabilities: { supported: 1, contradicted: 0, unproven: 0 } };
+    return Response.json(response);
+  });
+  f.controller.config.jevApiKey = "fixture-only";
+  const controller = { config: f.controller.config, guard() {}, async save() {}, workspace: f.workspace };
+  const run = () => callFixture(judgeDevelopmentReview, undefined, [controller, { record, signal: new AbortController().signal }, groupId, "task",
+    original, { plan, planHash, task: plan.tasks[0] }, snapshot]);
+  const result = await run(), saved = Object.values(record.reviewJudgments)[0]!;
+  assert.equal(saved.version, 9); assert.equal(result.verdict, "revise");
+  assert.deepEqual(result.issues.map(issue => issue.blocking), [true, false, false]);
+  assert.equal(saved.receipts.batch!.assessment!.necessity, 75); assert.equal(saved.receipts.extra!.assessment!.strictness, 50);
+  assert.equal(saved.receipts.single!.assessment!.necessity, 0);
+  assert.deepEqual(await run(), result); assert.equal(fetch.mock.callCount(), 3);
+});
+
+test("历史 v6、v7、v8 未完成规划评分按原题和材料恢复，完成后不重新评分", async t => {
+  // Captured from the respective controllers before the planning round was forwarded.
+  const frozen = [
+    [6, "46e36529473f6ddc5da9001babfc3428f72ac918bf93a48ab40fb17dd1c972c1", "f00520b8b10186129139a32d7d1a6e7c41830a8beee820d3fc13ff9afd4d17eb"],
+    [7, "8bd798521e4d3f4cc78c5a51e93c548a87c6c6defbb97a08633895f88b80b00b", "a15bee1cbf8e0b902fa45e441e6f3931fe6951b6e36314bbccba6d8bcd86c7c3"],
+    [8, "28ca5042d013fb23ec7dcac567cc0db750f74a0a3477af5beb517068fb6f6e94", "a15bee1cbf8e0b902fa45e441e6f3931fe6951b6e36314bbccba6d8bcd86c7c3"],
+  ] as const;
+  let activeVersion: number;
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const { state, questions } = JSON.parse(String(init.body));
+    assert.equal(state.reviewRound, null);
+    assert.equal(hashValue(questions), activeVersion === 8 ? "da98b4242dabbca7ae37249b3bf417502c31821b88934ecf1efc8975fe41bebe" : "c8ea5f99250211ed48b41a49120d334a8c7c0980c19a0ea43d8b823a2724be8f");
+    assert.equal(state.pageReview, state.pageAcceptance ? pageReviewGuide("plan") : undefined);
+    return Response.json(developmentJevResponse(3, 1));
+  });
+  for (const [version, bindingHash, stateHash] of frozen) {
+    activeVersion = version;
+    const architecture = developmentArchitecture(), plan = developmentPlan(architecture);
+    if (version >= 7) plan.application = { protocolVersion: 2, runtime: "node-action", entrypoint: plan.entrypoint, stateVersion: 1, evidenceIds: [], actions: [],
+      page: { entrypoint: "index.html", resources: [], browserChecks: [{ kind: "assert-visible", selector: "#result" }], assistantCheck: { prompt: "当前结果是什么？" } } };
+    const planHash = hashValue(plan), original = developmentReview(planHash, { verdict: "revise", issues: [developmentIssue("plan")] });
+    const key = hashValue({ subjectHash: original.subjectHash, original });
+    const body = { version, bindingHash, original, effective: null, receipts: {
+      missing_behavior: { stateHash, attempts: 1, formatFailures: 0, responses: [], assessment: null } } };
+    const reviewJudgments: Record<string, DevelopmentJudgmentCheckpoint> = { [key]: { ...body, hash: hashValue(body) } };
+    const record = { id: "jev-frozen", architecture, architectureRef: { version: architecture.version, candidateHash: architecture.candidateHash }, tasks: [], reviewJudgments };
+    const run = () => callFixture(judgeDevelopmentReview, undefined, [{ config: { jevApiKey: "fixture-only" }, guard() {}, async save() {} },
+      { record, signal: new AbortController().signal }, "single", "plan", original, { plan, planHash }, undefined, undefined,
+      { round: 2, isReReview: true, changedFiles: null, priorBlockingIssues: [developmentIssue("plan")] }]);
+    const result = await run(), saved = reviewJudgments[key]!;
+    assert.equal(saved.version, version); assert.equal(saved.bindingHash, bindingHash); assert.equal(saved.previousPolicy, undefined);
+    assert.equal(saved.receipts.missing_behavior!.attempts, 2); assert.equal(saved.receipts.missing_behavior!.stateHash, stateHash);
+    assert.deepEqual(await run(), result); assert.deepEqual(reviewJudgments[key], saved);
+  }
+  assert.equal(fetch.mock.callCount(), frozen.length);
 });
 
 test("研发 v6 校验 v1/v2/v3/v4/v5 原材料与整条升级链，沿用已结算评分和未结算用量", async t => {

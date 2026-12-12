@@ -130,6 +130,7 @@ test("引用解析前失败也保存最新原始提交，恢复按文件位置�
     parameters: reviewSubmissionSchema({ evidenceRequired: true }), payload: { candidateHash, design, requirements },
     reviewEvidenceContext: context, validate: () => assert.fail("分项不代表正式评审通过"),
     onReviewProgress: (value: RecordedProgress) => progress.push(structuredClone(value)) };
+  await designer.ready;
   await assert.rejects(designer.role(options));
   const rejectedInput = progress.findLast(value => value.rejectedInput)!.rejectedInput;
   await assert.rejects(callFixture(designer.role, designer, [{ ...options, initialModelCalls: 1,
@@ -157,6 +158,7 @@ test("原始提交保存失败锁定后续请求和迟到工具调用", async t 
         await assert.rejects(tool!.execute("late-correction", args), /raw persistence failed/u);
         locked = true; throw new Error("offline stop");
       } }) });
+  await designer.ready;
   await assert.rejects(designer.role({ role: "reviewer", systemPrompt: "本地检查", submitName: "submit_architecture_review",
     parameters: reviewSubmissionSchema({ evidenceRequired: true }), payload: { candidateHash, design, requirements },
     reviewEvidenceContext: context, validate: () => assert.fail("must not validate"),
@@ -188,6 +190,7 @@ test("分项保存和组装的真实错误先保存位置与原因，再结束�
           });
           throw new Error("offline stop after the actual rejected call");
         } }) });
+    await designer.ready;
     await assert.rejects(designer.role({ role: "reviewer", systemPrompt: "本地诊断夹具", submitName: "submit_architecture_review",
       parameters: reviewSubmissionSchema({ evidenceRequired: true }), payload: { candidateHash, design, requirements, requireAcceptanceVerification: true },
       reviewEvidenceContext: context, validate: () => { throw new Error("must not reach formal review"); },
@@ -228,6 +231,7 @@ test("分项引用错误直接提供当前原文回执，显式选择后保存�
         assert.equal(recordArray(partIssues(progress.findLast(value => value.parts)?.parts)[0]!.references)[0]!.quote, design.instructions);
         throw new Error("offline stop after partial save");
       } }) });
+  await designer.ready;
   await assert.rejects(designer.role({ role: "reviewer", systemPrompt: "本地检查", submitName: "submit_architecture_review",
     parameters: reviewSubmissionSchema({ evidenceRequired: true }), payload: { candidateHash, design, requirements, requireAcceptanceVerification: true },
     reviewEvidenceContext: context, validate: () => assert.fail("分项保存不能代替正式提交"),
@@ -256,6 +260,7 @@ test("被拒报告落盘失败后不再发出下一模型请求或接受迟到�
         await assert.rejects(tool!.execute("late-correction", args), /draft persistence failed/u);
         throw new Error("offline stop");
       } }) });
+  await designer.ready;
   await assert.rejects(designer.role({ role: "reviewer", systemPrompt: "本地检查", submitName: "submit_architecture_review",
     parameters: reviewSubmissionSchema({ evidenceRequired: true }), payload: { candidateHash, design, requirements, requireAcceptanceVerification: true },
     reviewEvidenceContext: context, validate: () => assert.fail("不能正式提交"),

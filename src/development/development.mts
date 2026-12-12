@@ -844,7 +844,7 @@ export class DevelopmentController {
       return review;
     }
     const reviewBinding = caseRevisionHash ? { subjectVersion, caseRevisionHash } : subjectVersion === 2 ? { subjectVersion } : {};
-    const owner = codeReviewOwner(mode, payload.task);
+    const owner = mode === "plan" ? "plan" : codeReviewOwner(mode, payload.task);
     const reviewRound = owner ? developmentReviewRound(ctx.record, owner, snapshot) : undefined;
     const metadata = { mode, codeHash: snapshot?.hash ?? null, planHash: payload.planHash ?? null, ...(owner ? { owner } : {}) };
     if (shouldDistributeDevelopmentReview(ctx, payload, snapshot)) {

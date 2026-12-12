@@ -1,5 +1,5 @@
 import type { DependencyLock } from "../contracts/service.mjs";
-import type { ServiceRuntimeStore } from "./service-runtime.mjs";
+import { managedPackageFiles, type ServiceRuntimeStore } from "./service-runtime.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import { objectFields, isArray, errorField } from "../runtime/type-boundary.mjs";
 interface RequestedPackage { name: string; version: string }
@@ -48,6 +48,7 @@ export async function resolveNodeDependencies(packages: unknown, { signal, fetch
     if (!match) throw new ServiceError("dependency_integrity_missing");
     const { createHash } = await import("node:crypto");
     if (createHash(match[1]!).update(bytes).digest("base64") !== match[2]) throw new ServiceError("dependency_digest_mismatch");
+    if (host === "managed") managedPackageFiles(bytes, { name, version });
     paths.add(path); result.push({ name, version, url: url.href, sha256: serviceHash(bytes), filename: `${name.replace(/^@/, "").replaceAll("/", "-")}-${version}.tgz`, installPath: path });
     const next = [...ancestors, { name, version }];
     const required = { ...objectFields(item.dependencies), ...objectFields(item.optionalDependencies), ...Object.fromEntries(Object.entries(objectFields(item.peerDependencies)).filter(([key]) => !objectFields(objectFields(item.peerDependenciesMeta)[key]).optional)) };

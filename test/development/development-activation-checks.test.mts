@@ -87,6 +87,45 @@ test("规划修复从用例、任务与激活检查授权末尾追加，三条�
   assert.deepEqual(repaired.activationChecks![0]!.caseIds, [...plan.activationChecks[0]!.caseIds, activation.id]);
 });
 
+test("规划页面任务可以修正两类检查，显式路径与非页面任务不扩权，旧授权可恢复", async () => {
+  const { plan, architecture } = fixture();
+  Object.assign(architecture.design.interaction, { page: true, assistant: { enabled: true } });
+  architecture.design.acceptance.push({ id: "page", requirementIds: ["business"], verification: descriptor("development", "generated-code", "page-resources") });
+  plan.application.page = { entrypoint: "index.html", resources: [{ path: "index.html", sha256: "" }],
+    browserChecks: [{ kind: "click", selector: "#show" }, { kind: "assert-visible", selector: "#result" }],
+    assistantCheck: { prompt: "解释页面" } };
+  plan.tasks.push({ id: "ui", title: "结果页面", description: "显示结果", files: ["index.html", "check.mjs"],
+    dependsOn: ["core"], requirementIds: ["business"], acceptanceIds: ["page"] });
+  plan.cases.push({ id: "page_test", taskId: "ui", acceptanceId: "page", kind: "node-check", entrypoint: "check.mjs",
+    input: "", assertions: [{ path: "ready", expectedJson: "true" }] });
+  const subjectHash = hashValue(plan);
+  const review = developmentReview(subjectHash, { verdict: "revise", issues: [{ ...developmentIssue("plan"), taskIds: ["ui"] }] });
+  const issues = developmentRepairIssues(plan, { review }, "plan", []);
+  assert.deepEqual(issues[0]!.paths, ["/tasks/1", "/application/page", "/cases/-"]);
+  const previous = issues.map(row => ({ ...row, paths: row.paths.filter(path => path !== "/application/page") }));
+  assert.deepEqual(developmentRepairIssues(plan, { review }, "plan", [], false, true, previous), previous);
+  const paths = (extra: Partial<typeof review.issues[number]>) => developmentRepairIssues(plan,
+    { review: { ...review, issues: [{ ...developmentIssue("plan"), ...extra }] } }, "plan", [])[0]!.paths;
+  assert.deepEqual(paths({ taskIds: ["core"] }), ["/tasks/0", "/cases/-"]);
+  assert.deepEqual(paths({ taskIds: ["ui"], candidatePaths: ["/tasks/1/title"] }), ["/tasks/1/title", "/cases/-"]);
+  assert.deepEqual(paths({ files: ["index.html"] }), ["/tasks/1", "/application/page", "/cases/-"]);
+  assert.deepEqual(paths({ files: ["actions.mjs"] }), ["/tasks/0", "/cases/-"]);
+  assert.deepEqual(paths({ description: "补齐页面浏览器检查" }), ["/application/page"]);
+  assert.ok(paths({ taskIds: ["core"], remedy: "修正 application.page.browserChecks", candidatePaths: [] }).includes("/application/page"));
+  const checkpoint = createDevelopmentTaskCheckpoint(subjectHash, plan, issues);
+  const validate = (value: unknown) => validatePlan(value, { architecture });
+  const repaired = validate(await runDevelopmentTaskSchedule({ checkpoint, binding: subjectHash, base: plan,
+    save: async () => {}, validateCandidate: validate, run: async worker => {
+      await worker.onSession("page-repair.jsonl"); await worker.onCall();
+      await worker.submit({ baseHash: worker.baseHash, issueIds: worker.group.issueIds, summary: "核对读数与助手上下文", updates: [
+        { path: "/application/page/browserChecks/1", value: { kind: "assert-text", selector: "#result", value: "已更新" } },
+        { path: "/application/page/assistantCheck/prompt", value: "解释当前结果" }] });
+    } }));
+  assert.equal(repaired.application!.page!.browserChecks![1]!.kind, "assert-text");
+  assert.equal(repaired.application!.page!.assistantCheck!.prompt, "解释当前结果");
+  assert.throws(() => validatePlan(repaired, { architecture, previousPlan: plan }), /冻结的 page/);
+});
+
 test("规划仅为已有用例数组补充末尾授权，代码修复沿用文件授权", () => {
   const { plan } = dedicatedFixture();
   const review = developmentReview("plan", { issues: [

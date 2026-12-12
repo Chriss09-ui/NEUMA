@@ -10,21 +10,45 @@ import { InputError } from "../../src/requirements/core.mjs";
 import { compactDevelopmentContext, createContextReadTool } from "../../src/development/development-context.mjs";
 import { developmentCaseFacts } from "../../src/development/development-case-facts.mjs";
 import { developmentContextMessage } from "../../src/development/development-context.mjs";
-import { developmentNodePrompt, developmentPartGuide, PLAN_PROMPT, REVIEW_PROMPT } from "../../src/development/development-prompts.mjs";
+import { developmentNodePrompt, developmentPartGuide, CODE_PROMPT, DEVELOPMENT_SCOPE_RULE, PLAN_PROMPT, REVIEW_PROMPT } from "../../src/development/development-prompts.mjs";
 import { FIXTURE_LIMITS, TEST_FIXTURE_SCHEMA } from "../../src/development/development-fixtures.mjs";
 import { JSON_VALUE_SCHEMA_DESCRIPTION } from "../../src/applications/value-schema-rules.mjs";
 import type { NeumaTool } from "../../src/runtime/pi-port.mjs";
+
+test("规划、开发和评审的开场与详细规程共用确认需求的支持范围", () => {
+  assert.match(DEVELOPMENT_SCOPE_RULE, /代表性样例用于验证.*确认需求.*降级响应不能替代核心能力.*禁止针对验收样例特判/);
+  for (const guide of [PLAN_PROMPT, CODE_PROMPT, REVIEW_PROMPT,
+    ...["planner", "developer", "reviewer"].map(role => developmentNodePrompt(role)),
+    developmentPartGuide("planner", "submit_development_plan_part", ""), developmentPartGuide("reviewer", "submit_development_review_part", "")])
+    assert.ok(guide.includes(DEVELOPMENT_SCOPE_RULE));
+  const plan = developmentNodePrompt("reviewer", false, false, "plan");
+  assert.doesNotMatch(plan, /probe_action/);
+  for (const guide of [plan, REVIEW_PROMPT]) assert.match(guide, /常见变体.*无需求依据.*内部排列.*采样点数.*说明文字/);
+  for (const guide of [developmentNodePrompt("reviewer", true, false, "task"), REVIEW_PROMPT])
+    assert.match(guide, /requirements.*单组评审.*实际入口.*参数传递.*具体疑点.*probe_action.*1～2.*冻结样例之外.*业务结果/);
+});
 
 test("单会话与分组规划都指导精简出题，独立评审按实际覆盖把关", () => {
   for (const guide of [developmentNodePrompt("planner"), PLAN_PROMPT, developmentPartGuide("planner", "submit_development_plan_part", "")]) {
     assert.match(guide, /通常.{0,12}1～2 例/);
     assert.match(guide, /通常.{0,12}2～6 条关键断言/);
+    assert.match(guide, /核心正常路径.*常见变体.*再覆盖必要异常和边界.*降级与拒绝用例不计作正常能力覆盖/);
     assert.match(guide, /简短字面量.*长度或体积上限/);
     assert.match(guide, /files\.write 等模拟回执只填业务/);
     assert.match(guide, /cases 和 activationCases.*原生 JSON 数组.*不要编码成字符串/);
   }
   assert.match(REVIEW_PROMPT, /具体.*安全检查.*不以数量/);
   assert.match(REVIEW_PROMPT, /程序测试不通过、未执行或发生异常时，不能宣称验收通过/);
+});
+
+test("规划和复审按动作、页面交互与截图证据分工", () => {
+  for (const guide of [developmentNodePrompt("planner", true), developmentNodePrompt("reviewer", true, true, "plan"), PLAN_PROMPT, REVIEW_PROMPT]) {
+    assert.match(guide, /browserChecks.*显隐.*assert-changed.*读数/);
+    assert.match(guide, /node-check.*刻度.*遮挡.*visualReview.*不可.*打回规划/);
+  }
+  for (const guide of [developmentNodePrompt("planner"), PLAN_PROMPT, developmentPartGuide("planner", "submit_development_plan_part", "")])
+    assert.match(guide, /action 适配器只能提交 action.*不能用 node-check.*关键业务数值或结构字段/);
+  assert.doesNotMatch(developmentNodePrompt("reviewer", false, false, "plan"), /visualReview/);
 });
 
 test("开发首包只给当前任务及依赖接口，完整回归和指南仍可按路径读取", async () => {

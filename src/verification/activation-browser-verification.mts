@@ -50,6 +50,9 @@ export const verifyActivationBrowser: BrowserVerifier = async runtime => {
         report.mountedFrameUrl = host.frameUrl;
       });
       Object.assign(report, result);
+      // The isolated host accepts one turn. Keep its trace only on the failed reply or subsequent assistant assertion.
+      const failure = report.checks.find(row => row.status === "failed");
+      if (failure && host.requestTrace.length) failure.requestTrace = host.requestTrace;
       if (host.runtimeUnavailable) report.reason = "host_runtime_unavailable";
       else if (result.httpErrors.some(row => row.url === host.url + "/assistant" && row.status === 503)) report.reason = "assistant_unavailable";
       const faults = [result.pageErrors, result.consoleErrors, result.requestFailures, result.httpErrors].reduce((n, list) => n + list.length, 0);

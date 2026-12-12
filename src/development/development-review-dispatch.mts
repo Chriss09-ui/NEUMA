@@ -86,7 +86,17 @@ export async function reviewDevelopmentParts(controller: DevelopmentController, 
   const results: DevelopmentReview[] = [];
   for (const [index, original] of originals.entries())
     results.push(await judgeDevelopmentReview(controller, ctx, parts[index]!.id, mode, original, payload, snapshot, scopes[index], reviewRound));
-  const issues = results.flatMap((result, index) => result.issues.map(issue => ({ ...issue, id: `r${index}_${hashValue(issue.id).slice(0, 20)}` })));
+  // Score and retain every source report. Only collapse exact cross-group duplicates with identical repair scope.
+  const firstGroup = new Map<string, number>();
+  const issues = results.flatMap((result, index) => result.issues.flatMap(({ id, ...issue }) => {
+    if (issue.blocking) {
+      const key = hashValue({ ...issue, taskIds: [...issue.taskIds ?? []].sort(), files: [...issue.files ?? []].sort(),
+        candidatePaths: [...issue.candidatePaths ?? []].sort() });
+      if (firstGroup.has(key) && firstGroup.get(key) !== index) return [];
+      firstGroup.set(key, index);
+    }
+    return [{ ...issue, id: `r${index}_${hashValue(id).slice(0, 20)}` }];
+  }));
   const verdict = results.some(result => result.verdict === "blocked") ? "blocked" : issues.some(issue => issue.blocking) ? "revise" : "pass";
   return validateReview({ subjectHash, verdict, issues,
     summary: `独立评审完成${results.length}组：${results.filter(result => result.verdict === "pass").length}组通过；${issues.filter(issue => issue.blocking).length}条阻断意见。全部分项及其依据已保存在同一对象的检查点。` }, { subjectHash, plan: payload.plan });

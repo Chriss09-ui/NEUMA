@@ -11,9 +11,15 @@ import { candidateChecks, inspectFrameChecks } from "../../src/verification/brow
 import { runBrowserPage } from "../../src/verification/browser-page.mjs";
 import { reviewActivationScreenshots } from "../../src/verification/activation-visual-review.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
-import { DASHBOARD_APPLICATION_HTML as dashboard, DASHBOARD_AGENT_ID as id, dashboardApplicationDraft, startDashboardApplicationFixture } from "../helpers/dashboard-application-fixture.mjs";
+import { DASHBOARD_APPLICATION_HTML as dashboard, DASHBOARD_AGENT_ID as id, dashboardApplicationDraft, startDashboardApplicationFixture,
+  dashboardApplicationDesign, dashboardApplicationPlan, DASHBOARD_APPLICATION_FILES, DASHBOARD_APPLICATION_SOURCE, DASHBOARD_METRICS } from "../helpers/dashboard-application-fixture.mjs";
 import { testBrowser } from "../helpers/browser.mjs";
-import { fixtureText, type FixtureChatRequest } from "../helpers/http-model.mjs";
+import { npmRegistry } from "../helpers/npm-registry.mjs";
+import { passingReview, validDesign } from "../helpers/architecture.mjs";
+import { requirementItems } from "../../src/architecture/architecture-contract.mjs";
+import { ACCEPTANCE_ADAPTERS } from "../../src/verification/acceptance-contract.mjs";
+import type { AcceptanceAdapterId } from "../../src/contracts/verification.mjs";
+import { fixtureText, fixtureJsonObject, fixtureString, type FixtureChatRequest } from "../helpers/http-model.mjs";
 
 const click = (selector: string): BrowserCheck => ({ kind: "click", selector });
 const range = (value: number): BrowserCheck => ({ kind: "range", selector: "#scale", value });
@@ -74,6 +80,108 @@ for (const { name, hidden, steps, failure } of drawingCases) test("assert-change
   }
   assert.equal(report.ok, !failure, report.runError);
   for (const row of changes) assert.equal(row.status, "passed", row.detail);
+});
+
+test("锁定纯 JS 多级依赖的托管服务通过页面、助手和截图验收后激活", { timeout: 120_000 }, async t => {
+  if (process.platform !== "darwin" || process.arch !== "arm64") return t.skip("受管服务需要 Apple 芯片 Mac");
+  const browser = await testBrowser(t); if (!browser) return;
+  const root = { name: "@fixture/dashboard", version: "1.0.0" };
+  const serviceFetch = npmRegistry([
+    { ...root, dependencies: { metrics: "^2.0.0" }, exports: "./index.mjs", files: { "index.mjs": "export { default } from 'metrics';" } },
+    { name: "metrics", version: "2.1.0", dependencies: { values: "~1.0.0" }, exports: "./index.cjs", files: { "index.cjs": "module.exports = require('values');" } },
+    { name: "values", version: "1.0.2", files: { "index.js": "module.exports = " + JSON.stringify(DASHBOARD_METRICS) } },
+  ]);
+  const files: Record<string, string> = { ...DASHBOARD_APPLICATION_FILES,
+    "actions.mjs": DASHBOARD_APPLICATION_SOURCE.replace(/^const metrics=.*;/, "import metrics from '@fixture/dashboard';"),
+    "check.mjs": `import { readFileSync } from 'node:fs';
+      console.log(JSON.stringify({ found: readFileSync(new URL('./ui/index.html', import.meta.url), 'utf8').includes('id="revenue"') }));` };
+  const verification = (adapterId: AcceptanceAdapterId) => {
+    const { stage, owner } = ACCEPTANCE_ADAPTERS[adapterId];
+    return { stage, owner, adapterId };
+  };
+  const requirements = requirementItems(dashboardApplicationDraft()), base = dashboardApplicationDesign(requirements);
+  const design = validDesign(requirements, { ...base, schemaVersion: 3, profile: "custom",
+    execution: { language: "javascript", hosting: "managed", reason: "锁定指标数据依赖并通过动作提供给页面" },
+    selectionBasis: { capacity: "两个周期", process: "按周期读取指标并保存筛选", quality: "按实际读数核对", requirementIds: requirements.map(r => r.id), assumptions: [] },
+    acceptance: [...base.acceptance,
+      { id: "resources", kind: "success", requirementIds: ["deliverable"], input: "页面资源", expected: "有收入读数元素", verification: verification("page-resources") },
+      { id: "invalid", kind: "boundary", requirementIds: ["inputSource"], input: "缺少周期字段", expected: "入口拒绝", verification: verification("input-contract") },
+      { id: "business", kind: "success", requirementIds: ["task"], input: "全年", expected: "在隔离宿主保存周期并返回全年收入", verification: verification("host-business") }] });
+  let images = 0;
+  const f = await startDashboardApplicationFixture({ serviceFetch, page: { imageInput: true, async respond(body, tools) {
+    const content = body.messages.find(row => row.role === "user")?.content;
+    if (Array.isArray(content) && content.some(part => part.type === "image_url")) {
+      images = content.filter(part => part.type === "image_url").length;
+      return { reply: JSON.stringify({ verdict: "pass" }) };
+    }
+    if (tools.includes("submit_architecture")) return { name: "submit_architecture", args: design };
+    if (tools.includes("submit_architecture_review")) return { name: "submit_architecture_review",
+      args: passingReview(fixtureString(fixtureJsonObject(fixtureText(content)).candidateHash), design) };
+    const calls = body.messages.flatMap(row => row.tool_calls ?? []);
+    const written = calls.filter(call => call.function.name === "write").map(call => fixtureJsonObject(call.function.arguments).path);
+    if (tools.includes("submit_development_plan")) {
+      const resolver = calls.find(call => call.function.name === "resolve_service_dependencies");
+      if (!resolver) return { name: "resolve_service_dependencies", args: { packages: [root] } };
+      const packages: unknown = JSON.parse(fixtureText(body.messages.find(row => row.tool_call_id === resolver.id)?.content).split("\n")[0]!);
+      assert.ok(Array.isArray(packages) && packages.length === 3);
+      const { cases, ...index } = dashboardApplicationPlan(requirements, base);
+      index.tasks[0]!.files = Object.keys(files);
+      index.tasks[0]!.acceptanceIds.push("resources", "invalid");
+      index.application.page!.browserChecks!.push({ kind: "assert-text", selector: "#revenue", value: "1,468,000" });
+      cases[0]!.assertions.push({ path: "metrics.revenue", expectedJson: "1468000" });
+      cases.push({ id: "check_page", taskId: "dashboard", acceptanceId: "resources", kind: "node-check", entrypoint: "check.mjs",
+        input: "", assertions: [{ path: "found", expectedJson: "true" }] },
+        { id: "reject", taskId: "dashboard", acceptanceId: "invalid", kind: "input-rejection", actionId: "setPeriod",
+          input: "{}", mocks: [], assertions: [{ path: "rejected", expectedJson: "true" }] });
+      const plan = { ...index, schemaVersion: 3, runtime: "managed-service", caseFiles: ["cases.json"],
+        activationChecks: [{ acceptanceId: "business", caseIds: ["case_valid"] }],
+        application: { ...index.application, runtime: "managed-service", protocolVersion: 3, service: { schemaVersion: 1,
+          language: "javascript", host: "managed", entrypoint: index.entrypoint, operations: index.application.actions,
+          dependencies: { packages }, dataVersion: 1, capabilities: ["state.get", "state.set"] } } };
+      const path = ["index.json", "cases.json"].find(file => !written.includes(file));
+      return path ? { name: "write", args: { path, content: JSON.stringify(path === "index.json" ? plan : cases) } }
+        : { name: "submit_development_plan", args: { indexPath: "index.json" } };
+    }
+    if (tools.includes("submit_development_work")) {
+      const path = Object.keys(files).find(file => !written.includes(file));
+      return path ? { name: "write", args: { path, content: files[path] } } : { name: "submit_development_work",
+        args: { summary: "看板与服务已实现", changedFiles: Object.keys(files), knownIssues: [], nextAction: "", continue: false } };
+    }
+  } } });
+  t.after(f.close);
+  const active = await f.agents.requireAgent(id), record = (await f.agents.readDevelopmentRun(active.developmentRef!.id))!;
+  assert.equal(active.execution?.kind, "managed-service");
+  assert.equal(record.package?.application?.service?.dependencies.packages.length, 3);
+  assert.deepEqual(new Set(record.acceptanceLedger!.items.filter(item => item.status === "passed").map(item => item.verification.adapterId)),
+    new Set(["action", "page-resources", "input-contract", "host-business"]));
+  const report = JSON.parse(await readFile(String(objectFields(record.runtimeCheck).reportPath), "utf8"));
+  assert.equal(report.browserVerified, true);
+  assert.equal(report.visualReview.status, "passed"); assert.equal(images, 2);
+  const observed = (kind: string) => report.checks.find((row: { kind: string; status: string }) => row.kind === kind && row.status === "passed").observed;
+  assert.ok(observed("action").taskId);
+  assert.equal(observed("助手动作").taskId, observed("同实例任务通知").taskId);
+  assert.match(observed("助手回复").reply, /12.84/);
+  assert.equal((await f.agents.applications.store.list(id)).length, 0);
+  const online = await runBrowserPage(f.url, { browser }, async page => {
+    const frame = page.frameLocator("#agent-application-frame-host iframe");
+    await frame.getByText(/可询问/).waitFor();
+    await frame.locator("#period").selectOption("year");
+    await frame.locator("#apply").click();
+    await frame.getByText("已切换到全年").waitFor();
+    await frame.locator("#assistant").click();
+    await page.locator("#agent-message").fill("切换到月度");
+    await page.locator("#agent-send").click();
+    await frame.getByText("已切换到月度").waitFor();
+    assert.match(await frame.locator("#revenue").innerText(), /128,400/);
+  });
+  assert.ok(online.ok, JSON.stringify(online));
+  const tasks = (await f.api(f.route + "/tasks")).tasks;
+  assert.equal(tasks.length, 2);
+  const chat = tasks.find((row: { source: { kind: string } }) => row.source.kind === "conversation");
+  assert.deepEqual(chat.result.metrics, DASHBOARD_METRICS.month);
+  assert.equal(chat.source.applicationContext.deliveryVersion, report.deliveryVersion);
+  assert.ok(tasks.some((row: { result: { metrics: { revenue: number } } }) => row.result.metrics.revenue === DASHBOARD_METRICS.year.revenue));
+  assert.deepEqual(f.model.errors, []);
 });
 
 test("看板通过机械检查后，截图中的空白遮层退回开发；新快照复核通过才激活", { timeout: 180_000 }, async t => {
@@ -194,6 +302,7 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
   assert.equal(good.record.budgets.integrationRepairs, f.agents.development.limits.integrationRepairs);
   assert.equal(history[0]?.browserEvidenceId, good.report.evidenceId);
   assert.ok(good.report.checks.every((row: {status: string}) => row.status === "passed"));
+  assert.equal(JSON.stringify(good.report).includes("requestTrace"), false);
   const observation = (kind: string) => good.report.checks.find((row: {kind: string}) => row.kind === kind).observed;
   assert.equal(observation("助手页面快照").instanceId, good.report.checks[0].observed.instanceId);
   assert.equal(observation("助手页面快照").revision, observation("同实例任务通知").contextRevision);
@@ -241,6 +350,12 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
     else if (kind === "replyOnly") assert.match(report.summary, /助手动作.*没有调用/);
     else if (kind === "unchanged") assert.match(report.summary, /发话前所有期望结果已成立/);
     else assert.match(report.summary, /assert-hidden.*仍可见/);
+    if (kind === "unchanged") {
+      const failure = report.checks.find((row: { status: string }) => row.status === "failed");
+      assert.equal(failure.requestTrace[0].actionStatus, "completed");
+      assert.deepEqual(failure.requestTrace[0].tools, ["run_application_action"]);
+      assert.equal(failure.requestTrace[1].status, "stop");
+    }
     assert.deepEqual((await f.agents.requireAgent(id)).developmentRef, active.developmentRef);
     assert.deepEqual(await f.agents.deliveryHistory(id), history);
     assert.equal((await f.agents.applications.summary(id)).deliveryVersion, good.report.deliveryVersion);
@@ -255,6 +370,32 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
   assert.equal(reply.observed.modelRequests, 1);
   assert.deepEqual(await f.agents.applications.store.list(id), []);
   assert.deepEqual((await f.agents.library.listConversations(id)).conversations, []);
+  const factory = f.agents.sessionFactory;
+  let system = "", sent = 0;
+  f.agents.sessionFactory = options => {
+    if (!options.customTools?.some(tool => tool.name === "run_application_action")) return factory(options);
+    assert.deepEqual(options.customTools.map(tool => tool.name), ["run_application_action"]);
+    system = options.systemPrompt!;
+    return { async prompt() {
+      for (let retryAttempt = 0; retryAttempt < 5; retryAttempt++) { await options.onModelCall!({ retryAttempt }); sent++; }
+    }, abort() {}, dispose() {} };
+  };
+  const limited = await f.agents.activateDevelopment(answer.record, AbortSignal.timeout(20_000));
+  f.agents.sessionFactory = factory;
+  assert.equal(sent, 4);
+  assert.match(system, /run_application_action/);
+  assert.match(system, /不可信/);
+  assert.ok(system.includes(active.instructions));
+  assert.doesNotMatch(system, /list_materials|read_material|web_search|web_fetch|workspace|资料|文件工具|联网|网页|工作目录/);
+  const blocked = JSON.parse(await readFile(String(objectFields(limited.runtimeCheck).reportPath), "utf8"));
+  assert.equal(blocked.reason, "assistant_unavailable");
+  assert.equal(blocked.visualReview, undefined);
+  assert.equal(blocked.candidateFailure, undefined);
+  assert.ok(blocked.httpErrors.some((row: {status: number; url: string}) => row.status === 503 && row.url.endsWith("/assistant")));
+  const failedReply = blocked.checks.find((row: { kind: string }) => row.kind === "助手回复");
+  assert.equal(failedReply.status, "failed");
+  assert.match(failedReply.detail, /最多 4 次模型请求/);
+  assert.deepEqual(failedReply.requestTrace.at(-1), { requestIndex: 5, retryAttempt: 4, tools: [], status: "blocked" });
   const legacy = structuredClone(answer.record);
   delete legacy.package!.pageAcceptanceVersion;
   for (const app of [legacy.plan!.application!, legacy.package!.application!]) delete app.page!.assistantCheck;

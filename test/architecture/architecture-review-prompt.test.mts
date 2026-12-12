@@ -12,6 +12,10 @@ test("实际开场与详细规程统一限定架构深度，研发细节不能�
     ...["blueprint", "module", "integration", "review_revision"].map(pipelineStage =>
       architectureNodePrompt({ role: "designer", pipelineStage, submitName: "submit" }))];
   for (const prompt of design) {
+    assert.match(prompt, /开放输入.*主要输入类别、常见变体及可观察结果.*样例只用于验证，不限定支持范围/);
+    assert.match(prompt, /acceptance\[\]\.expected.*正常交付.*failureHandling.*允许降级.*仍须交付/);
+    assert.match(prompt, /简单表单.*builtin.*无需额外比较/);
+    assert.match(prompt, /成熟库.*核心覆盖.*允许研发.*managed-service.*javascript\/managed.*python\/managed.*docker/);
     assert.match(prompt, /具体算法.*研发探针.*留给研发/);
     assert.match(prompt, /内部打包、接收或透传并入所属步骤/);
     assert.match(prompt, /同一业务场景由主责模块写一次验收/);
@@ -20,7 +24,14 @@ test("实际开场与详细规程统一限定架构深度，研发细节不能�
   const review = [REVIEW_PROMPT, renderArchitectureReviewPrompt({ batchMode: true }),
     architectureNodePrompt({ role: "reviewer", submitName: "submit" }),
     architectureNodePrompt({ role: "specialist", pipelineStage: "review_slice", submitName: "submit" })];
+  for (const prompt of [...design, ...review]) {
+    assert.match(prompt, /interaction\.page=true.*node-action.*managed-service.*window\.neuma\.actions\.run/);
+    assert.match(prompt, /最低支持范围.*研发规划.*resolve_service_dependencies.*SHA-256.*resolve_service_image/);
+    assert.match(prompt, /未预锁版本.*页面具体调用.*不属 unverified.*不因此退回 builtin/);
+  }
   for (const prompt of review) {
+    assert.match(prompt, /原需求.*正常支持范围及其实现依据.*少数样例或降级响应替代核心能力属于需求遗漏/);
+    assert.match(prompt, /缺少实现细节.*等价选型不阻断/);
     assert.match(prompt, /以下情况不能单独作为打回理由/);
     assert.match(prompt, /不要求逐组件重复验证/);
     assert.match(prompt, /最小改动为限/);

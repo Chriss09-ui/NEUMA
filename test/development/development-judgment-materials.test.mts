@@ -124,7 +124,29 @@ test("开发争议保留直接设计行、验收和验证义务，限制间接�
   assert.deepEqual(acceptance.materials.find(row => row.source === "design" && row.path === "/acceptance/0")?.value, architecture.design.acceptance[0]);
 });
 
-test("v6 对直接引用的大用例在任何发送和扣次前执行逐题容量检查", async t => {
+test("v9 有页面时保留原页面规程与冻结检查，未启用助手也可按原材料恢复", async t => {
+  const { architecture, plan } = materialsFixture();
+  const page = plan.application!.page = { entrypoint: "index.html", resources: [],
+    browserChecks: [{ kind: "click" as const, selector: "#submit" }, { kind: "assert-visible" as const, selector: "#result" }] };
+  const planHash = hashValue(plan), original = developmentReview(planHash, { verdict: "revise", issues: [developmentIssue("plan")] });
+  const record = { id: "page", architecture, architectureRef: { version: 1, candidateHash: architecture.candidateHash }, tasks: [],
+    reviewJudgments: {} as Record<string, DevelopmentJudgmentCheckpoint> };
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const { state, questions } = JSON.parse(String(init.body));
+    assert.match(questions.strictness.instructions, /action 适配器只能提交 action.*关键业务数值/);
+    assert.match(questions.strictness.instructions, /browserChecks.*assert-changed.*visualReview.*不可.*打回规划/);
+    assert.equal(state.pageReview, pageReviewGuide("plan"));
+    assert.deepEqual(state.pageAcceptance, { browserChecks: page.browserChecks });
+    return Response.json(developmentJevResponse(3, 1));
+  });
+  const run = () => callFixture(judgeDevelopmentReview, undefined, [{ config: { jevApiKey: "fixture-only" }, guard() {}, async save() {} },
+    { record, signal: new AbortController().signal }, "single", "plan", original, { plan, planHash }]);
+  const result = await run();
+  assert.equal(Object.values(record.reviewJudgments)[0]!.version, 9);
+  assert.deepEqual(await run(), result); assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("v9 对直接引用的大用例在任何发送和扣次前执行逐题容量检查", async t => {
   const { plan, architecture } = materialsFixture();
   plan.cases[0]!.input = JSON.stringify("x".repeat(65536));
   const planHash = hashValue(plan), issue = { ...developmentIssue("plan"), candidatePaths: ["/cases/0"] };
@@ -140,7 +162,7 @@ test("v6 对直接引用的大用例在任何发送和扣次前执行逐题容�
     return true;
   });
   const saved = Object.values(record.reviewJudgments)[0]!;
-  assert.equal(saved.version, 6); assert.equal(saved.effective, null); assert.deepEqual(saved.receipts, {});
+  assert.equal(saved.version, 9); assert.equal(saved.effective, null); assert.deepEqual(saved.receipts, {});
   assert.equal(fetch.mock.callCount(), 0);
 });
 
@@ -175,7 +197,7 @@ test("架构类意见引用六条计划用例时完整交付直接证据，间�
       for (const field of ["sourceText", "canonicalJson", "arrayLengths", "taskEnvelope"]) assert.ok(!Object.hasOwn(row.input, field));
     }
     assert.equal(jevMaterialOverflow({ ...state, headroom: "!".repeat(6000) }, questions), null);
-    // Exercise all six single-review slots and a long prior review using the actual v6 questions.
+    // Exercise all six single-review slots and a long prior review using the current questions.
     const probes = Array.from({ length: 6 }, (_, n) => ({ actionId: "parse_value", inputHash: hashValue(n), inputBytes: 512,
       inputExcerpt: "x".repeat(512), outputBytes: 4096, outputExcerpt: "!".repeat(4096), reason: "", status: "passed" as const }));
     const round = { round: 2, isReReview: true, changedFiles: ["worker.mjs", ...Array.from({ length: 180 }, (_, i) => "file" + i + ".mjs")],
@@ -188,7 +210,7 @@ test("架构类意见引用六条计划用例时完整交付直接证据，间�
     assert.ok(Buffer.byteLength(JSON.stringify(rereview.reviewRound)) <= 4096);
     assert.equal(jevMaterialOverflow({ ...rereview, headroom: "!".repeat(6000) }, questions), null);
     assert.match(questions.necessity.instructions, /reviewerProbes.*contradicted/);
-    assert.match(questions.strictness.instructions, /冻结.*采样点.*至少50/);
+    assert.match(questions.strictness.instructions, /常规能力.*合理边界.*约定降级.*超出需求.*至少50.*能力缺失.*不适用/);
     return Response.json(developmentJevResponse(3, 1));
   });
   await callFixture(judgeDevelopmentReview, undefined, [{ config: { jevApiKey: "fixture-only" }, guard() {}, async save() {} },

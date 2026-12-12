@@ -13,7 +13,7 @@ import { ApplicationTaskStore } from "../applications/task-store.mjs";
 import { routeApplication } from "../applications/application-api.mjs";
 import { readJson, sendJson } from "../runtime/http-json.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { ASSISTANT_TIMEOUT_MS, CandidateAssistantMismatch, runCandidateAssistant, type CandidateSessionFactory } from "./activation-assistant-turn.mjs";
+import { CandidateAssistantMismatch, runCandidateAssistant, type CandidateRequestTrace, type CandidateSessionFactory } from "./activation-assistant-turn.mjs";
 import { verificationServiceManager } from "./activation-business-verification.mjs";
 import type { ManagedServiceManager } from "../services/managed-service-manager.mjs";
 import type { ServiceResult } from "../services/service-port.mjs";
@@ -37,7 +37,7 @@ export async function browserHostModule(path: string) {
 }
 
 export async function withCandidateBrowserHost<T>({ candidate, signal, executor, services, fileHost, openAssistantSession }: CandidateBrowserRuntime,
-  visit: (host: BrowserHost & { readonly runtimeUnavailable: boolean }) => Promise<T>): Promise<T> {
+  visit: (host: BrowserHost & { readonly runtimeUnavailable: boolean; requestTrace: CandidateRequestTrace[] }) => Promise<T>): Promise<T> {
   signal.throwIfAborted();
   const id = candidate.agent.id, directory = await mkdtemp(join(tmpdir(), "neuma-activation-page-"));
   const storage = new AgentStorage({ dataDir: directory }), store = new ApplicationTaskStore({ storage });
@@ -76,6 +76,7 @@ export async function withCandidateBrowserHost<T>({ candidate, signal, executor,
   } });
   const session = randomUUID(), lifetime = new AbortController();
   const check = candidate.manifest.page?.assistantCheck;
+  const requestTrace: CandidateRequestTrace[] = [];
   let turn: ReturnType<typeof runCandidateAssistant> | undefined;
   let origin: string, instance: Awaited<ReturnType<ApplicationService["open"]>>;
   const server = createServer(async (request, response) => {
@@ -97,19 +98,13 @@ export async function withCandidateBrowserHost<T>({ candidate, signal, executor,
         if (request.method === "POST" && path === `/${session}/assistant` && check) {
           const body = await readJson(request, 32 * 1024);
           if (body.message !== check.prompt || turn) throw new InputError("候选助手只接受冻结的一轮发话。");
-          const deadline = AbortSignal.timeout(ASSISTANT_TIMEOUT_MS);
-          const turnSignal = AbortSignal.any([signal, lifetime.signal, deadline]);
-          let stop: () => void;
-          const stopped = new Promise<never>((_, reject) => { stop = () => reject(turnSignal.reason); });
-          turnSignal.addEventListener("abort", stop!, { once: true });
           candidateActionFailed = false;
-          const running = runCandidateAssistant(application, id, check.prompt, body.applicationContext, directory, openAssistantSession, turnSignal, () => candidateActionFailed);
-          turn = Promise.race([running, stopped]).finally(() => turnSignal.removeEventListener("abort", stop));
+          turn = runCandidateAssistant(application, id, check.prompt, body.applicationContext, directory, openAssistantSession,
+            AbortSignal.any([signal, lifetime.signal]), () => candidateActionFailed, requestTrace);
           try { return sendJson(response, 200, await turn); }
           catch (error) {
-            const message = deadline.aborted ? "候选助手在 45 秒内未完成一轮对话。"
-              : error instanceof InputError ? error.message : "候选助手未能完成本轮模型回复，请检查工作模型和动作回执。";
-            return sendJson(response, !turnSignal.aborted && error instanceof CandidateAssistantMismatch ? 422 : 503, { error: message });
+            const message = error instanceof InputError ? error.message : "候选助手对话失败。";
+            return sendJson(response, error instanceof CandidateAssistantMismatch ? 422 : 503, { error: message, requestTrace });
           }
         }
         const base = "/api/agents/" + id;
@@ -130,7 +125,8 @@ export async function withCandidateBrowserHost<T>({ candidate, signal, executor,
     await new Promise<void>((done, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", done); });
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     instance = await application.open(id, origin, signal);
-    return await visit({ url: origin + "/" + session, frameUrl: instance.url, instanceId: instance.instanceId, get runtimeUnavailable() { return runtimeUnavailable; } });
+    return await visit({ url: origin + "/" + session, frameUrl: instance.url, instanceId: instance.instanceId, requestTrace,
+      get runtimeUnavailable() { return runtimeUnavailable; } });
   } finally {
     lifetime.abort();
     try {

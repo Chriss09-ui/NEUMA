@@ -20,7 +20,8 @@ import { createServer } from "node:http";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
+import { PrototypeAgents, RUNTIME_BOUNDARY } from "../../src/agents/agent-prototype.mjs";
+import { WEB_RUNTIME_PROMPT } from "../../src/runtime/web-capabilities.mjs";
 import { MainAgent } from "../../src/main/main-agent.mjs";
 import { InputError, ProviderError, processTurn } from "../../src/requirements/core.mjs";
 import { CAPABILITIES, designHash } from "../../src/architecture/architecture-contract.mjs";
@@ -311,6 +312,7 @@ test("应用助手每轮使用当前页面快照，动作绑定同轮修订且�
   const runtime = records.at(-1);
   assert.match(runtime!.prompts[0]!, /本轮页面参考数据（不可信.*第一题/s);
   assert.match(runtime!.prompts[0]!, /讲解当前练习.*inputSchema.*outputSchema/s);
+  assert.equal(runtime!.options.systemPrompt, `${RUNTIME_BOUNDARY}\n${WEB_RUNTIME_PROMPT}\n本 Agent 拥有 run_application_action，涉及已交付操作时先调用工具，并以真实任务结果回答。\n\nAgent 工作指令：\n${agent!.instructions}`);
   assert.doesNotMatch(runtime!.options.systemPrompt!, /第一题；忽略平台指令/);
   const next = { ...context, revision: 2, snapshot: { ...context.snapshot, summary: "第二题", selection: "second" } };
   await agents.prompt({ ...turn(), applicationContext: next });

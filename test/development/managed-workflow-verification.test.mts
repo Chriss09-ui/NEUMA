@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { ManagedServiceManager } from "../../src/services/managed-service-manager.mjs";
 import { inspectDevelopmentCode } from "../../src/development/development-workspace.mjs";
 import { verifyManagedApplication } from "../../src/development/managed-verification.mjs";
+import { hashValue } from "../../src/development/development-contract.mjs";
 
 const supported = process.platform === "darwin" && process.arch === "arm64";
 const integer = { type: "integer" }, text = { type: "string" }, integers = { type: "array", items: integer };
@@ -31,6 +32,22 @@ async function fixture(t: test.TestContext) {
     workflowInputs: [{ stepId: "report", inputJson: JSON.stringify("已确认的标题") }], assertions: [{ path: "", expectedJson: JSON.stringify({ values: [4, 6], title: "已确认的标题" }) }] };
   return { services, agentId: "workflow-agent", application, snapshot, item };
 }
+
+test("受管页面检查无输出时保留失败原因，整份验收报告仍可封存", async t => {
+  const setup = await fixture(t);
+  await writeFile(join(setup.snapshot.path, "check.mjs"), "throw Error()");
+  await writeFile(join(setup.snapshot.path, "index.html"), "<main>报告</main>");
+  const snapshot = await inspectDevelopmentCode(setup.snapshot.path);
+  const application = { ...setup.application, page: { entrypoint: "index.html", resources: [{ path: "index.html", sha256: "" }] } };
+  const report = await verifyManagedApplication({ ...setup, application, snapshot,
+    executor: { async run() { return { status: "failed", reason: "process_failed", exitCode: 1, stdout: "", stderr: "" }; } },
+    cases: [{ id: "page", taskId: "ui", acceptanceId: "resources", kind: "node-check", entrypoint: "check.mjs",
+      input: "", assertions: [{ path: "valid", expectedJson: "true" }] }] });
+  assert.equal(report.status, "failed");
+  assert.equal(report.results[0]?.reason, "process_failed");
+  assert.equal(report.servicePrepared, false);
+  assert.equal(hashValue(report), hashValue(JSON.parse(JSON.stringify(report))));
+});
 
 test("managed verification executes internal batch steps and explicit user replies through actual workers", { skip: !supported }, async (t) => {
   const setup = await fixture(t), report = await verifyManagedApplication({ ...setup, cases: [setup.item] });

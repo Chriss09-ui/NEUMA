@@ -2,8 +2,8 @@ import type { DevelopmentPlan, DevelopmentReview } from "../contracts/developmen
 import type { DevelopmentController } from "./development.mjs";
 import type { DevelopmentContext, VerificationFeedback, TaskProgress } from "./development-controller-types.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
-import { withPageAcceptance } from "./development-context.mjs";
-import { PAGE_IMPLEMENTATION_GUIDE, PAGE_VISUAL_BASELINE } from "./development-prompts.mjs";
+import { ownsPageResources, withPageAcceptance } from "./development-context.mjs";
+import { ACTION_CASE_GUIDE, DEVELOPMENT_SCOPE_RULE, PAGE_CHECK_GUIDE, PAGE_IMPLEMENTATION_GUIDE, PAGE_VISUAL_BASELINE } from "./development-prompts.mjs";
 import { inspectDevelopmentCode, validateDevelopmentCodeFiles } from "./development-workspace.mjs";
 import { createDevelopmentTaskCheckpoint, readDevelopmentTaskCheckpoint, reconcileDevelopmentTaskSchedule, sameRepairIssues,
   runDevelopmentTaskSchedule, repairHash, repairPointer } from "../runtime/repair-scheduler.mjs";
@@ -46,7 +46,7 @@ function ownerDependencies(tasks: DevelopmentPlan["tasks"], assignments: { owner
 }
 
 export function developmentRepairIssues(plan: DevelopmentPlan, feedback: Feedback, kind: "plan" | "code", allowedFiles: string[],
-  combineFailures = false, appendPlanCases = true): RepairIssue[] {
+  combineFailures = false, appendPlanCases = true, savedIssues?: RepairIssue[]): RepairIssue[] {
   const rows: { id: string; description: string; remedy: string; taskIds?: string[]; files?: string[]; candidatePaths?: string[] }[] = feedback.review.issues
     .filter(issue => issue.blocking && !["architecture", "environment"].includes(issue.kind));
   const issues = rows.map(issue => ({ ...issue }));
@@ -67,7 +67,10 @@ export function developmentRepairIssues(plan: DevelopmentPlan, feedback: Feedbac
     description: `同一责任任务的冻结用例出现相同诊断 ${group.reason.slice(0, 1500)}。用例编号：${group.ids.join("、")}。逐例原始结果保留在feedback.report.results，不能把合组当成已经证明同一根因。`,
     remedy: "核对本组全部失败用例的原输入、断言及实际结果，修复实现后完整回归。", ...(group.taskId ? { taskIds: [group.taskId] } : {}) });
   const owners = issues.map((issue, index) => {
-    const tasks = plan.tasks.filter(task => issue.taskIds?.includes(task.id));
+    // A file-only finding must not inherit unrestricted access to the whole application.
+    const byFile = kind === "plan" && plan.application?.page && !issue.candidatePaths?.length && !issue.taskIds?.length
+      && issue.files?.length && !savedIssues?.[index]?.paths.includes("/application");
+    const tasks = plan.tasks.filter(task => byFile ? task.files.some(file => issue.files!.includes(file)) : issue.taskIds?.includes(task.id));
     return { tasks, owner: tasks.length ? tasks.map(task => task.id).sort().join("+") : issue.files?.length ? [...issue.files].sort().join("+") : `unassigned_${index}` };
   });
   const dependencies = ownerDependencies(plan.tasks, owners);
@@ -84,6 +87,12 @@ export function developmentRepairIssues(plan: DevelopmentPlan, feedback: Feedbac
     } else {
       paths = issue.candidatePaths?.length ? issue.candidatePaths : tasks.length
         ? tasks.map(task => `/tasks/${plan.tasks.indexOf(task)}`) : Object.keys(plan).map(key => `/${key}`);
+      const page = plan.application?.page;
+      if (page && !issue.candidatePaths?.length && (!savedIssues || savedIssues[index]?.paths.includes("/application/page"))) {
+        const referencesPage = ownsPageResources({ files: hintedFiles }, page)
+          || /browserChecks|assistantCheck|application[./]page|页面.{0,6}浏览器检查/iu.test(issue.description + " " + issue.remedy);
+        if (referencesPage) paths = tasks.length ? [...paths, "/application/page"] : ["/application/page"];
+      }
       if (appendPlanCases) {
         const appends: string[] = [];
         if (!paths.includes("/cases") && paths.some(path => path.startsWith("/cases/") || path.startsWith("/tasks/")))
@@ -155,7 +164,9 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
         dataDir: await controller.storage.directory(ctx.record.agentId, "", { create: true }),
         sessionDirectory: await controller.storage.directory(ctx.record.agentId, `development/repair-sessions/${ctx.record.id}/${key}`, { create: true }),
         signal: ctx.signal, maxOutputTokens: developmentModelOutputBudget(controller.config, "developer"),
-        taskInstructions: developmentExecutionGuide(developmentExecutionConfig(ctx.record.architecture)) + "\n修复沿用基底中的固定运行配置，不提交这些字段的替换补丁。"
+        taskInstructions: developmentExecutionGuide(developmentExecutionConfig(ctx.record.architecture)) + "\n" + DEVELOPMENT_SCOPE_RULE
+          + "\n修复沿用基底中的固定运行配置，不提交这些字段的替换补丁。"
+          + (!snapshot ? "\n" + ACTION_CASE_GUIDE + (ctx.record.feedback?.rejectedPlan?.application?.page ? "\n" + PAGE_CHECK_GUIDE : "") : "")
           + (projection?.pageAcceptance ? "\n" + PAGE_IMPLEMENTATION_GUIDE : "")
           + (snapshot && repairFiles?.length ? "\n" + PAGE_VISUAL_BASELINE : ""),
         context: { requirements: assignedTasks.length ? ctx.record.architecture.requirements.filter(item => requirementIds.has(item.id)) : ctx.record.architecture.requirements,
@@ -177,7 +188,7 @@ export async function repairDevelopmentPlan(controller: DevelopmentController, c
   const key = repairHash(binding), saved = ctx.record.repairBatches?.[key]?.checkpoint;
   // Recompute a sealed batch under its original grants so its issue, wave and session bindings still match.
   const appendPlanCases = !saved || saved.groups.some(group => group.paths.includes("/cases/-") || group.paths.includes("/activationCases/-"));
-  const issues = developmentRepairIssues(plan, feedback, "plan", [], ctx.record.repairDispatchVersion === 2, appendPlanCases);
+  const issues = developmentRepairIssues(plan, feedback, "plan", [], ctx.record.repairDispatchVersion === 2, appendPlanCases, saved?.issues);
   const validate = (value: unknown) => validatePlan(value, {
     architecture: ctx.record.architecture, previousPlan: ctx.record.plan ?? undefined, freshWorkspace: ctx.planningWorkspace?.empty === true });
   const candidate = validate(await dispatch(controller, ctx, key, binding, plan, issues, feedback, undefined, validate));

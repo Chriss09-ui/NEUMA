@@ -12,12 +12,13 @@ import { jevMaterialOverflow } from "../runtime/jev-material.mjs";
 import { developmentJudgmentState, developmentJudgmentStateV4, developmentJudgmentStateV5, developmentJudgmentStateV6, pageJudgmentMaterials, type JudgmentPayload, type JudgmentScope, type JudgmentCode } from "./development-judgment-materials.mjs";
 import { reviewerProbeReceipts } from "./development-review-probe.mjs";
 import type { DevelopmentReviewRound } from "./development-review-round.mjs";
+import { ACTION_CASE_GUIDE, PAGE_CHECK_GUIDE } from "./development-prompts.mjs";
 import { historicalDevelopmentTestCapabilities } from "./development-test-capabilities.mjs";
 
 interface Assessment { necessity: number; strictness: number; basis: string; route: "pass" | "revise" }
 interface Receipt { stateHash: string; attempts: number; longContextRetry?: true; formatFailures: number; responses: unknown[]; assessment: Assessment | null }
 export interface DevelopmentJudgmentCheckpoint {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7; previousPolicy?: DevelopmentJudgmentCheckpoint; bindingHash: string; original: DevelopmentReview; receipts: Record<string, Receipt>;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9; previousPolicy?: DevelopmentJudgmentCheckpoint; bindingHash: string; original: DevelopmentReview; receipts: Record<string, Receipt>;
   effective: DevelopmentReview | null; hash: string;
 }
 const rubric = { version: "development-group-jev-v1", necessityAtLeast: 75, strictnessBelow: 50, questions: {
@@ -39,7 +40,12 @@ const historicalRubrics = { 1: rubric, 2: { ...rubric, version: "development-gro
   } } };
 
 // Keep already issued receipts bound to the material and rubric they actually saw.
-const rubrics = { ...historicalRubrics, 7: { ...historicalRubrics[6], version: "development-group-jev-v7" } };
+const issuedRubrics = { ...historicalRubrics, 7: { ...historicalRubrics[6], version: "development-group-jev-v7" },
+  8: { ...historicalRubrics[6], version: "development-group-jev-v8", questions: {
+    necessity: { ...rubric.questions.necessity, instructions: "只评当前责任范围内的最小修复。真实缺陷、冻结测试失败、遗漏确认需求或违反安全隔离边界，必要分高、过严分低。实测或完整代码路径证明确认需求内的常规有效输入被系统性拒绝、降级或无法从承诺入口使用，属于核心能力缺失，必要性应进入3–4档。冻结样例通过不能反证不同输入的缺陷。沿入口、下游保护与回退核对 reviewerProbes，只有同一输入、同一入口、同一业务主张被实际结果反证，才判 contradicted，必要分为0。" },
+    strictness: { ...rubric.questions.strictness, instructions: "task/integration 的计划和正式报告用例已冻结，开发者无权追加临时用例。常规能力、合理边界和约定降级均已满足时，仅为超出需求的完备性、病态输入或实现偏好打回，过严分至少50（量表2）。已有证据证明确认范围内的能力缺失时，不适用该保护。按 reviewRound 的上轮阻断与文件变化判断，复审无具体回归或明确违反硬要求、安全边界的新增门槛只作建议。" },
+    basis: { ...rubric.questions.basis, instructions: "按冻结计划、实测报告、完整代码路径和本组只读探针核对评语。探针 passed 仅表示执行与契约检查通过，没有业务断言，不能替代验收。只凭可见摘录判断，未执行或未展示的结果不能作证。仅同一输入、同一入口、同一业务主张被实际结果反证时选 contradicted；有直接依据选 supported，证据不足选 unproven。" },
+  } } };
 
 function assess(response: unknown, version: DevelopmentJudgmentCheckpoint["version"]): Assessment {
   const answers = objectFields(objectFields(response).answers);
@@ -69,7 +75,7 @@ const seal = (value: DevelopmentJudgmentCheckpoint) => {
 };
 export function readDevelopmentJudgment(value: DevelopmentJudgmentCheckpoint) {
   const { hash, ...body } = value;
-  if (![1, 2, 3, 4, 5, 6, 7].includes(value.version) || hash !== hashValue(body) || !/^[a-f0-9]{64}$/u.test(value.bindingHash)
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(value.version) || hash !== hashValue(body) || !/^[a-f0-9]{64}$/u.test(value.bindingHash)
     || !value.receipts || !value.original || !Array.isArray(value.original.issues)) throw new InputError("研发 JEV 判定记录无效。");
   for (const [id, receipt] of Object.entries(value.receipts)) {
     if (!value.original.issues.some(issue => issue.id === id && issue.blocking)
@@ -135,12 +141,18 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
   const key = hashValue({ subjectHash: original.subjectHash, original }), saved = ctx.record.reviewJudgments?.[key];
   if (!controller.config?.jevApiKey && !saved) return original;
   const probes = snapshot ? reviewerProbeReceipts(ctx.record, { subjectHash: original.subjectHash, groupId, codeHash: snapshot.hash }) : [];
+  const prior = issuedRubrics[8];
+  const planningGuide = mode === "plan" ? ACTION_CASE_GUIDE + (payload.plan.application?.page ? PAGE_CHECK_GUIDE : "") : "";
+  const rubrics = { ...issuedRubrics, 9: { ...prior, version: "development-group-jev-v9", questions: { ...prior.questions,
+    strictness: { ...prior.questions.strictness, instructions: prior.questions.strictness.instructions + planningGuide } } } };
+  // Planning reviews through v8 were bound without round evidence, including on re-review.
+  const evidenceRound = (version: DevelopmentJudgmentCheckpoint["version"]) => mode === "plan" && version < 9 ? undefined : round;
   const binding = (version: DevelopmentJudgmentCheckpoint["version"]) => hashValue({ runId: ctx.record.id, architectureRef: ctx.record.architectureRef, groupId, mode, rubric: rubrics[version],
     subjectHash: original.subjectHash, planHash: payload.planHash, codeHash: snapshot?.hash ?? null, reportId: payload.report?.id ?? null,
     ...(version >= 3 ? { scope: scope ?? null, reportHash: payload.report ? hashValue(payload.report) : null } : {}),
-    ...(version >= 6 ? { reviewEvidenceHash: hashValue({ probes, reviewRound: round ?? null }) } : {}),
+    ...(version >= 6 ? { reviewEvidenceHash: hashValue({ probes, reviewRound: evidenceRound(version) ?? null }) } : {}),
     model: controller.config.jevModel || "jev-1.14.0", original });
-  const currentVersion = payload.plan.application?.page && (!saved || saved.version === 7) ? 7 : 6;
+  const currentVersion = !saved ? 9 : saved.version < 6 ? 6 : saved.version;
   let checkpoint = saved ? structuredClone(readDevelopmentJudgment(saved))
     : seal({ version: currentVersion, bindingHash: binding(currentVersion), original: structuredClone(original), receipts: {}, effective: null, hash: "" });
   const persist = async () => {
@@ -155,8 +167,13 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
     if (version === 3) return developmentJudgmentState(ctx, groupId, mode, issue, payload, code, scope);
     if (version === 4) return developmentJudgmentStateV4(ctx, groupId, mode, issue, payload, code, scope);
     if (version === 5) return developmentJudgmentStateV5(ctx, groupId, mode, issue, payload, code, scope);
-    const state = developmentJudgmentStateV6(ctx, groupId, mode, issue, payload, code, scope, probes, round);
-    const material = version === 7 ? pageJudgmentMaterials(state, mode, payload) : state;
+    const state = developmentJudgmentStateV6(ctx, groupId, mode, issue, payload, code, scope, probes, evidenceRound(version));
+    const material = version === 7 || version >= 8 && payload.plan.application?.page ? pageJudgmentMaterials(state, mode, payload) : state;
+    if (version >= 8 && "pageAcceptance" in material) {
+      // Bind only the optional page fields present in the JSON sent for scoring.
+      const checks = objectFields(material.pageAcceptance);
+      for (const field of Object.keys(checks)) if (checks[field] === undefined) delete checks[field];
+    }
     return payload.caseRevision ? { ...material, caseRevision: payload.caseRevision } : material;
   };
   const verifySource = (source: DevelopmentJudgmentCheckpoint) => {
