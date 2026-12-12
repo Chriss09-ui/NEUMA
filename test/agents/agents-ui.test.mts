@@ -209,6 +209,65 @@ test("上传忙碌阻止发送，新对话和切换Agent不接收旧上传的迟
   assert.equal(ui.attachments().refs("two", ui.item("two").id).length, 0);
 });
 
+test("私聊历史可重建，退出后释放旧消息节点和无内容的会话", { skip: !globalThis.gc }, async () => {
+  const ui = await setup(), rows: WeakRef<object>[] = [], blanks: WeakRef<HistoryItem>[] = [];
+  for (let index = 0; index < 20; index++) {
+    await ui.submit(`任务 ${index}`);
+    rows.push(new WeakRef(ui.get("agent-messages").querySelector(".user")!));
+    await ui.sidebar().newChat.click();
+  }
+  for (let index = 0; index < 1000; index++) {
+    blanks.push(new WeakRef(ui.item()));
+    await ui.sidebar().newChat.click();
+  }
+  await settle(); globalThis.gc!();
+  assert.equal(rows.filter(ref => ref.deref()).length, 0);
+  assert.ok(blanks.every(ref => !ref.deref() || ref.deref() === ui.item()));
+  assert.equal(ui.history().length, 20);
+  await ui.select(ui.history().find(item => item.title === "任务 0")!.id);
+  assert.match(treeText(ui.get("agent-messages")), /任务 0/);
+});
+
+test("离开失败上传后能从侧栏返回草稿重试或放弃，并释放文件", async () => {
+  let offline = true;
+  const ui = await setup({ attachmentRequest: (_path, body) => offline && body ? Response.json({ error: "上传失败" }, { status: 503 }) : undefined });
+  const drafts: string[] = [];
+  const files: WeakRef<File>[] = [];
+  const fileInput = ui.get("agent-attachment-input");
+  for (let index = 0; index < 10; index++) {
+    drafts.push(ui.item().id);
+    fileInput.files = [new File([new Uint8Array(1024 * 1024)], `材料${index}.txt`)];
+    files.push(new WeakRef(fileInput.files[0]!));
+    await fileInput.dispatchEvent({ type: "change" });
+    fileInput.files = [];
+    await ui.sidebar().newChat.click();
+  }
+  assert.equal(ui.history().length, 0);
+  if (!ui.sidebar().more.hidden) await ui.sidebar().more.click();
+  const rowFor = (cid: string) => historyRows(ui).find(row => row.children[0]!.dataset.conversationId === cid)!;
+  for (const id of drafts) assert.match(treeText(rowFor(id)), /草稿/);
+  await rowFor(drafts[0]!).children[0]!.click();
+  assert.match(treeText(ui.get("agent-attachment-list")), /材料0.txt/);
+  offline = false;
+  await treeNodes(ui.get("agent-attachment-list")).find(node => node.textContent === "重试")!.click();
+  assert.equal(ui.attachments().state("one", drafts[0]!).items[0].file, null);
+  await ui.sidebar().newChat.click();
+  for (const id of drafts) {
+    await rowFor(id).children[1]!.click();
+    assert.match(treeText(ui.get("agent-history-delete")), /放弃草稿/);
+    await ui.get("agent-history-delete").click();
+    assert.equal(ui.attachments().state("one", id).items.length, 0);
+  }
+  assert.equal(historyRows(ui).length, 0);
+  assert.equal(ui.requests.some(request => request.path.endsWith("/remove")), false);
+  // The fake transport records request bodies, including the original File.
+  ui.requests.length = 0;
+  if (globalThis.gc) {
+    await settle(); globalThis.gc();
+    assert.equal(files.filter(ref => ref.deref()).length, 0);
+  }
+});
+
 test("纯附件任务失败后恢复原材料，重发复用失败消息并保留文件名", async () => {
   let requests = 0;
   const ui = await setup({ turn: (body) => ++requests === 1
@@ -325,7 +384,7 @@ declare createElement: (tag: string) => Element&{ tagName: string; };
       return Promise.all(pending);
     }
   }
-  const document = new Events();
+  const document = new Events(), window = new Events();
   class Element extends Events {
     value = ""; _textContent = ""; children: Element[] = []; hidden = false; disabled = false; classes = new Set<string>(); attributes = new Map<string,string>();
     dataset: Record<string,string> = {}; ownerDocument = document;
@@ -388,6 +447,7 @@ declare id: string;
   document.createElement = (tag: string) => Object.assign(new Element(), { tagName: tag.toUpperCase() });
   document.createElementNS = (_namespace: string, tag: string) => document.createElement(tag);
   get("agent-history-menu").append(get("agent-history-delete"));
+  get("agent-history-delete").append(document.createElement("span"));
   class Event {
 declare type: string; constructor(type: string, fields = {}) { this.type = type; Object.assign(this, fields); } }
   document.addEventListener("neuma:agent-runtime-change", (event) => runtimeEvents.push(event.detail as RuntimeChanged));
@@ -410,9 +470,9 @@ declare type: string; constructor(type: string, fields = {}) { this.type = type;
     renderAgentAvatar: (target: Element, agent: DisplayAgent | null | undefined, options?: { motion?: boolean; activity?: string }) => renderAgentAvatar(target, agent, { ...options, document }), avatarColors, resolveAgentAvatar, installAvatarMotion, setAgentAvatarActivity,
     setTimeout: (callback:()=>unknown) => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: (id:number) => timers.delete(id),
-    window: { innerHeight: 900, confirm: (message: string) => { confirmations.push(message); return confirm(message); }, localStorage: {
+    window: Object.assign(window, { innerHeight: 900, confirm: (message: string) => { confirmations.push(message); return confirm(message); }, localStorage: {
       getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key),
-    } },
+    } }),
     crypto: { randomUUID: () => `session-${++ids}` },
     node: (_tag:string, className = "", textContent = "") => Object.assign(new Element(), { className, textContent }),
     fetch: async (path: string, options: RequestInit = {}) => {
@@ -478,7 +538,7 @@ declare type: string; constructor(type: string, fields = {}) { this.type = type;
   const route = (id: string | null) => emit("neuma:route", id ? { page: "agent", agentId: id } : { page: "chat", agentId: null });
   await route(initialAgentId);
   type SidebarFixture = {root:Element; link:Element; icon:Element;newChat:Element;body:Element;list:Element;status:Element;more:Element;expanded:boolean};
-  return { get, requests, savedConversations, records, stored, emit, route, document, runtimeEvents, profileEvents, confirmations,
+  return { get, requests, savedConversations, records, stored, emit, route, document, window, runtimeEvents, profileEvents, confirmations,
     timers, poll: async () => { const pending = [...timers.values()]; timers.clear(); await Promise.all(pending.map((callback) => callback())); await settle(); },
     item: (id = "one") => vm.runInContext(`conversations.get(${JSON.stringify(id)})`, context) as HistoryItem,
     sidebar: (id?:string) => vm.runInContext(`sidebarHistories.get(${JSON.stringify(id)} || route.agentId || "one")`, context) as SidebarFixture,
@@ -539,6 +599,27 @@ test("主聊首次加载核实全部侧栏状态，最多两个只读请求且�
   await settle(); assert.equal(ui.requests.filter((entry) => /^\/api\/agents\/[^/]+$/.test(entry.path)).length, 4);
 });
 
+test("状态查询卡住时同一助手只等待最新需求版本", async () => {
+  const pending: ((response: Response) => void)[] = [];
+  const ui = await setup({ initialAgentId: null, inspect: () => new Promise(done => pending.push(done)) });
+  assert.equal(pending.length, 2);
+  let released = 0;
+  for (let index = 0; index < 50; index++) {
+    await ui.emit("neuma:agents-changed", { items: [{ ...requirements[0], name: `版本${index}` }, requirements[1]], busy: false });
+    void ui.runtime().inspection!.promise!.then(() => { released++; });
+  }
+  await settle();
+  assert.equal(released, 49);
+  assert.equal(pending.length, 2);
+  assert.equal(ui.requests.find(request => request.path === "/api/agents/one")!.signal!.aborted, true);
+  pending[1]!(Response.json(readyResult(definition("two")))); await settle();
+  assert.equal(pending.length, 3);
+  pending[2]!(Response.json(readyResult({ ...definition(), name: "版本49" })));
+  pending[0]!(Response.json({ agent: null, architecture: null }));
+  await settle(); assert.equal(released, 50);
+  assert.equal(ui.runtime().definition?.name, "版本49");
+});
+
 test("主聊初始状态读取失败明确提示，重复列表或路由不会无限重试", async () => {
   const ui = await setup({ initialAgentId: null, inspect: () => Response.json({ error: "状态文件暂时不可读取" }, { status: 503 }) });
   await settle();
@@ -550,22 +631,53 @@ test("主聊初始状态读取失败明确提示，重复列表或路由不会�
   assert.equal(ui.requests.length, count); assert.equal(ui.timers.size, 0);
 });
 
-test("初始状态查询忽略已修改需求和移除成员，移除的排队项不发请求", async () => {
-  const items = [...requirements, ...["three", "four"].map((id) => ({ ...requirements[0]!, id, name: id }))], pending = new Map();
-  const ui = await setup({ initialItems: items, initialAgentId: null, inspect: (path: string) => new Promise((resolve) => pending.set(path.split("/").at(-1), resolve)) });
+test("旧备份的详情尚未返回时，服务器需求触发复查并恢复已上线助手，已移除的排队项不发请求", async () => {
+  const cached = { ...requirements[0]!, persisted: false, draft: { goal: { value: "旧浏览器草稿", source: "user" } } };
+  const fourth = { ...requirements[0]!, id: "four", name: "第四个助手" };
+  const items = [cached, requirements[1]!, { ...cached, id: "three" }, fourth];
+  const pending = new Map<string, (response: Response) => void>();
+  const ui = await setup({ initialItems: items, initialAgentId: null,
+    inspect: (path) => new Promise((resolve) => pending.set(path.split("/").at(-1)!, resolve)) });
   await settle();
-  const updated = items.filter((item) => item.id !== "two" && item.id !== "three").map((item) => item.id === "one"
-    ? { ...item, draft: { goal: { value: "更新后的需求", source: "user" } } } : item);
-  await ui.emit("neuma:agents-changed", { items: updated, busy: false });
-  pending.get("one")(Response.json(readyResult())); await settle();
-  assert.equal(ui.runtime().status, "stale"); assert.equal(ui.runtime().definition, null);
-  assert.equal(pending.has("three"), false); assert.equal(pending.has("four"), true);
-  pending.get("two")(Response.json(readyResult(definition("two"))));
-  pending.get("four")(Response.json(readyResult({ ...definition(), ...items.find((item) => item.id === "four") }))); await settle();
+  const oldDetail = pending.get("one")!, opening = ui.route("one");
+  const syncing = ui.emit("neuma:agents-changed", { items: [requirements[0], fourth], busy: false });
+  pending.get("two")!(Response.json(readyResult(definition("two")))); await settle();
+  pending.get("four")!(Response.json(readyResult({ ...definition(), ...fourth }))); await settle();
+  assert.equal(ui.requests.filter((entry) => entry.path === "/api/agents/one").length, 2);
+  assert.match(ui.sidebar("one").link.title, /正在读取状态/);
+  assert.equal(ui.get("agent-send").disabled, true);
+  const live = readyResult(designedDefinition());
+  pending.get("one")!(Response.json({ ...live, activeRuntime: { architecture: live.architecture, development: null } }));
+  await syncing;
+  oldDetail(Response.json({ agent: null, architecture: null })); await opening;
+  assert.equal(ui.runtime().status, "ready");
+  assert.equal(ui.runtime().activeRuntime?.architecture.version, live.architecture.version);
+  assert.equal(ui.get("agent-making-panel").hidden, true);
+  assert.equal(ui.get("agent-conversation").hidden, false);
+  assert.equal(ui.get("agent-send").disabled, false);
+  assert.match(ui.sidebar("one").link.title, /可以运行/);
   assert.equal(ui.get("sidebar-agent-list").children.length, 2);
-  assert.doesNotMatch(treeText(ui.get("sidebar-agent-list")), /日报助手|three/);
   assert.equal(ui.runtime("four").status, "ready");
   assert.equal(ui.requests.some((entry) => entry.path === "/api/agents/three"), false);
+});
+
+test("重选过期助手、切回标签页或恢复窗口焦点时读取最新的运行版本", async () => {
+  for (const trigger of ["route", "sidebar", "visibilitychange", "focus"]) {
+    let snapshot = readyResult({ ...definition(), draft: { goal: { value: "旧版本", source: "user" } } });
+    const ui = await setup({ inspect: (path) => Response.json(path.endsWith("/one") ? snapshot : readyResult(definition("two"))) });
+    assert.equal(ui.get("agent-send").disabled, true);
+    snapshot = readyResult(designedDefinition());
+    if (trigger === "route") { await ui.route("two"); await ui.route("one"); }
+    else if (trigger === "sidebar") { await ui.sidebar("one").link.click(); await ui.sidebar("one").link.click(); }
+    else if (trigger === "visibilitychange") {
+      Object.assign(ui.document, { hidden: true }); await ui.emit(trigger, {});
+      assert.equal(ui.get("agent-send").disabled, true);
+      Object.assign(ui.document, { hidden: false }); await ui.emit(trigger, {});
+    } else await ui.window.dispatchEvent({ type: trigger });
+    await settle();
+    assert.equal(ui.runtime().definition?.revision, snapshot.agent.revision, trigger);
+    assert.equal(ui.get("agent-send").disabled, false, trigger);
+  }
 });
 
 const developmentRecord = (overrides = {}) => ({ id: "dev-one", agentId: "one", status: "running", phase: "implementing",
@@ -863,6 +975,7 @@ test("后台架构轮询不能覆盖本地构建或更新后的需求，也不�
     const building = stream();
     const ui = await setup({ inspect: (path: string) => path.endsWith("/two") ? Response.json(readyResult(definition("two")))
       : ++reads === 1 ? Response.json({ agent: null, architecture: architecture({ status: "designing", delivery: "blocked" }) })
+        : change === "source" && reads === 3 ? Response.json({ agent: null, architecture: null })
         : new Promise((done) => { release = done; }), build: () => building.response });
     const polling = ui.poll(); await settle();
     assert.equal(typeof release, "function");
@@ -882,7 +995,7 @@ test("后台架构轮询不能覆盖本地构建或更新后的需求，也不�
       assert.equal(ui.timers.size, 0);
       building.send({ type: "done", result: readyResult(designedDefinition()) }); building.close(); await pending;
     } else if (change === "source") {
-      assert.equal(ui.runtime().status, "stale");
+      assert.equal(ui.runtime().status, "missing");
       assert.equal(ui.runtime().definition, null);
       assert.equal(ui.timers.size, 0);
     } else if (change === "route") {
@@ -973,8 +1086,8 @@ test("生成智能体自动贯穿研发五阶段，停止后续接且旧研发�
     ? { ...agent, draft: { goal: { value: "新需求不接受旧研发结果" } } } : agent), busy: false });
   resumed.send({ type: "status", phase: "packaging", label: "迟到的旧研发进度", development: developmentRecord() });
   resumed.send({ type: "done", result: developmentResult(developmentRecord({ status: "completed", delivery: "ready" }),
-    { agent: designedDefinition(), architecture: architecture() }) }); resumed.close(); await continuing;
-  assert.equal(ui.runtime().status, "stale");
+    { agent: designedDefinition(), architecture: architecture() }) }); resumed.close(); await continuing; await settle();
+  assert.equal(ui.runtime().status, "missing");
   assert.equal(ui.runtime().definition, null);
   assert.equal(ui.get("agent-development").hidden, true);
   assert.equal(ui.get("agent-send").disabled, true);
@@ -1066,8 +1179,8 @@ test("研发流断开重新核对后端中断状态，新需求使旧研发响�
   await second.emit("neuma:agents-changed", { items: requirements.map((item) => item.id === "one"
     ? { ...item, draft: { goal: { value: "更新后的需求" } } } : item), busy: false });
   old.send({ type: "done", result: developmentResult(developmentRecord({ status: "completed", delivery: "ready" }),
-    { agent: designedDefinition(), architecture: architecture() }) }); old.close(); await delayed;
-  assert.equal(second.runtime().status, "stale");
+    { agent: designedDefinition(), architecture: architecture() }) }); old.close(); await delayed; await settle();
+  assert.equal(second.runtime().status, "missing");
   assert.equal(second.get("agent-send").disabled, true);
   assert.equal(second.get("agent-development").hidden, true);
 });
@@ -1355,7 +1468,6 @@ test("首次发送在会话日期下显示首句，流式和后续通知保留�
   assert.equal(date.getAttribute("datetime"), new Date(ui.item().createdAt!).toISOString());
   assert.equal(date.textContent, new Date(ui.item().createdAt!).toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" }));
   assert.deepEqual(Array.from(ui.item().messages, (entry) => entry.role), ["user", "assistant"]);
-  assert.equal(ui.item().userRows!.get(ui.item().messages[0]!), user);
   partial.send({ type: "text-delta", delta: "正在回复首句" }); await settle();
   assert.equal(container.querySelector(".conversation-date"), date);
   assert.equal(container.querySelector(".user"), user);
@@ -1980,6 +2092,23 @@ test("升级失败保留已激活对话入口，可查看最新失败进度再�
   assert.equal(ui.get("agent-send").disabled, false);
 });
 
+test("新需求等待详情时仍可向已激活版本发送，复查后区分活动版本与过期更新", async () => {
+  const old = readyResult(), live = { ...old, activeRuntime: { architecture: old.architecture, development: null } };
+  let hold = false, finish!: (response: Response) => void;
+  const ui = await setup({ inspect: (path) => hold && path.endsWith("/one")
+    ? new Promise((resolve) => { finish = resolve; }) : Response.json(live) });
+  hold = true;
+  const updated = { ...requirements[0]!, draft: { goal: { value: "尚未生成的新需求", source: "user" } } };
+  const refresh = ui.emit("neuma:agents-changed", { items: [updated], busy: false });
+  await settle();
+  assert.equal(ui.get("agent-send").disabled, false);
+  await ui.submit("使用当前活动版本");
+  assert.equal(ui.item().messages.at(-1)?.status, "complete");
+  finish(Response.json(live)); await refresh;
+  assert.equal(ui.runtime().updateStatus?.status, "stale");
+  assert.equal(ui.get("agent-send").disabled, false);
+});
+
 test("无页面活动应用仅接口待配时直接聊天，配置入口打开服务设置且不重启研发", async () => {
   const result = activeApplicationResult(requirements[0]!);
   const ui = await setup({ inspect: () => Response.json(result) });
@@ -2002,6 +2131,8 @@ test("已有版本的后台升级保留入口，但在构建锁期间暂停新�
     activeRuntime: { architecture: old.architecture, development: null } }) });
   assert.equal(ui.get("agent-conversation").hidden, false);
   assert.equal(ui.get("agent-send").disabled, true);
+  await ui.submit("等待升级完成");
+  assert.equal(ui.requests.some((request) => request.path === "/api/agents/turn"), false);
   await ui.get("agent-upgrade-toggle").click();
   assert.match(treeText(ui.get("agent-making-content")), /正在制作/);
   assert.equal(developmentButton(ui)!.textContent, "终止生成");

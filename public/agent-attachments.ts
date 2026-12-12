@@ -26,6 +26,9 @@ export class AgentAttachments<F extends AttachmentFile=File> {
   }
 
   state(agentId: string, conversationId: string) {
+    return this.drafts.get(draftKey(agentId, conversationId)) ?? { items: [], error: "" };
+  }
+  private edit(agentId: string, conversationId: string) {
     const key = draftKey(agentId, conversationId);
     if (!this.drafts.has(key)) this.drafts.set(key, { items: [], error: "" });
     return this.drafts.get(key)!;
@@ -54,7 +57,7 @@ export class AgentAttachments<F extends AttachmentFile=File> {
   blocked(agentId: string, conversationId: string) { return this.state(agentId, conversationId).items.some((item) => item.status !== "ready"); }
 
   async upload(agentId: string, conversationId: string, files: Iterable<F> | ArrayLike<F> | null | undefined) {
-    const state = this.state(agentId, conversationId), selected = Array.from(files || []);
+    const state = this.edit(agentId, conversationId), selected = Array.from(files || []);
     if (selected.length + state.items.length > MAX_MESSAGE_ATTACHMENTS) {
       state.error = "每条消息最多添加 10 份材料。"; this.onChange(agentId, conversationId); return;
     }
@@ -94,11 +97,14 @@ export class AgentAttachments<F extends AttachmentFile=File> {
   remove(agentId: string, conversationId: string, item: DraftAttachment<F>) {
     const state = this.state(agentId, conversationId);
     item.controller?.abort(); state.items = state.items.filter((entry) => entry !== item);
+    item.file = null;
+    if (!state.items.length) this.drafts.delete(draftKey(agentId, conversationId));
     state.error = ""; this.onChange(agentId, conversationId);
   }
 
   restore(agentId: string, conversationId: string, refs: AttachmentRef[] | undefined) {
-    const state = this.state(agentId, conversationId);
+    if (!refs?.length) return;
+    const state = this.edit(agentId, conversationId);
     for (const ref of refs || []) {
       if (state.items.some((item) => item.id === ref.id)) continue;
       if (state.items.length >= MAX_MESSAGE_ATTACHMENTS) { state.error = "待发送材料已满，请先移除一些材料再重新编辑。"; break; }
@@ -110,10 +116,10 @@ export class AgentAttachments<F extends AttachmentFile=File> {
   select(agentId: string, conversationId: string, attachment: Material) {
     this.remember(agentId, attachment); this.restore(agentId, conversationId, [{ id: attachment.id }]);
   }
-  consume(agentId: string, conversationId: string) { const state = this.state(agentId, conversationId); state.items = []; state.error = ""; }
+  consume(agentId: string, conversationId: string) { this.drafts.delete(draftKey(agentId, conversationId)); }
   clear(agentId: string, conversationId?: string) {
     for (const [key, state] of this.drafts) if (key.startsWith(`${agentId}/`) && (!conversationId || key === draftKey(agentId, conversationId))) {
-      for (const item of state.items) item.controller?.abort();
+      for (const item of state.items) { item.controller?.abort(); item.file = null; }
       this.drafts.delete(key);
     }
     if (!conversationId) {

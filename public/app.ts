@@ -364,6 +364,7 @@ async function loadAgentLibrary() {
         } catch (caught) { const error = errorInfo(caught); reportIssue(name, error.message || "未同步条目的删除状态尚未确认"); }
         continue;
       }
+      if (durable.has(backup.id)) continue;
       try {
         const imported = await agentApi.saveRequirements(backup.id, {
           name: backup.name, draft: backup.draft, updatedAt: backup.updatedAt, importOnly: true,

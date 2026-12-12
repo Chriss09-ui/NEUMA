@@ -11,7 +11,7 @@ import type { RequirementDraft } from "../../public/ui-types.js";
 const read = async (name:string) => (await readFile(new URL(`../../public/${name}`, import.meta.url), "utf8"))
   .replace(/^import[^\n]*\n/gm, "").replace(/^export /gm, "");
 const source = (await Promise.all(["group-view.js", "main-context.js"].map(read))).join("\n");
-const settle = async () => { for (let index = 0; index < 4; index++) await new Promise(setImmediate); };
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function setup(api: {group?:()=>Promise<ReturnType<typeof groupView>>;inspectAgent?:()=>Promise<unknown>}) {
   interface FixtureDocument {hidden:boolean;activeElement:Element;body:Element;getElementById(id:string):Element;createElement(tag?:string):Element}
@@ -53,7 +53,7 @@ declare id: string;
     return nodes.get(id)!;
   };
   document.getElementById = get; document.createElement = (tag: string|undefined) => new Element(tag);
-  const context = vm.createContext({ document, api, pageElement, errorInfo, agentBuildState, AbortController, structuredClone,
+  const context = vm.createContext({ document, api, pageElement, errorInfo, agentBuildState, AbortController, structuredClone, setTimeout,
     setInterval(callback:()=>unknown) { const id = ++serial; timers.set(id, callback); return id; }, clearInterval: (id:number) => timers.delete(id),
     current: () => ({ id: conversationId }) });
   vm.runInContext(`${source}\nthis.panel = createMainContext({api,current,submit(){},edit(){},build(){}});`, context);

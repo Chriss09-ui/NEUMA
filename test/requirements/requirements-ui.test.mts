@@ -427,8 +427,11 @@ test("首次接入迁移全部旧需求及手动保存对话，服务器现存�
   assert.equal(ui.serverRequirements!.get("two")!.name, "待迁移需求");
   assert.equal(conversations.get!("one")!.messages[0]!.content, "服务器新对话");
   assert.equal(ui.historyConversations.get("two:legacy-saved")!.messages![0]!.content, "旧版手动材料");
-  assert.equal(ui.persistenceRequests.filter((request) => request.body).length, 3);
-  assert.equal(ui.persistenceRequests.filter((request) => request.body).every((request) => request.body.importOnly === true), true);
+  const imports = ui.persistenceRequests.filter((request) => request.body);
+  assert.deepEqual(imports.map((request) => request.path).sort(), ["/api/agents/two/conversations/legacy-saved", "/api/agents/two/requirements"]);
+  assert.ok(imports.every((request) => request.body.importOnly === true));
+  assert.deepEqual(ui.serverRequirements.get("one"), durable);
+  assert.deepEqual(state.loadSavedRequirements({ getItem: (key) => stored.get(key) ?? null }).find((item) => item.id === "one")?.draft, durable.draft);
   assert.equal(stored.has("neuma.agent.conversation.v2.one"), false);
   assert.equal(stored.has("neuma.agent.preview.v1.two"), false);
   assert.equal(state.loadAgentConversationBackups!({ getItem: (key) => stored.get(key) ?? null }, "one")[0]!.messages[0]!.content, "服务器新对话");

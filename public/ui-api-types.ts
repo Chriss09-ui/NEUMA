@@ -60,7 +60,7 @@ export interface AgentRuntime {
  previewAttachment(id: string, attachmentId: string, offset?: number, options?: RequestOptions): Promise<AttachmentPreview>;
  attachmentRawUrl(id: string, attachmentId: string, download?: boolean): string;
  attachmentImageUrl(id: string, attachmentId: string, page?: number, imageId?: string): string;
- inspect(id: string): Promise<RuntimeResult>;
+ inspect(id: string, options?: RequestOptions): Promise<RuntimeResult>;
  listRequirements(options?: RequestOptions): Promise<{ requirements: AgentRequirement[] }>;
  saveRequirements(id: string, requirement: unknown, options?: RequestOptions): Promise<{ deleted?: boolean | undefined; requirement: AgentRequirement }>;
  getConversation(id: string, options?: RequestOptions): Promise<{ conversation: ConversationRecord | null; deleted?: boolean | undefined }>;

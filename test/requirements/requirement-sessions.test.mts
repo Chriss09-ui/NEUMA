@@ -7,7 +7,7 @@ import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -24,7 +24,7 @@ async function folder(t: test.TestContext) {
 }
 const providers = (): Providers => withPreflight({ generateDraft: async () => ({ draft: validDraft("核对固定材料并返回清单"), proposedGap: "none", question: "" }) });
 
-async function invoke(handler: RequestHandler, method: string, url: string, body: { name?: string; draft?: unknown; requirementSessionId?: string; requestId?: string; message?: string; requirementVersion?: unknown; }|undefined) {
+async function invoke(handler: RequestHandler, method: string, url: string, body: { name?: string; draft?: unknown; importOnly?: boolean; requirementSessionId?: string; requestId?: string; message?: string; requirementVersion?: unknown; }|undefined) {
   const request = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { method, url, headers: body === undefined ? {} : { "content-type": "application/json" } });
   let status, text;
   await handler(request, { writeHead(code: unknown) { status = code; }, end(value?: string | Uint8Array) { text = value?.toString() ?? ""; } });
@@ -131,11 +131,20 @@ test("旧确认重试及并发编辑不能覆盖其他会话后来保存的需�
   await sessions.save("week", "report", weekly, agents);
   const monthly = await confirm("month", "整理月报", true);
   const concurrent = await confirm("quarter", "整理季报", true);
-  await sessions.save("month", "report", monthly, agents);
+  const saved = await sessions.save("month", "report", monthly, agents);
+  const file = join(dataDir, "agents/report/requirements.json"), before = await readFile(file);
+  const backup = { ...weekly, importOnly: true };
+  const imported = await invoke(handler, "POST", "/api/agents/report/requirements", backup);
+  assert.equal(imported.status, 200); assert.deepEqual(imported.body, saved);
+  for (const [id, body] of [["report", weekly], ["new", backup]] as const) {
+    const unconfirmed = await invoke(handler, "POST", `/api/agents/${id}/requirements`, body);
+    assert.equal(unconfirmed.status, 400); assert.match(unconfirmed.body.error, /评估和确认/);
+  }
   for (const [sessionId, body] of [["week", weekly], ["quarter", concurrent]] as const) {
     const rejected = await invoke(handler, "POST", "/api/agents/report/requirements", { ...body, requirementSessionId: sessionId });
     assert.equal(rejected.status, 409); assert.equal(rejected.body.reason, "requirement_version_conflict");
   }
+  assert.deepEqual(await readFile(file), before);
   assert.equal((await agents.getRequirements()).requirements[0]!.draft.goal.value, "整理月报");
 });
 

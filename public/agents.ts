@@ -3,7 +3,8 @@ import type { AgentProfile, AgentRequirement, Message, RuntimeOperation, Runtime
 import type { HistoryItem } from "./agent-conversations.js";
 import type { UiRoute } from "./browser-events.js";
 interface AgentOperation extends RuntimeOperation { reference?: OperationReference; background?: boolean; cancelRequested?: boolean; kind: string; sourceKey: string; cancelPromise?: Promise<RuntimeResult> | undefined; development?: boolean | undefined }
-interface AgentState extends RuntimeState { sourceKey: string; sequence: number; inspectionError: boolean; rebuildRequested: boolean; error: string; buildError: string; label: string; operation: AgentOperation | null }
+interface AgentInspection { sequence: number; sourceKey: string; controller: AbortController; promise?: Promise<void> }
+interface AgentState extends RuntimeState { sourceKey: string; sequence: number; inspection?: AgentInspection | null; needsInspection: boolean; inspectionError: boolean; rebuildRequested: boolean; error: string; buildError: string; label: string; operation: AgentOperation | null }
 type SidebarHistory = ReturnType<typeof createSidebarHistory<HistoryItem>>;
 import { pageElement, type PageElements } from "./page-elements.js";
 import { errorInfo } from "./ui-types.js";
@@ -36,7 +37,7 @@ let developmentView: (ReturnType<typeof createDevelopmentView<HTMLElement & {ope
 let makingView: (AgentMakingView & { agentId: string }) | null = null;
 let inspectionTimer: number | null = null;
 let activeInspections = 0;
-const inspectionWaiters: (() => void)[] = [];
+const inspectionWaiters = new Set<() => void>();
 const api = createAgentRuntime();
 const attachments = new AgentAttachments({ api, onChange(id, cid) {
   if (!visible(id) || !current() || (cid && conversation(id).id !== cid)) return;
@@ -44,6 +45,8 @@ const attachments = new AgentAttachments({ api, onChange(id, cid) {
   renderControls(current()!);
 } });
 const history = new AgentConversationHistory({ api, storage, exists: (id) => agents.some((agent) => agent.id === id),
+  hasLocalDraft: (id, cid) => Boolean(inputs.get(cid) || attachments.state(id, cid).items.length),
+  onForget(id, cid) { inputs.delete(cid); attachments.clear(id, cid); },
   onChange(id, messagesChanged = false) {
     const agent = agents.find((entry) => entry.id === id);
     if (agent) renderHistory(agent);
@@ -87,8 +90,9 @@ function savedInput(id: string, cid = conversation(id).id) {
 }
 
 function rememberInput(id: string, item: HistoryItem, value: string) {
-  inputs.set(item.id, value);
   history.saveInput(id, item, value);
+  if (value && item.inputDraft !== value) inputs.set(item.id, value);
+  else inputs.delete(item.id);
 }
 
 async function loadConversation(agent: AgentRequirement) {
@@ -101,6 +105,7 @@ async function loadConversation(agent: AgentRequirement) {
   if (draft && !savedInput(agent.id, selected.id)) {
     rememberInput(agent.id, selected, draft);
     inputs.delete(previous.id); history.saveInput(agent.id, previous, "");
+    history.pruneEmpty(agent.id, previous);
   }
   if (visible(agent.id)) { input.value = savedInput(agent.id, selected.id); input.dispatchEvent(new Event("input")); }
 }
@@ -126,8 +131,10 @@ function openHistoryMenu(agentId: string, item: HistoryItem, trigger: HTMLButton
   historyMenu = { agentId, conversationId: item.id, trigger, row };
   trigger.setAttribute("aria-expanded", "true");
   row.classList.add("has-open-menu");
-  remove.setAttribute("aria-label", `删除对话：${item.title}`);
-  menu.setAttribute("aria-label", `对话操作：${item.title}`);
+  const actionLabel = history.isDraft(agentId, item) ? "放弃草稿" : "删除对话";
+  remove.querySelector("span")!.textContent = actionLabel;
+  remove.setAttribute("aria-label", `${actionLabel}：${historyTitle(agentId, item)}`);
+  menu.setAttribute("aria-label", `对话操作：${historyTitle(agentId, item)}`);
   menu.hidden = false;
   const anchor = trigger.getBoundingClientRect(), height = menu.getBoundingClientRect().height;
   const below = anchor.bottom + 4;
@@ -148,31 +155,40 @@ function historyDate(date: Date, today: Date) {
   return { group, label: group === "今天" || group === "昨天" ? time : `${date.getMonth() + 1}/${date.getDate()} ${time}` };
 }
 
+function historyTitle(id: string, item: HistoryItem) {
+  if (!history.isDraft(id, item)) return item.title;
+  const preview = savedInput(id, item.id).trim() || attachments.state(id, item.id).items[0]?.name || "";
+  return `草稿 · ${Array.from(preview).slice(0, 30).join("")}`;
+}
+
 function renderHistory(agent: AgentRequirement) {
   const view = sidebarHistories.get(agent.id);
   if (!view) return;
-  const state = history.state(agent.id), selected = conversation(agent.id), records = history.records(agent.id);
+  const state = history.state(agent.id), selected = conversation(agent.id);
+  const drafts = [...state.items.values()].filter(item => item !== selected && history.isDraft(agent.id, item)).reverse();
+  const records = [...drafts, ...history.records(agent.id)];
   view.newChat.disabled = Boolean(selected.deleting);
   if (historyMenu?.agentId === agent.id) closeHistoryMenu(true);
   const today = new Date(); today.setHours(0, 0, 0, 0);
   view.update({ records, active: visible(agent.id), status: state.loading ? "正在读取历史对话…" : state.error
     || historyActionErrors.get(agent.id) || (!records.length ? "还没有对话" : ""),
     renderRow(item) {
+      const title = historyTitle(agent.id, item);
       const stamp = historyDate(new Date(item.updatedAt!), today);
       const row = element("div", "agent-history-row", "");
       row.classList.toggle("is-current", visible(agent.id) && item === selected);
       const select = element("button", "agent-history-select", "");
       select.type = "button"; select.dataset.conversationId = item.id;
-      select.setAttribute("aria-label", `打开对话：${item.title}${item.pendingSync ? "，待同步" : ""}`);
+      select.setAttribute("aria-label", `打开对话：${title}${item.pendingSync ? "，待同步" : ""}`);
       if (visible(agent.id) && item === selected) select.setAttribute("aria-current", "true");
-      select.title = `${item.title}${stamp.label ? ` · ${stamp.label}` : ""}${item.pendingSync ? " · 待同步" : ""}`;
-      select.append(element("span", "agent-history-title", item.title), element("span", "agent-history-time",
+      select.title = `${title}${stamp.label ? ` · ${stamp.label}` : ""}${item.pendingSync ? " · 待同步" : ""}`;
+      select.append(element("span", "agent-history-title", title), element("span", "agent-history-time",
         `${stamp.label}${item.pendingSync ? " · 待同步" : ""}`));
       select.disabled = item.deleting;
       select.addEventListener("click", () => selectConversation(agent.id, item.id));
       const more = element("button", "agent-history-more", "");
       more.type = "button"; more.dataset.conversationId = item.id; more.disabled = item.deleting;
-      more.setAttribute("aria-label", `对话操作：${item.title}`); more.title = "更多操作";
+      more.setAttribute("aria-label", `对话操作：${title}`); more.title = "更多操作";
       more.setAttribute("aria-haspopup", "menu"); more.setAttribute("aria-expanded", "false");
       more.setAttribute("aria-controls", "agent-history-menu");
       const dots = element("span", "agent-history-more-icon", ""); dots.setAttribute("aria-hidden", "true"); more.append(dots);
@@ -196,7 +212,7 @@ async function stopConversation(id: string, item = conversation(id)) {
   operation.reply.error = "本轮任务未完成，已显示的内容保留。";
   const user = item.messages[item.messages.indexOf(operation.reply) - 1];
   if (user?.role === "user") { user.delivery = "stopped"; attachments.restore(id, item.id, user.attachments); }
-  item.turn = item.replyView = null;
+  item.turn = null;
   syncAvatarActivity(agents.find((agent) => agent.id === id));
   void history.changed(id, item, { immediate: true });
   if (visible(id, item) && current()) { renderMessages(current()!); renderControls(current()!); }
@@ -224,7 +240,8 @@ async function selectConversation(id: string, cid: string) {
 
 async function deleteConversation(id: string, cid: string) {
   const item = history.state(id).items.get(cid);
-  if (!item || !window.confirm(`删除“${item.title}”？删除后无法恢复对话，已生成的文件仍可在产物中查看。`)) return;
+  if (!item || !window.confirm(history.isDraft(id, item) ? `放弃“${historyTitle(id, item)}”及其待发送附件？`
+    : `删除“${item.title}”？删除后无法恢复对话，已生成的文件仍可在产物中查看。`)) return;
   historyActionErrors.delete(id);
   const selected = conversation(id) === item;
   await stopConversation(id, item);
@@ -235,15 +252,13 @@ async function deleteConversation(id: string, cid: string) {
     }
     return;
   }
-  inputs.delete(cid);
-  attachments.clear(id, cid);
   if (selected && visible(id)) { input.value = savedInput(id); input.dispatchEvent(new Event("input")); input.focus(); }
 }
 
 function runtime(agent: AgentRequirement) {
   if (!runtimes.has(agent.id)) runtimes.set(agent.id, {
     status: "unchecked", sourceKey: agentSourceKey(agent), definition: null, architecture: null, development: null, operation: null, inspection: null, sequence: 0,
-    error: "", buildError: "", label: "", inspectionError: false, rebuildRequested: false, application: null,
+    error: "", buildError: "", label: "", needsInspection: true, inspectionError: false, rebuildRequested: false, application: null,
   });
   return runtimes.get(agent.id)!;
 }
@@ -292,6 +307,7 @@ function renderCollapsedAgents() {
       link.addEventListener("click", (event) => {
         if (event.defaultPrevented || (event.button ?? 0) !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
+        void inspectOnSelection(agent.id);
         document.dispatchEvent(new CustomEvent("neuma:navigate", { detail: { page: "agent", agentId: agent.id } }));
       });
       view = { link, mark }; collapsedAvatars.set(agent.id, view);
@@ -323,6 +339,7 @@ function renderSidebar() {
       view = createSidebarHistory<HistoryItem>({ document, storage, id: `sidebar-agent-history-${agent.id}`, title: name,
         href: `#agent/${encodeURIComponent(agent.id)}`, icon: mark, className: "sidebar-agent",
         onExpand(open) { if (!open && historyMenu?.agentId === agent.id) closeHistoryMenu(); if (open) return loadConversation(agent); },
+        onOpen: () => inspectOnSelection(agent.id),
         onNew: () => newConversation(agent.id),
       });
       sidebarHistories.set(agent.id, view); list.append(view.root);
@@ -357,11 +374,18 @@ function renderConversationDate(item: HistoryItem) {
   if (label.getAttribute("datetime") !== date.dateTime) label.setAttribute("datetime", date.dateTime);
 }
 
+const messageView: { item: HistoryItem | null; reply: ReturnType<typeof createReplyView> | null; userRow: HTMLElement | null } =
+  { item: null, reply: null, userRow: null };
+function clearMessageView() {
+  byId("agent-messages").replaceChildren();
+  messageView.item = null;
+  messageView.reply = null;
+  messageView.userRow = null;
+}
 function renderMessages(agent: AgentRequirement) {
   const container = byId("agent-messages"), item = conversation(agent.id);
-  container.replaceChildren();
-  item.replyView = null;
-  item.userRows = new Map();
+  clearMessageView();
+  messageView.item = item;
   renderConversationDate(item);
   attachments.hydrate(agent.id, item.messages.flatMap((message) => message.role === "user" ? message.attachments || [] : []));
   if (!item.messages.length) {
@@ -375,17 +399,17 @@ function renderMessages(agent: AgentRequirement) {
         ? "输入一项任务，让这个智能体开始处理。" : "设计与检查通过，并生成可用的智能体后，就可以在这里执行任务。"));
     container.append(welcome);
   }
+  let lastUserRow: HTMLElement | null = null;
   for (const message of item.messages) {
     if (message.role === "user") {
-      const row = userRow(agent.id, item, message);
-      item.userRows!.set(message, row);
-      container.append(row);
+      lastUserRow = userRow(agent.id, item, message);
+      container.append(lastUserRow);
     }
     else {
       const view = createReplyView(agentDisplayName(agent));
       view.update(message);
       container.append(view.row);
-      if (message === item.turn?.reply) item.replyView = view;
+      if (message === item.turn?.reply) { messageView.reply = view; messageView.userRow = lastUserRow; }
     }
   }
   container.scrollTop = container.scrollHeight;
@@ -400,14 +424,19 @@ function userRow(id: string, item: HistoryItem, message: Message) {
   });
 }
 
+function conversationBusy(agent: AgentRequirement, state: AgentState, item: HistoryItem) {
+  const library = history.state(agent.id);
+  return Boolean(state.operation || item.turn || serverOperationPending(agent, state) || item.loading
+    || (library.loading && library.selection === library.loading.selection) || item.deleting
+    || (!item.loaded && item.saveVersion));
+}
+
 function renderControls(agent: AgentRequirement) {
   syncAvatarActivity(agent);
   const state = runtime(agent), item = conversation(agent.id), operation = state.operation || item.turn;
   const development = agentDevelopmentState(agent, state);
   const library = history.state(agent.id);
-  const busy = Boolean(operation || serverOperationPending(agent, state) || item.loading
-    || (library.loading && library.selection === library.loading.selection) || item.deleting
-    || (!item.loaded && item.saveVersion));
+  const busy = conversationBusy(agent, state, item);
   byId("agent-runtime-status").textContent = state.status === "building" ? state.label || "正在设计与检查…"
     : state.status === "ready" && item.turn ? "正在处理任务…"
       : state.status === "stale" ? "需求已更新，请重新生成后继续任务。"
@@ -592,6 +621,7 @@ function renderArchitecture(agent: AgentRequirement, brief: HTMLElement) {
 }
 
 function renderWorkspace({ renderConversation = true } = {}) {
+  if (messageView.item && !visible(messageView.item.agentId, messageView.item)) clearMessageView();
   if (route.page !== "agent") return;
   const agent = current();
   byId("agent-missing").hidden = Boolean(agent);
@@ -643,60 +673,70 @@ function renderStorageNote(agent: AgentRequirement) {
       : item.localBackup ? "当前对话的本机备份已保留。" : "发送消息后，对话会自动保存。"}`;
 }
 
-function acquireInspectionSlot() {
-  return new Promise<() => void>((resolve) => {
+function acquireInspectionSlot(signal: AbortSignal) {
+  return new Promise<(() => void) | null>((resolve) => {
+    const cancel = () => { inspectionWaiters.delete(start); resolve(null); };
     const start = () => {
+      inspectionWaiters.delete(start);
+      signal.removeEventListener("abort", cancel);
       activeInspections++;
-      resolve(() => { activeInspections--; inspectionWaiters.shift()?.(); });
+      resolve(() => { activeInspections--; inspectionWaiters.values().next().value?.(); });
     };
-    if (activeInspections < 2) start(); else inspectionWaiters.push(start);
+    if (signal.aborted) cancel();
+    else if (activeInspections < 2) start();
+    else { inspectionWaiters.add(start); signal.addEventListener("abort", cancel, { once: true }); }
   });
 }
 
 function inspectAgent(agent: AgentRequirement, refresh = false) {
   const state = runtime(agent);
-  if (state.inspection) return state.inspection.sequence === state.sequence && state.inspection.sourceKey === state.sourceKey
-    ? state.inspection.promise : undefined;
-  if (state.operation || conversations.get(agent.id)?.turn || (!refresh && state.status !== "unchecked")) return;
+  if (refresh) state.needsInspection = true;
+  if (state.inspection?.sequence === state.sequence && state.inspection.sourceKey === state.sourceKey && !state.inspection.controller.signal.aborted) return state.inspection.promise;
+  if (!state.needsInspection || state.operation || conversations.get(agent.id)?.turn) return;
   const sequence = ++state.sequence;
-  const sourceKey = state.sourceKey, inspection: { sequence: number; sourceKey: string; promise?: Promise<void> } = { sequence, sourceKey };
-  const valid = () => state.sequence === sequence && runtimes.get(agent.id) === state && state.sourceKey === sourceKey
+  state.inspection?.controller.abort();
+  const sourceKey = state.sourceKey, inspection: AgentInspection = { sequence, sourceKey, controller: new AbortController() };
+  const valid = () => !inspection.controller.signal.aborted && state.sequence === sequence && runtimes.get(agent.id) === state && state.sourceKey === sourceKey
     && !state.operation && !conversations.get(agent.id)?.turn && agents.some((item) => item.id === agent.id);
   state.inspection = inspection;
   state.inspectionError = false;
   const profileVersion = profileVersions.get(agent.id) || 0;
-  if (!refresh || state.status === "unchecked") state.status = "checking";
+  if (state.status === "unchecked") state.status = "checking";
   renderSidebar();
   if (visible(agent.id)) renderControls(agent);
   inspection.promise = (async () => {
-    const release = await acquireInspectionSlot();
+    const release = await acquireInspectionSlot(inspection.controller.signal);
     try {
+      if (!release || !valid()) return;
+      const result = await api.inspect(agent.id, { signal: inspection.controller.signal });
       if (!valid()) return;
-      const result = await api.inspect(agent.id);
-      if (!valid()) return;
-      state.definition = result.agent ?? null;
-      state.architecture = result.architecture ?? null;
-      state.development = result.development ?? null;
-      state.application = result.application ?? result.activeRuntime?.application ?? null;
+      applyRuntimeResult(agent, state, result);
       state.error = "";
-      Object.assign(state, agentBuildState(agent, result));
       if (state.status === "ready" || state.architecture?.status === "passed") state.buildError = "";
       syncProfile(agent.id, result.profile || result.agent?.profile, profileVersion);
       if (result.operationReference?.running) void restoreMaking(agent, state, result.operationReference);
     } catch (caught) { const error = errorInfo(caught);
       if (!valid()) return;
+      state.needsInspection = false;
       state.status = "error"; state.inspectionError = true;
       state.error = error.message || "智能体状态暂时无法读取，请刷新后重试。";
     } finally {
-      release();
+      release?.();
       if (state.inspection === inspection) state.inspection = null;
       if (valid()) {
         renderSidebar();
         if (visible(agent.id)) renderWorkspace({ renderConversation: !refresh });
-      } else if (visible(agent.id)) scheduleInspection(current());
+      } else if (release && visible(agent.id)) scheduleInspection(current());
     }
   })();
   return inspection.promise;
+}
+
+function inspectOnSelection(id: string) {
+  const agent = current();
+  if (!agent || !visible(id)) return;
+  const state = runtime(agent);
+  return inspectAgent(agent, state.status === "stale" || state.updateStatus?.status === "stale" || serverOperationPending(agent, state));
 }
 
 async function restoreMaking(agent: AgentRequirement, state: AgentState, reference: OperationReference) {
@@ -711,13 +751,14 @@ async function restoreMaking(agent: AgentRequirement, state: AgentState, referen
       if (progress.development) state.development = progress.development;
       renderSidebar(); if (visible(agent.id)) renderControls(agent);
     } });
-    if (state.operation === operation && state.sourceKey === operation.sourceKey) applyDevelopmentResult(agent, state, result);
+    if (state.operation === operation && state.sourceKey === operation.sourceKey) applyRuntimeResult(agent, state, result);
   } catch (caught) {
     if (state.operation === operation && !operation.controller.signal.aborted) state.error = errorInfo(caught).message || "连接中断，可重新加载查看。";
   } finally {
     await operation.cancelPromise?.catch(() => {});
     if (state.operation === operation) state.operation = null;
     renderSidebar(); if (visible(agent.id)) renderWorkspace();
+    await resumeAfterOperation(agent.id, state);
   }
 }
 
@@ -771,11 +812,7 @@ async function buildAgent(id: string, queueIfBusy = false, architectureRepair?: 
     } });
     operation.controller.signal.throwIfAborted();
     if (state.sourceKey !== operation.sourceKey || state.operation !== operation) return;
-    state.definition = result.agent ?? null;
-    state.architecture = result.architecture ?? null;
-    state.development = result.development ?? null;
-    state.application = result.application ?? result.activeRuntime?.application ?? null;
-    Object.assign(state, agentBuildState(agent, result));
+    applyRuntimeResult(agent, state, result);
     state.buildError = "";
     if (state.status === "ready") item.sessionId = crypto.randomUUID();
     syncProfile(id, result.profile || result.agent?.profile, profileVersion);
@@ -789,8 +826,8 @@ async function buildAgent(id: string, queueIfBusy = false, architectureRepair?: 
       if (state.operation !== operation || state.sourceKey !== operation.sourceKey) return;
       const snapshot = await api.inspect(id);
       if (state.operation === operation && state.sourceKey === operation.sourceKey) {
-        applyDevelopmentResult(agent, state, snapshot);
-        if (state.status === "ready" || state.architecture?.status === "passed") state.buildError = "";
+        applyRuntimeResult(agent, state, snapshot);
+        if (state.status === "ready" || snapshot.architecture?.status === "passed") state.buildError = "";
         if (operation.stopping && !serverOperationPending(agent, state)) state.error = "";
         else if (operation.development && snapshot.development?.status !== "completed") state.error = "研发进度已保存，可以继续。";
       }
@@ -803,7 +840,7 @@ async function buildAgent(id: string, queueIfBusy = false, architectureRepair?: 
     if (state.operation === operation) state.operation = null;
     renderSidebar();
     if (visible(id)) renderWorkspace();
-    await rebuildIfRequested(id, state);
+    await resumeAfterOperation(id, state);
   }
 }
 
@@ -812,12 +849,14 @@ function currentDevelopmentOperation(id: string, state: AgentState, operation: A
     && agents.some((agent) => agent.id === id);
 }
 
-function applyDevelopmentResult(agent: AgentRequirement, state: AgentState, result: RuntimeResult) {
+function applyRuntimeResult(agent: AgentRequirement, state: AgentState, result: RuntimeResult) {
+  state.needsInspection = false;
   state.definition = result.agent ?? null;
   state.architecture = result.architecture ?? null;
   state.development = result.development ?? null;
-  state.application = result.application ?? result.activeRuntime?.application ?? null;
   Object.assign(state, agentBuildState(agent, result));
+  state.application = state.status === "stale" || state.status === "missing" ? null
+    : result.application ?? state.activeRuntime?.application ?? null;
 }
 
 async function developAgent(id: string) {
@@ -848,7 +887,7 @@ async function developAgent(id: string) {
     } });
     operation.controller.signal.throwIfAborted();
     if (!currentDevelopmentOperation(id, state, operation)) return;
-    applyDevelopmentResult(agent, state, result);
+    applyRuntimeResult(agent, state, result);
     if (state.status === "ready") item.sessionId = crypto.randomUUID();
     syncProfile(id, result.profile || result.agent?.profile, profileVersion);
   } catch (caught) { const error = errorInfo(caught);
@@ -861,7 +900,7 @@ async function developAgent(id: string) {
       if (!currentDevelopmentOperation(id, state, operation)) return;
       if (operation.stopping && result.development?.status === "completed") {
         state.status = "needs_development"; state.error = "停止请求后的结果尚未确认，请刷新页面核实研发状态。";
-      } else applyDevelopmentResult(agent, state, result);
+      } else applyRuntimeResult(agent, state, result);
     } catch (caught) { const recoveryError = errorInfo(caught);
       if (!currentDevelopmentOperation(id, state, operation)) return;
       state.status = "needs_development";
@@ -871,7 +910,7 @@ async function developAgent(id: string) {
     await operation.cancelPromise?.catch(() => {});
     if (state.operation === operation) state.operation = null;
     renderSidebar(); if (visible(id)) renderWorkspace();
-    await rebuildIfRequested(id, state);
+    await resumeAfterOperation(id, state);
   }
 }
 
@@ -893,7 +932,7 @@ async function stopDevelopment(id: string) {
     if (!local) {
       const snapshot = await api.inspect(id);
       if (!currentDevelopmentOperation(id, state, operation)) return;
-      if (snapshot.development?.status !== "completed") applyDevelopmentResult(agent, state, snapshot);
+      if (snapshot.development?.status !== "completed") applyRuntimeResult(agent, state, snapshot);
       else { state.status = "needs_development"; state.error = "停止请求后的结果尚未确认，请刷新页面核实研发状态。"; }
     }
   } catch (caught) { const error = errorInfo(caught);
@@ -901,12 +940,17 @@ async function stopDevelopment(id: string) {
   } finally {
     if (!local && state.operation === operation) state.operation = null;
     if (visible(id)) renderControls(agent);
+    await resumeAfterOperation(id, state);
   }
 }
 
-async function rebuildIfRequested(id: string, state: AgentState) {
-  if (!state.rebuildRequested || runtimes.get(id) !== state || state.operation || conversations.get(id)?.turn
-    || !agents.some((agent) => agent.id === id)) return;
+async function resumeAfterOperation(id: string, state: AgentState) {
+  const agent = agents.find((entry) => entry.id === id);
+  if (!agent || runtimes.get(id) !== state || state.operation || conversations.get(id)?.turn) return;
+  if (!state.rebuildRequested) {
+    if (state.needsInspection) void inspectAgent(agent);
+    return;
+  }
   state.rebuildRequested = false;
   await buildAgent(id);
 }
@@ -916,7 +960,7 @@ function updateReply(id: string, item: HistoryItem) {
   if (!visible(id, item)) return;
   const container = byId("agent-messages");
   const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
-  item.replyView?.update(item.turn!.reply);
+  if (messageView.item === item && item.turn) messageView.reply?.update(item.turn.reply);
   if (atBottom) container.scrollTop = container.scrollHeight;
 }
 
@@ -949,19 +993,20 @@ async function stopMaking(id: string) {
     if (!valid()) return;
     const snapshot = Object.hasOwn(result, "architecture") ? result : await api.inspect(id);
     if (!valid()) return;
-    applyDevelopmentResult(agent, state, snapshot);
+    applyRuntimeResult(agent, state, snapshot);
     state.error = serverOperationPending(agent, state) ? "终止请求尚未完成，正在核实后台状态。" : "";
   } catch (caught) { const error = errorInfo(caught);
     if (!valid()) return;
     state.error = error.message || "终止请求未确认，请稍后重试。";
     try {
       const snapshot = await api.inspect(id);
-      if (valid()) applyDevelopmentResult(agent, state, snapshot);
+      if (valid()) applyRuntimeResult(agent, state, snapshot);
     } catch {}
   } finally {
     await operation.cancelPromise?.catch(() => {});
     if (state.operation === operation) state.operation = null;
     renderSidebar(); if (visible(id)) renderWorkspace();
+    await resumeAfterOperation(id, state);
   }
 }
 
@@ -971,10 +1016,7 @@ async function sendMessage() {
   const state = runtime(agent), item = conversation(agent.id);
   const attachmentRefs = attachments.refs(agent.id, item.id);
   if ((!message && !attachmentRefs.length) || attachments.blocked(agent.id, item.id)) return;
-  const library = history.state(agent.id);
-  if (state.status !== "ready" || state.operation || item.turn || item.loading
-    || (library.loading && library.selection === library.loading.selection)
-    || item.deleting || (!item.loaded && item.saveVersion)) return;
+  if (state.status !== "ready" || conversationBusy(agent, state, item)) return;
   if (message.length > 4000) return showError("任务输入需为 1～4000 字。");
   const applicationContext = getApplicationContext(agent.id);
   const turnHistory = agentHistory(item.messages, state.definition!.revision);
@@ -1030,9 +1072,13 @@ async function sendMessage() {
   } finally {
     if (visible(agent.id, item)) {
       updateReply(agent.id, item);
-      if (user.delivery !== "sent") item.userRows!.get(user)?.replaceWith(userRow(agent.id, item, user));
+      if (user.delivery !== "sent" && item.turn === operation && messageView.item === item)
+        messageView.userRow?.replaceWith(userRow(agent.id, item, user));
     }
-    if (item.turn === operation) item.turn = item.replyView = null;
+    if (item.turn === operation) {
+      item.turn = null;
+      if (messageView.item === item) { messageView.reply = null; messageView.userRow = null; }
+    }
     document.dispatchEvent(new CustomEvent("neuma:agent-turn-finished", { detail: { agentId: agent.id } }));
     syncAvatarActivity(agent);
     await history.changed(agent.id, item, { immediate: true });
@@ -1041,31 +1087,33 @@ async function sendMessage() {
       renderControls(agent);
       if (restoreInput) input.focus();
     }
-    await rebuildIfRequested(agent.id, state);
+    await resumeAfterOperation(agent.id, state);
   }
 }
 
 document.addEventListener("neuma:agents-changed", (event) => {
   agents = event.detail.items;
   mainBusy = event.detail.busy;
+  const ids = new Set(agents.map(agent => agent.id));
+  for (const [id, state] of runtimes) if (!ids.has(id)) state.inspection?.controller.abort();
   for (const agent of agents) {
     const state = runtime(agent), sourceKey = agentSourceKey(agent);
     if (state.sourceKey === sourceKey) continue;
     state.sourceKey = sourceKey;
     state.sequence++;
+    state.needsInspection = true;
     if (state.operation?.reference) state.operation.cancelPromise = api.cancelOperation(state.operation.reference);
     else if (state.operation?.background) state.operation.cancelRequested = true;
     state.operation?.controller.abort();
-    state.status = "stale";
-    if (!state.activeRuntime) state.application = null;
-    state.label = "";
+    if (state.activeRuntime) Object.assign(state, agentBuildState(agent, { ...state, agent: state.definition }));
+    else { state.status = "unchecked"; state.application = null; state.label = ""; }
     state.error = "";
     state.buildError = "";
     state.inspectionError = false;
   }
   renderSidebar();
   renderWorkspace();
-  for (const agent of agents) if (runtime(agent).status === "unchecked") void inspectAgent(agent);
+  for (const agent of agents) if (runtime(agent).needsInspection) void inspectAgent(agent);
   if (route.page === "agent" && current()) return Promise.all([inspectAgent(current()!), loadConversation(current()!)]);
 });
 document.addEventListener("neuma:route", (event) => {
@@ -1084,11 +1132,18 @@ document.addEventListener("neuma:route", (event) => {
   if (route.page === "agent" && current() && (previousPage !== "agent" || previousId !== route.agentId))
     sidebarHistories.get(route.agentId!)?.openInitially();
   renderWorkspace();
-  if (route.page === "agent" && current()) {
-    if ((previousPage !== "agent" || previousId !== route.agentId) && runtime(current()!).status === "ready") input.focus();
-    return Promise.all([inspectAgent(current()!, serverOperationPending(current()!)), loadConversation(current()!)]);
+  const agent = current();
+  if (route.page === "agent" && agent) {
+    if ((previousPage !== "agent" || previousId !== route.agentId) && runtime(agent).status === "ready") input.focus();
+    return Promise.all([inspectOnSelection(agent.id), loadConversation(agent)]);
   }
 });
+function refreshVisibleAgents() {
+  if (document.hidden) return;
+  for (const agent of agents) if (visible(agent.id) || runtime(agent).status === "stale") void inspectAgent(agent, true);
+}
+document.addEventListener("visibilitychange", refreshVisibleAgents);
+window.addEventListener?.("focus", refreshVisibleAgents);
 document.addEventListener("neuma:agent-build", (event) => {
   const agent = agents.find(item => item.id === event.detail.id);
   if (agent) return buildAgent(agent.id, true, runtime(agent).architecture?.designRecovery?.request);
@@ -1102,8 +1157,10 @@ document.addEventListener("neuma:agent-runtime-request", (event) => {
 document.addEventListener("neuma:agent-application-loaded", (event) => {
   const { agentId, application, revision } = event.detail;
   const agent = agents.find((item) => item.id === agentId);
-  if (!agent || runtime(agent).definition?.revision !== revision || runtime(agent).operation || runtime(agent).status === "stale") return;
-  runtime(agent).application = application;
+  if (!agent) return;
+  const state = runtime(agent);
+  if (state.definition?.revision !== revision || state.operation || ["unchecked", "checking", "stale"].includes(state.status)) return;
+  state.application = application;
   if (visible(agentId)) renderControls(agent);
 });
 document.addEventListener("neuma:agent-connections-changed", (event) => {
@@ -1120,6 +1177,8 @@ document.addEventListener("neuma:agent-profile-changed", (event) => {
 });
 document.addEventListener("neuma:agent-removed", (event) => {
   const id = event.detail.id, item = conversations.get(id);
+  runtimes.get(id)?.inspection?.controller.abort();
+  if (messageView.item?.agentId === id) clearMessageView();
   if (id === route.agentId) clearInspectionTimer();
   runtimes.get(id)?.operation?.controller.abort();
   item?.loading?.controller.abort();

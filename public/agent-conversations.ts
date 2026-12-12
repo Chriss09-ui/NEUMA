@@ -1,10 +1,9 @@
 export type ConversationHistoryApi = Pick<AgentRuntime, "saveHistoryConversation" | "listConversations" | "getHistoryConversation" | "removeConversation">;
 import type { AgentRuntime } from "./ui-api-types.js";
 import type { AgentRequirement, ConversationRecord, ConversationRequest, FrontendError, Message } from "./ui-types.js";
-import type { createReplyView } from "./chat-ui.js";
 interface Saving { controller: AbortController; promise?: Promise<void> | undefined }
 interface Reading extends Saving { sequence: number; version: number }
-export interface HistoryItem extends Omit<ConversationRecord, "createdAt" | "updatedAt"> { createdAt?: string | undefined; updatedAt?: string | undefined; saved: boolean; pendingSync: boolean; localBackup: boolean; loaded: boolean; loading: Reading | null; saving: Saving | null; inputDraft: string; restoredInputDraft: boolean; sessionId: string; turn: { kind?: string | undefined; development?: boolean | undefined; controller: AbortController; reply: Message; avatarActivity: string } | null; error: string; storageError: string; sequence: number; saveTimer: ReturnType<typeof setTimeout> | null; retryRequest: ConversationRequest | null; conflict: boolean; deleting: boolean; deleted?: boolean | undefined; replyView?: ReturnType<typeof createReplyView> | null | undefined; userRows?: Map<Message, HTMLElement> | undefined }
+export interface HistoryItem extends Omit<ConversationRecord, "createdAt" | "updatedAt"> { createdAt?: string | undefined; updatedAt?: string | undefined; saved: boolean; pendingSync: boolean; localBackup: boolean; loaded: boolean; loading: Reading | null; saving: Saving | null; inputDraft: string; restoredInputDraft: boolean; sessionId: string; turn: { kind?: string | undefined; development?: boolean | undefined; controller: AbortController; reply: Message; avatarActivity: string } | null; error: string; storageError: string; sequence: number; saveTimer: ReturnType<typeof setTimeout> | null; retryRequest: ConversationRequest | null; conflict: boolean; deleting: boolean; deleted?: boolean | undefined }
 interface HistoryLoading extends Saving { selection: number; active: HistoryItem; items: Map<string, { item: HistoryItem; sequence: number; saveVersion: number }> }
 interface HistoryState { items: Map<string, HistoryItem>; loaded: boolean; loading: HistoryLoading | null; error: string; selection: number }
 import { errorInfo } from "./ui-types.js";
@@ -19,13 +18,16 @@ export class AgentConversationHistory {
   declare storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null | undefined;
   declare onChange: (agentId: string, switched?: boolean) => unknown;
   declare exists: (agentId: string) => boolean;
+  declare hasLocalDraft: (id: string, cid: string) => boolean;
+  declare onForget: (id: string, cid: string) => void;
   declare states: Map<string, HistoryState>;
   declare active: Map<string, HistoryItem>;
-  constructor({ api, storage, onChange = () => {}, exists = () => true }: { api: ConversationHistoryApi; storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null | undefined; onChange?: ((agentId: string, switched?: boolean) => unknown) | undefined; exists?: ((agentId: string) => boolean) | undefined }) {
+  constructor({ api, storage, onChange = () => {}, exists = () => true, hasLocalDraft = () => false, onForget = () => {} }: { api: ConversationHistoryApi; storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null | undefined; onChange?: ((agentId: string, switched?: boolean) => unknown) | undefined; exists?: ((agentId: string) => boolean) | undefined; hasLocalDraft?: (id: string, cid: string) => boolean; onForget?: (id: string, cid: string) => void }) {
     this.api = api;
     this.storage = storage;
     this.onChange = onChange;
     this.exists = exists;
+    this.hasLocalDraft = hasLocalDraft; this.onForget = onForget;
     this.states = new Map();
     this.active = new Map();
   }
@@ -59,6 +61,24 @@ export class AgentConversationHistory {
   }
 
   current(id: string) { this.state(id); return this.active.get(id)!; }
+
+  isDraft(id: string, item: HistoryItem) {
+    return !item.deleted && !item.messages.length && !item.saveVersion && Boolean(item.inputDraft || this.hasLocalDraft(id, item.id));
+  }
+
+  pruneEmpty(id: string, item: HistoryItem) {
+    const state = this.states.get(id);
+    if (this.active.get(id) === item || state?.items.get(item.id) !== item || item.messages.length || item.saveVersion
+      || item.turn || item.saving || item.loading || item.pendingSync || item.retryRequest || item.saveTimer !== null || item.deleting || this.isDraft(id, item)) return;
+    state.items.delete(item.id);
+    this.onForget(id, item.id);
+  }
+
+  private setActive(id: string, item: HistoryItem) {
+    const previous = this.active.get(id);
+    this.active.set(id, item);
+    if (previous && previous !== item) this.pruneEmpty(id, previous);
+  }
 
   records(id: string) {
     return [...this.state(id).items.values()].filter((item) => !item.deleted && (item.messages.length || item.saveVersion))
@@ -199,7 +219,7 @@ export class AgentConversationHistory {
         const serverIds = new Set(result.conversations.map((record) => record.id));
         for (const [cid, item] of state.items) {
           if (!serverIds.has(cid) && unchanged(cid, item) && item.saveVersion && !item.pendingSync && !item.turn) {
-            state.items.delete(cid); deleteAgentConversationBackup(this.storage, id, cid);
+            state.items.delete(cid); this.onForget(id, cid); deleteAgentConversationBackup(this.storage, id, cid);
           }
         }
         for (const record of result.conversations) {
@@ -216,12 +236,12 @@ export class AgentConversationHistory {
         if (!state.items.has(this.current(id).id)) {
           const latest = this.records(id)[0];
           if (latest) {
-            this.active.set(id, latest);
+            this.setActive(id, latest);
             saveActiveAgentConversation(this.storage, id, latest.id);
           } else this.blank(id);
         } else if (state.selection === loading.selection && !this.current(id).messages.length && !this.current(id).restoredInputDraft) {
           const selected = state.items.get(loadActiveAgentConversation(this.storage, id)!) || this.records(id)[0];
-          if (selected) this.active.set(id, selected);
+          if (selected) this.setActive(id, selected);
         }
         const selected = this.current(id);
         if (!selected.loaded && selected.saveVersion) await this.read(id, selected);
@@ -271,10 +291,10 @@ export class AgentConversationHistory {
     const state = this.state(id), item = state.items.get(cid);
     if (!item || item.deleted || item.deleting) return;
     state.selection++;
-    this.active.set(id, item);
+    this.setActive(id, item);
     saveActiveAgentConversation(this.storage, id, cid);
     this.onChange(id, true);
-    await this.read(id, item);
+    if (item.saveVersion) await this.read(id, item);
   }
 
   blank(id: string) {
@@ -282,7 +302,7 @@ export class AgentConversationHistory {
     item.loaded = true;
     state.selection++;
     state.items.set(item.id, item);
-    this.active.set(id, item);
+    this.setActive(id, item);
     saveActiveAgentConversation(this.storage, id, null);
     this.onChange(id, true);
     return item;
@@ -304,11 +324,13 @@ export class AgentConversationHistory {
     item.loading?.controller.abort(); item.saving?.controller.abort();
     this.onChange(id);
     try {
-      const result = await this.api.removeConversation(id, cid);
-      if (this.states.get(id) !== state || !this.exists(id)) return false;
-      if (result.deleted !== true || result.id !== cid) throw new Error("删除尚未确认，请重试。");
+      if (item.saveVersion || item.messages.length || item.pendingSync || item.retryRequest) {
+        const result = await this.api.removeConversation(id, cid);
+        if (this.states.get(id) !== state || !this.exists(id)) return false;
+        if (result.deleted !== true || result.id !== cid) throw new Error("删除尚未确认，请重试。");
+      }
       item.deleted = true;
-      state.items.delete(cid);
+      state.items.delete(cid); this.onForget(id, cid);
       const removedBackup = deleteAgentConversationBackup(this.storage, id, cid);
       if (!removedBackup) state.error = "对话已删除，本机旧备份尚未清理；服务器不会重新导入它。";
       if (this.current(id) === item) {

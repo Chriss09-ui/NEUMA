@@ -246,7 +246,7 @@ export function createAgentRuntime(request: BrowserRequest = fetch): AgentRuntim
     previewAttachment: (id, attachmentId, offset = 0, options) => json(`/api/agents/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}/preview?offset=${offset}`, undefined, options),
     attachmentRawUrl: (id, attachmentId, download = false) => `/api/agents/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}/raw${download ? "?download=1" : ""}`,
     attachmentImageUrl: (id, attachmentId, page = 1, imageId) => `/api/agents/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}/image?page=${page}${imageId ? `&imageId=${encodeURIComponent(imageId)}` : ""}`,
-    inspect: (id) => json(`/api/agents/${encodeURIComponent(id)}`),
+    inspect: (id, options) => json(`/api/agents/${encodeURIComponent(id)}`, undefined, options),
     listRequirements: (options) => json("/api/agent-requirements", undefined, options),
     saveRequirements: (id, requirement, options) => json(`/api/agents/${encodeURIComponent(id)}/requirements`, requirement, options),
     getConversation: (id, options) => json(`/api/agents/${encodeURIComponent(id)}/conversation`, undefined, options),

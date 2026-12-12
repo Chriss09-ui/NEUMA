@@ -157,15 +157,21 @@ export class AgentLibrary {
     return { requirements: requirements.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) };
   }
 
-  saveRequirement(id: string, raw: unknown, metadata: RequirementMetadata = {}) {
-    const input = objectFields(raw);
-    const value = requirement(id, input);
+  saveRequirement(id: string, raw: unknown,
+    metadataForWrite: RequirementMetadata | ((previous: UnknownRecord | null, next: SavedRequirement) => RequirementMetadata) = {}) {
+    const value = requirement(id, raw), importOnly = objectFields(raw).importOnly === true;
     return this.queue(id, async () => {
       if (await this.deleted(id)) {
-        if (input.importOnly) return { requirement: null, deleted: true };
+        if (importOnly) return { requirement: null, deleted: true };
         throw new InputError("这个 Agent 已删除，请创建新的 Agent");
       }
       const previous = await readStoredObject(this.storage, id, "requirements.json");
+      if (importOnly && previous) {
+        const browserIsNewer = previous._legacyFallback === "definition" || (previous._legacyFallback === "architecture"
+          && Date.parse(value.updatedAt as string) > Date.parse(previous.updatedAt as string));
+        if (!browserIsNewer) return { requirement: requirement(id, previous) };
+      }
+      const metadata = typeof metadataForWrite === "function" ? metadataForWrite(previous, value) : metadataForWrite;
       if (previous && objectFields(metadata.confirmationReceipt).requestId && objectFields(previous?.confirmationReceipt).requestId === objectFields(metadata.confirmationReceipt).requestId) {
         if (!isDeepStrictEqual(previous.draft, value.draft) || previous.name !== value.name) throw new InputError("这次确认已用于其他需求内容，请刷新后重试");
         return { requirement: requirement(id, previous) };
@@ -174,11 +180,6 @@ export class AgentLibrary {
         || (previous && metadata.expectedDraft !== undefined && !isDeepStrictEqual(previous.draft, metadata.expectedDraft)
           && !isDeepStrictEqual(previous.draft, value.draft)))
         throw Object.assign(new InputError("其他对话已更新这位助手的需求，请查看最新差异。"), { reason: "requirement_version_conflict" });
-      if (input.importOnly && previous) {
-        const browserIsNewer = previous._legacyFallback === "definition" || (previous._legacyFallback === "architecture"
-          && Date.parse(value.updatedAt as string) > Date.parse(previous.updatedAt as string));
-        if (!browserIsNewer) return { requirement: requirement(id, previous) };
-      }
       const preserved = previous && isDeepStrictEqual(previous.draft, value.draft) && previous.name === value.name ? previous : {};
       const confirmationReceipt = metadata.confirmationReceipt ?? preserved.confirmationReceipt;
       const consultation = metadata.consultation ?? preserved.consultation;

@@ -392,19 +392,19 @@ export class PrototypeAgents {
   }
   async getRequirements() { await this.ready; return this.library.list(); }
   async saveRequirements(id: string, raw: unknown, { confirmation, consultation, expectedDraft, expectedRequirementHash }: { confirmation?: unknown; consultation?: unknown; requestId?: unknown; expectedDraft?: unknown; expectedRequirementHash?: string | null } = {}) {
-    const value = objectFields(raw);
     await this.ready;
-    let receipt;
-    if (confirmation) {
-      try { receipt = authorizeConfirmedRequirement(value.draft, confirmation); }
-      catch { throw new InputError("需求确认凭据无效，请继续澄清并确认当前版本"); }
-    } else if (this.enforceRequirementConfirmation || objectFields(value.draft).taskSpec) {
-      const previous = await this.storage.readJson(id, "requirements.json");
-      if (!previous || previous.name !== (typeof value.name === "string" ? value.name.trim() : undefined) || !validateRequirementReceipt(value.draft, previous.confirmationReceipt))
-        throw Object.assign(new InputError("请先在需求对话中完成当前版本的评估和确认"), { reason: "requirements_need_confirmation" });
-      receipt = previous.confirmationReceipt;
-    }
-    return this.library.saveRequirement(id, value, { confirmationReceipt: receipt, consultation, expectedDraft, expectedRequirementHash });
+    return this.library.saveRequirement(id, raw, (previous, { name, draft }) => {
+      let receipt;
+      if (confirmation) {
+        try { receipt = authorizeConfirmedRequirement(draft, confirmation); }
+        catch { throw new InputError("需求确认凭据无效，请继续澄清并确认当前版本"); }
+      } else if (this.enforceRequirementConfirmation || draft.taskSpec) {
+        if (!previous || previous.name !== name || !validateRequirementReceipt(draft, previous.confirmationReceipt))
+          throw Object.assign(new InputError("请先在需求对话中完成当前版本的评估和确认"), { reason: "requirements_need_confirmation" });
+        receipt = previous.confirmationReceipt;
+      }
+      return { confirmationReceipt: receipt, consultation, expectedDraft, expectedRequirementHash };
+    });
   }
   async getRequirementConsultation(id: string): Promise<Consultation | null> {
     validId(id); await this.library.pending.get(id);
