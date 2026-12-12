@@ -45,9 +45,9 @@ interface ControllerOptions { config: ModelConfig; cwd: string; dataDir: string;
   store?: DevelopmentStore; workspace?: DevelopmentWorkspace; executor?: DevelopmentExecutorPort;
   services?: ManagedServiceManager | undefined; getArchitecture?: ((id: string) => Promise<unknown>) | undefined; web?: WebCapabilityPort;
   limits?: Partial<DevelopmentLimits> }
-interface ActivationResult { delivery: string; reason?: string; summary?: string; repair?: Omit<DevelopmentEvidence, "id" | "codeHash"> & { codeHash?: string | null }; acceptanceLedger?: AcceptanceLedger; runtimeCheck?: unknown }
+export interface DevelopmentActivationResult { delivery: string; reason?: string; summary?: string; repair?: Omit<DevelopmentEvidence, "id" | "codeHash"> & { codeHash?: string | null }; acceptanceLedger?: AcceptanceLedger; runtimeCheck?: unknown }
 interface RunOptions { signal?: AbortSignal | undefined; onProgress?: (value: UnknownRecord) => void; resume?: boolean;
-  activate?: (record: DevelopmentRunRecord, signal: AbortSignal) => Promise<ActivationResult> }
+  activate?: (record: DevelopmentRunRecord, signal: AbortSignal) => Promise<DevelopmentActivationResult> }
 type RoleOptions<T> = { kind: DevelopmentRole; tools?: RegisteredTool[]; validate: (value: unknown) => T | Promise<T>; counter: { turns: number }; limit: number | null; scope: unknown;
   submission?: { name: string; schema: ToolSchema; instruction: string }; blocker?: boolean; contentOwner?: string; yieldForSelfTest?: () => boolean; compaction?: false;
   diagnose?: (value: unknown, error: unknown) => SubmissionIssue[];
@@ -285,7 +285,7 @@ export class DevelopmentController {
         stage: "development", phase: ctx.record.phase, reason: "content_rejection_limit", owner, attempts: count,
       });
     }
-    // Legacy quota fields remain historical accounting, rather than admission limits.
+    // Browser activation repair also uses the remaining integration count for admission.
     budgets.corrections = Math.max(0, budgets.corrections - 1);
     if (kind === "plan") budgets.planRevisions = Math.max(0, budgets.planRevisions - 1);
     if (kind === "integration") budgets.integrationRepairs = Math.max(0, budgets.integrationRepairs - 1);
@@ -1297,6 +1297,16 @@ export class DevelopmentController {
         checkContent(ctx, "integration");
         const snapshot = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
         ctx.record.snapshot = snapshot;
+        const previous = ctx.record.deliveries.find(row => row.status === "defective" && row.failureReportId
+          && row.package.planHash === ctx.record.planHash && row.package.codeHash === snapshot.hash
+          && objectFields(row.runtimeCheck).adapterId === "host-browser" && objectFields(row.runtimeCheck).browserVerified === false);
+        if (previous) {
+          ctx.record.phase = "packaging";
+          ctx.record.package = clone(previous.package);
+          ctx.record.runtimeCheck = previous.runtimeCheck;
+          throw new Stop("此计划与代码快照已按浏览器证据退回修复，代码仍未改变。" + (objectFields(previous.runtimeCheck).summary ?? ""),
+            "blocked", { stage: "activation", phase: "packaging", reason: "activation_browser_failed" });
+        }
         const result = await this.verify(ctx, null, snapshot);
         ctx.record.pendingReview = null;
         if (!result.passed) {
@@ -1335,7 +1345,9 @@ export class DevelopmentController {
         await this.current(ctx);
         const delivery = activate ? await activate(clone(ctx.record), ctx.signal) : { delivery: "needs_development", summary: "研发验收已完成，等待运行层接入" };
         await this.current(ctx);
-        if (delivery.repair) {
+        const exhausted = delivery.reason === "activation_browser_failed" && delivery.repair && ctx.record.budgets.integrationRepairs <= 0;
+        if (delivery.repair && !exhausted) {
+          if (delivery.runtimeCheck) ctx.record.deliveries.at(-1)!.runtimeCheck = delivery.runtimeCheck;
           const report = { ...delivery.repair, id: randomUUID(), mode: "runtime", codeHash: snapshot.hash,
             planHash: ctx.record.planHash!, architectureRef: ctx.record.architectureRef };
           ctx.record.reports.push(report);
@@ -1343,13 +1355,13 @@ export class DevelopmentController {
           const review = await this.review(ctx, "integration", { plan: ctx.record.plan!, planHash: ctx.record.planHash!,
             report, codeHash: snapshot.hash }, snapshot);
           if (review.issues.some((issue) => issue.blocking && ["architecture", "environment"].includes(issue.kind))) throw new Stop(review.summary);
-          await this.integrationRepair(ctx, { report, review }, "修复交付启动问题");
+          await this.integrationRepair(ctx, { report, review }, delivery.reason === "activation_browser_failed" ? "修复上线前浏览器验收问题" : "修复交付启动问题");
           continue;
         }
         if (delivery.delivery === "blocked") {
           ctx.record.runtimeCheck = delivery.runtimeCheck ?? null;
           Object.assign(ctx.record.deliveries.at(-1)!, { status: "blocked", runtimeCheck: ctx.record.runtimeCheck });
-          throw new Stop(delivery.summary ?? "激活验收未通过", "blocked", { stage: "activation", phase: "packaging",
+          throw new Stop((exhausted ? "整合修复额度已用尽。" : "") + (delivery.summary ?? "激活验收未通过"), "blocked", { stage: "activation", phase: "packaging",
             reason: delivery.reason ?? "activation_failed" });
         }
         if (delivery.acceptanceLedger) {

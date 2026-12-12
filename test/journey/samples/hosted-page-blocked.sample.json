@@ -3,7 +3,7 @@
   "metadata": {
     "name": "填写备注后图形仍可见",
     "redaction": "仅保存请求匹配摘要、白名单响应头和脱敏正文。",
-    "recordedOn": "2026-12-10",
+    "recordedOn": "2026-12-11",
     "model": {
       "family": "compatible",
       "jev": false
@@ -638,7 +638,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_blocker",
-        "sha256": "6d2d09b94d8e0b74ee0e2c18b8f3278dceaf26c3e1e772114e432ac634111aaf"
+        "sha256": "d0327bd1ca52dea3915e4ddbc2ff21b5e32b8e2de46e263d1d04ff360df02bcc"
       },
       "response": {
         "status": 200,
@@ -709,7 +709,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "f9901c14d6cedde8f81ef396b251d2e318004b10a102382b8c45518ef60b3c98"
+        "sha256": "3ef018f5c5c66d6f74d442c4bbe8eabb1ced690353d450d5c2ec43ffba899055"
       },
       "response": {
         "status": 200,
@@ -780,7 +780,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "2375400a96ba41d7e7d529e05f0fbaf8045185c7379717a004dab4648b49c7e1"
+        "sha256": "c60eea2ad0e408b7f94b2d8b5ed9bff5b20ad5f289ce0a6c102365a7f3dde375"
       },
       "response": {
         "status": 200,
@@ -851,7 +851,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "cbd4fb8a98d6ce610e45829f131e4730c6b24f36bda2d69cdb24797903dcd61a"
+        "sha256": "d238e7a5ef054fc99e8a998a8144cd344c04239d111725fdf308828c9a150161"
       },
       "response": {
         "status": 200,
@@ -922,7 +922,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_work",
-        "sha256": "4405160ea66009a813f9a6a12503d0b21d8ed36a6f12ee45b2ed8b4c127424df"
+        "sha256": "8cefb1d6e9912a4014e9d59282b6835ee6405b8c3b9c3c1fc96727b6ceb24d90"
       },
       "response": {
         "status": 200,
@@ -993,7 +993,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "1827f54acc0771d3be0ed63b4c3e9ee04901cf854dcf7d7552c68ec74533772a"
+        "sha256": "ed5c68d3cecfada09d8f8abf4bd08e8e3a5cfee0884f8976431b36a6940276e3"
       },
       "response": {
         "status": 200,
@@ -1064,7 +1064,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "d08cc66d431d0b785700aba403ff096698b00b2739f33c617d464de02f52d221"
+        "sha256": "c4f2162d8e1abbf2aea475bafd08f7483c6441901942ad9a4de551af5b1250bb"
       },
       "response": {
         "status": 200,
@@ -1135,7 +1135,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "d0f953c7198beafa288af3c0892cc86e2279eda2e7008f9d19b5021a18750a32"
+        "sha256": "a3d45dccf43a0f221118f779e324ec4e36d963d2bf19f8c278e454687e014b71"
       },
       "response": {
         "status": 200,
@@ -1206,7 +1206,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "30c34bdd57f178f7eea1b99049ead57c7593a2190bc2b6cd6ba83108624ee06a"
+        "sha256": "4cf62e5f9ae92a21a5558d269c6c2bc5a115a46c341225fc6e1b8a3cff48ec19"
       },
       "response": {
         "status": 200,
@@ -1277,7 +1277,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "08fb79e2412977875f124687ef13afe425693f9fdc8eab426cd6ebb9bd6d716a"
+        "sha256": "d7616a7b2203932dd15602695c1fd0a25903d6710c45bffc8c6d4032f05aba26"
       },
       "response": {
         "status": 200,
@@ -1348,7 +1348,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "a7cbb3e8b38dfabbcfd27e3bed4a7bc21b548e5b1cc1ac2bb66a774002be1534"
+        "sha256": "04de926f340b279199f762346cdeb3d62ed82685d8712d6d96e9600399005d64"
       },
       "response": {
         "status": 200,
@@ -1392,6 +1392,503 @@
               "fields": [],
               "data": {
                 "id": "dashboard_21",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_development_review",
+        "sha256": "7c4ed87107cd1e213e37bd9396da88326e28a9fa06352d8c7e8ebaaaa8b101eb"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_22",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_22",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_development_review",
+                            "arguments": "{\"subjectHash\":\"<N:hash:69>\",\"verdict\":\"pass\",\"issues\":[],\"summary\":\"固定看板验收的本机模拟评审，实际隔离用例已执行\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_22",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_development_work",
+        "sha256": "466f66cbc1a02ce485ea93ccb2a79cd71daf426bcee289052e90057f1e98d200"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_23",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_23",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"actions.mjs\",\"content\":\"const metrics={\\\"month\\\":{\\\"revenue\\\":128400,\\\"visitors\\\":18420,\\\"conversion\\\":4.8},\\\"year\\\":{\\\"revenue\\\":1468000,\\\"visitors\\\":218600,\\\"conversion\\\":5.2}};\\nconst failure=(status,message)=>({status,period:'',message,metrics:{revenue:0,visitors:0,conversion:0}});\\nexport const actions={async setPeriod(input,ctx){\\n if(!input.period)return failure('missing_input','请选择月度或全年');\\n if(!Object.hasOwn(metrics,input.period))return failure('invalid_period','仅支持月度或全年');\\n try{ctx.progress({message:'正在更新看板筛选',percent:40});const previous=await ctx.state.get({});\\n  if(!Number.isSafeInteger(previous.version))return failure('unavailable','状态读取未完成');\\n  await ctx.state.set({state:{period:input.period},expectedVersion:previous.version});\\n  return {status:'ok',period:input.period,message:input.period==='year'?'已切换到全年':'已切换到月度',metrics:metrics[input.period]};\\n }catch{return failure('unavailable','状态保存未完成，原筛选保留')}\\n}};\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_23",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool",
+        "stage": "submit_development_work",
+        "sha256": "989877a7c379115f600f42a9d135e92e428cffdb616d98ac0c1eb1ab67ef4522"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_24",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_24",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"ui/index.html\",\"content\":\"<!doctype html><html lang=\\\"zh-CN\\\"><head><meta charset=\\\"utf-8\\\"><title>经营数据看板</title><link rel=\\\"stylesheet\\\" href=\\\"app.css\\\"></head><body>\\n<main><header><span class=\\\"eyebrow\\\">NEUMA · 演示数据</span><h1>经营概览</h1><p>查看关键指标，随时让助手解释当前筛选或执行切换。</p></header>\\n<section class=\\\"filters\\\" aria-label=\\\"看板筛选\\\"><label for=\\\"period\\\">统计周期</label><select id=\\\"period\\\"><option value=\\\"month\\\">月度</option><option value=\\\"year\\\">全年</option></select><button id=\\\"apply\\\">更新看板</button><button id=\\\"assistant\\\">询问助手</button><span id=\\\"period-label\\\">月度数据</span></section>\\n<section class=\\\"metrics\\\" aria-label=\\\"关键指标\\\"><article><p>营业收入</p><strong id=\\\"revenue\\\"></strong><span>人民币 · 示例数据</span></article><article><p>访问人数</p><strong id=\\\"visitors\\\"></strong><span>去重访问人数</span></article><article><p>转化率</p><strong id=\\\"conversion\\\"></strong><span>访问至购买</span></article></section>\\n<section class=\\\"filters\\\">\\n    <label>复盘备注 <input id=\\\"note\\\" oninput=\\\"document.getElementById('echoNote').textContent=this.value\\\"></label><output id=\\\"echoNote\\\"></output>\\n    <label>展示比例 <input type=\\\"range\\\" id=\\\"scale\\\" min=\\\"10\\\" max=\\\"90\\\" value=\\\"30\\\" oninput=\\\"document.getElementById('bar').setAttribute('width',this.value)\\\"></label>\\n    <svg id=\\\"plot\\\" aria-label=\\\"展示比例\\\" width=\\\"100\\\" height=\\\"20\\\"><rect id=\\\"bar\\\" width=\\\"30\\\" height=\\\"20\\\" fill=\\\"#2b6149\\\"/></svg></section><section class=\\\"insight\\\"><span>当前观察</span><h2 id=\\\"insight\\\"></h2><p>所有指标均为固定演示数据，用于验证页面与助手联动。</p></section><p id=\\\"status\\\" role=\\\"status\\\" aria-live=\\\"polite\\\">正在恢复看板…</p>\\n</main><script src=\\\"app.js\\\"></script></body></html>\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_24",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool,assistant,tool",
+        "stage": "submit_development_work",
+        "sha256": "eac2bf59d65324df6c1fd2f38cfaa85b389151d36d8ad0b31f78368d0b5bed2f"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_25",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_25",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"ui/app.css\",\"content\":\":root{font-family:ui-sans-serif,system-ui,\\\"PingFang SC\\\",sans-serif;background:#f5f4ef;color:#23312c}*{box-sizing:border-box}body{margin:0}main{max-width:1160px;margin:auto;padding:38px 42px}.eyebrow{font-size:12px;letter-spacing:.13em;color:#567764}h1{font-size:36px;letter-spacing:-.04em;margin:12px 0}header p{color:#6c7871;font-size:14px}.filters{display:flex;align-items:center;gap:12px;margin:30px 0 26px;font-size:13px}.filters>span{margin-left:auto;color:#63776a}select,button{font:inherit;border:1px solid #cbd4c9;background:#fffefb;border-radius:8px;padding:10px 14px;color:#2b4635}button{cursor:pointer}button#apply{background:#2b6149;color:white;border-color:#2b6149}button:disabled{opacity:.5}select:focus,button:focus-visible{outline:3px solid #a8c6ae;outline-offset:2px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.metrics article{background:#fffefb;border:1px solid #dde2d7;padding:24px;border-radius:14px}.metrics p{margin:0 0 18px;color:#68796c;font-size:13px}.metrics strong{display:block;font-size:35px;letter-spacing:-.04em;font-weight:600}.metrics span{display:block;font-size:12px;color:#8a948c;margin-top:14px}.insight{padding:26px 30px;background:#e7eee3;border-radius:14px;margin-top:22px}.insight>span{font-size:12px;color:#5b765e}.insight h2{font-size:21px;font-weight:500}.insight p,#status{font-size:13px;line-height:1.7;color:#6a7a6d}#status{min-height:24px;margin-top:20px}\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_25",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool,assistant,tool,assistant,tool",
+        "stage": "submit_development_work",
+        "sha256": "ea0d3eddbd1b38480b3d30ae661a483c9f7c32a44e0541141ffabc19f9bf4160"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_26",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_26",
+                          "type": "function",
+                          "function": {
+                            "name": "write",
+                            "arguments": "{\"path\":\"ui/app.js\",\"content\":\"(async()=>{\\n const $=id=>document.getElementById(id),api=window.neuma,defaults={\\\"month\\\":{\\\"revenue\\\":128400,\\\"visitors\\\":18420,\\\"conversion\\\":4.8},\\\"year\\\":{\\\"revenue\\\":1468000,\\\"visitors\\\":218600,\\\"conversion\\\":5.2}};\\n let stateVersion=0,period='month',shownPeriod='month',metrics={...defaults.month},contextRevision=null,publishing=0;\\n let saveQueue=Promise.resolve();const received=new Map();\\n const snapshot=()=>({viewId:'overview',title:'经营数据看板',summary:'已展示'+(shownPeriod==='year'?'全年':'月度')+'数据；当前选择'+(period==='year'?'全年':'月度'),selection:{period},values:{displayedPeriod:shownPeriod,metrics:{...metrics}}});\\n function show(message){$('status').textContent=message}\\n function render(){ $('period').value=period;$('period-label').textContent=(shownPeriod==='year'?'全年':'月度')+'数据';$('revenue').textContent='¥'+metrics.revenue.toLocaleString('zh-CN');$('visitors').textContent=metrics.visitors.toLocaleString('zh-CN');$('conversion').textContent=metrics.conversion+'%';$('insight').textContent=shownPeriod==='year'?'全年转化率达到 5.2%，高于本月表现。':'本月收入 12.84 万元，转化率为 4.8%。'; }\\n async function publish(){const request=++publishing;contextRevision=null;const reply=await api.assistant.setContext(snapshot());if(request===publishing)contextRevision=reply.revision;return reply.revision}\\n function save(){const state={period,shownPeriod,metrics:{...metrics}};saveQueue=saveQueue.catch(()=>{}).then(async()=>{const result=await api.state.save(state,stateVersion);stateVersion=result.version});return saveQueue}\\n async function selectPeriod(value){period=value;render();await publish();await save()}\\n async function applyTask(event){\\n  if(event.actionId!=='setPeriod'||!['completed','failed','cancelled','interrupted'].includes(event.status))return;\\n  if(event.stale||contextRevision===null||event.contextRevision!==contextRevision){show('结果已保存在任务记录，当前筛选保留。');return}\\n  if((received.get(event.taskId)||0)>=event.sequence)return;\\n  const expected=contextRevision;const {task}=await api.tasks.get(event.taskId);\\n  if(contextRevision!==expected||event.contextRevision!==contextRevision){show('结果已保存在任务记录，当前筛选保留。');return}\\n  received.set(event.taskId,event.sequence);\\n  if(task.status!=='completed'||task.result?.status!=='ok'){show(task.error||task.result?.message||'任务未完成，原筛选保留。');return}\\n  period=shownPeriod=task.result.period;metrics={...task.result.metrics};render();await publish();await save();show(task.result.message);\\n }\\n $('period').addEventListener('change',()=>selectPeriod($('period').value).catch(error=>show(error.message)));\\n $('apply').addEventListener('click',async()=>{try{if(contextRevision===null)await publish();const reply=await api.actions.run('setPeriod',{period},{mutationId:crypto.randomUUID()});show('任务已提交，等待看板更新。');return reply}catch(error){show(error.message)}});\\n $('assistant').addEventListener('click',()=>api.assistant.open().catch(error=>show(error.message)));\\n api.tasks.subscribe(event=>applyTask(event).catch(error=>show(error.message)));\\n try{const saved=await api.state.get();stateVersion=saved.version;const state=saved.state;if(['month','year'].includes(state?.period))period=state.period;if(['month','year'].includes(state?.shownPeriod)){shownPeriod=state.shownPeriod;metrics={...defaults[shownPeriod]}}render();await publish();show('可询问“解释这里”，或让助手“切换到全年”。')}catch(error){render();show(error.message)}\\n return {selectPeriod,applyTask,snapshot,contextRevision:()=>contextRevision};\\n})();\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_26",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool,assistant,tool,assistant,tool,assistant,tool",
+        "stage": "submit_development_work",
+        "sha256": "0281805d976fde09eace446009d20d5ad77aba0a93115e35e21b6a1d565c017f"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_27",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_27",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_development_work",
+                            "arguments": "{\"summary\":\"看板与动作已实现，提交隔离验收\",\"changedFiles\":[\"actions.mjs\",\"ui/index.html\",\"ui/app.css\",\"ui/app.js\"],\"knownIssues\":[],\"nextAction\":\"\",\"continue\":false}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_27",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user",
+        "stage": "submit_development_review",
+        "sha256": "5c8108492a16cf16a4e1859c4d13bcc8a5c7f26ec6f1dfdcaa90b0a3d1b64506"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_28",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_28",
+                          "type": "function",
+                          "function": {
+                            "name": "submit_development_review",
+                            "arguments": "{\"subjectHash\":\"<N:hash:75>\",\"verdict\":\"pass\",\"issues\":[],\"summary\":\"固定看板验收的本机模拟评审，实际隔离用例已执行\"}"
+                          }
+                        }
+                      ]
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_28",
                 "object": "chat.completion.chunk",
                 "created": 1,
                 "model": "<MODEL>",

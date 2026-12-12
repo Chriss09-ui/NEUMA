@@ -53,6 +53,8 @@ test("录制真桌面后关闭上游，用场景引用在另一数据目录回�
     assert.equal(activation.browserVerified, !blocked); assert.equal(activation.evidenceId, report.ids.evidenceId);
     if (blocked) {
       assert.equal(report.diagnostic?.node, "上线前浏览器验收", summary); assert.match(report.diagnostic.problem, /#plot.*仍可见/);
+      assert.equal(activation.candidateFailure.selector, "#plot");
+      assert.match(String(objectFields(report.observed.progress).summary), /代码仍未改变/);
       assert.deepEqual(summary.split("\n").slice(0, 4).map(line => line.slice(0, 2)), ["1.", "2.", "3.", "4."]);
       assert.equal((await readFile(report.evidence.activationScreenshot!)).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
     } else {

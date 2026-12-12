@@ -91,8 +91,8 @@ export class SamplePrivacy {
   }
 }
 
-type Transform = (value: string, key: string) => string;
-function walk(value: unknown, map: Transform, key = "", canonical = false): JsonValue {
+type Transform = (value: string, key: string, integrationTaskId?: boolean) => string;
+function walk(value: unknown, map: Transform, key = "", canonical = false, integrationTaskId = false): JsonValue {
   if (typeof value === "string") {
     if (/^\s*[[{]/.test(value)) {
       let nested: unknown;
@@ -102,7 +102,7 @@ function walk(value: unknown, map: Transform, key = "", canonical = false): Json
         return !canonical && isDeepStrictEqual(mapped, nested) ? value : JSON.stringify(mapped);
       }
     }
-    return map(value, key);
+    return map(value, key, integrationTaskId);
   }
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "number") {
@@ -120,7 +120,7 @@ function walk(value: unknown, map: Transform, key = "", canonical = false): Json
   if (!isPlainRecord(value)) throw new Error("样本正文必须是 JSON");
   const keys = Object.keys(value);
   return Object.fromEntries((canonical ? keys.sort() : keys).map(k => [map(k, ""), credential.test(k) && value[k] !== null
-    ? hidden : walk(value[k], map, k, canonical)]));
+    ? hidden : walk(value[k], map, k, canonical, key === "task" && k === "id" && value.integration === true)]));
 }
 export const cleanValue = (value: unknown, privacy: SamplePrivacy) => walk(value, text => privacy.clean(text));
 
@@ -139,9 +139,11 @@ export class RequestBindings {
     return marker;
   }
   normalize(value: unknown, register: boolean): JsonValue {
-    return walk(value, (text, key) => {
+    return walk(value, (text, key, integrationTaskId) => {
       let s = this.privacy.clean(text);
       if (key === "model") return "<MODEL>";
+      if ((integrationTaskId || key === "taskId") && /^integration_[0-9a-f]{8}$/.test(s))
+        return this.bind(s, "repairTask", register && integrationTaskId === true);
       if (/^(created|timestamp|createdAt|updatedAt)$/i.test(key) && /^\d{10,13}$/.test(s)) return this.bind(s, "epoch", register);
       s = s.replace(uuid, v => this.bind(v, "uuid", register))
         .replace(/(?<=_)[0-9a-f]{32}\b/gi, v => this.bind(v, "id", register))

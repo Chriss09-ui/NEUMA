@@ -16,10 +16,11 @@ interface ExecutorOptions { platform?: NodeJS.Platform; arch?: NodeJS.Architectu
 export interface ExecutionCaseResult { caseId: string; status: string; input: unknown; exitCode: number | null; reason: string;
   expected?: { path: string; value: JsonValue }[]; actual?: unknown; [key: string]: unknown }
 export interface ExecutionReport { status: string; codeHash: string | null; results: ExecutionCaseResult[]; summary: string; stateful: boolean;
-  evidenceMode?: string; pageResourcesChecked?: boolean; browserVerified?: boolean; connectionVerified?: boolean }
+  evidenceMode?: string; pageResourcesChecked?: boolean; pageResourceIssues?: PageResourceFormIssue[]; browserVerified?: boolean; connectionVerified?: boolean }
 import { InputError } from "../requirements/core.mjs";
 import { NODE_ACTION_BOOTSTRAP, ACTION_CAPABILITIES } from "./node-action-bootstrap.mjs";
 import { validateApplicationManifest, validateActionInput, validateActionOutput } from "../applications/application-contract.mjs";
+import { pageResourceFormFailure, type PageResourceFormIssue } from "./page-resource-forms.mjs";
 import { StringDecoder } from "node:string_decoder";
 import { spawn } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
@@ -358,8 +359,13 @@ subprocessDenied:['EPERM','EACCES'].includes(child.error?.code)}));`;
     if (!Array.isArray(cases) || cases.length === 0) return report;
     if (cases.length > 200) return { ...report, status: "error", summary: "验收用例数量超限" };
     try {
-      if (!snapshot || (await inspectDevelopmentCode(snapshot.path)).hash !== snapshot.hash)
+      const code = snapshot && await inspectDevelopmentCode(snapshot.path);
+      if (!code || code.hash !== snapshot.hash)
         return { ...report, status: "error", summary: "代码快照已改变或版本无效" };
+      if (runtime === "node-action" && (validateResources || cases.some(item => item?.kind === "node-check"))) {
+        const failure = pageResourceFormFailure(application!.page, code.contents);
+        if (failure) return { ...report, status: "failed", ...failure };
+      }
     } catch { return { ...report, status: "error", summary: "代码快照无法校验" }; }
     const ids = new Set(), resolvedCases = new Map<string, { input?: unknown; mocks?: { capability: string; args: JsonValue; value: JsonValue }[]; assertions: { path: string; value: JsonValue }[]; fixtures?: (FixtureMetadata & { field: string })[] }>(), fixtureBudget = { bytes: 0 };
     for (const item of cases) {

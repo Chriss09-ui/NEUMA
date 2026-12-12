@@ -31,8 +31,6 @@ import { createPlatformSnapshot } from "../../src/architecture/platform-contract
 import { sufficientPreflight } from "../helpers/consultation.mjs";
 import { createArchitectureStageSessionFactory } from "../helpers/architecture-stages.mjs";
 import type { ArchitectureBlueprint, ArchitectureModule } from "../../src/contracts/architecture-stages.mjs";
-import type { TestJson } from "../../src/contracts/development.mjs";
-import type { AcceptanceLedger } from "../../src/contracts/verification.mjs";
 import type { RequirementDraft } from "../../public/ui-types.js";
 import type { DevelopmentRecord } from "../../src/contracts/storage.mjs";
 
@@ -778,7 +776,7 @@ test("真实host-business失败进入原开发修复，旧版保留，修改后�
 
 test("真实宿主错误未修复时耗尽原修复预算也不激活，旧活动版仍可真实执行", { timeout: 30000 }, async (t) => {
   const f = await fixture(t); if (!f) return;
-  const old = f.result.agent!.developmentRef, attempts: ({ delivery: string; summary: string; repair?: never; }|{ delivery: string; summary: string; repair: { status: string; summary: string; results: ({ status: string; exitCode: number|null; stdout: string; stderr: string; reason?: string; output?: unknown; caseId: string; input: TestJson; }|{ status: string; caseId: string; input: TestJson; })[]; }; }|{ runtimeCheck: { status: string; codeHash: string; checkedAt: string; }; acceptanceLedger?: AcceptanceLedger; delivery: string; summary: string; repair?: never; })[] = [];
+  const old = f.result.agent!.developmentRef, attempts: Awaited<ReturnType<PrototypeAgents["activateDevelopment"]>>[] = [];
   f.state.sourceForTask = () => hostFault;
   const activate = f.agents.activateDevelopment.bind(f.agents);
   f.agents.activateDevelopment = async (...args) => { const value = await activate(...args); attempts.push(value); return value; };

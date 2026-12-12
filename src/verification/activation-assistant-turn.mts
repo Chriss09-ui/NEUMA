@@ -4,14 +4,15 @@ import { InputError } from "../requirements/core.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 
 export const ASSISTANT_TIMEOUT_MS = 45_000;
+export class CandidateAssistantMismatch extends InputError {}
 export type CandidateSessionFactory = (options: Pick<ExecutionOptions, "cwd" | "dataDir" | "customTools" | "onModelCall">) => Promise<ExecutionSession>;
 
 export async function runCandidateAssistant(application: ApplicationService, id: string, prompt: string, envelope: unknown,
-  directory: string, openSession: CandidateSessionFactory, signal: AbortSignal) {
+  directory: string, openSession: CandidateSessionFactory, signal: AbortSignal, candidateActionFailed: () => boolean) {
   signal.throwIfAborted();
   const { context, prompt: pageContext } = await application.conversationContext(id, envelope);
   if (!context || ![context.snapshot.title, context.snapshot.summary, context.snapshot.viewId].some(text => text.trim()))
-    throw new InputError("候选页面尚未发布当前视图快照，请由页面调用 assistant.setContext。");
+    throw new CandidateAssistantMismatch("候选页面尚未发布当前视图快照，请由页面调用 assistant.setContext。");
   const workspace = await application.agents.storage.directory(id, "workspace", { create: true });
   const tools = await application.tools({ id }, { workspaceRoot: workspace, allowNetwork: () => false, getApplicationContext: () => context });
   let requests = 0, actions = 0;
@@ -39,9 +40,15 @@ export async function runCandidateAssistant(application: ApplicationService, id:
     if (requests > 2 || actions > 1 || session.messages?.some(row => row.isError || row.stopReason === "error" || row.stopReason === "aborted")
       || last && last.stopReason !== "stop") throw new InputError("候选助手的模型或动作调用报错，或未正常结束本轮回复。");
     const reply = session.getLastAssistantText?.()?.trim();
-    if (!reply || !/[\p{L}\p{N}]/u.test(reply)) throw new InputError("候选助手未返回有内容的回复。");
+    if (!reply || !/[\p{L}\p{N}]/u.test(reply)) {
+      if (last?.stopReason !== "stop") throw new InputError("候选助手的模型未返回完整回执。");
+      throw new CandidateAssistantMismatch("候选助手未返回有内容的回复。");
+    }
     const tasks = (await application.store.list(id)).filter(task => task.source.kind === "conversation");
-    if (tasks.some(task => task.status !== "completed")) throw new InputError("候选助手发起的应用动作没有成功完成。");
+    if (tasks.some(task => task.status !== "completed")) {
+      if (candidateActionFailed()) throw new CandidateAssistantMismatch("候选助手发起的应用动作执行失败。");
+      throw new InputError("候选助手发起的应用动作没有成功完成。");
+    }
     const task = tasks[0], binding = objectFields(task?.source.applicationContext);
     return { reply, instanceId: context.instanceId, deliveryVersion: context.deliveryVersion, revision: context.revision,
       viewId: context.snapshot.viewId, modelRequests: requests, ...(task && binding.instanceId === context.instanceId

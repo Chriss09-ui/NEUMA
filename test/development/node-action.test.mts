@@ -172,3 +172,32 @@ test("backend task verification permits future page files, while integration req
   const integration = await callFixture(executor.verify, executor, [{ ...input, runtime: "node-action", application, cases }]);
   assert.equal(integration.status, "failed"); assert.match(integration.summary, /清单/);
 });
+
+test("托管页面只检查清单 HTML，指出原生提交控件的文件与行号", async t => {
+  const executor = await native(t); if (!executor) return;
+  const input = await fixture(t, "export const actions={async analyze(){return {text:'ok'}}}", { page: true });
+  const path = "ui/filter.html";
+  await mkdir(join(input.codeDir, "ui"));
+  await writeFile(join(input.codeDir, "download.html"), "<form><button>下载</button></form>");
+  const page = { entrypoint: "index.html", resources: ["index.html", path].map(path => ({ path, sha256: "" })) };
+  const cases = [{ id: "backend", acceptanceId: "check", actionId: "analyze", input: '{"url":"demo"}', mocks: [], assertions: [{ path: "text", expectedJson: '"ok"' }] }];
+  const verify = async (html: string) => {
+    await writeFile(join(input.codeDir, path), html);
+    return executor.verify({ ...input, runtime: "node-action", snapshot: await inspectDevelopmentCode(input.codeDir), application: { ...manifest(), page }, cases });
+  };
+  const safe = [
+    "<!-- <form><button>注释</button> -->",
+    "<script>const sample = '<button type=submit>'</script><style>p:before{content:'<button type=submit>'}</style>",
+    "<form id='filters'><input onkeydown=\"if(event.key==='Enter'){event.preventDefault();apply()}\">",
+    "<button title='示例 > <input type=submit>' type=button onclick='apply()'>应用</button></form>",
+    "<button>返回</button><input type=image>",
+  ].join("\r\n");
+  const good = await verify(safe);
+  assert.equal(good.status, "passed", good.summary);
+  const bad = await verify(safe + "\n<BUTTON TYPE='submit'>提交</BUTTON>\n<form><button\n class='primary'>提交</button></form>"
+    + "\n<button form=filters>应用</button>\n<input form=filters TYPE=IMAGE>\n<form><input type=submit></form>"
+    + "\n<button form=filters>提交</button>".repeat(4));
+  assert.equal(bad.status, "failed");
+  for (const line of [6, 7, 9, 10, 11]) assert.ok(bad.summary.includes(path + ":" + line), bad.summary);
+  assert.deepEqual(bad.pageResourceIssues, [{ path, lines: [6, 7, 9, 10, 11, 12, 13, 14, 15] }]);
+});

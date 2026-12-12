@@ -3,6 +3,7 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import type { DevelopmentPlan, DevelopmentReview } from "../../src/contracts/development.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
+import { pageReviewGuide } from "../../src/development/development-prompts.mjs";
 import { developmentCaseFacts } from "../../src/development/development-case-facts.mjs";
 import { developmentJudgmentStateV4, developmentJudgmentStateV5, developmentJudgmentStateV6, type JudgmentPayload, type JudgmentScope } from "../../src/development/development-judgment-materials.mjs";
 import { judgeDevelopmentReview, type DevelopmentJudgmentCheckpoint } from "../../src/development/development-review-judgment.mjs";
@@ -12,6 +13,11 @@ import { developmentArchitecture, developmentIssue, developmentJevResponse, deve
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 
 type Issue = DevelopmentReview["issues"][number];
+test("JEV v7 对冻结页面的规划、任务及整合复核继续使用原文", () => {
+  const hash = (mode: string) => createHash("sha256").update(pageReviewGuide(mode)).digest("hex");
+  assert.equal(hash("plan"), "bffb5ee960f8250fab2412944c5a6a862bc45810242a98fe1f0410913b4712fe");
+  for (const mode of ["task", "integration"]) assert.equal(hash(mode), "f7af6a46a2c910cd95141142131e5e15d85084a489139352e94799ed5a37d6ee");
+});
 function materialsFixture() {
   const architecture = developmentArchitecture(), base = developmentPlan(architecture);
   const plan: DevelopmentPlan = { ...base, schemaVersion: 2, runtime: "node-action", application: {

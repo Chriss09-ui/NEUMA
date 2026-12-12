@@ -35,13 +35,13 @@ export function pageAcceptanceIssues(page: unknown, actions: unknown, assistantE
   if (!isPlainRecord(page)) return issues;
   const steps = page.browserChecks;
   if (steps === undefined || Array.isArray(steps) && !steps.length)
-    issues.push({ field: "browserChecks", reason: "core_checks_missing", remedy: '填写 browserChecks，至少一次核心交互和随后的结果断言，如 [{"kind":"click","selector":"#apply"},{"kind":"assert-text","selector":"#result","value":"已更新"}]。' });
+    issues.push({ field: "browserChecks", reason: "core_checks_missing", remedy: '填写 browserChecks，至少一次核心交互和随后的结果断言，如 [{"kind":"click","selector":"#apply"},{"kind":"assert-text","selector":"#result","value":"待发货订单 3 笔"}]。' });
   else if (!validBrowserChecks(steps))
     issues.push({ field: "browserChecks", reason: "core_checks_invalid", remedy: "按 browserChecks 公开步骤填写，click/fill/range 使用 selector，action 使用 actionId 和 input；文本断言使用 selector 和 value。" });
   else {
     const first = steps.findIndex(interaction);
     if (first < 0) issues.push({ field: "browserChecks", reason: "interaction_missing", remedy: '缺少真实交互，在结果断言前加入 click、fill、range 或 action，如 {"kind":"click","selector":"#apply"}。' });
-    if (!steps.slice(first + 1).some(result)) issues.push({ field: "browserChecks", reason: "result_assertion_missing", remedy: '缺少交互后的可观察结果，加入 assert-visible、assert-hidden、assert-text 或 assert-changed，如 {"kind":"assert-text","selector":"#result","value":"已更新"}。' });
+    if (!steps.slice(first + 1).some(result)) issues.push({ field: "browserChecks", reason: "result_assertion_missing", remedy: '缺少交互后的可观察结果，加入 assert-visible、assert-hidden、assert-text 或 assert-changed，如 {"kind":"assert-text","selector":"#result","value":"待发货订单 3 笔"}。' });
   }
   const check = page.assistantCheck;
   if (assistantEnabled === true && check === undefined)

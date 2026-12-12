@@ -13,9 +13,11 @@ import { ApplicationTaskStore } from "../applications/task-store.mjs";
 import { routeApplication } from "../applications/application-api.mjs";
 import { readJson, sendJson } from "../runtime/http-json.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { ASSISTANT_TIMEOUT_MS, runCandidateAssistant, type CandidateSessionFactory } from "./activation-assistant-turn.mjs";
+import { ASSISTANT_TIMEOUT_MS, CandidateAssistantMismatch, runCandidateAssistant, type CandidateSessionFactory } from "./activation-assistant-turn.mjs";
 import { verificationServiceManager } from "./activation-business-verification.mjs";
 import type { ManagedServiceManager } from "../services/managed-service-manager.mjs";
+import type { ServiceResult } from "../services/service-port.mjs";
+import { repairableDevelopmentResult } from "../development/development-failures.mjs";
 
 export interface CandidateBrowserRuntime {
   candidate: ApplicationDescriptor; packageId: string; signal: AbortSignal;
@@ -35,18 +37,31 @@ export async function browserHostModule(path: string) {
 }
 
 export async function withCandidateBrowserHost<T>({ candidate, signal, executor, services, fileHost, openAssistantSession }: CandidateBrowserRuntime,
-  visit: (host: BrowserHost) => Promise<T>): Promise<T> {
+  visit: (host: BrowserHost & { readonly runtimeUnavailable: boolean }) => Promise<T>): Promise<T> {
   signal.throwIfAborted();
   const id = candidate.agent.id, directory = await mkdtemp(join(tmpdir(), "neuma-activation-page-"));
   const storage = new AgentStorage({ dataDir: directory }), store = new ApplicationTaskStore({ storage });
   const materials = new MaterialStore({ storage });
   const manager = candidate.manifest.runtime === "managed-service" ? verificationServiceManager(services, join(directory, "services")) : null;
+  let runtimeUnavailable = false, candidateActionFailed = false;
+  // Application tasks expose a generic failure to the frame. Keep the isolated runner's own status for attribution.
+  async function observeAction(run: () => Promise<ServiceResult>) {
+    try {
+      const result = await run();
+      if (result.status !== "passed") {
+        if (repairableDevelopmentResult({ ...result })) candidateActionFailed = true;
+        else runtimeUnavailable = true;
+      }
+      return result;
+    } catch (error) { runtimeUnavailable = true; throw error; }
+  }
   const application = new ApplicationService({ store, agents: { candidate, ready: storage.ready, storage,
-    connections: new AgentConnectionStore({ storage }), scheduler: new AgentScheduler(), development: { executor },
-    services: { run: options => {
+    connections: new AgentConnectionStore({ storage }), scheduler: new AgentScheduler(),
+    development: { executor: { runAction: options => observeAction(() => executor.runAction!(options)) } },
+    services: { run: options => observeAction(() => {
       if (!manager) throw new InputError("候选服务运行环境不可用");
       return manager.run(options);
-    } },
+    }) },
     applicationCapabilities: async ({ check, signal: taskSignal }) => {
       const files = fileHost({ workspaceRoot: await storage.directory(id, "workspace", { create: true }) });
       const state = { kind: "business", scope: "private", stateVersion: candidate.manifest.stateVersion };
@@ -87,12 +102,14 @@ export async function withCandidateBrowserHost<T>({ candidate, signal, executor,
           let stop: () => void;
           const stopped = new Promise<never>((_, reject) => { stop = () => reject(turnSignal.reason); });
           turnSignal.addEventListener("abort", stop!, { once: true });
-          const running = runCandidateAssistant(application, id, check.prompt, body.applicationContext, directory, openAssistantSession, turnSignal);
+          candidateActionFailed = false;
+          const running = runCandidateAssistant(application, id, check.prompt, body.applicationContext, directory, openAssistantSession, turnSignal, () => candidateActionFailed);
           turn = Promise.race([running, stopped]).finally(() => turnSignal.removeEventListener("abort", stop));
           try { return sendJson(response, 200, await turn); }
           catch (error) {
-            if (deadline.aborted) throw new InputError("候选助手在 45 秒内未完成一轮对话。");
-            throw error instanceof InputError ? error : new InputError("候选助手未能完成本轮模型回复，请检查工作模型和动作回执。");
+            const message = deadline.aborted ? "候选助手在 45 秒内未完成一轮对话。"
+              : error instanceof InputError ? error.message : "候选助手未能完成本轮模型回复，请检查工作模型和动作回执。";
+            return sendJson(response, !turnSignal.aborted && error instanceof CandidateAssistantMismatch ? 422 : 503, { error: message });
           }
         }
         const base = "/api/agents/" + id;
@@ -113,7 +130,7 @@ export async function withCandidateBrowserHost<T>({ candidate, signal, executor,
     await new Promise<void>((done, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", done); });
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     instance = await application.open(id, origin, signal);
-    return await visit({ url: origin + "/" + session, frameUrl: instance.url, instanceId: instance.instanceId });
+    return await visit({ url: origin + "/" + session, frameUrl: instance.url, instanceId: instance.instanceId, get runtimeUnavailable() { return runtimeUnavailable; } });
   } finally {
     lifetime.abort();
     try {

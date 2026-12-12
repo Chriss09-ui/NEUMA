@@ -28,9 +28,12 @@ export function startJourneyModel(scenario: JourneyScenario) {
     <label>复盘备注 <input id="note" oninput="document.getElementById('echoNote').textContent=this.value"></label><output id="echoNote"></output>
     <label>展示比例 <input type="range" id="scale" min="10" max="90" value="30" oninput="document.getElementById('bar').setAttribute('width',this.value)"></label>
     <svg id="plot" aria-label="展示比例" width="100" height="20"><rect id="bar" width="30" height="20" fill="#2b6149"/></svg></section>`;
-  return startDashboardApplicationModel({ html: DASHBOARD_APPLICATION_HTML.replace('<section class="insight">', controls + '<section class="insight">'), browserChecks: scenario.browserChecks, async respond(body: FixtureChatRequest, names): Promise<FixtureReply | undefined> {
+  return startDashboardApplicationModel({ imageInput: true, html: DASHBOARD_APPLICATION_HTML.replace('<section class="insight">', controls + '<section class="insight">'), browserChecks: scenario.browserChecks, async respond(body: FixtureChatRequest, names): Promise<FixtureReply | undefined> {
     const system = fixtureText(body.messages[0]?.content);
-    const first = fixtureText(body.messages.find(message => message.role === "user")?.content);
+    const content = body.messages.find(message => message.role === "user")?.content;
+    const first = fixtureText(content);
+    if (!names.length && Array.isArray(content) && content.some(part => part.type === "image_url"
+      && String(objectFields(part.image_url).url).startsWith("data:image/png;base64,iVBOR"))) return { reply: '{"verdict":"pass"}' };
     if (!body.stream) {
       if (system.includes("需求实现审查者")) return { name: "preflight", json: await sufficientPreflight() };
       const payload = fixtureJsonObject(first);

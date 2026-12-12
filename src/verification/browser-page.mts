@@ -27,6 +27,7 @@ export type BrowserPageOptions = ({ browser: BrowserSelection; browserPath?: nev
   beforeNavigate?: (page: Page) => Promise<void>;
   screenshotPath?: string;
   screenshotOnFailureOnly?: boolean;
+  checksFailed?: () => boolean;
   signal?: AbortSignal;
   failFast?: boolean;
 };
@@ -99,7 +100,7 @@ export async function runBrowserPage<T = void>(url: string, options: BrowserPage
         Math.max(1, timeoutMs - (performance.now() - sessionStarted) - 3500)) : undefined;
       try {
         const value = await Promise.race([failure, visit()]);
-        completed = true;
+        completed = !options.checksFailed?.();
         if (value !== undefined) report.result = value;
       } finally {
         options.signal?.removeEventListener("abort", abort);
@@ -115,6 +116,6 @@ export async function runBrowserPage<T = void>(url: string, options: BrowserPage
     });
   } catch (error) { report.runError = error instanceof Error ? error.message : String(error); }
   report.elapsedMs = Math.round(performance.now() - started);
-  report.ok = report.runError === undefined && ![report.pageErrors, report.consoleErrors, report.requestFailures, report.httpErrors].some(items => items.length);
+  report.ok = report.runError === undefined && !options.checksFailed?.() && ![report.pageErrors, report.consoleErrors, report.requestFailures, report.httpErrors].some(items => items.length);
   return report;
 }

@@ -1,11 +1,162 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import sharp from "sharp";
 import type { AssistantCheck, BrowserCheck } from "../../src/contracts/application.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import { DASHBOARD_APPLICATION_HTML as dashboard, DASHBOARD_AGENT_ID as id, startDashboardApplicationFixture } from "../helpers/dashboard-application-fixture.mjs";
+import { candidateChecks, inspectFrameChecks } from "../../src/verification/browser-page-checks.mjs";
+import { runBrowserPage } from "../../src/verification/browser-page.mjs";
+import { reviewActivationScreenshots } from "../../src/verification/activation-visual-review.mjs";
+import { hashValue } from "../../src/development/development-contract.mjs";
+import { DASHBOARD_APPLICATION_HTML as dashboard, DASHBOARD_AGENT_ID as id, dashboardApplicationDraft, startDashboardApplicationFixture } from "../helpers/dashboard-application-fixture.mjs";
 import { testBrowser } from "../helpers/browser.mjs";
+import { fixtureText, type FixtureChatRequest } from "../helpers/http-model.mjs";
+
+const click = (selector: string): BrowserCheck => ({ kind: "click", selector });
+const range = (value: number): BrowserCheck => ({ kind: "range", selector: "#scale", value });
+const changed: BrowserCheck = { kind: "assert-changed", selector: "#plot" };
+test("截图复核一次请求内区分图片能力、传输错误和证据不足", async () => {
+  const png = fileURLToPath(new URL("../../public/assets/brand/neuma-mark.png", import.meta.url));
+  const target = { model: "fixture", chatUrl: "http://127.0.0.1/v1/chat/completions" };
+  const config = { ...target, llmConfigured: true, modelProfile: { schemaVersion: 1, target, api: "openai-completions",
+    input: ["text", "image"], contextWindow: 16_384, maxOutputTokens: 2048, reasoning: false } };
+  const outcomes = { unsupported: { status: "not_run", reason: "vision_unsupported" }, network: { status: "unavailable", reason: "model_error" },
+    retry: { status: "unavailable", reason: "model_error" }, scope: { status: "inconclusive" } };
+  for (const [mode, outcome] of Object.entries(outcomes)) {
+    let sent = 0;
+    const report = await reviewActivationScreenshots({ resolveModel: async () => ({ config }), sessionFactory: options => {
+      assert.equal(options.sessionStorage, undefined);
+      return { async prompt() {
+        await options.onModelCall!(); sent++;
+        if (mode === "network") throw new Error("ECONNRESET");
+        if (mode === "retry") { await options.onModelCall!(); sent++; }
+      }, messages: [mode === "unsupported" ? { role: "assistant", stopReason: "error", errorMessage: "This model does not support image input" }
+        : { role: "assistant", stopReason: "stop" }], getLastAssistantText: () => '{"verdict":"inconclusive"}', abort() {}, dispose() {} };
+    } }, dashboardApplicationDraft(), { entrypoint: "ui/index.html", resources: [] }, [png], dirname(png), new AbortController().signal);
+    assert.deepEqual(report, { ...outcome, screenshots: [png] }, mode); assert.equal(sent, 1);
+  }
+});
+
+const drawingCases: { name: string; hidden?: boolean; steps: BrowserCheck[]; failure?: RegExp }[] = [
+  { name: "点击显示 SVG 后，滑块有了可比较的画面", hidden: true, steps: [click("#show"), range(1), changed] },
+  { name: "连续操作中第一次已改变画面，第二次无效果", steps: [range(1), click("#noop"), changed] },
+  { name: "两段操作先改变再还原画面", steps: [range(1), changed, range(0), changed] },
+  { name: "第二段无效果时不能沿用第一段的变化", steps: [range(1), changed, click("#noop"), changed], failure: /可见但绘制未变/ },
+  { name: "新段只显示目标，不能借用旧段的基线", steps: [range(1), changed, click("#hide"),
+    { kind: "assert-hidden", selector: "#plot" }, click("#show"), changed], failure: /缺少操作前可见基线/ },
+  { name: "首个动作前的断言缺基线", steps: [changed], failure: /缺少操作前可见基线/ },
+  { name: "连续断言各自需要新的绘制变化", steps: [range(1), changed, changed], failure: /可见但绘制未变/ },
+  { name: "重绘期间目标暂时隐藏后可继续验收", steps: [click("#redraw"), changed] },
+  { name: "有基线但目标已移除时报告最终不可见", steps: [click("#remove"), changed], failure: /最终不可见.*未挂载/ },
+];
+
+for (const { name, hidden, steps, failure } of drawingCases) test("assert-changed " + name, async t => {
+  const browser = await testBrowser(t); if (!browser) return;
+  const checks = candidateChecks(steps);
+  const report = await runBrowserPage("about:blank", { browser }, async page => {
+    await page.setContent(`<main><svg id="plot" width="40" height="20" style="display:${hidden ? "none" : "block"}">
+      <rect width="40" height="20"/></svg>
+      <input id="scale" type="range" min="0" max="1" value="0" oninput="plot.style.fill=this.value==='1'?'blue':'black'">
+      <button id="show" onclick="plot.style.display='block'">显示</button><button id="noop">保持</button>
+      <button id="hide" onclick="plot.style.display='none'">隐藏</button><button id="remove" onclick="plot.remove()">移除</button>
+      <button id="redraw" onclick="plot.style.display='none'; setTimeout(() => { plot.style.fill='blue'; plot.style.display='block' }, 350)">重绘</button>
+    </main>`);
+    await inspectFrameChecks(page.mainFrame(), steps, checks);
+  });
+  const changes = checks.filter(row => row.kind === "assert-changed");
+  if (failure) {
+    const last = changes.pop()!;
+    assert.equal(last.status, "failed", report.runError);
+    assert.match(last.detail ?? "", failure);
+  }
+  assert.equal(report.ok, !failure, report.runError);
+  for (const row of changes) assert.equal(row.status, "passed", row.detail);
+});
+
+test("看板通过机械检查后，截图中的空白遮层退回开发；新快照复核通过才激活", { timeout: 180_000 }, async t => {
+  if (!await testBrowser(t)) return;
+  const defect = { screenshot: 1, expected: "全年收入和访问人数可见", observed: "整个看板被白色遮层覆盖", remedy: "移除覆盖看板的空白层" };
+  const imagesSent: string[][] = [], handoffs: string[] = [];
+  const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  let invalid = false;
+  const page = { imageInput: true, assistantCheck: { prompt: "解释当前指标。" },
+    html: dashboard.replace("</main>", '<div style="position:fixed;inset:0;background:white;z-index:9999;pointer-events:none"></div></main>'),
+    async respond(body: FixtureChatRequest, tools: string[]) {
+      const content = body.messages.find(row => row.role === "user")?.content;
+      if (Array.isArray(content) && content.some(part => part.type === "image_url")) {
+        assert.deepEqual(tools, []);
+        assert.match(fixtureText(content), /全年/);
+        const pngs = content.filter(part => part.type === "image_url").map(part => {
+          const url = String(objectFields(part.image_url).url);
+          assert.ok(url.startsWith("data:image/png;base64,iVBOR"));
+          return Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
+        });
+        imagesSent.push(pngs.map(hash));
+        if (invalid) return { reply: JSON.stringify({ verdict: "fail", defects: [{ ...defect, screenshot: 99 }] }) };
+        const stats = await sharp(pngs[0]).stats();
+        const blank = stats.channels.slice(0, 3).every(channel => channel.min === 255);
+        return { reply: JSON.stringify(blank ? { verdict: "fail", defects: [defect] } : { verdict: "pass" }) };
+      }
+      if (tools.includes("submit_development_work") && !body.messages.some(row => row.role === "tool")) {
+        const payload = JSON.parse(fixtureText(content));
+        if (String(payload.task.id).startsWith("integration_")) {
+          handoffs.push(JSON.stringify(payload.feedback));
+          page.html = dashboard;
+        }
+      }
+    } };
+  const f = await startDashboardApplicationFixture({ page });
+  t.after(f.close);
+  const active = await f.agents.requireAgent(id), record = (await f.agents.readDevelopmentRun(active.developmentRef!.id))!;
+  const budget = f.agents.development.limits.integrationRepairs;
+  assert.equal(record.budgets.integrationRepairs, budget - 1);
+  assert.deepEqual(record.deliveries.map(row => row.status), ["defective", "activated"]);
+  const reports = await Promise.all(record.deliveries.map(async row => JSON.parse(await readFile(String(objectFields(row.runtimeCheck).reportPath), "utf8"))));
+  const [before, after] = reports;
+  assert.deepEqual(before.visualReview.defects, [defect]);
+  assert.deepEqual(before.checks.filter((row: { status: string }) => row.status !== "passed"), []);
+  for (const key of ["pageErrors", "consoleErrors", "requestFailures", "httpErrors"]) assert.deepEqual(before[key], []);
+  assert.equal(before.visualReview.status, "failed"); assert.equal(before.browserVerified, false);
+  assert.equal(after.visualReview.status, "passed"); assert.equal(after.browserVerified, true);
+  assert.equal(after.codeHash, active.developmentRef!.codeHash); assert.notEqual(after.codeHash, before.codeHash);
+  assert.equal((await f.agents.deliveryHistory(id))[0]?.browserEvidenceId, after.evidenceId);
+  const failure = record.reports.flatMap(row => row.results).find(row => row.caseId === "host_browser")!;
+  assert.equal(failure.snapshotHash, before.codeHash); assert.equal(failure.deliveryVersion, before.deliveryVersion);
+  assert.equal(failure.evidenceId, before.evidenceId); assert.deepEqual(failure.visualDefects, [defect]);
+  assert.equal(handoffs.length, 1);
+  for (const fact of [before.evidenceId, before.deliveryVersion, ...Object.values(defect).slice(1)]) assert.ok(handoffs[0]!.includes(String(fact)), String(fact));
+  assert.deepEqual(imagesSent, await Promise.all(reports.map(async report =>
+    [hash(await readFile(report.screenshots[0]))]))); // Both read-only assistant turns leave the pixels unchanged.
+
+  invalid = true;
+  const develop = async () => {
+    const result = await f.agents.develop(id);
+    const run = (await f.agents.readDevelopmentRun(result.development!.id))!;
+    assert.equal(run.budgets.integrationRepairs, budget);
+    assert.deepEqual(run.deliveries.map(row => row.status), ["activated"]);
+    const report = JSON.parse(await readFile(String(objectFields(run.runtimeCheck).reportPath), "utf8"));
+    assert.equal(report.candidateFailure, undefined);
+    return report.visualReview;
+  };
+  const invalidReply = await develop();
+  assert.equal(invalidReply.status, "unavailable"); assert.equal(invalidReply.reason, "invalid_response");
+
+  const factory = f.agents.sessionFactory;
+  let calls = 0, aborted = false, disposed = false;
+  f.agents.sessionFactory = options => options.customTools?.length === 0 ? {
+    async prompt(_text, attachments) {
+      assert.ok(attachments?.images?.length); await options.onModelCall?.(); calls++;
+      return new Promise<never>(() => {}); // A stalled provider can ignore cancellation.
+    },
+    abort() { aborted = true; }, dispose() { disposed = true; },
+  } : factory(options);
+  const timeout = await develop();
+  assert.equal(timeout.status, "unavailable"); assert.equal(timeout.reason, "timeout");
+  assert.equal(calls, 1); assert.ok(aborted && disposed);
+});
 
 test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏览器资源错误分别拦住新版", { timeout: 120_000 }, async t => {
   if (!await testBrowser(t)) return;
@@ -38,6 +189,9 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
   };
   const good = await evidence(active.developmentRef!.id);
   assert.equal(good.report.browserVerified, true);
+  assert.equal(good.report.screenshots.length, 2);
+  assert.deepEqual(good.report.visualReview, { status: "not_run", reason: "vision_unsupported", screenshots: good.report.screenshots });
+  assert.equal(good.record.budgets.integrationRepairs, f.agents.development.limits.integrationRepairs);
   assert.equal(history[0]?.browserEvidenceId, good.report.evidenceId);
   assert.ok(good.report.checks.every((row: {status: string}) => row.status === "passed"));
   const observation = (kind: string) => good.report.checks.find((row: {kind: string}) => row.kind === kind).observed;
@@ -95,9 +249,19 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
   const qa = await f.agents.develop(id);
   const answer = await evidence(qa.development!.id);
   assert.equal(answer.report.browserVerified, true, answer.report.summary);
+  assert.equal(answer.report.screenshots.length, 1, "问答后画面相同，只保留一张 PNG");
   const reply = answer.report.checks.find((row: { kind: string }) => row.kind === "助手回复");
   assert.match(reply.observed.reply, /全年.*1468000/);
   assert.equal(reply.observed.modelRequests, 1);
   assert.deepEqual(await f.agents.applications.store.list(id), []);
   assert.deepEqual((await f.agents.library.listConversations(id)).conversations, []);
+  const legacy = structuredClone(answer.record);
+  delete legacy.package!.pageAcceptanceVersion;
+  for (const app of [legacy.plan!.application!, legacy.package!.application!]) delete app.page!.assistantCheck;
+  legacy.planHash = legacy.package!.planHash = hashValue(legacy.plan);
+  const single = await f.agents.activateDevelopment(legacy, AbortSignal.timeout(20_000));
+  assert.equal(single.delivery, "ready");
+  const withoutAssistant = JSON.parse(await readFile(String(objectFields(single.runtimeCheck).reportPath), "utf8"));
+  assert.equal(withoutAssistant.screenshots.length, 1);
+  assert.equal(withoutAssistant.checks.some((row: { kind: string }) => row.kind === "助手回复"), false);
 });

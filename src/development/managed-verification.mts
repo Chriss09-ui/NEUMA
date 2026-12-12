@@ -14,11 +14,12 @@ export interface ManagedVerificationRunner {
 }
 interface ManagedCaseResult { caseId: string; status: string; reason: string | undefined; [key: string]: unknown }
 interface ManagedVerificationReport { status: string; codeHash: string | null; results: ManagedCaseResult[]; stateful: boolean; evidenceMode: string;
-  connectionVerified: boolean; browserVerified: boolean; pageResourcesChecked: boolean; servicePrepared: boolean; summary: string | undefined; reason?: string;
+  connectionVerified: boolean; browserVerified: boolean; pageResourcesChecked: boolean; pageResourceIssues?: PageResourceFormIssue[]; servicePrepared: boolean; summary: string | undefined; reason?: string;
   runtime?: { language: string; host: string; manifestHash: string } }
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { inspectDevelopmentCode } from "./development-workspace.mjs";
+import { pageResourceFormFailure, type PageResourceFormIssue } from "./page-resource-forms.mjs";
 import { validateApplicationManifest, validateActionInput, validateActionOutput } from "../applications/application-contract.mjs";
 import { hashServiceManifest } from "../services/service-contract.mjs";
 import { WorkflowController } from "../services/workflow-controller.mjs";
@@ -51,9 +52,14 @@ export async function verifyManagedApplication({ services, executor, agentId, sn
     validateApplicationManifest(applicationInput, { ...(validateResources ? { snapshot } : {}), allowUnverified: true });
     if (objectFields(applicationInput).runtime !== "managed-service") throw new Error("invalid_service_application");
     application = applicationInput as DevelopmentApplication & { service: DevelopmentService };
-    if (!snapshot || (await inspectDevelopmentCode(snapshot.path)).hash !== snapshot.hash) throw new Error("snapshot_changed");
+    const code = snapshot && await inspectDevelopmentCode(snapshot.path);
+    if (!code || code.hash !== snapshot.hash) throw new Error("snapshot_changed");
     if (!Array.isArray(cases) || !cases.length || cases.length > 200
       || new Set(cases.map((item) => item.id)).size !== cases.length) throw new Error("invalid_cases");
+    if (validateResources || cases.some(item => item.kind === "node-check")) {
+      const failure = pageResourceFormFailure(application.page, code.contents);
+      if (failure) return { ...report, status: "failed", ...failure };
+    }
     const resolvedCases = new Map<string, { input?: unknown; mocks?: { capability: string; args: JsonValue; value: JsonValue }[]; assertions: { path: string; value: JsonValue }[]; fixtures?: (FixtureMetadata & { field: string })[] }>(), fixtureBudget = { bytes: 0 };
     for (const item of cases) {
       if (item.kind !== undefined && !["action", "node-check", "input-rejection"].includes(item.kind)) throw new Error("invalid_case_kind");

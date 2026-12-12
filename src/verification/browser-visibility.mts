@@ -1,8 +1,9 @@
 /// <reference lib="dom" />
-import type { Locator } from "playwright-core";
+import type { ElementHandle, Locator } from "playwright-core";
 
 // 此函数在目标 frame 的浏览器环境执行，所有依赖均来自该 document。
-function rendered(element: Element): boolean {
+function rendered(element: Node): boolean {
+  if (!(element instanceof Element)) return false;
   function styled(node: Element): boolean {
     const { visibility } = getComputedStyle(node);
     if (visibility === "hidden" || visibility === "collapse") return false;
@@ -37,21 +38,24 @@ function rendered(element: Element): boolean {
   });
 }
 
+export async function isRenderedElementVisible(node: ElementHandle<Node>): Promise<boolean> {
+  if (!await node.evaluate(rendered)) return false;
+  // 跨源 frame 内的 computedStyle 看不到外层 iframe 或其祖先的透明度。
+  let frame = await node.ownerFrame();
+  while (frame?.parentFrame()) {
+    const embedding = await frame.frameElement();
+    try { if (!await embedding.evaluate(rendered)) return false; }
+    finally { await embedding.dispose(); }
+    frame = frame.parentFrame();
+  }
+  return true;
+}
+
 export async function isRenderedVisible(locator: Locator): Promise<boolean> {
   if (!await locator.count()) return false;
   const node = await locator.elementHandle();
-  try {
-    if (!await node.evaluate(rendered)) return false;
-    // 跨源 frame 内的 computedStyle 看不到外层 iframe 或其祖先的透明度。
-    let frame = await node.ownerFrame();
-    while (frame?.parentFrame()) {
-      const embedding = await frame.frameElement();
-      try { if (!await embedding.evaluate(rendered)) return false; }
-      finally { await embedding.dispose(); }
-      frame = frame.parentFrame();
-    }
-    return true;
-  } finally { await node.dispose(); }
+  try { return await isRenderedElementVisible(node); }
+  finally { await node.dispose(); }
 }
 
 export async function assertRenderedVisibility(locator: Locator, expected = true): Promise<void> {

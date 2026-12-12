@@ -1,5 +1,5 @@
 import { copyFile, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Page, Response } from "playwright-core";
 import { selectBrowser } from "../../src/verification/browser-discovery.mjs";
@@ -51,10 +51,20 @@ async function activationEvidence(data: string, dir: string, report: JourneyRepo
   if (raw.evidenceId !== check.evidenceId || raw.deliveryVersion !== check.deliveryVersion || raw.deliveryId !== development.id
     || raw.browserVerified !== check.browserVerified) throw new Error("验收报告和研发回执指向不同交付。");
   if (Array.isArray(raw.screenshots) && raw.screenshots.length) {
-    const target = join(dir, "activation.png");
-    await copyFile(source + ".png", target);
-    report.evidence.activationScreenshot = target;
-    raw.screenshots = [target];
+    const targets: string[] = [];
+    if (raw.screenshots.length > 2) throw new Error("候选截图数量无效。");
+    for (const [i, path] of raw.screenshots.entries()) {
+      const name = i ? "assistant.png" : "page.png";
+      const legacy = raw.screenshots.length === 1 && typeof path === "string" && basename(path) === check.evidenceId + ".png";
+      if (!legacy && (typeof path !== "string" || basename(path) !== name)) throw new Error("候选截图与验收阶段不符。");
+      const target = join(dir, i ? "activation-assistant.png" : "activation.png");
+      await copyFile(legacy ? source + ".png" : join(source, name), target);
+      targets.push(target);
+    }
+    report.evidence.activationScreenshot = targets[0]!;
+    report.evidence.activationScreenshots = targets;
+    raw.screenshots = targets;
+    if (raw.visualReview) fields(raw.visualReview).screenshots = targets;
   }
   report.observed.hostBrowserElapsedMs = raw.elapsedMs;
   report.evidence.activationReport = join(dir, "activation.json");

@@ -5,7 +5,7 @@ import type { Frame, Locator, Page } from "playwright-core";
 import type { AssistantCheck, BrowserAssertion, BrowserCheck } from "../contracts/application.mjs";
 import { safeDiagnosticText } from "../projects/project-diagnostics.mjs";
 import { ASSISTANT_TIMEOUT_MS, type runCandidateAssistant } from "./activation-assistant-turn.mjs";
-import { assertRenderedVisibility, isRenderedVisible } from "./browser-visibility.mjs";
+import { assertRenderedVisibility, isRenderedElementVisible, isRenderedVisible } from "./browser-visibility.mjs";
 import type { BrowserHost } from "./activation-browser-host.mjs";
 
 interface FrameBridge {
@@ -66,9 +66,27 @@ async function checkHidden(frame: Frame) {
   }
 }
 
+async function visiblePixels(target: Locator) {
+  // Take the current match without waiting for a mount. A redraw may replace it during the screenshot.
+  const matches = await target.elementHandles();
+  try {
+    if (matches.length > 1) throw new Error(`${target} 匹配到多个元素，无法确定绘制目标`);
+    const [node] = matches;
+    if (!node || !await isRenderedElementVisible(node)) return;
+    let png: Buffer;
+    try { png = await node.screenshot({ timeout, animations: "disabled" }); }
+    catch (error) {
+      if (!await isRenderedElementVisible(node)) return;
+      throw error;
+    }
+    if (await isRenderedElementVisible(node)) return createHash("sha256").update(png).digest("hex");
+  } finally { await Promise.all(matches.map(node => node.dispose())); }
+}
+
 async function pixels(target: Locator) {
-  await assertRenderedVisibility(target);
-  return createHash("sha256").update(await target.screenshot({ timeout, animations: "disabled" })).digest("hex");
+  const hash = await visiblePixels(target);
+  if (hash === undefined) throw new Error(`${target} 预期可见，实际不可见`);
+  return hash;
 }
 
 async function moveRange(target: Locator, value: number) {
@@ -114,7 +132,7 @@ async function runStep(frame: Frame, step: BrowserCheck, baselines: Map<string, 
     return { taskId, status: "completed" };
   }
   const target = frame.locator("css=" + step.selector);
-  if (step.kind !== "assert-hidden") await target.waitFor({ state: "attached", timeout });
+  if (step.kind !== "assert-hidden" && step.kind !== "assert-changed") await target.waitFor({ state: "attached", timeout });
   switch (step.kind) {
     case "click": await target.click({ timeout }); break;
     case "fill": await target.fill(step.value, { timeout }); break;
@@ -126,13 +144,22 @@ async function runStep(frame: Frame, step: BrowserCheck, baselines: Map<string, 
       await assertRenderedVisibility(target);
       break;
     case "assert-changed": {
-      const beforeSha256 = baselines.get(step.selector)!;
-      let afterSha256 = beforeSha256;
-      await until(async () => {
-        afterSha256 = await pixels(target);
-        return afterSha256 !== beforeSha256;
-      }, "操作后元素绘制未变化");
-      return { beforeSha256, afterSha256 };
+      const beforeSha256 = baselines.get(step.selector);
+      if (beforeSha256 === undefined) throw new Error(`${step.selector} 缺少操作前可见基线`);
+      const end = performance.now() + timeout;
+      for (;;) {
+        const afterSha256 = await visiblePixels(target);
+        if (afterSha256 !== undefined && afterSha256 !== beforeSha256) {
+          baselines.set(step.selector, afterSha256);
+          return { beforeSha256, afterSha256 };
+        }
+        if (performance.now() >= end) {
+          if (afterSha256 !== undefined) throw new Error(`${step.selector} 可见但绘制未变`);
+          const detail = await target.count() ? "元素已挂载但无可见绘制" : "元素未挂载";
+          throw new Error(`${step.selector} 最终不可见（${detail}）`);
+        }
+        await delay(80);
+      }
     }
   }
 }
@@ -155,7 +182,8 @@ export async function recordCheck(row: BrowserCheckResult, inspect: () => Promis
   finally { row.elapsedMs = Math.round(performance.now() - start); }
 }
 
-export async function inspectCandidatePage(page: Page, host: BrowserHost, stateVersion: number, steps: BrowserCheck[], rows: BrowserCheckResult[], assistant?: AssistantCheck) {
+export async function inspectCandidatePage(page: Page, host: BrowserHost, stateVersion: number, steps: BrowserCheck[], rows: BrowserCheckResult[],
+  assistant?: AssistantCheck, screenshots?: Buffer[]) {
   let frame: Frame;
   await recordCheck(rows[0]!, async () => {
     await page.locator("body[data-context-revision]").waitFor({ state: "attached", timeout });
@@ -176,7 +204,18 @@ export async function inspectCandidatePage(page: Page, host: BrowserHost, stateV
       contextRevision: Number(await page.locator("body").getAttribute("data-context-revision")) };
   });
   await inspectFrameChecks(frame!, steps, rows);
-  if (assistant) await inspectAssistant(page, frame!, host, assistant, rows.slice(3 + steps.length + Number(steps.length > 0)));
+  async function capture() {
+    if (!screenshots) return;
+    const png = await page.locator("iframe").screenshot({ type: "png", timeout, animations: "disabled",
+      style: "body[data-context-revision] > #candidate-assistant { visibility: hidden !important }" });
+    const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    if (!screenshots[0] || digest(screenshots[0]) !== digest(png)) screenshots.push(png);
+  }
+  await capture();
+  if (assistant) {
+    await inspectAssistant(page, frame!, host, assistant, rows.slice(3 + steps.length + Number(steps.length > 0)));
+    await capture();
+  }
 }
 
 async function beforeAssertion(frame: Frame, step: BrowserAssertion, baselines: Map<string, string>) {
@@ -202,6 +241,7 @@ async function inspectAssistant(page: Page, frame: Frame, host: BrowserHost, che
     return { received, unsubscribe };
   });
   try {
+    // Capture this turn's candidate view before opening the overlaid composer and sending the prompt.
     const baselines = new Map<string, string>(), alreadyMatched: boolean[] = [];
     for (const [i, step] of (check.expectPageChecks ?? []).entries()) {
       try { alreadyMatched.push(await beforeAssertion(frame, step, baselines)); }
@@ -258,21 +298,42 @@ async function inspectAssistant(page: Page, frame: Frame, host: BrowserHost, che
   } finally { await events.evaluate(observer => observer.unsubscribe()).catch(() => {}); await events.dispose(); }
 }
 
+const isInteraction = (step: BrowserCheck) => ["click", "fill", "range", "action"].includes(step.kind);
+
+function* interactionSegments(steps: BrowserCheck[]) {
+  let start = 0;
+  for (let index = 1; index < steps.length; index++) {
+    if (isInteraction(steps[index]!) && !isInteraction(steps[index - 1]!)) {
+      yield steps.slice(start, index);
+      start = index;
+    }
+  }
+  yield steps.slice(start);
+}
+
 export async function inspectFrameChecks(frame: Frame, steps: BrowserCheck[], rows: BrowserCheckResult[]) {
   await recordCheck(rows[1]!, () => until(() => visibleContent(frame), "页面主内容区未出现可见内容"));
   await recordCheck(rows[2]!, () => checkHidden(frame));
-  const baselines = new Map<string, string>();
-  for (const [index, step] of steps.entries()) {
-    if (step.kind === "assert-changed" && !baselines.has(step.selector)) {
-      try { baselines.set(step.selector, await pixels(frame.locator("css=" + step.selector))); }
-      catch (error) { await recordCheck(rows[index + 3]!, async () => { throw new Error("无法取得操作前绘制：" + checkError(error)); }); }
+  let index = 3;
+  for (const segment of interactionSegments(steps)) {
+    const targets = new Set(segment.flatMap(step => step.kind === "assert-changed" ? [step.selector] : []));
+    const baselines = new Map<string, string>();
+    for (const step of segment) {
+      const row = rows[index++]!;
+      await recordCheck(row, async () => {
+        if (isInteraction(step)) {
+          for (const selector of targets) {
+            if (baselines.has(selector)) continue;
+            const hash = await visiblePixels(frame.locator("css=" + selector));
+            if (hash !== undefined) baselines.set(selector, hash);
+          }
+        }
+        const observed = await runStep(frame, step, baselines);
+        if (observed) row.observed = observed;
+        await checkHidden(frame);
+      });
     }
   }
-  for (const [index, step] of steps.entries()) await recordCheck(rows[index + 3]!, async () => {
-    const observed = await runStep(frame, step, baselines);
-    if (observed) rows[index + 3]!.observed = observed;
-    await checkHidden(frame);
-  });
   if (steps.length) await recordCheck(rows[steps.length + 3]!, async () => {
     await until(() => visibleContent(frame), "交互后主内容不可见");
     await checkHidden(frame);

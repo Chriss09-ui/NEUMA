@@ -38,7 +38,7 @@ import { latestDevelopmentFailure, readHistoricalDevelopmentRun, savedDevelopmen
 import { supportedArchitectureVersion, requiresDevelopment, designHash } from "../architecture/architecture-contract.mjs";
 import { architectureDeliveryIssues } from "../architecture/architecture-stage-semantics.mjs";
 import { platformCapabilitySnapshotCompatible, createPlatformSnapshot } from "../architecture/platform-contract.mjs";
-import { DevelopmentController, developmentSummary } from "../development/development.mjs";
+import { DevelopmentController, developmentSummary, type DevelopmentActivationResult } from "../development/development.mjs";
 import { AgentStorage } from "./agent-storage.mjs";
 import { AgentLibrary, normalizeAttachmentRefs } from "./agent-library.mjs";
 import { MaterialStore } from "../materials/material-store.mjs";
@@ -641,18 +641,23 @@ export class PrototypeAgents {
       throw new InputError("候选页面与交付版本不一致");
     const candidate: ApplicationDescriptor = { agent, manifest, snapshot, record: readDevelopmentDeliveryRecord(record),
       architecture: { design: { interaction: record.architecture.design.interaction } }, deliveryVersion: record.id + ":" + snapshot.hash };
+    const loadModel = async () => {
+      const bindings = await this.connections.snapshot(agent.id, connectionProfile ? { profile: connectionProfile } : {});
+      const config = await this.connections.modelConfig(bindings, this.config);
+      return { config, beforeModelRequest: () => this.connections.resolveKind(bindings, "model") };
+    };
+    let workingModel: ReturnType<typeof loadModel> | undefined;
+    const resolveModel = () => workingModel ??= loadModel();
     return recordActivationBrowser({ candidate, packageId: record.package.id, executor: this.development.executor, services: this.services,
       openAssistantSession: async options => {
-        const bindings = await this.connections.snapshot(agent.id, connectionProfile ? { profile: connectionProfile } : {});
-        const config = await this.connections.modelConfig(bindings, this.config);
-        if (!config.llmConfigured) throw new InputError("候选助手没有可用的工作模型配置。");
-        return this.sessionFactory({ ...options, config, systemPrompt: runtimeInstructions(agent.instructions, options.customTools?.[0]?.name),
-          beforeModelRequest: () => this.connections.resolveKind(bindings, "model") });
+        const connection = await resolveModel();
+        if (!connection.config.llmConfigured) throw new InputError("候选助手没有可用的工作模型配置。");
+        return this.sessionFactory({ ...options, ...connection, systemPrompt: runtimeInstructions(agent.instructions, options.customTools?.[0]?.name) });
       },
-      fileHost: options => this.activationBusinessHost(options), signal }, this.storage, this.browserVerifier);
+      fileHost: options => this.activationBusinessHost(options), signal }, this.storage, this.browserVerifier, { resolveModel, sessionFactory: this.sessionFactory });
   }
 
-  async activateDevelopment(record: DevelopmentRunRecord, signal: AbortSignal, onPreparing?: () => void) {
+  async activateDevelopment(record: DevelopmentRunRecord, signal: AbortSignal, onPreparing?: () => void): Promise<DevelopmentActivationResult> {
     signal.throwIfAborted();
     const savedArchitecture = await this.getArchitecture(record.agentId);
     const architecture = savedArchitecture ? checkedPassedArchitecture(savedArchitecture) : null;
@@ -747,8 +752,15 @@ export class PrototypeAgents {
       createdAt: prior?.createdAt ?? now, updatedAt: now };
     const browserCheck = await this.checkCandidatePage(record, snapshot, agent, manifest, signal, connectionProfile);
     signal.throwIfAborted();
-    if (browserCheck && !browserCheck.browserVerified)
-      return { delivery: "blocked", summary: browserCheck.summary, runtimeCheck: browserCheck, reason: "activation_browser_failed" };
+    if (browserCheck && !browserCheck.browserVerified) {
+      const blocked = { delivery: "blocked", summary: browserCheck.summary, runtimeCheck: browserCheck, reason: "activation_browser_failed" };
+      const issue = browserCheck.candidateFailure;
+      if (!issue) return blocked;
+      const { error, ...step } = issue;
+      return { ...blocked, repair: { status: "failed", summary: [issue.step, issue.selector ?? issue.actionId, error].filter(Boolean).join(" "),
+        results: [{ caseId: "host_browser", status: "failed", evidenceId: browserCheck.evidenceId, deliveryVersion,
+          ...step, ...(issue.visualDefects && { snapshotHash: snapshot.hash }), reason: error }] } };
+    }
     const latest = await this.getArchitecture(record.agentId);
     if (latest?.version !== architecture.version || latest.candidateHash !== architecture.candidateHash || latest.status !== "passed")
       throw new InputError("架构版本已变化，不能激活旧研发结果");

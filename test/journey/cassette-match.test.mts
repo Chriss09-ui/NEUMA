@@ -28,3 +28,16 @@ test("仅候选助手系统提示中的临时目录随运行绑定，业务发�
   assert.equal(signature("abc123", "system"), signature("def456", "system"));
   assert.notEqual(signature("abc123", "user"), signature("def456", "user"));
 });
+
+test("整合修复任务及后续报告绑定同一编号，业务文本和其他任务编号仍参与匹配", () => {
+  const signature = (id: string, taskId: string, note: string, integration = true) => {
+    const bindings = new RequestBindings(new SamplePrivacy());
+    const request = (payload: unknown) => matchRequest("/v1/chat/completions", { messages: [{ role: "user", content: JSON.stringify(payload) }] }, bindings).sha256;
+    return [request({ task: { id, integration } }), request({ report: { taskId }, note })];
+  };
+  const a = "integration_ab12cd34", b = "integration_9abc1234";
+  assert.deepEqual(signature(a, a, "固定备注"), signature(b, b, "固定备注"));
+  assert.notDeepEqual(signature(a, b, "固定备注"), signature(b, b, "固定备注"));
+  assert.notDeepEqual(signature(a, a, a), signature(b, b, b));
+  assert.notDeepEqual(signature(a, a, "", false), signature(b, b, "", false));
+});

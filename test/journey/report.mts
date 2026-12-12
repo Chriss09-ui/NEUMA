@@ -67,7 +67,7 @@ export class JourneyReport {
   skippedCandidates?: SkippedBrowser[];
   checks: BrowserCheckResult[] = [];
   errors: Pick<BrowserRunReport, "consoleErrors" | "pageErrors" | "requestFailures" | "httpErrors"> = { pageErrors: [], consoleErrors: [], requestFailures: [], httpErrors: [] };
-  evidence: { activationReport?: string; activationScreenshot?: string; screenshots: string[] } = { screenshots: [] };
+  evidence: { activationReport?: string; activationScreenshot?: string; activationScreenshots?: string[]; screenshots: string[] } = { screenshots: [] };
   observed: Record<string, unknown> = {};
   diagnostic?: ReturnType<typeof diagnosis>;
   observation?: ReturnType<typeof diagnosis>;
@@ -115,7 +115,8 @@ export function renderReport(report: JourneyReport, file: string) {
   for (const [key, value] of Object.entries(report.ids)) lines.push(key + "　" + value);
   if (report.browser) lines.push("浏览器　" + report.browser.browserName + "（" + report.browser.channel + "）");
   for (const path of report.evidence.screenshots) lines.push("截图　" + path);
-  if (report.evidence.activationScreenshot) lines.push("候选页面截图　" + report.evidence.activationScreenshot);
+  for (const path of report.evidence.activationScreenshots ?? (report.evidence.activationScreenshot ? [report.evidence.activationScreenshot] : []))
+    lines.push("候选页面截图　" + path);
   lines.push("报告　" + file, "耗时　" + (report.elapsedMs / 1000).toFixed(1) + " 秒");
   return lines.join("\n");
 }

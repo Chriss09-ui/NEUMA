@@ -83,6 +83,10 @@ function summarizeReport(input: unknown, limit: number, count: number) {
     result.nonPassingResults = failed.length;
     result.failureSummaries = failed.slice(0, count).map((item) => ({
       ...brief(item, ["caseId", "taskId", "acceptanceId", "status", "exitCode"], 160),
+      ...(item.caseId === "host_browser" && brief(item, ["evidenceId", "deliveryVersion", "snapshotHash", "step", "selector", "phase", "actionId"], limit)),
+      ...(item.caseId === "host_browser" && Array.isArray(item.visualDefects) && {
+        visualDefects: item.visualDefects.slice(0, 3).map((defect: unknown) => brief(defect, ["screenshot", "expected", "observed", "remedy"], limit)),
+      }),
       ...brief(item, ["reason", "input", "stderr", "stdout"], limit),
     }));
     if (failed.length > count) result.omittedFailureCount = failed.length - count;

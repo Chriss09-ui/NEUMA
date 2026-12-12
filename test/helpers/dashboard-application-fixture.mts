@@ -130,7 +130,7 @@ export function dashboardPlanReply(body: FixtureChatRequest, requirements: Requi
 }
 
 export interface FixtureReply { name?: string; args?: unknown; reply?: string; json?: unknown }
-interface DashboardPage { html?: string; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck;
+interface DashboardPage { html?: string; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck; imageInput?: boolean;
   respond?: (body: FixtureChatRequest, names: string[]) => Promise<FixtureReply | undefined> }
 export async function startDashboardApplicationModel(page: DashboardPage = {}) {
   const requests: { name: string; tools: string[]; userText?: string; applicationContext?: unknown; reply?: string | undefined }[] = [], errors: (string | undefined)[] = [];
@@ -189,7 +189,10 @@ export async function startDashboardApplicationModel(page: DashboardPage = {}) {
     } catch (error) { errors.push(failureFields(error).message); if (!response.headersSent) response.writeHead(400, { "content-type": "application/json" }); response.end(JSON.stringify({ error: { message: "看板测试模型协议失败" } })); }
   });
   await new Promise<void>((done, reject) => { model.once("error", reject); model.listen(0, "127.0.0.1", done); });
-  return { requests, errors, config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only", chatUrl: `http://127.0.0.1:${fixturePort(model)}/v1/chat/completions` },
+  const target = { model: "fixture-model", chatUrl: `http://127.0.0.1:${fixturePort(model)}/v1/chat/completions` };
+  return { requests, errors, config: { ...target, llmConfigured: true, apiKey: "fixture-only",
+    ...(page.imageInput && { modelProfile: { schemaVersion: 1, target, api: "openai-completions", contextWindow: 32_768,
+      maxOutputTokens: 16_384, reasoning: false, input: ["text", "image"] } }) },
     close: async () => { model.closeAllConnections(); if (model.listening) await new Promise<void>(done => model.close(() => done())); } };
 }
 

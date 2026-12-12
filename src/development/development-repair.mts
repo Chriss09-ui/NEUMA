@@ -3,7 +3,7 @@ import type { DevelopmentController } from "./development.mjs";
 import type { DevelopmentContext, VerificationFeedback, TaskProgress } from "./development-controller-types.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
 import { withPageAcceptance } from "./development-context.mjs";
-import { PAGE_IMPLEMENTATION_GUIDE } from "./development-prompts.mjs";
+import { PAGE_IMPLEMENTATION_GUIDE, PAGE_VISUAL_BASELINE } from "./development-prompts.mjs";
 import { inspectDevelopmentCode, validateDevelopmentCodeFiles } from "./development-workspace.mjs";
 import { createDevelopmentTaskCheckpoint, readDevelopmentTaskCheckpoint, reconcileDevelopmentTaskSchedule, sameRepairIssues,
   runDevelopmentTaskSchedule, repairHash, repairPointer } from "../runtime/repair-scheduler.mjs";
@@ -155,7 +155,9 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
         dataDir: await controller.storage.directory(ctx.record.agentId, "", { create: true }),
         sessionDirectory: await controller.storage.directory(ctx.record.agentId, `development/repair-sessions/${ctx.record.id}/${key}`, { create: true }),
         signal: ctx.signal, maxOutputTokens: developmentModelOutputBudget(controller.config, "developer"),
-        taskInstructions: developmentExecutionGuide(developmentExecutionConfig(ctx.record.architecture)) + "\n修复沿用基底中的固定运行配置，不提交这些字段的替换补丁。" + (projection?.pageAcceptance ? "\n" + PAGE_IMPLEMENTATION_GUIDE : ""),
+        taskInstructions: developmentExecutionGuide(developmentExecutionConfig(ctx.record.architecture)) + "\n修复沿用基底中的固定运行配置，不提交这些字段的替换补丁。"
+          + (projection?.pageAcceptance ? "\n" + PAGE_IMPLEMENTATION_GUIDE : "")
+          + (snapshot && repairFiles?.length ? "\n" + PAGE_VISUAL_BASELINE : ""),
         context: { requirements: assignedTasks.length ? ctx.record.architecture.requirements.filter(item => requirementIds.has(item.id)) : ctx.record.architecture.requirements,
           fullRequirements: ctx.record.architecture.requirements, design: ctx.record.architecture.design,
           executionConfig: developmentExecutionConfig(ctx.record.architecture),
