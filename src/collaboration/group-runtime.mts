@@ -599,6 +599,7 @@ export async function runGroup(service: CollaborationService, groupId: string, w
     const task = record.tasks.find((value) => value.status === "queued"); if (!task) return;
     worker.taskId = task.id;
     await service.store.change(groupId, (record) => { const current = service.guard(record, task.id, null, task.generation); current.status = "running"; record.group.activeTaskId = task.id; event(record, "task", { taskId: task.id, status: "running" }); });
+    const releaseServices = service.agents.services?.holdScope?.(`group:${groupId}:${task.id}`);
     try {
       await validateMembers(service, task);
       if (!task.ownerId) await negotiate(service, groupId, task.id, worker);
@@ -609,7 +610,7 @@ export async function runGroup(service: CollaborationService, groupId: string, w
         const current = record.tasks.find((value) => value.id === task.id);
         if (current && live(current)) service.interrupt(record, current, error instanceof InputError ? error.message : "任务未能继续，请检查已有成果", "interrupted");
       });
-    }
+    } finally { await releaseServices?.(true); }
     await service.store.change(groupId, (record) => { if (record.group.activeTaskId === task.id) record.group.activeTaskId = null; });
     worker.taskId = null;
   }

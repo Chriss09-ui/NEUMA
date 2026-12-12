@@ -57,7 +57,7 @@ async function routeServicesInner({ request, response, address, agents, readBody
     if (action === "logs" && request.method === "GET") {
       const descriptor = await agents.applications!.descriptor!(id, { allowBuilding: true });
       if (address.searchParams.get("deliveryVersion") !== descriptor.deliveryVersion) throw new InputError("交付版本已变化，请刷新后读取记录");
-      return send(agents.services!.logs!({ agentId: id, deliveryVersion: descriptor.deliveryVersion, scopeId: "private" }));
+      return send(await agents.services!.logs!({ agentId: id, deliveryVersion: descriptor.deliveryVersion, scopeId: "private" }));
     }
     if (request.method === "POST") {
       const body = await readBody();

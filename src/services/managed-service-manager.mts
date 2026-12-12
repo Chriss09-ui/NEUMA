@@ -29,6 +29,10 @@ import { DockerServiceRuntime } from "./service-docker.mjs";
 import { resolveDockerImage } from "./service-image-resolution.mjs";
 
 const WORKER_DIR = dirname(fileURLToPath(import.meta.url));
+const IDLE_WORKER_MS = 2 * 60_000;
+const MAX_IDLE_WORKERS = 4;
+const automaticScope = (scope?: string) => /^(group|gateway):/.test(scope ?? "");
+const verificationScope = (scope?: string) => /^(verification|verify|migration):/.test(scope ?? "");
 const identityKey = ({ agentId, deliveryVersion, scopeId = "private" }: ServiceIdentity) => serviceHash([checkedIdentity(agentId), checkedIdentity(deliveryVersion), checkedIdentity(scopeId)]);
 const deliveryKey = ({ agentId, deliveryVersion }: ServiceIdentity) => serviceHash([checkedIdentity(agentId), checkedIdentity(deliveryVersion)]);
 const clone = structuredClone;
@@ -170,14 +174,16 @@ class ServiceWorker {
 /** Managed workers have no direct network, credentials, host files, or child-process access. */
 export class ManagedServiceManager {
   declare rootDir: string; declare nodePath: string; declare platform: NodeJS.Platform; declare arch: string; declare sandboxPath: string; declare capabilityHandler: CapabilityHandler | undefined; declare onProgress: Progress; declare fetchImpl: typeof fetch;
-  runtimeStore: ServiceRuntimeStore; docker: DockerServiceRuntime; workers: Map<string, ServiceWorker>; starting: Map<string, Promise<WorkerInfo>>; preparing: Map<string, Promise<DeliveryRecord>>; probes: Map<string, Promise<IsolationProbe>>; logsCache: Map<string, ServiceLog>; tail: Promise<unknown>; closed: boolean; lifecycle: AbortController;
+  runtimeStore: ServiceRuntimeStore; docker: DockerServiceRuntime; workers: Map<string, ServiceWorker>; starting: Map<string, Promise<WorkerInfo>>; preparing: Map<string, Promise<DeliveryRecord>>; probes: Map<string, Promise<IsolationProbe>>; tail: Promise<unknown>; closed: boolean; lifecycle: AbortController;
+  private readonly scopeUses = new Map<string, { count: number; retiring: boolean }>();
+  private readonly idleWorkers = new Map<ServiceWorker, NodeJS.Timeout>();
 
   constructor({ rootDir, nodePath = process.execPath, platform = process.platform, arch = process.arch, sandboxPath = "/usr/bin/sandbox-exec", dockerPath = "docker", runtimeStore, capabilityHandler, onProgress = () => {}, fetchImpl = fetch }: ManagerOptions = {}) {
     if (!rootDir) throw new TypeError("rootDir is required");
     Object.assign(this, { rootDir: resolve(rootDir), nodePath, platform, arch, sandboxPath, capabilityHandler, onProgress, fetchImpl });
     this.runtimeStore = runtimeStore ?? new ServiceRuntimeStore({ rootDir: join(this.rootDir, "environments"), nodePath, platform, arch, sandboxPath, fetchImpl });
     this.docker = new DockerServiceRuntime({ dockerPath, ownerId: serviceHash(this.rootDir).slice(0, 32) });
-    this.workers = new Map(); this.starting = new Map(); this.preparing = new Map(); this.probes = new Map(); this.logsCache = new Map(); this.tail = Promise.resolve(); this.closed = false; this.lifecycle = new AbortController();
+    this.workers = new Map(); this.starting = new Map(); this.preparing = new Map(); this.probes = new Map(); this.tail = Promise.resolve(); this.closed = false; this.lifecycle = new AbortController();
   }
   async catalog(): Promise<ServiceCatalog> { return serviceCatalog(await readJSON(join(this.rootDir, "catalog.json"), { schemaVersion: 1, deliveries: {}, active: {}, desired: {} })); }
   updateCatalog(update: (catalog: ServiceCatalog) => void | Promise<void>) {
@@ -269,12 +275,50 @@ export class ManagedServiceManager {
     const record = (await this.catalog()).deliveries[deliveryKey(identity)];
     if (!record) throw new ServiceError("service_not_prepared"); return this.checkRecord(record);
   }
+  private clearIdle(worker: ServiceWorker) {
+    clearTimeout(this.idleWorkers.get(worker));
+    this.idleWorkers.delete(worker);
+  }
+  private async markIdle(worker: ServiceWorker) {
+    const { scopeId } = worker.identity;
+    if (this.closed || worker.stopped || !scopeId || !automaticScope(scopeId) || this.scopeUses.has(scopeId)) return;
+    this.clearIdle(worker);
+    const expire = (idle: ServiceWorker) => {
+      this.clearIdle(idle);
+      return idle.stop("service_idle");
+    };
+    this.idleWorkers.set(worker, setTimeout(() => { void expire(worker).catch(() => {}); }, IDLE_WORKER_MS).unref());
+    if (this.idleWorkers.size > MAX_IDLE_WORKERS) await expire(this.idleWorkers.keys().next().value!);
+  }
+  // A group holds its scope across member calls. Each individual call also holds
+  // it while starting or queued, so a retirement cannot interrupt another user.
+  holdScope(scopeId: string) {
+    const use = this.scopeUses.get(scopeId) ?? { count: 0, retiring: false };
+    use.count++;
+    this.scopeUses.set(scopeId, use);
+    for (const worker of this.idleWorkers.keys()) if (worker.identity.scopeId === scopeId) this.clearIdle(worker);
+    let released = false;
+    return async (retire = false) => {
+      if (released) return;
+      released = true;
+      use.retiring ||= retire;
+      if (--use.count) return;
+      this.scopeUses.delete(scopeId);
+      const workers = [...this.workers.values()].filter(worker => worker.identity.scopeId === scopeId);
+      await Promise.all(workers.map(worker => use.retiring ? worker.stop("scope_finished") : this.markIdle(worker)));
+    };
+  }
   async start(identity: ServiceStartOptions): Promise<WorkerInfo> {
     if (this.closed) throw new ServiceError("service_manager_closed");
     identity = { ...identity, signal: identity.signal ? AbortSignal.any([identity.signal, this.lifecycle.signal]) : this.lifecycle.signal };
     const key = identityKey(identity);
     if (this.starting.has(key)) return this.starting.get(key)!;
-    const running = this.workers.get(key); if (running && !running.stopped) return this.workerInfo(key, running);
+    const running = this.workers.get(key);
+    if (running) {
+      if (running.stopped) { await running.closed; return this.start(identity); }
+      await this.markIdle(running);
+      return this.workerInfo(key, running);
+    }
     const pending = this.startWorker(identity); this.starting.set(key, pending);
     try { return await pending; } finally { this.starting.delete(key); }
   }
@@ -296,25 +340,34 @@ export class ManagedServiceManager {
       child = spawn(command, args, { cwd: scratchDir, env: cleanServiceEnvironment(scratchDir, this.nodePath), shell: false, detached: true, stdio: ["pipe", "pipe", "pipe"] });
       const worker = new ServiceWorker({ child, record, scratchDir, docker: this.docker, dockerName,
         onExit: (ended) => {
+          this.clearIdle(ended);
           if (this.workers.get(key) === ended) this.workers.delete(key);
-          const log = { text: ended.log, limited: true, reason: ended.stopReason ?? "service_exited", at: new Date().toISOString() }; this.logsCache.set(key, log);
-          if (!/^(?:verification|verify|migration):/.test(scopeId)) this.updateCatalog(async () => { await atomicJSON(join(this.rootDir, "logs", `${key}.json`), log); }).catch(() => {});
+          if (!verificationScope(scopeId)) {
+            const log = { text: ended.log, limited: true, reason: ended.stopReason ?? "service_exited", at: new Date().toISOString() };
+            this.tail = this.tail.catch(() => {}).then(() => atomicJSON(join(this.rootDir, "logs", `${key}.json`), log));
+            this.tail.catch(() => {});
+          }
           rm(scratchDir, { recursive: true, force: true }).catch(() => {});
         } });
       worker.identity = identity; this.workers.set(key, worker);
       const abort = () => worker.stop("cancelled"); signal?.addEventListener("abort", abort, { once: true });
       try { await worker.readyPromise; signal?.throwIfAborted(); } finally { signal?.removeEventListener("abort", abort); }
-      if (persist) await this.updateCatalog((catalog) => { catalog.desired[key] = identity; });
+      if (persist && !automaticScope(scopeId) && !verificationScope(scopeId)) await this.updateCatalog((catalog) => { catalog.desired[key] = identity; });
+      await this.markIdle(worker);
       return this.workerInfo(key, worker);
     } catch (error) { killProcessGroup(child); if (dockerName) await this.docker.stop(dockerName); await rm(scratchDir, { recursive: true, force: true }); throw error; }
   }
   workerInfo(key: string, worker: ServiceWorker): WorkerInfo { return { id: key, ...worker.identity, language: worker.record.manifest.language, host: worker.record.manifest.host, status: worker.stopped ? "stopped" : worker.active ? "running" : "ready", pid: worker.child.pid, manifestHash: worker.record.manifestHash, sourceHash: worker.record.sourceHash, resourceEnforcement: worker.dockerName ? "container-hard-limits" : "host-rss-and-disk-supervision" }; }
   async run(options: ServiceRunOptions): Promise<ServiceResult> {
-    const key = identityKey(options); await this.getRecord(options); await this.start(options);
-    const worker = this.workers.get(key); if (!worker) return failed("service_stopped");
-    const handler = options.capabilityHandler ?? this.capabilityHandler;
-    const capabilityHandler: CapabilityHandler | undefined = handler ? (name, args, context) => handler(name, args, { ...context, agentId: options.agentId, deliveryVersion: options.deliveryVersion, scopeId: options.scopeId ?? "private" }) : undefined;
-    return worker.run({ ...options, capabilityHandler });
+    const key = identityKey(options), lifecycle = this.lifecycle.signal;
+    const release = options.scopeId && automaticScope(options.scopeId) ? this.holdScope(options.scopeId) : undefined;
+    try {
+      await this.getRecord(options); lifecycle.throwIfAborted(); await this.start(options);
+      const worker = this.workers.get(key); if (!worker) return failed("service_stopped");
+      const handler = options.capabilityHandler ?? this.capabilityHandler;
+      const capabilityHandler: CapabilityHandler | undefined = handler ? (name, args, context) => handler(name, args, { ...context, agentId: options.agentId, deliveryVersion: options.deliveryVersion, scopeId: options.scopeId ?? "private" }) : undefined;
+      return await worker.run({ ...options, capabilityHandler });
+    } finally { await release?.(); }
   }
   async stop({ agentId, deliveryVersion, scopeId, reason = "service_stopped", persist = true }: { agentId: string; deliveryVersion?: string; scopeId?: string | undefined; reason?: string; persist?: boolean }) {
     const matches = (identity: ServiceIdentity) => identity.agentId === agentId && (deliveryVersion === undefined || identity.deliveryVersion === deliveryVersion) && (scopeId === undefined || identity.scopeId === scopeId);
@@ -333,7 +386,13 @@ export class ManagedServiceManager {
     return { agentId, deliveryVersion, status: "ready" };
   }
   async restore({ isActive = async () => true }: { isActive?: (identity: ServiceIdentity) => Promise<boolean> } = {}) {
-    await this.docker.cleanupOwned(); const catalog = await this.catalog(), results = [];
+    await this.docker.cleanupOwned();
+    const temporary = ({ scopeId }: ServiceIdentity) => automaticScope(scopeId) || verificationScope(scopeId);
+    let catalog = await this.catalog();
+    if (Object.values(catalog.desired).some(temporary)) catalog = await this.updateCatalog(current => {
+      for (const [key, identity] of Object.entries(current.desired)) if (temporary(identity)) delete current.desired[key];
+    });
+    const results = [];
     for (const identity of Object.values(catalog.desired)) {
       if (catalog.active[identity.agentId] !== identity.deliveryVersion) continue;
       if (!await isActive(clone(identity))) continue;
@@ -343,13 +402,18 @@ export class ManagedServiceManager {
   }
   async list({ agentId }: { agentId?: string } = {}) {
     const catalog = await this.catalog();
-    for (const record of Object.values(catalog.deliveries).filter((entry) => !agentId || entry.agentId === agentId)) {
-      const key = identityKey({ agentId: record.agentId, deliveryVersion: record.deliveryVersion });
-      if (!this.logsCache.has(key)) { const log = await readJSON(join(this.rootDir, "logs", `${key}.json`)); if (log) { const value = objectFields(log); if (typeof value.text === "string" && typeof value.limited === "boolean") this.logsCache.set(key, value as typeof value & ServiceLog); } }
-    }
     return { environments: await this.environment(), deliveries: Object.values(catalog.deliveries).filter((record) => !agentId || record.agentId === agentId).map((record) => ({ agentId: record.agentId, deliveryVersion: record.deliveryVersion, language: record.manifest.language, host: record.manifest.host, manifestHash: record.manifestHash, active: catalog.active[record.agentId] === record.deliveryVersion })), services: [...this.workers.entries()].filter(([, worker]) => !agentId || worker.identity.agentId === agentId).map(([key, worker]) => this.workerInfo(key, worker)) };
   }
-  logs(identity: ServiceIdentity) { const key = identityKey(identity), worker = this.workers.get(key); return worker ? { text: worker.log, limited: true } : this.logsCache.get(key) ?? { text: "", limited: true }; }
+  async logs(identity: ServiceIdentity): Promise<ServiceLog> {
+    const key = identityKey(identity), worker = this.workers.get(key);
+    if (worker) return { text: worker.log, limited: true };
+    if (!verificationScope(identity.scopeId)) {
+      await this.tail;
+      const stored = objectFields(await readJSON(join(this.rootDir, "logs", `${key}.json`)));
+      if (typeof stored.text === "string" && typeof stored.limited === "boolean") return { ...stored, text: stored.text, limited: stored.limited };
+    }
+    return { text: "", limited: true };
+  }
   async verify({ agentId, deliveryVersion, manifest, codeDir, cases, signal, capabilityHandler }: ServicePrepareOptions & { cases: { id: string; actionId: string; input: unknown; expected?: unknown; expectedError?: string }[]; capabilityHandler?: CapabilityHandler }) {
     if (!Array.isArray(cases) || !cases.length || cases.length > 200) throw new ServiceError("invalid_service_cases");
     const record = await this.prepare({ agentId, deliveryVersion, manifest, codeDir, signal }), scopeId = `verify:${randomUUID()}`, results = [];
@@ -366,7 +430,10 @@ export class ManagedServiceManager {
     } finally { await this.stop({ agentId, deliveryVersion, scopeId }); }
   }
   async close({ permanent = false } = {}) {
-    this.closed = true; this.lifecycle.abort(); await Promise.allSettled([...this.starting.values(), ...this.preparing.values()]);
+    this.closed = true;
+    this.lifecycle.abort();
+    for (const worker of this.idleWorkers.keys()) this.clearIdle(worker);
+    await Promise.allSettled([...this.starting.values(), ...this.preparing.values()]);
     // worker 停止失败不得跳过 tail 或把临时关闭固化成永久关闭：记录失败、继续清理、最后抛出（R6）。
     const failures: unknown[] = [];
     await Promise.allSettled([...this.workers.values()].map((worker) => worker.stop("backend_stopped").catch((error: unknown) => { failures.push(error); })));

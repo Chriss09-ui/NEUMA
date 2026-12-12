@@ -6,6 +6,7 @@ import type { Progress } from "../runtime/execution-port.mjs";
 import type { RawMaterial, MaterialDescriptor } from "../contracts/material.mjs";
 export interface CollaborationAgents {
   ready?: Promise<unknown>;
+  services?: { holdScope?(scopeId: string): (retire?: boolean) => Promise<void> };
   capabilityCards?(options?: { agentIds?: string[] }): Promise<{ agents: MemberCard[] }>;
   onLifecycle?(listener: (event: { type: string; agentId: string }) => unknown): () => void;
   activitySnapshot?(): Promise<Record<string, unknown>>;

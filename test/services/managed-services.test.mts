@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { ManagedServiceManager } from "../../src/services/managed-service-manager.mjs";
 import { ServiceRuntimeStore } from "../../src/services/service-runtime.mjs";
 import { validateServiceManifest } from "../../src/services/service-contract.mjs";
+import { verifyManagedApplication } from "../../src/development/managed-verification.mjs";
+import { inspectDevelopmentCode } from "../../src/development/development-workspace.mjs";
 
 const object = { type: "object", properties: { value: { type: "integer" } }, required: ["value"], additionalProperties: false };
 const manifest = (extra = {}) => ({ schemaVersion: 1, language: "javascript", host: "managed", entrypoint: "action.mjs", operations: [{ id: "add", inputSchema: object, outputSchema: object, connectionIds: ["store"] }], ...extra });
@@ -99,13 +101,81 @@ test("managed memory and scratch supervision terminate real offending workers", 
   const disk = await manager.run({ ...identity, scopeId: "disk", actionId: "add", input: { value: 2 } }); assert.equal(disk.reason, "service_disk_limit");
 });
 
-test("stopped backend can restore only an activated delivery and close permits settings reload", { skip: !supported }, async (t) => {
-  const { manager, codeDir, directory } = await setup(t, "export function run(request){return request.input}");
+test("群任务结束释放进程，网关空闲回收，重启只恢复已启用服务及其日志", { skip: !supported }, async (t) => {
+  const { manager, codeDir } = await setup(t, "let n=0; export function run(){console.log('managed call'); return {value:++n}}");
   const identity = { agentId: "active-agent", deliveryVersion: "one" };
   await manager.prepare({ ...identity, codeDir, manifest: manifest() }); await manager.activate(identity);
+  const run = (scopeId: string) => manager.run({ ...identity, scopeId, actionId: "add", input: { value: 1 } });
+  await run("private");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (let index = 0; index < 6; index++) {
+    const group = `group:team:task${index}`, done = manager.holdScope(group);
+    assert.deepEqual((await run(group)).output, { value: 1 });
+    assert.deepEqual((await run(group)).output, { value: 2 });
+    await done(true);
+    assert.ok([...manager.workers.values()].every(worker => worker.identity.scopeId !== group));
+    assert.deepEqual((await run(`gateway:grant:chat${index}`)).output, { value: 1 });
+  }
+  const gateways = [...manager.workers.values()].filter(worker => worker.identity.scopeId?.startsWith("gateway:"));
+  assert.ok(gateways.length > 0 && gateways.length <= 4);
+  t.mock.timers.tick(120_001);
+  assert.ok(gateways.every(worker => worker.stopped));
+  await Promise.all(gateways.map(worker => worker.closed));
+  t.mock.timers.reset();
+  assert.deepEqual(Object.values((await manager.catalog()).desired).map(worker => worker.scopeId), ["private"]);
+  await manager.updateCatalog(catalog => {
+    catalog.desired.oldGroup = { ...identity, scopeId: "group:team:finished" };
+    catalog.desired.oldGateway = { ...identity, scopeId: "gateway:grant:old" };
+  });
   await manager.close();
+  assert.match((await manager.logs(identity)).text, /managed call/);
   const restored = await manager.restore(); assert.equal(restored.length, 1); assert.equal(restored[0]!.status, "ready");
+  assert.deepEqual(Object.values((await manager.catalog()).desired).map(worker => worker.scopeId), ["private"]);
   await manager.stop(identity); assert.equal((await manager.restore()).length, 0);
+});
+
+test("群范围收尾会等正在执行和同范围排队的动作都取得结果", { skip: !supported }, async t => {
+  const { manager, codeDir } = await setup(t, `let calls=0; export async function run(request,ctx){
+    await ctx.connection.call({connectionId:"store",operationId:"read",input:{}});
+    return {value:++calls};
+  }`);
+  const identity = { agentId: "member", deliveryVersion: "v1" };
+  await manager.prepare({ ...identity, codeDir, manifest: manifest() });
+  const scopeId = "group:team:concurrent", done = manager.holdScope(scopeId);
+  let entered!: () => void, unblock!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const wait = new Promise<void>(resolve => { unblock = resolve; });
+  const run = () => manager.run({ ...identity, scopeId, actionId: "add", input: { value: 0 },
+    capabilityHandler: async () => { entered(); await wait; return null; } });
+  const first = run();
+  await started;
+  const second = run();
+  try { await done(true); assert.equal(manager.workers.size, 1); }
+  finally { unblock(); }
+  assert.deepEqual((await Promise.all([first, second])).map(result => result.output), [{ value: 1 }, { value: 2 }]);
+  assert.equal(manager.workers.size, 0);
+});
+
+test("无状态验收结束后释放每个临时进程和日志，有状态验收在同一批次复用进程", { skip: !supported }, async t => {
+  const { manager, codeDir } = await setup(t, "let n=0; export function run(){console.error('x'.repeat(65535)); return {value:++n}}");
+  const action = { id: "add", title: "计数", inputSchema: object, outputSchema: object, connectionIds: [] };
+  const application = { runtime: "managed-service", protocolVersion: 3, page: null, entrypoint: "action.mjs",
+    stateVersion: 1, evidenceIds: [], actions: [action], service: manifest({ operations: [action] }) };
+  const snapshot = await inspectDevelopmentCode(codeDir), scopes = [];
+  let peak = 0;
+  const run = manager.run.bind(manager);
+  const runs = t.mock.method(manager, "run", async (request: Parameters<typeof run>[0]) => {
+    const result = await run(request); peak = Math.max(peak, manager.workers.size); return result;
+  });
+  for (const stateful of [false, true]) {
+    const cases = Array.from({ length: stateful ? 2 : 12 }, (_, index) => ({ id: `case${index}`, acceptanceId: "count",
+      actionId: "add", input: '{"value":1}', mocks: [], assertions: [{ path: "value", expectedJson: String(stateful ? index + 1 : 1) }] }));
+    const result = await verifyManagedApplication({ services: manager, agentId: "counter", snapshot, application, cases, stateful });
+    assert.equal(result.status, "passed", JSON.stringify(result)); assert.equal(manager.workers.size, 0);
+    scopes.push(...runs.mock.calls.map(call => call.arguments[0])); runs.mock.resetCalls();
+  }
+  assert.equal(peak, 1);
+  for (const scope of scopes) assert.equal((await manager.logs(scope)).text, "");
 });
 
 test("service stop terminates every matching process even when catalog persistence fails", { skip: !supported }, async (t) => {

@@ -80,6 +80,22 @@ test("真实托管批次执行、等待输入、关闭重启后继续，不重�
   assert.deepEqual(f.calls, [2, 3]);
 });
 
+test("群任务等待补充时释放托管进程，原范围继续时复用已完成步骤", async t => {
+  const f = await fixture(t); if (!f.service) return;
+  const scope = "group:team:report", done = f.manager!.holdScope(scope);
+  const { taskId } = await f.service.submit("one", { actionId: "process", input: { values: [2, 3] },
+    mutationId: "group-report", deliveryVersion: "v1" }, { source: { kind: "group", scope } });
+  const waiting = await f.service.wait("one", taskId);
+  assert.equal(waiting.status, "waiting_input"); assert.deepEqual(f.calls, [2, 3]);
+  await done(true);
+  assert.ok([...f.manager!.workers.values()].every(worker => worker.identity.scopeId !== scope));
+  const answer = { input: "完成", expectedVersion: waiting.sequence, mutationId: "group-answer" };
+  await f.service.resume("one", taskId, answer, { scope });
+  assert.deepEqual((await f.service.wait("one", taskId)).result, { values: [4, 6], suffix: "完成" });
+  await f.service.resume("one", taskId, answer, { scope });
+  assert.deepEqual(f.calls, [2, 3]);
+});
+
 test("排队中的流程答案在重启后可用同一请求继续，重复请求只执行一次", async t => {
   const f = await fixture(t); if (!f.service) return;
   const { taskId } = await f.service.submit("one", { actionId: "process", input: { values: [3] }, mutationId: "queued-answer-task", deliveryVersion: "v1" });
