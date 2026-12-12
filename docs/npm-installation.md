@@ -25,6 +25,8 @@ neuma
 
 该命令取得 npm 当时实际发布的 `preview` 包。安装需要下载锁定的生产依赖；NEUMA 自身没有 install/postinstall 自动编译或启动服务的脚本。启动后自动打开本机网页，保留终端运行；按 Ctrl+C 关闭服务及受管任务。自动打开失败时，使用终端给出的地址。
 
+由当前源码构建的 Apple 芯片 Mac 安装包内含 Chrome Headless Shell。托管页面在后台使用独立浏览器会话验收，用户无需单独安装验收浏览器。
+
 | 命令 | 作用 |
 | --- | --- |
 | `neuma --no-open` | 启动服务，不自动打开浏览器 |
@@ -98,14 +100,14 @@ neuma --data-dir <同一目标目录>
 | `npm run test:browser` | 运行桌面页面回归及候选应用激活的放行、拦截实测，记录实际浏览器与跳过原因 |
 | `npm test` | 先构建，再执行全量回归，默认不启动外部浏览器 |
 | `npm run package:prepare` | 同步 shrinkwrap 并生成编译 stage |
-| `npm run package:pack` | 构建并检查编译 stage，打包到 `dist/npm/` |
-| `npm run test:package:smoke` | 解包实际 `.tgz`，复用开发依赖启动检查 |
-| `npm run test:package:install` | 将实际 `.tgz` 安装到独立临时目录，再启动检查 |
+| `npm run package:pack` | 使用已准备的随包浏览器，构建安装包到 `dist/npm/` |
+| `npm run test:package:smoke` | 解包实际 `.tgz`，复用开发依赖，验证包内浏览器打开工作台 |
+| `npm run test:package:install` | 将实际 `.tgz` 安装到独立临时目录，验证包内浏览器打开工作台 |
 | `npm run release:preview:check` | 检查源码配置和编译产物符合 Mac ARM64 preview 范围 |
 
 测试按领域放在 `test/` 子目录，由 `scripts/run-tests.mts` 显式登记并递归发现；Node 测试文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止使用过期产物。测试中的外部浏览器只在明确启用浏览器层时运行。生产激活有托管页面的候选版本时自动探测浏览器，通过后才能切换版本。
 
-浏览器驱动使用生产依赖 `playwright-core`。在源码目录运行 `npm run test:browser` 即可。驱动先查 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。每个候选限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。同一进程在相同选择条件下复用成功结果。指定 `NEUMA_TEST_BROWSER` 时填写可执行文件路径，启动失败会直接报出该路径与原因。全部候选不可用时，可自行运行 `npx playwright-core install chromium` 安装缓存浏览器。
+浏览器驱动使用生产依赖 `playwright-core`。安装包默认启动随包浏览器，使用独立会话，报告中的候选来源为 `bundled`。启动失败会拦住激活并给出原因。源码版可运行 `npm run test:browser`，默认先探测 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。每个候选限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。同一进程在相同选择条件下复用成功结果。显式指定 `NEUMA_TEST_BROWSER` 时只尝试该可执行文件。源码版候选全部不可用时，可运行 `npx playwright-core install chromium --only-shell` 安装缓存浏览器。
 
 默认视口为 1440 × 900。报告包含实际路径、来源、探活耗时和逐项跳过原因。桌面夹具遇到宿主或子帧的未捕获异常、控制台错误、请求失败或 HTTP 4xx/5xx 即失败。控制台警告单独记录，截图只写入调用方指定的位置。
 
@@ -161,7 +163,16 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 
 源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发续测](node-flow-and-fields.md#研发续测)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
 
-发布包只包括白名单中的编译后程序、前端与运行资源、命令入口、必要发布检查、README 演示图和依赖清单。实际文件检查拒绝 TypeScript 源码、用户数据、凭据、会话、材料、测试、开发日志及捆绑的本机 `node_modules`。依赖通过 npm-shrinkwrap 锁定，保留 SDK 正常 ESM 布局。
+发布包包含白名单中的编译后程序、前端与运行资源、Chrome Headless Shell 及其许可文件、命令入口、必要发布检查、README 演示图和依赖清单。实际文件检查拒绝 TypeScript 源码、用户数据、凭据、会话、材料、测试、开发日志及捆绑的本机 `node_modules`。依赖通过 npm-shrinkwrap 锁定，保留 SDK 正常 ESM 布局。
+
+维护者在 Apple 芯片 Mac 的源码目录准备随包浏览器并生成 `.tgz`。
+
+```sh
+PLAYWRIGHT_BROWSERS_PATH="$PWD/dist/playwright" node node_modules/playwright-core/cli.js install --only-shell chromium
+npm run package:pack
+```
+
+浏览器版本由锁定的 Playwright 依赖决定。打包只读取 `dist/playwright` 内的对应版本。独立安装检查会清除浏览器路径覆盖、指向空缓存，并从只读安装目录启动包内浏览器访问工作台。
 
 `package:pack` 本身不上传 npm。源码根直接 `npm pack` / `npm publish` 会被保护入口拒绝。独立临时安装会下载生产依赖；复用本机依赖的 smoke 检查不能代替它。每次准备发布都要检查实际包，不能用此前同名包或相同版本号代替当前产物。
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkPreviewRelease } from "../../scripts/check-preview-release.mjs";
@@ -56,7 +56,7 @@ test("源码检查接受已迁移的TypeScript入口，产物检查仍要求真�
 
 test("发布清单允许已批准的文档与资源路径", async (t) => {
   const { root, manifest, save } = await fixture(t);
-  manifest.files.push("npm-shrinkwrap.json", "scripts/check-release.mjs", "scripts/check-preview-release.mjs",
+  manifest.files.push("npm-shrinkwrap.json", "browser/", "scripts/check-release.mjs", "scripts/check-preview-release.mjs",
     "README.md", "docs/images/readme-workspace.jpg", "docs/images/readme-projects.jpg");
   await save();
   assert.deepEqual(await checkPreviewRelease(root), { ok: true, failures: [] });
@@ -143,16 +143,37 @@ test("入口文件存在但发布清单遗漏完整源码目录时必须失败",
   assert.deepEqual(result.failures, ["发布文件清单必须包含完整源码目录 src/"]);
 });
 
-test("编译安装包不要求源码package-lock，仍检查发布锁、worker和TS源码泄漏", async (t) => {
+async function compiledFixture(t: test.TestContext) {
   const { root, manifest, save } = await fixture(t);
   manifest.neumaBuild = { format: 1, sourceHash: "a".repeat(64) };
   manifest.scripts = { start: "node bin/neuma.cjs" };
+  manifest.files.push("browser/");
   await save();
   for (const path of REQUIRED_ENTRIES) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), "synthetic artifact");
   }
   await rm(join(root, "package-lock.json"));
+  return root;
+}
+
+test("编译检查允许尚未装入浏览器的产物，发行包必须包含可执行浏览器和许可", async (t) => {
+  const root = await compiledFixture(t);
+  assert.deepEqual(await checkPreviewRelease(root), { ok: true, failures: [] });
+  assert.equal((await checkPreviewRelease(root, { bundledBrowser: true })).ok, false);
+  await mkdir(join(root, "browser"));
+  const executable = join(root, "browser/chrome-headless-shell");
+  await writeFile(executable, "synthetic browser entry", { mode: 0o644 });
+  await writeFile(join(root, "browser/LICENSE.headless_shell"), "synthetic distribution license");
+  assert.ok((await checkPreviewRelease(root, { bundledBrowser: true })).failures.some((value) => value.includes("chrome-headless-shell")));
+  await chmod(executable, 0o755);
+  assert.deepEqual(await checkPreviewRelease(root, { bundledBrowser: true }), { ok: true, failures: [] });
+  await rm(join(root, "browser/LICENSE.headless_shell"));
+  assert.ok((await checkPreviewRelease(root, { bundledBrowser: true })).failures.some((value) => value.includes("LICENSE.headless_shell")));
+});
+
+test("编译安装包不要求源码package-lock，仍检查发布锁、worker和TS源码泄漏", async (t) => {
+  const root = await compiledFixture(t);
   assert.deepEqual(await checkPreviewRelease(root), { ok: true, failures: [] });
   await writeFile(join(root, "src/accidental.mts"), "export {};\n");
   assert.ok((await checkPreviewRelease(root)).failures.some((value) => value.includes("包含源码")));

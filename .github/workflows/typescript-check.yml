@@ -40,6 +40,8 @@ jobs:
         run: node dist/ts-build/package/scripts/run-tests.mjs all
       - name: Check compiled preview package
         run: node dist/ts-build/package/scripts/check-preview-release.mjs
+      - name: Prepare the pinned headless browser for packaging
+        run: PLAYWRIGHT_BROWSERS_PATH="$PWD/dist/playwright" node node_modules/playwright-core/cli.js install --only-shell chromium
       - name: Pack and verify the same generation
         run: |
           node --input-type=module -e 'const {runPackageCommand} = await import("./dist/ts-build/package/scripts/package-artifact.mjs"); for (const command of ["pack", "smoke", "install"]) await runPackageCommand({ root: process.cwd(), command }); if (process.exitCode) throw new Error("Package verification failed");'

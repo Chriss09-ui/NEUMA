@@ -7,8 +7,9 @@ import { fileURLToPath } from "node:url";
 
 const ENTRY_FILES = ["bin/neuma.cjs", "src/installation/installation-cli.mjs", "src/installation/installation-runtime.mjs",
   "src/app-metadata.mjs", "src/server.mjs", "public/index.html"];
-const ALLOWED_FILES = new Set(["src/", "npm-shrinkwrap.json", "bin/", "public/", "scripts/check-release.mjs",
+const ALLOWED_FILES = new Set(["src/", "npm-shrinkwrap.json", "bin/", "public/", "browser/", "scripts/check-release.mjs",
   "scripts/check-preview-release.mjs", "README.md", "docs/images/readme-workspace.jpg", "docs/images/readme-projects.jpg"]);
+export const BUNDLED_BROWSER_FILES = ["browser/chrome-headless-shell", "browser/LICENSE.headless_shell"] as const;
 const PREVIEW_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-preview\.(0|[1-9]\d*)$/;
 const SCOPED_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 
@@ -20,7 +21,7 @@ async function readJson(root: string, path: string, failures: string[]): Promise
   } catch { failures.push(`无法读取有效的 ${path}`); return null; }
 }
 
-export async function checkPreviewRelease(root: string, options: { artifact?: boolean } = {}) {
+export async function checkPreviewRelease(root: string, options: { artifact?: boolean; bundledBrowser?: boolean } = {}) {
   const failures: string[] = [];
   const manifest = await readJson(root, "package.json", failures);
   const artifact = options.artifact ?? Boolean(manifest?.neumaBuild);
@@ -31,6 +32,8 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
       failures.push("发布文件清单必须包含完整源码目录 src/");
     if (Array.isArray(manifest.files) && manifest.files.some((path) => !ALLOWED_FILES.has(path as string)))
       failures.push("发布文件清单只能包含已批准的程序、文档和资源路径，禁止扩大范围或加入用户数据与依赖目录");
+    if (options.bundledBrowser && (!Array.isArray(manifest.files) || !manifest.files.includes("browser/")))
+      failures.push("发布文件清单缺少验收浏览器目录 browser/");
     if (["bundleDependencies", "bundledDependencies"].some((key) => manifest[key] !== undefined
       && manifest[key] !== false && !(Array.isArray(manifest[key]) && (manifest[key] as unknown[]).length === 0)))
       failures.push("试用包禁止捆绑本机依赖，请移除 bundleDependencies 和 bundledDependencies 或保持禁用");
@@ -69,8 +72,17 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
         for (const name of await readdir(join(root, path))) await inspect(`${path}/${name}`);
       } else if (/\.(?:ts|mts|cts)$/.test(path) || /(?:^|\/)\.env(?:\.|$)/.test(path)) failures.push(`发布产物包含源码或配置：${path}`);
     }
-    for (const path of ["src", "public", "bin"]) {
+    for (const path of ["src", "public", "bin", ...(options.bundledBrowser ? ["browser"] : [])]) {
       try { await inspect(path); } catch { failures.push(`无法检查编译产物目录：${path}`); }
+    }
+  }
+  if (options.bundledBrowser) {
+    for (const path of BUNDLED_BROWSER_FILES) {
+      try {
+        const entry = await lstat(join(root, path));
+        if (!entry.isFile() || !entry.size) throw new Error();
+        await access(join(root, path), path.endsWith("/chrome-headless-shell") ? constants.X_OK : constants.R_OK);
+      } catch { failures.push(`验收浏览器缺少可用的文件：${path}`); }
     }
   }
   const entries = artifact ? [...ENTRY_FILES, "src/materials/material-parser-child.mjs", "src/services/node-service-worker.mjs",

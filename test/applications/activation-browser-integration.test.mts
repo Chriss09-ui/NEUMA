@@ -18,6 +18,8 @@ test("激活按候选保存浏览器实证，失败和缺浏览器保留原线�
   const f = await startDashboardApplicationFixture({ browserVerifier: async options => {
     if (outcome === "unavailable") throw new BrowserSelectionError("无可用浏览器", skipped);
     const result = await passingBrowserVerifier(options);
+    assert.ok(result.browser);
+    result.browser.channel = "bundled";
     if (outcome === "failed") {
       await copyFile(png, options.screenshotPath);
       return { ...result, ok: false, screenshots: [options.screenshotPath], pageErrors: [{ message: "fixture error", sourceUrl: "fixture.js" }] };
@@ -32,6 +34,7 @@ test("激活按候选保存浏览器实证，失败和缺浏览器保留原线�
   const active = await f.agents.requireAgent(id), history = await f.agents.deliveryHistory(id);
   assert.equal(history[0]?.browserVerified, true);
   assert.equal(history[0]?.browser?.browserName, "测试替身");
+  assert.equal(history[0]?.browser?.channel, "bundled");
   for (outcome of ["failed", "unavailable"]) {
     const result: Awaited<ReturnType<PrototypeAgents["develop"]>> = await f.agents.develop(id);
     assert.equal(result.development?.delivery, "blocked");

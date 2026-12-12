@@ -1,7 +1,8 @@
 import { constants } from "node:fs";
-import { access, readdir, realpath, stat } from "node:fs/promises";
+import { access, lstat, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium, firefox } from "playwright-core";
 import { runBrowserSession } from "./browser-session.mjs";
 
@@ -9,7 +10,7 @@ export interface BrowserCandidate {
   browserName: string;
   executablePath: string;
   engine: "chromium" | "firefox";
-  channel: "explicit" | "path" | "desktop" | "playwright-cache";
+  channel: "explicit" | "bundled" | "path" | "desktop" | "playwright-cache";
 }
 export interface SkippedBrowser {
   name: string;
@@ -39,7 +40,16 @@ const desktopBrowsers = [
 const legacyChromiumPaths: Partial<Record<NodeJS.Platform, string>> = {
   darwin: "chrome-mac/Chromium.app/Contents/MacOS/Chromium", win32: "chrome-win/chrome.exe", linux: "chrome-linux/chrome",
 };
-const installCommand = "npx playwright-core install chromium";
+const installCommand = "npx playwright-core install chromium --only-shell";
+const bundledDirectory = fileURLToPath(new URL("../../browser/", import.meta.url));
+
+async function hasBundledBrowser() {
+  try { await lstat(bundledDirectory); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new BrowserSelectionError("无法读取随包浏览器目录，请重新安装 NEUMA。", []);
+  }
+}
 
 function* desktopCandidates(): Generator<BrowserCandidate> {
   const { platform, env } = process;
@@ -102,11 +112,16 @@ async function* cachedCandidates(): AsyncGenerator<BrowserCandidate> {
   }
 }
 
-async function* candidates(explicit: string | undefined) {
+async function* candidates(explicit: string | undefined, bundled: boolean) {
   if (explicit !== undefined) {
     const executablePath = resolve(explicit);
     const browserName = basename(executablePath);
     yield { browserName, executablePath, engine: /firefox(?:\.exe)?$/i.test(browserName) ? "firefox" : "chromium", channel: "explicit" } as const;
+    return;
+  }
+  if (bundled) {
+    yield { browserName: "Chrome Headless Shell", executablePath: join(bundledDirectory, "chrome-headless-shell"),
+      engine: "chromium", channel: "bundled" } as const;
     return;
   }
   yield* desktopCandidates();
@@ -128,12 +143,13 @@ export function createBrowserSelector(probe = probeBlank) {
     signal?.throwIfAborted();
     if (!Number.isFinite(probeTimeoutMs) || probeTimeoutMs <= 0) throw new Error("探活超时必须是正毫秒数");
     const explicit = browserPath ?? process.env.NEUMA_TEST_BROWSER;
-    const key = JSON.stringify([explicit === undefined ? null : resolve(explicit), probeTimeoutMs, process.env.PATH,
+    const bundled = explicit === undefined && await hasBundledBrowser();
+    const key = JSON.stringify([explicit === undefined ? null : resolve(explicit), bundled, probeTimeoutMs, process.env.PATH,
       process.env.PLAYWRIGHT_BROWSERS_PATH, homedir(), process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]);
     async function find(): Promise<BrowserSelection> {
       const seen = new Set<string>();
       const skippedCandidates: SkippedBrowser[] = [];
-      for await (const candidate of candidates(explicit)) {
+      for await (const candidate of candidates(explicit, bundled)) {
         signal?.throwIfAborted();
         const start = performance.now();
         try {
@@ -148,7 +164,7 @@ export function createBrowserSelector(probe = probeBlank) {
         } catch (error) {
           signal?.throwIfAborted();
           const code = (error as NodeJS.ErrnoException).code;
-          if (explicit === undefined && (code === "ENOENT" || code === "ENOTDIR")) continue;
+          if (!bundled && explicit === undefined && (code === "ENOENT" || code === "ENOTDIR")) continue;
           const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
           skippedCandidates.push({ name: candidate.browserName, executablePath: candidate.executablePath, status: "skipped",
             reason, probeMs: Math.round(performance.now() - start) });
@@ -156,6 +172,7 @@ export function createBrowserSelector(probe = probeBlank) {
       }
       const details = skippedCandidates.map(c => `${c.name} (${c.executablePath}) — ${c.reason}`).join("\n");
       if (explicit !== undefined) throw new BrowserSelectionError(`指定浏览器不可用：${details}`, skippedCandidates);
+      if (bundled) throw new BrowserSelectionError(`随包浏览器不可用，请重新安装 NEUMA：${details}`, skippedCandidates);
       throw new BrowserSelectionError(`未找到通过空白页探活的浏览器。可手动运行 ${installCommand}${details ? "\n" + details : ""}`, skippedCandidates);
     }
     // A cancelled journey owns its probe. Other callers can reuse its completed selection.

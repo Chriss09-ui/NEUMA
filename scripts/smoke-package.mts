@@ -5,11 +5,11 @@ import { objectFields } from "../src/runtime/type-boundary.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, lstat, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readFile, readdir, realpath, rm, symlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkPreviewRelease } from "./check-preview-release.mjs";
 import { execute } from "./build.mjs";
 
@@ -17,7 +17,7 @@ if (process.platform === "win32") throw new Error("Windows 请在真实终端验
 if (!process.argv[2]) throw new Error("请提供 npm pack 实际生成的 tgz 路径");
 const archive = resolve(process.argv[2]);
 const cleanInstall = process.argv[3] === "--install";
-if ((await lstat(archive)).size > 16 * 1024 * 1024) throw new Error("安装包超过本次轻量测试预算，需要先确认更大的测试预算。");
+if ((await lstat(archive)).size > 128 * 1024 * 1024) throw new Error("含验收浏览器的安装包超过 128 MiB 测试预算。");
 const temporary = await mkdtemp(join(tmpdir(), "neuma-packed-test-"));
 let root = join(temporary, "package");
 const dataDir = join(temporary, "用户 数据");
@@ -65,7 +65,7 @@ async function start(port?: number): Promise<string> {
 try {
   const extraction = spawn("tar", ["-xzf", archive, "-C", temporary], { stdio: "ignore" });
   assert.equal((await once(extraction, "exit"))[0], 0);
-  const checked = await checkPreviewRelease(root, { artifact: true });
+  const checked = await checkPreviewRelease(root, { artifact: true, bundledBrowser: true });
   assert.equal(checked.ok, true, checked.failures.join("\n"));
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   if (cleanInstall) {
@@ -73,7 +73,8 @@ try {
     await execute("npm", ["install", "--prefix", prefix,
       "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=2", "--fetch-timeout=30000", archive], { capture: true });
     root = join(prefix, "node_modules", manifest.name);
-    assert.equal((await checkPreviewRelease(root, { artifact: true })).ok, true);
+    const installed = await checkPreviewRelease(root, { artifact: true, bundledBrowser: true });
+    assert.equal(installed.ok, true, installed.failures.join("\n"));
   } else {
     // Resolve dependencies outside the readonly package; this is explicitly not a clean install.
     await symlink(process.argv[4] ? join(resolve(process.argv[4]), "node_modules") : fileURLToPath(new URL("../node_modules", import.meta.url)), join(temporary, "node_modules"), "dir");
@@ -85,6 +86,16 @@ try {
   const request = (path: string, options: RequestInit = {}) => fetch(new URL(path!, url), { signal: AbortSignal.timeout(5000), ...options });
   const health = objectFields(await (await request("api/health")).json());
   assert.equal(health.ok, true); assert.equal(health.llmConfigured, false);
+  delete process.env.NEUMA_TEST_BROWSER;
+  process.env.PLAYWRIGHT_BROWSERS_PATH = join(temporary, "empty-browser-cache");
+  const { runBrowserPage }: typeof import("../src/verification/browser-page.mjs") =
+    await import(pathToFileURL(join(root, "src/verification/browser-page.mjs")).href);
+  const browserPage = await runBrowserPage(url, { timeoutMs: 15_000 }, async page => {
+    await page.locator("#agents-list").waitFor({ state: "attached" });
+  });
+  assert.equal(browserPage.browser.channel, "bundled");
+  assert.equal(await realpath(browserPage.browser.executablePath), await realpath(join(root, "browser", "chrome-headless-shell")));
+  assert.ok(browserPage.ok, JSON.stringify(browserPage));
   const html = await (await request("")).text();
   assert.match(html, /agents-list/);
   const pending = [...html.matchAll(/<script[^>]+src="(\/[^"?#]+)"/g)].map((match) => match[1]!);
@@ -108,7 +119,7 @@ try {
   assert.equal(await start(), url);
   assert.equal(objectFields(await (await request("api/settings")).json()).model, "fixture-package-model");
   await stop();
-  process.stdout.write(`实际 tgz 从任意目录、只读程序目录启动：通过；${loaded.size} 个前端模块、vendor、设置保存、重启与 Ctrl+C：通过。\n`
+  process.stdout.write(`实际 tgz 从任意目录、只读程序目录启动：通过；随包浏览器加载工作台：通过；${loaded.size} 个前端模块、vendor、设置保存、重启与 Ctrl+C：通过。\n`
     + (cleanInstall ? "独立临时 npm 安装生产依赖：通过；未复用仓库 node_modules。\n" : "依赖复用仓库 node_modules；本项是解包 smoke，不是干净安装验收。\n"));
 } finally {
   try { await stop(); }

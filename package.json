@@ -16,6 +16,7 @@
     "npm-shrinkwrap.json",
     "bin/",
     "public/",
+    "browser/",
     "scripts/check-release.mjs",
     "scripts/check-preview-release.mjs",
     "README.md",

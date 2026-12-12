@@ -52,7 +52,7 @@
 | <a id="11-跨领域不变量"></a>历史数据、请求授权与执行隔离 | [数据存储](src/agents/agent-storage.mts) · [请求准入](src/runtime/model-admission.mts) · [隔离入口](src/runtime/isolation-native.mts) | [存储边界](test/collaboration/controller-storage-boundaries.test.mts) · [隔离](test/isolation-native.test.mts) |
 | 本机项目识别、启停与端口 | [项目管理器](src/projects/projects.mts) · [启动方案检查](src/projects/project-inspection.mts) · [端口快照](src/projects/project-runtime.mts) | [识别启动方式](test/projects/project-inspection.test.mts) · [项目管理](test/projects/projects.test.mts) |
 | 本机 Skill 扫描、导入与编辑 | [管理页](public/skills.ts) · [技能管理](src/skills/skill-manager.mts) | [技能管理](test/installation/skills.test.mts) |
-| 启动、安装、数据迁移与打包 | [安装入口](src/installation/) · [构建引导](scripts/build.mjs) · [包清单](package.json) | [安装](test/installation/installation.test.mts) · [迁移](test/installation/installation-migration.test.mts) · [打包](test/build/prepare-package.test.mts) |
+| 启动、安装、数据迁移与随包浏览器 | [安装入口](src/installation/) · [构建引导](scripts/build.mjs) · [安装包组装](scripts/package-artifact.mts) · [包清单](package.json) | [安装](test/installation/installation.test.mts) · [迁移](test/installation/installation-migration.test.mts) · [实际包启动浏览器](scripts/smoke-package.mts) |
 
 <a id="12-文档地图"></a>
 ## 文档地图

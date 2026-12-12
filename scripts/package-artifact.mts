@@ -1,41 +1,82 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve, basename } from "node:path";
+import { cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { join, resolve, basename, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { errorField } from "../src/runtime/type-boundary.mjs";
-import { checkPreviewRelease } from "./check-preview-release.mjs";
+import { errorField, objectFields } from "../src/runtime/type-boundary.mjs";
+import { BUNDLED_BROWSER_FILES, checkPreviewRelease } from "./check-preview-release.mjs";
 import { assertFreshBuild, execute, SOURCE_ROOT, BUILD_PATH } from "./build.mjs";
 
 interface PackResult { filename: string; files: { path: string }[]; [key: string]: unknown }
+
+async function preparedBrowserDirectory(root: string) {
+  const manifest = objectFields(JSON.parse(await readFile(join(root, "package.json"), "utf8")));
+  const driverManifestPath = createRequire(join(root, "package.json")).resolve("playwright-core/package.json");
+  const driver = objectFields(JSON.parse(await readFile(driverManifestPath, "utf8")));
+  if (driver.version !== objectFields(manifest.dependencies)["playwright-core"])
+    throw new Error("已安装的 Playwright 驱动版本与包清单不符，请先按锁文件安装依赖。");
+  const registry = objectFields(JSON.parse(await readFile(join(dirname(driverManifestPath), "browsers.json"), "utf8")));
+  const browsers = Array.isArray(registry.browsers) ? registry.browsers : [];
+  const revision = objectFields(browsers.find((browser) => objectFields(browser).name === "chromium-headless-shell")).revision;
+  if (typeof revision !== "string" || !/^\d+$/.test(revision)) throw new Error("Playwright 缺少有效的 Chrome Headless Shell 修订号。");
+  const revisionDirectory = join(root, "dist/playwright", `chromium_headless_shell-${revision}`);
+  const directory = join(revisionDirectory, "chrome-headless-shell-mac-arm64");
+  const prepared = await Promise.all([lstat(directory), lstat(join(revisionDirectory, "INSTALLATION_COMPLETE"))])
+    .then(([browserDirectory, marker]) => browserDirectory.isDirectory() && marker.isFile(), (error: unknown) => {
+      if (["ENOENT", "ENOTDIR"].includes(String(errorField(error, "code")))) return false;
+      throw error;
+    });
+  if (!prepared) {
+    throw new Error(`缺少配套的 Chrome Headless Shell（修订号 ${revision}）。请在项目根目录准备发行资源：\n`
+      + 'PLAYWRIGHT_BROWSERS_PATH="$PWD/dist/playwright" node node_modules/playwright-core/cli.js install --only-shell chromium');
+  }
+  return directory;
+}
+
 export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", requested }: { root?: string; command?: string; requested?: string | undefined } = {}) {
-const stage = join(root, BUILD_PATH);
-const output = join(root, "dist/npm");
-const receipt = join(output, "pack-result.json");
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-
-
-if (command === "pack") {
-    await assertFreshBuild(stage);
-    const root = stage;
-    const checked = await checkPreviewRelease(root, { artifact: true });
-    if (!checked.ok) throw new Error(checked.failures.join("\n"));
-    await assertFreshBuild(root);
+  root = resolve(root);
+  const stage = join(root, BUILD_PATH);
+  const output = join(root, "dist/npm");
+  const receipt = join(output, "pack-result.json");
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  if (command === "pack") {
+    const browser = await preparedBrowserDirectory(root);
+    const build = await assertFreshBuild(stage);
     await mkdir(output, { recursive: true });
-    const results: PackResult[] = JSON.parse(await execute(npm, ["pack", root, "--json", "--ignore-scripts", "--offline", "--pack-destination", output], { capture: true }));
-    const result = results[0];
-    if (!result) throw new Error("npm pack 未返回实际安装包");
-    for (const { path } of result.files) {
-      if (!/^(?:src\/|public\/|bin\/|scripts\/check-(?:preview-)?release\.mjs$|docs\/images\/readme-(?:workspace|projects)\.jpg$|package\.json$|npm-shrinkwrap\.json$|README\.md$)/.test(path)
-        || /\.(?:ts|mts|cts)$/.test(path) || path.includes("..") || path.includes("node_modules") || /(?:^|\/)\.env(?:\.|$)/.test(path))
-        throw new Error(`安装包文件不在允许范围：${path}`);
+    const temporary = await mkdtemp(join(output, ".pack-"));
+    try {
+      const payload = join(temporary, "package");
+      await cp(stage, payload, { recursive: true });
+      await cp(browser, join(payload, "browser"), { recursive: true, force: false, errorOnExist: true });
+      const checked = await checkPreviewRelease(payload, { artifact: true, bundledBrowser: true });
+      if (!checked.ok) throw new Error(checked.failures.join("\n"));
+      const copiedBuild = await assertFreshBuild(payload);
+      if (copiedBuild.sourceHash !== build.sourceHash) throw new Error("复制打包内容时构建产物发生变化，请重新打包。");
+      const results: PackResult[] = JSON.parse(await execute(npm, ["pack", payload, "--json", "--ignore-scripts", "--offline",
+        "--pack-destination", temporary], { capture: true }));
+      const result = results[0];
+      if (!result) throw new Error("npm pack 未返回实际安装包");
+      for (const { path } of result.files) {
+        if (!/^(?:src\/|public\/|bin\/|browser\/|scripts\/check-(?:preview-)?release\.mjs$|docs\/images\/readme-(?:workspace|projects)\.jpg$|package\.json$|npm-shrinkwrap\.json$|README\.md$)/.test(path)
+          || /\.(?:ts|mts|cts)$/.test(path) || path.includes("..") || path.includes("node_modules") || /(?:^|\/)\.env(?:\.|$)/.test(path))
+          throw new Error(`安装包文件不在允许范围：${path}`);
+      }
+      for (const path of BUNDLED_BROWSER_FILES) {
+        if (!result.files.some((entry) => entry.path === path)) throw new Error(`安装包遗漏验收浏览器文件：${path}`);
+      }
+      if (basename(result.filename) !== result.filename) throw new Error("npm pack 返回了无效路径");
+      const temporaryReceipt = join(temporary, "pack-result.json");
+      await writeFile(temporaryReceipt, JSON.stringify(result, null, 2) + "\n");
+      const archive = join(output, result.filename);
+      await rename(join(temporary, result.filename), archive);
+      await rename(temporaryReceipt, receipt);
+      process.stdout.write(`已生成编译安装包：${archive}（${result.files.length} 个文件）\n`);
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
     }
-    if (basename(result.filename) !== result.filename) throw new Error("npm pack 返回了无效路径");
-    await writeFile(receipt, JSON.stringify(result, null, 2) + "\n");
-    process.stdout.write(`已生成编译安装包：${join(output, result.filename)}（${result.files.length} 个文件）\n`);
   } else if (["smoke", "install"].includes(command)) {
     const archive = requested ? resolve(requested) : join(output, JSON.parse(await readFile(receipt, "utf8")).filename);
     await execute(process.execPath, [join(stage, "scripts/smoke-package.mjs"), archive, command === "install" ? "--install" : "--reuse", root]);
   } else throw new Error("命令必须为 pack、smoke 或 install");
-
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url)
   await runPackageCommand({ command: process.argv[2] ?? "pack", requested: process.argv[3] }).catch((error: unknown) => {

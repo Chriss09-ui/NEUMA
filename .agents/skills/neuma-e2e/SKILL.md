@@ -90,15 +90,15 @@ npm run e2e:journey -- --scenario "$e2e_dir/replay.json" --out "$e2e_dir/scenari
 npm run test:browser
 ```
 
-自动探测 PATH、桌面安装位置，再查 Playwright 的 Chromium 和 Firefox 缓存。
-每个候选默认限时 7 秒，须无头打开 `about:blank`、执行脚本并退出。探活失败会记录原因并试下一项。
+源码测试默认探测 PATH、桌面安装位置，再查 Playwright 的 Chromium 和 Firefox 缓存。每个候选默认限时 7 秒，须无头打开 `about:blank`、执行脚本并退出。探活失败会记录原因并试下一项。
+从当前源码构建的 Apple 芯片 Mac 安装包默认使用自带的 Chrome Headless Shell，报告的 `browser.channel` 为 `bundled`。随包浏览器探活失败时，可查看跳过原因并重新安装同一发行包。
 要复核某个浏览器，把 `browser_exe` 设为已安装浏览器的可执行文件绝对路径。显式指定只试该路径，专测自动回退的用例会跳过。
 
 ```sh
 NEUMA_TEST_BROWSER="${browser_exe:?请先设置浏览器路径}" npm run test:browser
 ```
 
-本机均不可用时，可运行 `npx playwright-core install chromium` 安装缓存浏览器，再用自动探活命令复测。
+源码测试的本机候选均不可用时，可运行 `npx playwright-core install chromium --only-shell` 安装缓存浏览器，再用自动探活命令复测。
 
 ## 读取报告与截图
 

@@ -807,6 +807,8 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 运行层把结果交回 `runtimeCheck`，研发控制器同步到 `deliveries[].runtimeCheck`。其中 `deliveryId`、`packageId`、`deliveryVersion`、`architectureRef`、`planHash`、`codeHash` 标明对象，`evidenceId` 和 `reportPath` 指向智能体数据目录下的 `development/verification/browser_<UUID>.json`。报告记录浏览器名称、路径、探活来源及跳过项、耗时、分项结果、四类错误、截图位置和中文原因。页面可截图时，失败 PNG 与报告同目录。缺少浏览器时记录探活原因和无法截图的原因。
 
+当前源码构建的 Apple 芯片 Mac 安装包默认启动随包的 Chrome Headless Shell，验收报告和版本历史中的 `browser.channel` 记为 `bundled`。随包浏览器探活失败会拦住切换并在报告中提示重装。源码运行仍按本机候选和 Playwright 缓存探活。
+
 主工作台和自测工具通过智能体详情或研发查询读取同一个浏览器回执摘要。对于 `host-browser`，`development.runtimeCheck` 包含 `adapterId`、`deliveryId`、`deliveryVersion`、`codeHash`、`status`、`evidenceId`、`browserVerified` 与 `summary`。隔离旅程将证据编号与当前活动版本交叉核对，并在移除临时目录前保存对应报告。历史记录只展示实际保存的字段。
 
 离线回放使用样本中的模型 HTTP 响应重新制作候选页面。上线前浏览器验收在本次候选上执行，生成新的 `evidenceId`、验收报告和可取得的失败截图。[录制与回放](npm-installation.md#完整桌面用户旅程)

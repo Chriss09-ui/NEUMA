@@ -16,7 +16,7 @@ const validActivation = ajv.compile<ActivationTransaction>({ type: "object", pro
   previousProfile: string, deliveryVersion: string, migrationId: string, developmentBinding: { type: "object", properties: { id: string, architectureRef: reference,
     codeHash: string, planHash: string, packageId: string }, required: ["id", "architectureRef", "codeHash", "planHash", "packageId"] } }, required: ["status", "deliveryVersion"] });
 const browserCandidate = { type: "object", properties: { browserName: string, executablePath: string, engine: { enum: ["chromium", "firefox"] },
-  channel: { enum: ["explicit", "desktop", "path", "playwright-cache"] }, probeMs: integer, skippedCandidates: { type: "array", items: {
+  channel: { enum: ["explicit", "bundled", "desktop", "path", "playwright-cache"] }, probeMs: integer, skippedCandidates: { type: "array", items: {
     type: "object", properties: { name: string, executablePath: string, status: { const: "skipped" }, reason: string, probeMs: integer },
     required: ["name", "executablePath", "status", "reason", "probeMs"] } } },
   required: ["browserName", "executablePath", "engine", "channel", "probeMs", "skippedCandidates"] };

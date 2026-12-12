@@ -161,6 +161,7 @@ const NON_LITERAL_IMPORT_REGISTRY: { file: string; count: number; reason: string
   { file: "src/runtime/pi-runtime.mts", count: 4, reason: "按 Pi SDK 子清单解析 core/adapter/lazy/extensions 实际路径后加载" },
   { file: "src/services/node-service-worker.mts", count: 2, reason: "按运行时传入的应用服务入口路径加载用户模块" },
   { file: "scripts/build-core.mts", count: 2, reason: "构建完成后从产物目录动态导入打包与发布检查入口" },
+  { file: "scripts/smoke-package.mts", count: 1, reason: "从临时安装目录加载实际安装包的浏览器验收入口" },
   { file: "scripts/hygiene-graph.mts", count: 2, reason: "从源码根解析 TypeScript 官方 API 子路径后加载（本检查自身）" },
 ];
 
