@@ -1,16 +1,16 @@
 # NEUMA npm 安装、数据与发布维护
 
-- 核对日期：2026-10-25；源码基线：主仓库 `e4f1974`（本轮文档整理前）。
+- 本次 Mac 发版以主仓库 `1128b17` 为程序基线，包含 2026-12-13 本机工作区的文档更新。
 - 本文描述当前源码与本地安装包流程；日常开发规则见 [AGENTS.md](../AGENTS.md)，运行与权限边界见 [ARCHITECTURE.md](../ARCHITECTURE.md)。
 - 整理前的安装文档已[全文归档](history/npm-installation-chronicle-2026-10.md)。旧发布摘要、测试数量、分支状态与远程原生检查均保留为历史证据，不用于证明最新源码已经公开发布。
 
 ## 1. 当前支持与发布状态
 
-当前仓库版本号为 `0.1.0-preview.2`，发布清单限定 `darwin/arm64`，使用 npm 的 `preview` 标签。安装范围是 Apple 芯片 Mac、macOS 14+ 和 ARM64 Node.js。推荐 Node 26+；其他支持分支为 22.22.2+（22.x）和 24.15.0+（24.x），与清单中的 `^22.22.2 || ^24.15.0 || >=26.0.0` 一致。Node 23、25 和低于 24.15.0 的 24.x 不在范围内。
+当前 Mac 发版分支的版本号为 `0.1.0-preview.4`，发布清单限定 `darwin/arm64`，使用 npm 的 `preview` 标签。安装范围是 Apple 芯片 Mac、macOS 14+ 和 ARM64 Node.js。推荐 Node 26+，其他支持分支为 22.22.2+（22.x）和 24.15.0+（24.x），与清单中的 `^22.22.2 || ^24.15.0 || >=26.0.0` 一致。Node 23、25 和低于 24.15.0 的 24.x 不在范围内。
 
 材料解析原生依赖要求 macOS 14+，锁定依赖中的 `which@7` 要求上述 Node 分支。CLI 在加载应用模块前检查 Node 版本，不能用更宽的“22.22.2 或更新版本”代替这些分支。
 
-本地源码已经完成 TypeScript M0–M8 迁移；npm 安装包包含编译后的运行程序，消费者无需 TypeScript 编译器或开发依赖。源码提交、生成本地 `.tgz` 与上传 npm 是分别进行的操作。历史文档记录了 `0.1.0-preview.2` 的一次公开发布；本轮没有查询 registry，不能据此断言现在的 `preview` 标签或公开压缩包已经包含后续迁移和整理成果。
+本地源码已经完成 TypeScript M0–M8 迁移，npm 安装包包含编译后的运行程序，消费者无需 TypeScript 编译器或开发依赖。可用 `npm view @chrissliu/neuma@preview version dist.integrity --registry=https://registry.npmjs.org/` 查询当前 Mac 版和安装包摘要。2026-12-13 发布前核对时，`preview` 指向 `0.1.0-preview.2`。
 
 Windows、Linux 和 Intel Mac 不属于当前发布与打包验收范围。已有跨平台源码、原生辅助程序或历史云端检查不代表这些系统已经获得完整支持，也不要求为了 Mac 试用包补做其他平台打包。
 
@@ -93,7 +93,7 @@ neuma --data-dir <同一目标目录>
 | 命令 | 验证或产物 |
 | --- | --- |
 | `npm run typecheck` | 严格检查全部自有 TypeScript |
-| `npm run check:hygiene` | 检查源码依赖、测试登记、维护文档链接与误生成文件 |
+| `npm run check:hygiene` | 检查源码依赖、测试登记、部分文档链接与误生成文件。覆盖范围见[引用检查](../scripts/hygiene-docs.mts) |
 | `npm run build` | 编译到 `dist/ts-build/package/`，生成源码与产物摘要 |
 | `npm run test:unit` / `npm run test:integration` | 先构建，再运行对应层的产物测试 |
 | `npm run e2e:journey` | 编译后在全新临时工作台验证主聊、制作、激活和页面交互 |
@@ -105,7 +105,9 @@ neuma --data-dir <同一目标目录>
 | `npm run test:package:install` | 将实际 `.tgz` 安装到独立临时目录，验证包内浏览器打开工作台 |
 | `npm run release:preview:check` | 检查源码配置和编译产物符合 Mac ARM64 preview 范围 |
 
-测试按领域放在 `test/` 子目录，由 `scripts/run-tests.mts` 显式登记并递归发现；Node 测试文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止使用过期产物。测试中的外部浏览器只在明确启用浏览器层时运行。生产激活有托管页面的候选版本时自动探测浏览器，通过后才能切换版本。
+测试按领域放在 `test/` 子目录，由 [scripts/run-tests.mts](../scripts/run-tests.mts) 显式登记并递归发现。Node 测试文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止使用过期产物。
+
+单元和集成测试会清除外部浏览器开关。`npm run test:browser` 显式启用浏览器测试。全量回归沿用当前环境，设置 `NEUMA_REQUIRE_BROWSER_TESTS=1` 或指定 `NEUMA_TEST_BROWSER` 可启用外部浏览器。托管页面上线前的浏览器验收独立执行，通过后才能切换版本。
 
 浏览器驱动使用生产依赖 `playwright-core`。安装包默认启动随包浏览器，使用独立会话，报告中的候选来源为 `bundled`。启动失败会拦住激活并给出原因。源码版可运行 `npm run test:browser`，默认先探测 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。每个候选限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。同一进程在相同选择条件下复用成功结果。显式指定 `NEUMA_TEST_BROWSER` 时只尝试该可执行文件。源码版候选全部不可用时，可运行 `npx playwright-core install chromium --only-shell` 安装缓存浏览器。
 
@@ -113,11 +115,9 @@ neuma --data-dir <同一目标目录>
 
 ### 完整桌面用户旅程
 
-按试跑目的选命令、核对报告与定位失败，见仓库内置的 [neuma-e2e 自测技能](../.agents/skills/neuma-e2e/SKILL.md)。
+修改源码后按[开发验证要求](../AGENTS.md#验证)选择测试。试跑、读报告和排查失败见 [neuma-e2e 自测技能](../.agents/skills/neuma-e2e/SKILL.md)。
 
-涉及桌面工作台、主聊到制作交接、托管页面桥接或资源、规划或开发提示词、激活浏览器验收的源码修改，交付前默认自动运行一次免费 `npm run e2e:journey`。默认场景在隔离候选上检验用户操作，再由助手从全年切回月度，核对同一任务的通知和真实画面。离线回放按本轮候选的临时工作目录匹配系统提示，用户发话、工具契约和动作入参仍参与请求摘要。全量测试仍须用户明确要求。
-
-在源码检出中运行以下命令。安装依赖后，默认旅程使用回环 HTTP 模型、真实 Pi、需求预审、架构和研发控制器，以及激活前和上线后的两个真浏览器检查。启动器等待 `/api/health` 就绪。NEUMA 和假模型各自监听系统分配的本机端口，结束时关闭浏览器、服务并删除临时业务目录。
+安装依赖后，在源码目录运行以下命令。默认旅程使用回环 HTTP 模型、真实 Pi、需求预审、架构和研发控制器，在激活前和上线后用真实浏览器检查页面。启动器等待 `/api/health` 就绪。NEUMA 和假模型各自监听系统分配的本机端口，结束时关闭浏览器、服务并删除临时业务目录。
 
 ```sh
 npm run e2e:journey
@@ -157,7 +157,9 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 
 **脱敏。** v1 样本包含名称、UTC 录制日期、协议配置、用户话术、页面检查、预期停点和有序交互。请求正文转成匹配摘要，响应只保存状态、内容类型以及脱敏的 JSON 或 SSE 事件。凭据字段、已知密钥、上游地址和本机路径经过递归处理。工具参数和文本增量会拼回逻辑内容检查，避免一个值分散在多个事件里。发布文件前再检查完整序列化内容，发现敏感值会终止写入。话术、业务文本、生成的页面源码仍构成样本内容，分享时应选用可公开的业务示例。PNG 和诊断报告属于本次运行的本机证据。
 
-**回放。** `--replay` 直接使用样本内的场景。也可把 `"replaySample": "my-run.sample.json"` 加入有相同话术和页面断言的场景文件，运行 `npm run e2e:journey -- --scenario /tmp/my-journey.json`。相对样本路径以场景文件所在目录为准。回放只使用回环模型服务。Pi、控制器、候选验收和桌面页面在新目录实际运行，重新产生交付编号与画面证据。请求签名覆盖接口、消息、工具定义和参数，运行时引用绑定到本次的编号与路径。请求错序、额外调用或正常停点仍有未消费条目时，报告给出交互序号、期望与实际摘要。意外提前停止时保留实际原因和消费数量。
+**回放。** `--replay` 直接使用样本内的场景。也可把 `"replaySample": "my-run.sample.json"` 加入有相同话术和页面断言的场景文件，运行 `npm run e2e:journey -- --scenario /tmp/my-journey.json`。相对样本路径以场景文件所在目录为准。回放只使用回环模型服务。Pi、控制器、候选验收和桌面页面在新目录实际运行，重新产生交付编号与画面证据。
+
+请求签名覆盖接口、消息、工具定义和参数。运行时引用按本次编号和路径匹配，包括候选助手系统提示中的临时工作目录。用户话术仍逐字核对。请求错序、额外调用或正常停点仍有未消费条目时，报告给出交互序号、期望与实际摘要。意外提前停止时保留实际原因和消费数量。
 
 仓库中的两份样本由本地模型上游经真实录制器生成。`pass` 核对画面变化和浏览器错误。`blocked` 在填写备注后检查 `#plot` 隐藏，候选仍显示该图形时退出码为 1，报告指向候选失败截图。样本和旅程工具随源码提供。[样本格式](../test/journey/cassette.mts) · [场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
 

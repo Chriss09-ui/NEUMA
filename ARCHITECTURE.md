@@ -1,7 +1,15 @@
 # NEUMA 架构与源码导航
 
 <a id="1-总览"></a>
-需求在主对话中确认，然后进入架构设计和独立评审。评审通过的方案可直接生成轻量助手，也可进入研发、验收和激活，交付给私聊、群组或应用使用。服务端从 [server.mts](src/server.mts) 启动，桌面工作台从 [app.ts](public/app.ts) 启动，跨模块类型在 [src/contracts/](src/contracts/)。
+## 项目概览
+
+NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作台](public/app.ts)负责交互和展示，[服务端](src/server.mts)接收请求并协调各模块，跨模块类型见 [src/contracts/](src/contracts/)。
+
+| 阶段 | 主要职责 | 排查要点 |
+| --- | --- | --- |
+| 确认需求 | `src/main/` 管理主对话和草稿，`src/requirements/` 负责澄清与预评估。 | 保存需求和提交制作是两步。后台提交结果未确认时也可能返回“查看制作进度”，需分别核对保存结果和操作回执。 |
+| 制作助手 | `src/architecture/` 负责设计和独立评审。通过后可直接生成工作指令，需要开发或研发验证的方案交给 `src/development/`。 | `src/verification/` 负责验收，`src/agents/` 负责版本切换。旧版仍能打开时，也要核对新版本的验收结果。 |
+| 使用和迭代 | 已交付的助手可用于私聊、群组和应用页面。修改需求回到主对话。 | 迭代对话按助手身份复用，与助手私聊历史分开保存。 |
 
 ## 按问题找源码
 
@@ -9,7 +17,8 @@
 
 | 要改的功能 | 先看实现 | 对应测试 |
 | --- | --- | --- |
-| 主对话历史、请求拦截与消息显示 | [主助理控制器](src/main/main-agent.mts) · [后台请求与回执](public/collaboration-api.ts) · [主对话页面](public/main-agent.ts) | [主对话](test/collaboration/main-agent.test.mts) · [消息渲染](test/collaboration/collaboration-ui.test.mts) |
+| 主对话历史、请求拦截、消息显示与后台提交制作 | [主助理控制器](src/main/main-agent.mts) · [后台请求与回执](public/collaboration-api.ts) · [主对话页面](public/main-agent.ts) | [主对话与制作交接](test/collaboration/main-agent.test.mts) · [消息渲染](test/collaboration/collaboration-ui.test.mts) |
+| “让 NEUMA 迭代”如何打开原对话，长期偏好与正式需求变更怎样区分 | [打开迭代对话](public/main-agent.ts) · [按助手复用会话](src/main/main-store.mts) · [偏好分流](src/main/requirement-routing.mts) · [需求版本核对](src/main/main-requirements.mts) | [对话恢复与偏好](test/collaboration/main-agent.test.mts) · [迭代草稿与确认](test/collaboration/main-requirements.test.mts) |
 | 业务追问、系统核实进度与需求确认 | [需求状态机](src/requirements/core.mts) · [候选与独立复核](src/requirements/providers.mts) · [预评估校验](src/requirements/consultation.mts) · [主对话交接](src/main/main-requirements.mts) | [预评估](test/requirements/requirement-consultation.test.mts) · [系统续查](test/requirements/requirement-system-resume.test.mts) · [需求交接](test/collaboration/main-requirements.test.mts) |
 | 对话结果怎样传给托管页面，哪些路径需要保留任务记录 | [页面桥](public/application-frame-bridge.ts) · [实例与事件](public/application-context.ts) · [对话动作](src/applications/application-service.mts) · [需求层宿主事实](src/agents/requirement-verification.mts) | [当轮实例绑定](test/applications/application-service.test.mts) · [宿主事实核实](test/requirements/requirement-verification.test.mts) |
 | 桌面浏览器探活、跨源页面错误与 SVG 可见性 | [候选选择](src/verification/browser-discovery.mts) · [进程与超时](src/verification/browser-session.mts) · [页面执行与报告](src/verification/browser-page.mts) · [渲染检查](src/verification/browser-visibility.mts) | [选择与缓存](test/build/browser-selection.test.mts) · [真实页面回归](test/ui/browser-page.test.mts) · [浏览器夹具](test/helpers/browser.mts) |
@@ -53,19 +62,18 @@
 | 本机项目识别、启停与端口 | [项目管理器](src/projects/projects.mts) · [启动方案检查](src/projects/project-inspection.mts) · [端口快照](src/projects/project-runtime.mts) | [识别启动方式](test/projects/project-inspection.test.mts) · [项目管理](test/projects/projects.test.mts) |
 | 本机 Skill 扫描、导入与编辑 | [管理页](public/skills.ts) · [技能管理](src/skills/skill-manager.mts) | [技能管理](test/installation/skills.test.mts) |
 | 启动、安装、数据迁移与随包浏览器 | [安装入口](src/installation/) · [构建引导](scripts/build.mjs) · [安装包组装](scripts/package-artifact.mts) · [包清单](package.json) | [安装](test/installation/installation.test.mts) · [迁移](test/installation/installation-migration.test.mts) · [实际包启动浏览器](scripts/smoke-package.mts) |
+| 文档链接检查与测试登记 | [引用检查范围](scripts/hygiene-docs.mts) · [分层测试清单](scripts/run-tests.mts) · [登记检查](scripts/hygiene-tests.mts) | [链接检查](test/build/hygiene-docs.test.mts) · [测试登记](test/build/hygiene-tests.test.mts) |
 
 <a id="12-文档地图"></a>
 ## 文档地图
 
-桌面旅程、只读观察、录制回放和浏览器分层回归的操作入口见 [neuma-e2e 自测技能](.agents/skills/neuma-e2e/SKILL.md)。
-
 | 文件 | 什么时候用 |
 | --- | --- |
-| [AGENTS.md](AGENTS.md) | 开工时确认开发约定和验证方式。 |
-| [ARCHITECTURE.md](#按问题找源码) | 按功能定位实现与测试。 |
+| [AGENTS.md](AGENTS.md) | 查开发约定、[未完成任务交接](AGENTS.md#开发任务交接)、[验证要求](AGENTS.md#验证)和[文档同步范围](AGENTS.md#文档同步是完成条件)。 |
 | [README.md](README.md) | 查首次启动和工作台主要入口。 |
-| [节点协作与收发字段](docs/node-flow-and-fields.md) | 节点行为实际改动后，更新受影响的职责、字段、研发阶段或恢复说明。 |
+| [节点协作与收发字段](docs/node-flow-and-fields.md) | 节点行为改动后核对职责、字段和恢复说明。 |
 | [连接与接口指南](docs/connections-guide.md) | 查业务连接和本机 API/MCP 的配置、授权与调用。 |
 | [安装与发布维护](docs/npm-installation.md) | 查支持版本、安装、迁移、打包与发布验证。 |
+| [neuma-e2e 自测技能](.agents/skills/neuma-e2e/SKILL.md) | 运行桌面旅程、只读观察、录制回放或浏览器回归，定位失败。 |
 
 追溯以前的方案和验收结果可查[历史档案](docs/history)。
