@@ -45,7 +45,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: 22.22.2
+          node-version: 26.15.0
           architecture: ${{ matrix.arch }}
           package-manager-cache: false
       - name: Confirm Node platform and architecture
@@ -57,7 +57,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { readFileSync, writeFileSync } from "node:fs";
           const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
-          // The published root targets Mac ARM64. Keep each dependency's own platform constraints.
+          // Native checks also cover unreleased architectures. Keep dependency platform constraints.
           const { os, cpu, ...root } = lock.packages[""];
           lock.packages[""] = root;
           writeFileSync(".native-check-deps/package.json", JSON.stringify(root));
@@ -154,7 +154,8 @@ jobs:
           $TaskVsInstall = & $TaskVsWhere -latest -products '*' -requires $TaskVcComponent -property installationPath
           if ($LASTEXITCODE -ne 0 -or -not $TaskVsInstall) { throw 'Matching preinstalled Visual Studio C++ tools were not found.' }
           Import-Module (Join-Path $TaskVsInstall 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
-          Enter-VsDevShell -VsInstallPath $TaskVsInstall -SkipAutomaticLocation -Arch $env:TASK_ARCH
+          $TaskDevArch = if ($env:TASK_ARCH -eq 'x64') { 'amd64' } else { $env:TASK_ARCH }
+          Enter-VsDevShell -VsInstallPath $TaskVsInstall -SkipAutomaticLocation -Arch $TaskDevArch
           & ./native/isolation/build-windows.ps1 -Architecture $env:TASK_ARCH
           & ./native/projects/build-windows.ps1 -Architecture $env:TASK_ARCH
           & cl.exe /nologo /std:c++17 /W4 /WX /O2 /MT /EHsc /DUNICODE /D_UNICODE .github/scripts/windows-loader.cpp /Fe:.github/scripts/windows-loader.exe "/Fo:$env:RUNNER_TEMP/neuma-windows-loader.obj"

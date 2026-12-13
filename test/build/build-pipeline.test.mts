@@ -42,7 +42,8 @@ async function fixture(t: test.TestContext) {
   await writeFile(join(root, "README.md"), "Synthetic fixture\n");
   for (const name of ["base", "node", "browser", "frame", "test", "contracts"])
     await copyFile(new URL(`../../tsconfig.${name}.json`, import.meta.url), join(root, `tsconfig.${name}.json`));
-  await symlink(dirname(dirname(fileURLToPath(import.meta.resolve("typescript/package.json")))), join(root, "node_modules"), "dir");
+  await symlink(dirname(dirname(fileURLToPath(import.meta.resolve("typescript/package.json")))), join(root, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir");
   for (const path of REQUIRED_ENTRIES) {
     const sourcePath = path.replace(/\.mjs$/, ".mts").replace(/\.cjs$/, ".cts").replace(/\.js$/, ".ts");
     await mkdir(dirname(join(root, sourcePath)), { recursive: true });

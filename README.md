@@ -32,11 +32,21 @@
 
 ## 快速开始
 
-试用版支持 **Apple 芯片 Mac（M 系列）、macOS 14 或更新版本**。建议使用 ARM64 版 Node.js 26+。其他可用版本见[安装支持范围](docs/npm-installation.md#1-当前支持与发布状态)。
+试用版提供 **Windows x64** 和 **Apple 芯片 Mac（macOS 14+）** 两个安装包。Windows 需要 x64 Node.js 26+ 和已登录的桌面会话。Mac 建议使用 ARM64 Node.js 26+。详见[安装支持范围](docs/npm-installation.md#1-当前支持与发布状态)。
 
 ### 1. 启动工作台
 
-**从源码运行**可以使用截图里的界面。在终端执行以下命令，然后打开终端显示的本机地址，默认是 `http://127.0.0.1:3000`。
+**Windows x64** 请在桌面 PowerShell 中运行。第一次使用建议先检查隔离能力。
+
+```powershell
+npm.cmd install -g @chrissliu/neuma@windows
+neuma.cmd doctor
+neuma.cmd
+```
+
+Windows 试用版支持内置 Node 操作。受管 JavaScript 和 Python 服务仍限 Apple 芯片 Mac。若 `doctor` 失败，生成程序会停止执行。请确认使用的是桌面会话和当前用户可完全控制的 NTFS 临时目录。
+
+**从源码运行**时，Windows 开发者还要按[构建指南](docs/npm-installation.md#5-构建测试与打包)编译两份原生程序。Mac 可在终端运行以下命令，再打开终端显示的本机地址，默认是 `http://127.0.0.1:3000`。
 
 ```sh
 git clone https://github.com/Chriss09-ui/NEUMA.git neuma
@@ -48,7 +58,7 @@ npm start
 
 源码启动时也可以运行 `npm start -- --open`，服务就绪后会自动打开浏览器。
 
-**使用 npm 试用包**时，请指定 `preview` 标签安装 Apple 芯片 Mac 版。更新时先按 Ctrl+C 关闭服务，再执行下面的命令。运行 `neuma --version` 可核对安装版本。[npm 试用包](https://www.npmjs.com/package/@chrissliu/neuma)
+**Apple 芯片 Mac** 使用 `preview` 标签。更新时先按 Ctrl+C 关闭服务，再执行对应平台的安装命令。运行 `neuma --version`（Windows 用 `neuma.cmd --version`）可核对安装版本。[查看 npm 试用包](https://www.npmjs.com/package/@chrissliu/neuma)
 
 ```sh
 npm install -g @chrissliu/neuma@preview
@@ -118,9 +128,9 @@ Jev 可在设置中单独启用，用于需求问答和评审。
 
 - **材料和产物。** 支持常见文档、表格、演示文稿、PDF、图片和文本代码文件。单个材料最多 20 MiB，每条消息最多关联 10 个。读取图片和扫描件需要支持图片输入的模型。同一智能体的不同对话可复用材料，分享给群组时由你选择具体文件。
 - **本机数据。** npm 安装版默认把设置、对话和智能体工作目录保存在 `~/.neuma/`。源码版使用仓库内的 `.neuma/` 存储工作数据，使用仓库根目录的 `.env` 保存模型设置。
-- **验收环境。** 当前源码构建的 Apple 芯片 Mac 安装包自带 Chrome Headless Shell，页面验收使用独立会话。
+- **验收环境。** Windows x64 和 Apple 芯片 Mac 安装包自带 Chrome Headless Shell，页面验收使用独立会话。
 - **任务进度。** 本机服务运行时，主对话、智能体制作、群任务和应用操作可以在切页或关闭浏览器后继续。重新打开原对话或智能体即可查看进度。服务重启后可查看原任务记录。流程在排队期间已接受的补充答案和核实结果会保留，点击“继续执行”即可恢复原步骤。
-- **执行环境。** 生成的程序在隔离环境中运行。根据已评审的方案，工作台可以执行内置 Node 操作或启动受管 JavaScript/Python 服务。选择容器时还需要可用的本机 Docker 引擎。当前支持用户主动发起的工作，暂不支持后台定时、外部事件触发或公有云部署。
+- **执行环境。** 生成的程序在隔离环境中运行。根据已评审的方案，工作台可以执行内置 Node 操作。Apple 芯片 Mac 还支持受管 JavaScript 和 Python 服务。选择容器时还需要可用的本机 Docker 引擎。当前支持用户主动发起的工作，暂不支持后台定时、外部事件触发或公有云部署。
 
 ## 源码开发
 

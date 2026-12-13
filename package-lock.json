@@ -8,10 +8,12 @@
       "name": "@chrissliu/neuma",
       "version": "0.1.0-preview.4",
       "cpu": [
-        "arm64"
+        "arm64",
+        "x64"
       ],
       "os": [
-        "darwin"
+        "darwin",
+        "win32"
       ],
       "dependencies": {
         "@earendil-works/pi-coding-agent": "1.0.0",

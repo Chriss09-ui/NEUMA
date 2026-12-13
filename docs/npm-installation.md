@@ -1,31 +1,54 @@
 # NEUMA npm 安装、数据与发布维护
 
-- 本次 Mac 发版以主仓库 `1128b17` 为程序基线，包含 2026-12-13 本机工作区的文档更新。
-- 本文描述当前源码与本地安装包流程；日常开发规则见 [AGENTS.md](../AGENTS.md)，运行与权限边界见 [ARCHITECTURE.md](../ARCHITECTURE.md)。
+- 2026-12-13 的两次发布均基于 `1128b17`。Mac 包包含当时的本机文档更新，Windows 包包含该平台的适配改动。两次发布的验证范围见[发布验证记录](#6-验证证据与边界)。
+- 本文记录当前源码、本地打包流程和已核实的公开发布结果。日常开发规则见 [AGENTS.md](../AGENTS.md)，运行与权限边界见 [ARCHITECTURE.md](../ARCHITECTURE.md)。
 - 整理前的安装文档已[全文归档](history/npm-installation-chronicle-2026-10.md)。旧发布摘要、测试数量、分支状态与远程原生检查均保留为历史证据，不用于证明最新源码已经公开发布。
 
 ## 1. 当前支持与发布状态
 
-当前 Mac 发版分支的版本号为 `0.1.0-preview.4`，发布清单限定 `darwin/arm64`，使用 npm 的 `preview` 标签。安装范围是 Apple 芯片 Mac、macOS 14+ 和 ARM64 Node.js。推荐 Node 26+，其他支持分支为 22.22.2+（22.x）和 24.15.0+（24.x），与清单中的 `^22.22.2 || ^24.15.0 || >=26.0.0` 一致。Node 23、25 和低于 24.15.0 的 24.x 不在范围内。
+合并后的源码版本为 `0.1.0-preview.4`。开发依赖清单容纳两种系统和处理器。npm 分别过滤系统与处理器，因此打包时只写入当前目标的一对值，并同步产物里的锁文件。
 
-材料解析原生依赖要求 macOS 14+，锁定依赖中的 `which@7` 要求上述 Node 分支。CLI 在加载应用模块前检查 Node 版本，不能用更宽的“22.22.2 或更新版本”代替这些分支。
+| 试用包 | npm 标签 | 安装范围 | Node.js |
+| --- | --- | --- | --- |
+| Windows 桌面 | `windows` | `win32/x64`，实测 Windows 11 | x64 26+，实测 26.15.0 |
+| Apple 芯片 Mac | `preview` | `darwin/arm64`，macOS 14+ | ARM64 22.22.2+（22.x）、24.15+（24.x）或 26+ |
 
-本地源码已经完成 TypeScript M0–M8 迁移，npm 安装包包含编译后的运行程序，消费者无需 TypeScript 编译器或开发依赖。可用 `npm view @chrissliu/neuma@preview version dist.integrity --registry=https://registry.npmjs.org/` 查询当前 Mac 版和安装包摘要。最近一次实测见[发布验证记录](#6-验证证据与边界)。
+Windows 产物在源码版本后加 `.windows`。2026-12-13 合并前已分别发布 [Mac 0.1.0-preview.4](https://www.npmjs.com/package/@chrissliu/neuma/v/0.1.0-preview.4) 和 [Windows 0.1.0-preview.3.windows](https://www.npmjs.com/package/@chrissliu/neuma/v/0.1.0-preview.3.windows)。合并源码没有更新 npm 上的安装包。Windows ARM64、Intel Mac 和 Linux 不在这两个安装包的范围内。
 
-Windows、Linux 和 Intel Mac 不属于当前发布与打包验收范围。已有跨平台源码、原生辅助程序或历史云端检查不代表这些系统已经获得完整支持，也不要求为了 Mac 试用包补做其他平台打包。
+Mac 的材料解析原生依赖要求 macOS 14+，锁定依赖中的 `which@7` 要求表中的 Node 分支。Windows 额外依赖 Node 26 的网络权限限制。CLI 在加载应用模块前检查版本。
+
+TypeScript M0–M8 迁移已经完成，安装包包含编译后的运行程序，使用者无需安装 TypeScript 或开发依赖。源码提交、本地打包和上传 npm 是独立操作。
+
+可用 `npm view @chrissliu/neuma@preview version dist.integrity --registry=https://registry.npmjs.org/` 查询 Mac 版及安装包摘要。将 `@preview` 换成 `@windows` 可查 Windows 版。
 
 ## 2. 安装、启动与更新
 
-安装已发布的试用包并启动：
+Windows x64 的试用包使用独立的 `windows` 标签。请在已登录用户的桌面 PowerShell 里运行以下命令。
+
+```powershell
+npm.cmd install -g @chrissliu/neuma@windows
+neuma.cmd doctor
+neuma.cmd
+```
+
+若希望把程序、依赖、缓存和数据放在 E 盘，可在桌面 PowerShell 指定安装前缀。请为数据和临时文件选用仅当前用户可控制的 NTFS 目录。
+
+```powershell
+npm.cmd install -g --prefix E:\neuma-app --cache E:\neuma-cache @chrissliu/neuma@windows
+E:\neuma-app\neuma.cmd doctor
+E:\neuma-app\neuma.cmd --data-dir E:\neuma-data
+```
+
+Apple 芯片 Mac 使用 `preview` 标签。
 
 ```sh
 npm install -g @chrissliu/neuma@preview
 neuma
 ```
 
-该命令取得 npm 当时实际发布的 `preview` 包。安装需要下载锁定的生产依赖；NEUMA 自身没有 install/postinstall 自动编译或启动服务的脚本。启动后自动打开本机网页，保留终端运行；按 Ctrl+C 关闭服务及受管任务。自动打开失败时，使用终端给出的地址。
+安装命令取得对应标签在 npm 上的实际版本。安装需要下载锁定的生产依赖；NEUMA 自身没有 install/postinstall 自动编译或启动服务的脚本。启动后自动打开本机网页，保留终端运行；按 Ctrl+C 关闭服务及受管任务。自动打开失败时，使用终端给出的地址。
 
-由当前源码构建的 Apple 芯片 Mac 安装包内含 Chrome Headless Shell。托管页面在后台使用独立浏览器会话验收，用户无需单独安装验收浏览器。
+由当前源码构建的 Windows x64 和 Apple 芯片 Mac 安装包内含 Chrome Headless Shell。托管页面在后台使用独立浏览器会话验收，用户无需单独安装验收浏览器。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -39,7 +62,7 @@ neuma
 
 更新时，先关闭运行中的服务，再执行同一安装命令并重新启动。升级和卸载程序不会删除用户数据。
 
-源码开发使用仓库自己的严格构建入口：
+Mac 源码开发使用仓库的严格构建入口。Windows 开发者先按下文准备原生程序。
 
 ```sh
 npm ci --ignore-scripts
@@ -58,7 +81,7 @@ npm start
 当前交付按已评审方案选择运行方式：
 
 - **内置 Node 操作**：`node-action` 仅使用 Node 内置模块，单次最多 120 秒；旧 `node-json` 交付保留兼容。
-- **受管服务**使用 JavaScript 或 Python，平台准备经过校验的锁定依赖。首次使用 Python 时会准备受管环境。依赖类型、请求时限及隔离要求见[受管服务与流程](node-flow-and-fields.md#受管服务与流程)及[开发执行环境](node-flow-and-fields.md#开发执行环境)。
+- **受管服务**目前只在 Apple 芯片 Mac 上支持 JavaScript 和 Python，平台准备经过校验的锁定依赖。首次使用 Python 时会准备受管环境。依赖类型、请求时限及隔离要求见[受管服务与流程](node-flow-and-fields.md#受管服务与流程)及[开发执行环境](node-flow-and-fields.md#开发执行环境)。
 - **Docker 托管**：需要本机已经安装并启动 Docker 引擎；使用经核实并固定摘要的镜像和锁定依赖。它是条件支持路径，实际交付前仍需环境检查与执行验收。
 
 生成程序通过平台授予的能力访问外部服务，不直接联网、监听端口或自行安装包。已有本机项目使用其自身环境和依赖，仍按用户明确启动时的当前账户权限运行。两种权限边界不复用，隔离探测失败会阻止生成程序执行。
@@ -103,7 +126,7 @@ neuma --data-dir <同一目标目录>
 | `npm run package:pack` | 使用已准备的随包浏览器，构建安装包到 `dist/npm/` |
 | `npm run test:package:smoke` | 解包实际 `.tgz`，复用开发依赖，验证包内浏览器打开工作台 |
 | `npm run test:package:install` | 将实际 `.tgz` 安装到独立临时目录，验证包内浏览器打开工作台 |
-| `npm run release:preview:check` | 检查源码配置和编译产物符合 Mac ARM64 preview 范围 |
+| `npm run release:preview:check` | 验证源码、编译产物、版本、发布标签、系统和处理器，Windows 还检查两份原生程序 |
 
 测试按领域放在 `test/` 子目录，由 [scripts/run-tests.mts](../scripts/run-tests.mts) 显式登记并递归发现。Node 测试文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止使用过期产物。
 
@@ -165,20 +188,39 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 
 源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发续测](node-flow-and-fields.md#研发续测)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
 
-发布包包含白名单中的编译后程序、前端与运行资源、Chrome Headless Shell 及其许可文件、命令入口、必要发布检查、README 演示图和依赖清单。实际文件检查拒绝 TypeScript 源码、用户数据、凭据、会话、材料、测试、开发日志及捆绑的本机 `node_modules`。依赖通过 npm-shrinkwrap 锁定，保留 SDK 正常 ESM 布局。
+发布包包含白名单中的编译后程序、前端与运行资源、Chrome Headless Shell 及其许可文件、Windows 对应的隔离与项目管理程序、命令入口、必要发布检查、README 演示图和依赖清单。实际文件检查拒绝 TypeScript 源码、用户数据、凭据、会话、材料、测试、开发日志及捆绑的本机 `node_modules`。依赖通过 npm-shrinkwrap 锁定，保留 SDK 正常 ESM 布局。
 
-维护者在 Apple 芯片 Mac 的源码目录准备随包浏览器并生成 `.tgz`。
+Windows x64 维护者在 VS 2022 的 x64 开发者 PowerShell 内进行以下操作。使用 `Enter-VsDevShell` 时传入 `-Arch amd64`，构建脚本使用 `-Architecture x64`。请在独立源码副本中执行 `npm ci`，它会替换当前依赖目录。
+
+```powershell
+npm.cmd ci --ignore-scripts --no-audit --no-fund
+.\native\isolation\build-windows.ps1 -Architecture x64
+.\native\projects\build-windows.ps1 -Architecture x64
+$env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist\playwright'
+node node_modules/playwright-core/cli.js install --only-shell chromium
+npm.cmd run release:preview:check
+node dist/ts-build/package/bin/neuma.cjs doctor
+npm.cmd run package:pack
+npm.cmd run test:package:smoke
+npm.cmd run test:package:install
+```
+
+隔离测试需要普通用户的交互式桌面和可由该用户完全控制的 NTFS 临时目录。服务会话中的 Node 可能在启动时退出。隔离失败时保留拒绝执行的默认行为，先在桌面运行 `node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs` 核对各检查项。Windows 安装测试会运行包内 `doctor`，检查只读程序文件、页面与强制结束后重启。真实控制台 Ctrl+C 退出需另外验证。
+
+Apple 芯片 Mac 的维护者在源码目录准备随包浏览器并生成 `.tgz`。
 
 ```sh
 PLAYWRIGHT_BROWSERS_PATH="$PWD/dist/playwright" node node_modules/playwright-core/cli.js install --only-shell chromium
 npm run package:pack
 ```
 
-浏览器版本由锁定的 Playwright 依赖决定。打包只读取 `dist/playwright` 内的对应版本。独立安装检查会清除浏览器路径覆盖、指向空缓存，并从只读安装目录启动包内浏览器访问工作台。
+浏览器版本由锁定的 Playwright 依赖决定。打包只读取 `dist/playwright` 内的对应版本。独立安装检查会清除浏览器路径覆盖、指向空缓存，并从测试安装目录启动包内浏览器访问工作台。为控制压缩包体积，Windows 无头浏览器只保留 `zh-CN`、`zh-TW`、`en-US`、`en-GB` 界面语言资源。
 
 `package:pack` 本身不上传 npm。源码根直接 `npm pack` / `npm publish` 会被保护入口拒绝。独立临时安装会下载生产依赖；复用本机依赖的 smoke 检查不能代替它。每次准备发布都要检查实际包，不能用此前同名包或相同版本号代替当前产物。
 
 ## 6. 验证证据与边界
+
+### Apple 芯片 Mac 试用版实测
 
 2026-12-13 在 Apple 芯片 Mac 上使用 Node 26.3.0 和 npm 11.16.0 发布 `@chrissliu/neuma@0.1.0-preview.4`。发版分支 `codex/npm-macos-release` 的本地提交为 `fa53ee5`。npm 公开记录显示 `preview` 从 `0.1.0-preview.2` 更新到 `0.1.0-preview.4`，`latest` 保持 `0.1.0-preview.1`，`windows` 保持 `0.1.0-preview.3.windows`。
 
@@ -192,6 +234,19 @@ npm install -g --prefix "$verify" @chrissliu/neuma@preview --registry=https://re
 HOME="$verify" "$verify/bin/neuma" --version
 ```
 
+### Windows x64 试用版实测
+
+2026-12-13 在 Windows 11 x64 桌面使用 Node.js 26.15.0 和 npm 11.21.3 验证。源码基线为 `1128b17` 加上本机改动，npm 上的发布时间为 13:32:48（UTC+8）。本次公开发布仅涉及 Windows 试用包。
+
+- 发布前执行了 `npm ci --ignore-scripts`、严格构建、试用版发布检查、实际包解压和独立安装测试。两组定向测试共 74 项通过，2 项依赖 POSIX 信号行为的测试在 Windows 跳过。另以独立 Windows 控制台向编译后的 CLI 发送 Ctrl+C，退出码为 0，端口可以重新绑定。未运行全量测试。
+- 免费桌面旅程使用本机模拟模型和锁定版本的 Chrome Headless Shell。上线工作台的 15 项和候选报告的 22 项检查全部通过，版本与助手动作通知一致，两份报告均无页面、控制台、请求或 HTTP 错误。
+- 公开包共 419 个文件，压缩后 124,044,377 字节。上传的文件、打包记录和 npm 的 `dist.integrity` 一致，摘要为 `sha512-0np/SvHJlCueHgvqTYs/vmIkLEj7YnaTKHRAoKnSnRmp2ZjoLIAF/dmuAfR/0HSSuFj0BWDbILfeNMYgiVYFlw==`。
+- 发布后从官方仓库用 `npm.cmd install -g @chrissliu/neuma@windows` 指定独立前缀和缓存进行实装。两个原生程序的 SHA-256 与打包前一致。`neuma.cmd doctor` 通过，安装版工作台健康检查返回 `ready`，随包浏览器确认主聊输入框可编辑，四类浏览器错误均为零。验证使用新数据目录，未调用真实模型。受管 JavaScript 和 Python 服务仍限 Apple 芯片 Mac。
+
+当时两台电脑通过 `npm view @chrissliu/neuma@windows version os cpu engines dist.integrity dist-tags --json` 查到 `windows` 指向 `0.1.0-preview.3.windows`。此次 Windows 发布前后 `preview` 均为 `0.1.0-preview.2`，`latest` 均为 `0.1.0-preview.1`。同日稍晚 Mac 发布更新了 `preview`。
+
+### Mac 与其他平台的验证范围
+
 TypeScript M8 的本地验收已在 Mac ARM64 上用 Node 22.22.2、24.15.0、26.3.0 分别执行同包 smoke 和独立生产依赖安装，并检查只读程序目录、任意 cwd、网页资源、SDK、原生材料解析、设置保存、重启及 Ctrl+C。证据与当时的包摘要见 [M6–M8 实施与验收](history/typescript-m6-m8-results-2026-10-24.md)。这些是对应代码和安装包的历史结果，后续源码或依赖变化需要重新验证。
 
 最低 Node 分支的上述安装验证已经完成；最低 macOS 与完整系统认证仍待补齐。现有受管 Python 执行证据不代表任意 Python 依赖都通过；当前文档也不声称真实 Docker 引擎验收已完成。Linux/Windows 原生历史检查不扩展当前 Mac 安装包的支持范围。 2026-10-18 的 Apple 芯片 Mac 验收记录覆盖 Node 和受管 Python、暂停继续、隔离、迁移和回退，该次 Docker 路径使用模拟控制。[当日验收记录](history/three-stage-implementation-2026-10-18.md)
@@ -202,9 +257,9 @@ Mac CI 定义在 `.github/workflows/typescript-check.yml`：ARM64 使用同三�
 
 ## 7. 发布维护与源码定位
 
-维护者发布前应递增版本、同步清单与锁文件、重新生成 shrinkwrap，并对当前实际 `.tgz` 完成所需验证。Mac 试用版使用 `preview` 标签。公开上传需要明确授权；完成本地构建、测试、提交或推送均不等于 npm 已发布。
+维护者发布前应递增版本、同步清单与锁文件、重新生成 shrinkwrap，并对当前实际 `.tgz` 完成所需验证。Windows 只上传经过验证的 `.windows.tgz`，使用 `--tag windows --access public`，保留 Mac 的 `preview` 和现有 `latest`。公开上传需要明确授权。发布后比较 npm 版本、平台字段、标签和 `dist.integrity` 与实际包记录。
 
-`npm run release:check` 保留原有三平台完整发布门槛；它读取版本、辅助程序摘要及完整认证记录，不能通过手写未执行项为 true 放行。当前 Mac 试用版使用独立 preview 检查，不借此宣称三平台认证，也不因完整门槛未通过而启动其他系统的打包改造。
+`npm run release:check` 保留原有三平台完整发布门槛；它读取版本、辅助程序摘要及完整认证记录，不能通过手写未执行项为 true 放行。两种桌面试用包使用独立的试用版检查，完整系统认证仍由原流程裁定。
 
 | 范围 | 当前源码或测试入口 |
 | --- | --- |

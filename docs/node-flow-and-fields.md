@@ -500,6 +500,8 @@ v2/v3 规划者只在独立的 `development/workspaces/<runId>/planning/` 目录
 
 Node 动作和 `node-check` 使用真实操作系统隔离，只读代码快照及受控可写临时范围；设置 cwd 或过滤命令字符串不构成隔离。生成代码通过可信 stdin/stdout NDJSON 启动层调用已授权的 `ctx` 能力，不直接联网、监听端口、启动任意子进程或读取用户凭据。运行生成的 `.mjs` / `.js` / `.cjs` 文件仍是协议允许格式，TypeScript 源码迁移不改变交付协议。 兼容旧 `node-json` 交付时，固定启动层从 stdin 还原 `process.argv[2]` 并读取单个 JSON 结果。
 
+Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进程限制。容器只声明 `registryRead` 能力，用于初始化 Winsock。Node 26 权限模型进一步禁止网络及子进程，只开放本次任务需要的文件目录。固定自检会让 Node 访问整套临时测试文件，以验证操作系统是否真正拒绝越界读写。网络和子进程检查分别要求 `Net` 和 `ChildProcess` 的明确权限拒绝。任何一项未通过都会阻止执行。受管 JavaScript 和 Python 服务仍限 Apple 芯片 Mac。
+
 研发规划及其骨架先定页面验收契约，用例组沿用已定接口。页面开发、整合与独立评审使用同一套页面桥和验证分工。纯前端可提交空动作清单。有后台动作时用 `action` 运行并核对结果，用 `input-contract` 检查入参。打包绑定页面资源，激活自动核对清单和各资源的 SHA-256，`host-runtime` 检查隔离运行与交付绑定。`host-browser` 在激活前验证实际渲染、冻结交互与已声明的助手闭环，用户打开页面后的手感和现场对话归 `runtime/conversation`。[三阶段验证分工](../ARCHITECTURE.md#42-平台契约与能力目录)
 
 页面通过宿主 `state` 恢复草稿，后台业务数据由独立的 `ctx.state` 管理。启用助手时，页面等待 `setContext` 或 `clearContext` 返回 `{revision}`，仅采用修订号相符且 `stale=false` 的任务事件。计算 16,384 字节上限时要计入宿主补齐的字段及外层实例、交付版本和修订号。完整方法签名与错误回执由同一来源投递。[页面桥契约](../src/runtime/platform-boundaries.mts) · [iframe 实现](../public/application-frame-bridge.ts)
@@ -807,7 +809,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 运行层把结果交回 `runtimeCheck`，研发控制器同步到 `deliveries[].runtimeCheck`。其中 `deliveryId`、`packageId`、`deliveryVersion`、`architectureRef`、`planHash`、`codeHash` 标明对象，`evidenceId` 和 `reportPath` 指向智能体数据目录下的 `development/verification/browser_<UUID>.json`。报告记录浏览器名称、路径、探活来源及跳过项、耗时、分项结果、四类错误、截图位置和中文原因。页面可截图时，失败 PNG 与报告同目录。缺少浏览器时记录探活原因和无法截图的原因。
 
-当前源码构建的 Apple 芯片 Mac 安装包默认启动随包的 Chrome Headless Shell，验收报告和版本历史中的 `browser.channel` 记为 `bundled`。随包浏览器探活失败会拦住切换并在报告中提示重装。源码运行仍按本机候选和 Playwright 缓存探活。
+当前源码构建的 Windows x64 和 Apple 芯片 Mac 安装包默认启动随包的 Chrome Headless Shell，验收报告和版本历史中的 `browser.channel` 记为 `bundled`。随包浏览器探活失败会拦住切换并在报告中提示重装。源码运行仍按本机候选和 Playwright 缓存探活。
 
 主工作台和自测工具通过智能体详情或研发查询读取同一个浏览器回执摘要。对于 `host-browser`，`development.runtimeCheck` 包含 `adapterId`、`deliveryId`、`deliveryVersion`、`codeHash`、`status`、`evidenceId`、`browserVerified` 与 `summary`。隔离旅程将证据编号与当前活动版本交叉核对，并在移除临时目录前保存对应报告。历史记录只展示实际保存的字段。
 

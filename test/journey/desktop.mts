@@ -129,7 +129,14 @@ export async function runDesktop(base: string, data: string, dir: string, scenar
     } }, async page => {
     try {
       const input = page.locator("#main-message");
-      await input.waitFor(); await assertRenderedVisibility(input);
+      await input.waitFor();
+      // Playwright considers an element visible even on the first transparent frame of workspace-in.
+      await page.waitForFunction(() => {
+        const message = document.querySelector<HTMLTextAreaElement>("#main-message");
+        const chat = message?.closest(".page");
+        return !!message && !message.disabled && !!chat && getComputedStyle(chat).opacity === "1";
+      });
+      await assertRenderedVisibility(input);
       await capture(page, dir, "desktop", report);
       let ready = false;
       for (const [i, text] of scenario.userTurns.entries()) {

@@ -62,8 +62,14 @@ test("只选择本包支持架构的独立原生程序，缺少时不启动普�
 
 test("原生辅助程序入口拒绝链接，避免安装包入口被换成外部目标", async (t) => {
   const data = await fixture(t); assert.equal(await checkedIsolationHelper(data.helper), data.helper);
-  const linked = join(data.root, "linked-helper"); await symlink(data.helper, linked);
-  assert.equal(await checkedIsolationHelper(linked), null);
+  const linked = join(data.root, "linked-helper");
+  if (process.platform === "win32") {
+    await symlink(data.codeDir, linked, "junction");
+    assert.equal(await checkedIsolationHelper(join(linked, "main.mjs")), null);
+  } else {
+    await symlink(data.helper, linked);
+    assert.equal(await checkedIsolationHelper(linked), null);
+  }
 });
 
 test("Linux协议把长中文输入送入stdin，进程参数不携带任务内容", async (t) => {
@@ -121,6 +127,12 @@ test("Windows清理完成后删除只属于本次执行的控制目录", async (
   const executor = new DevelopmentExecutor({ platform: "win32", nativeHelperPath: data.helper, spawnImpl: mock.spawnImpl, temporaryDir: data.root, killImpl: () => {} });
   const result = await executor.sandboxRun({ codeDir: data.codeDir, entrypoint: "main.mjs", input: "", writableDir: data.writableDir });
   assert.equal(result.status, "passed"); const args = mock.calls[0]!.args;
+  const nodeArgs = args.slice(args.indexOf("--") + 1);
+  assert.ok(nodeArgs.includes("--permission"));
+  assert.ok(nodeArgs.includes("--preserve-symlinks-main"));
+  assert.deepEqual(nodeArgs.filter(arg => arg.startsWith("--allow-")), [
+    "--allow-fs-read=" + data.codeDir, "--allow-fs-read=" + data.writableDir, "--allow-fs-write=" + data.writableDir,
+  ]);
   await assert.rejects(lstat(dirname(args[args.indexOf("--journal") + 1]!)), { code: "ENOENT" });
 });
 
