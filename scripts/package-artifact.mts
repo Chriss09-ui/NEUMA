@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join, resolve, basename, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { errorField, objectFields } from "../src/runtime/type-boundary.mjs";
-import { BUNDLED_BROWSER_FILES, checkPreviewRelease } from "./check-preview-release.mjs";
+import { bundledBrowserFiles, WINDOWS_HELPERS, checkPreviewRelease } from "./check-preview-release.mjs";
 import { assertFreshBuild, execute, SOURCE_ROOT, BUILD_PATH } from "./build.mjs";
 
 interface PackResult { filename: string; files: { path: string }[]; [key: string]: unknown }
@@ -19,7 +19,10 @@ async function preparedBrowserDirectory(root: string) {
   const revision = objectFields(browsers.find((browser) => objectFields(browser).name === "chromium-headless-shell")).revision;
   if (typeof revision !== "string" || !/^\d+$/.test(revision)) throw new Error("Playwright 缺少有效的 Chrome Headless Shell 修订号。");
   const revisionDirectory = join(root, "dist/playwright", `chromium_headless_shell-${revision}`);
-  const directory = join(revisionDirectory, "chrome-headless-shell-mac-arm64");
+  const windows = process.platform === "win32" && process.arch === "x64";
+  if (!windows && !(process.platform === "darwin" && process.arch === "arm64"))
+    throw new Error("当前仅支持在 Windows x64 或 Apple 芯片 Mac 上生成对应平台安装包。");
+  const directory = join(revisionDirectory, windows ? "chrome-headless-shell-win64" : "chrome-headless-shell-mac-arm64");
   const prepared = await Promise.all([lstat(directory), lstat(join(revisionDirectory, "INSTALLATION_COMPLETE"))])
     .then(([browserDirectory, marker]) => browserDirectory.isDirectory() && marker.isFile(), (error: unknown) => {
       if (["ENOENT", "ENOTDIR"].includes(String(errorField(error, "code")))) return false;
@@ -27,7 +30,8 @@ async function preparedBrowserDirectory(root: string) {
     });
   if (!prepared) {
     throw new Error(`缺少配套的 Chrome Headless Shell（修订号 ${revision}）。请在项目根目录准备发行资源：\n`
-      + 'PLAYWRIGHT_BROWSERS_PATH="$PWD/dist/playwright" node node_modules/playwright-core/cli.js install --only-shell chromium');
+      + (windows ? "$env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'; " : 'PLAYWRIGHT_BROWSERS_PATH="$PWD/dist/playwright" ')
+      + "node node_modules/playwright-core/cli.js install --only-shell chromium");
   }
   return directory;
 }
@@ -37,8 +41,10 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
   const stage = join(root, BUILD_PATH);
   const output = join(root, "dist/npm");
   const receipt = join(output, "pack-result.json");
-  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  const windows = process.platform === "win32";
   if (command === "pack") {
+    const source = await checkPreviewRelease(root, { artifact: false });
+    if (!source.ok) throw new Error(source.failures.join("\n"));
     const browser = await preparedBrowserDirectory(root);
     const build = await assertFreshBuild(stage);
     await mkdir(output, { recursive: true });
@@ -46,22 +52,26 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
     try {
       const payload = join(temporary, "package");
       await cp(stage, payload, { recursive: true });
-      await cp(browser, join(payload, "browser"), { recursive: true, force: false, errorOnExist: true });
+      await cp(browser, join(payload, "browser"), { recursive: true, force: false, errorOnExist: true,
+        filter: path => !windows || dirname(path) !== join(browser, "locales")
+          || /^(?:en-US|en-GB|zh-CN|zh-TW)(?:_[A-Z]+)?\.pak$/.test(basename(path)),
+      });
       const checked = await checkPreviewRelease(payload, { artifact: true, bundledBrowser: true });
       if (!checked.ok) throw new Error(checked.failures.join("\n"));
       const copiedBuild = await assertFreshBuild(payload);
       if (copiedBuild.sourceHash !== build.sourceHash) throw new Error("复制打包内容时构建产物发生变化，请重新打包。");
-      const results: PackResult[] = JSON.parse(await execute(npm, ["pack", payload, "--json", "--ignore-scripts", "--offline",
+      const results: PackResult[] = JSON.parse(await execute("npm", ["pack", payload, "--json", "--ignore-scripts", "--offline",
         "--pack-destination", temporary], { capture: true }));
       const result = results[0];
       if (!result) throw new Error("npm pack 未返回实际安装包");
       for (const { path } of result.files) {
+        if (windows && WINDOWS_HELPERS.includes(path)) continue;
         if (!/^(?:src\/|public\/|bin\/|browser\/|scripts\/check-(?:preview-)?release\.mjs$|docs\/images\/readme-(?:workspace|projects)\.jpg$|package\.json$|npm-shrinkwrap\.json$|README\.md$)/.test(path)
           || /\.(?:ts|mts|cts)$/.test(path) || path.includes("..") || path.includes("node_modules") || /(?:^|\/)\.env(?:\.|$)/.test(path))
           throw new Error(`安装包文件不在允许范围：${path}`);
       }
-      for (const path of BUNDLED_BROWSER_FILES) {
-        if (!result.files.some((entry) => entry.path === path)) throw new Error(`安装包遗漏验收浏览器文件：${path}`);
+      for (const path of [...bundledBrowserFiles(windows), ...(windows ? WINDOWS_HELPERS : [])]) {
+        if (!result.files.some((entry) => entry.path === path)) throw new Error("安装包遗漏运行文件：" + path);
       }
       if (basename(result.filename) !== result.filename) throw new Error("npm pack 返回了无效路径");
       const temporaryReceipt = join(temporary, "pack-result.json");

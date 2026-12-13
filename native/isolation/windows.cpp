@@ -347,7 +347,15 @@ void ancestors(Journal& journal, const std::wstring& journal_path, const std::ws
     if (volume_root || same_path(path, parent)) break;
     Handle writable_acl;
     try { writable_acl = checked_object(path, WRITE_DAC); } catch (...) { require(GetLastError() == ERROR_ACCESS_DENIED); }
+    bool can_edit = false;
     if (writable_acl.valid()) {
+      // A loaded user profile accepts WRITE_DAC but rejects MAXIMUM_ALLOWED with
+      // a sharing violation. SetSecurityInfo on a lesser handle would propagate
+      // existing inheritable ACEs, so leave that directory unchanged.
+      try { Handle maximum = checked_object(path); can_edit = maximum.valid(); }
+      catch (const Failure& failure) { if (failure.error != ERROR_SHARING_VIOLATION) throw; }
+    }
+    if (can_edit) {
       size_t index = remember(journal, journal_path, path, false);
       grant(path, sid, FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, NO_INHERITANCE, &journal.records[index].identity);
     }
@@ -576,20 +584,33 @@ int wmain(int argc, wchar_t **argv) {
     // enough information for the trusted cleanup operation.
     save_journal(journal_path, journal);
     ProfileSid sid;
-    require(SUCCEEDED(CreateAppContainerProfile(journal.profile.c_str(), L"NEUMA isolated Node", L"NEUMA generated-code execution", nullptr, 0, &sid.value)));
+    // Winsock initialization needs registryRead in an LPAC. Grant no network capabilities.
+    PSID *groups = nullptr, *capabilities_list = nullptr;
+    DWORD group_count = 0, capability_count = 0;
+    require(DeriveCapabilitySidsFromName(L"registryRead", &groups, &group_count, &capabilities_list, &capability_count));
+    for (DWORD i = 0; i < group_count; ++i) LocalFree(groups[i]);
+    LocalFree(groups);
+    LocalMemory registry_read;
+    if (capability_count == 1) registry_read.value = capabilities_list[0];
+    else for (DWORD i = 0; i < capability_count; ++i) LocalFree(capabilities_list[i]);
+    LocalFree(capabilities_list);
+    require(registry_read.value != nullptr);
+    SID_AND_ATTRIBUTES registry_capability{registry_read.value, SE_GROUP_ENABLED};
+    require(SUCCEEDED(CreateAppContainerProfile(journal.profile.c_str(), L"NEUMA isolated Node", L"NEUMA generated-code execution", &registry_capability, 1, &sid.value)));
     grant_tree(journal, journal_path, runtime, sid.value, false, true); grant_tree(journal, journal_path, code, sid.value, false);
     if (!readable.empty()) grant_tree(journal, journal_path, readable, sid.value, false);
     grant_tree(journal, journal_path, writable, sid.value, true);
     job.reset(CreateJobObjectW(nullptr, nullptr)); require(job.valid());
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1; limits.ProcessMemoryLimit = 256 * 1024 * 1024;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.ProcessMemoryLimit = 256 * 1024 * 1024;
     require(SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits)));
     Pipes output, errors;
     HANDLE stdin_handle = GetStdHandle(STD_INPUT_HANDLE); require(stdin_handle && stdin_handle != INVALID_HANDLE_VALUE);
     require(SetHandleInformation(stdin_handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT));
     HANDLE inherited[] = { stdin_handle, output.write.value, errors.write.value };
     SECURITY_CAPABILITIES capabilities{}; capabilities.AppContainerSid = sid.value;
+    capabilities.Capabilities = &registry_capability; capabilities.CapabilityCount = 1;
     DWORD lpac = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT, child_policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     Attributes attributes_list;
     attributes_list.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities));
@@ -605,8 +626,22 @@ int wmain(int argc, wchar_t **argv) {
     start.StartupInfo.hStdInput = stdin_handle; start.StartupInfo.hStdOutput = output.write.value; start.StartupInfo.hStdError = errors.write.value; start.lpAttributeList = attributes_list.value;
     PROCESS_INFORMATION launched{};
     require(CreateProcessW(isolated_node.c_str(), command_buffer.data(), nullptr, nullptr, TRUE,
-      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, child_environment.data(), cwd.c_str(), &start.StartupInfo, &launched));
+      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+      child_environment.data(), cwd.c_str(), &start.StartupInfo, &launched));
     process.reset(launched.hProcess); thread.reset(launched.hThread); output.write.reset(); errors.write.reset();
+    // Fail closed before running any script if Windows did not apply either policy.
+    Handle token;
+    require(OpenProcessToken(process.value, TOKEN_QUERY, &token.value));
+    DWORD is_container = 0, returned = 0;
+    require(GetTokenInformation(token.value, TokenIsAppContainer, &is_container, sizeof(is_container), &returned) && is_container);
+    GetTokenInformation(token.value, TokenCapabilities, nullptr, 0, &returned);
+    require(returned >= sizeof(TOKEN_GROUPS) && returned <= 65536);
+    std::vector<BYTE> buffer(returned);
+    require(GetTokenInformation(token.value, TokenCapabilities, buffer.data(), returned, &returned));
+    auto granted = reinterpret_cast<const TOKEN_GROUPS*>(buffer.data());
+    require(granted->GroupCount == 1 && EqualSid(granted->Groups[0].Sid, registry_read.value));
+    PROCESS_MITIGATION_CHILD_PROCESS_POLICY policy{};
+    require(GetProcessMitigationPolicy(process.value, ProcessChildProcessPolicy, &policy, sizeof(policy)) && policy.NoChildProcessCreation);
     FILETIME created{}, ended{}, kernel{}, user{}; require(GetProcessTimes(process.value, &created, &ended, &kernel, &user));
     journal.childPid = launched.dwProcessId; journal.childCreation = static_cast<ULONGLONG>(created.dwLowDateTime) | (static_cast<ULONGLONG>(created.dwHighDateTime) << 32);
     save_journal(journal_path, journal);

@@ -1,6 +1,6 @@
 import type { IsolationProcess, IsolationSpawner } from "./process-port.mjs";
 import { errorField, objectFields, isInteger } from "./type-boundary.mjs";
-export interface NativeIsolationOptions { helperPath: string; temporaryDir: string; platform: string; nodePath: string; codeDir: string; writableDir: string; readableDir?: string | null | undefined; workingDir: string; entrypoint: string; timeoutMs: number; maxOutputBytes: number; bootstrap?: string }
+export interface NativeIsolationOptions { helperPath: string; temporaryDir: string; platform: string; nodePath: string; codeDir: string; writableDir: string; readableDir?: string | null | undefined; workingDir: string; entrypoint: string; timeoutMs: number; maxOutputBytes: number; bootstrap?: string; canaryRoot?: string | undefined }
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access, lstat, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
@@ -19,6 +19,8 @@ process.argv=[process.execPath,target,Buffer.concat(chunks).toString('utf8')];
 await import(pathToFileURL(target).href);`;
 
 export function isolatedNodeArguments(entrypoint: string, bootstrap = NODE_INPUT_BOOTSTRAP) {
+  // Windows realpath walks to the volume root. An AppContainer cannot lstat that
+  // root, so module loading keeps the path it was given.
   return ["--disable-proto=throw", "--max-old-space-size=128", "--input-type=module", "--eval", bootstrap, entrypoint];
 }
 
@@ -39,7 +41,7 @@ export async function checkedIsolationHelper(path: string | null | undefined) {
   } catch { return null; }
 }
 
-export async function nativeIsolationRequest({ helperPath, temporaryDir, platform, nodePath, codeDir, writableDir, readableDir, workingDir, entrypoint, timeoutMs, maxOutputBytes, bootstrap }: NativeIsolationOptions) {
+export async function nativeIsolationRequest({ helperPath, temporaryDir, platform, nodePath, codeDir, writableDir, readableDir, workingDir, entrypoint, timeoutMs, maxOutputBytes, bootstrap, canaryRoot }: NativeIsolationOptions) {
   const controlDir = await realpath(await mkdtemp(join(temporaryDir, "neuma-isolation-control-")));
   try {
     if ([codeDir, writableDir, readableDir].filter((path): path is string => Boolean(path)).some((path) => inside(path, controlDir) || inside(controlDir, path)))
@@ -49,7 +51,15 @@ export async function nativeIsolationRequest({ helperPath, temporaryDir, platfor
       "--timeout", String(timeoutMs), "--max-output", String(maxOutputBytes), "--status", statusPath];
     if (readableDir) args.push("--read", readableDir);
     if (platform === "win32") args.push("--journal", journalPath);
-    args.push("--", ...isolatedNodeArguments(join(codeDir, entrypoint), bootstrap));
+    args.push("--");
+    if (platform === "win32") {
+      // LPAC denies volume-root traversal during realpath. The native helper checks each path component.
+      args.push("--preserve-symlinks", "--preserve-symlinks-main", "--permission");
+      // Only the fixed canary gets the entire probe fixture so its file checks exercise Windows ACLs.
+      const reads = canaryRoot ? [canaryRoot] : [codeDir, writableDir, ...(readableDir ? [readableDir] : [])];
+      args.push(...reads.map(path => "--allow-fs-read=" + path), "--allow-fs-write=" + (canaryRoot ?? writableDir));
+    }
+    args.push(...isolatedNodeArguments(join(codeDir, entrypoint), bootstrap));
     return { command: helperPath, args, controlDir, statusPath, journalPath };
   } catch (error) { await rm(controlDir, { recursive: true, force: true }); throw error; }
 }

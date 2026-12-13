@@ -76,7 +76,7 @@ test("page Node checks use a private snapshot entrypoint with no action channel 
   assert.equal(report.status, "passed", JSON.stringify(report)); assert.equal(report.evidenceMode, "node_checks");
   assert.equal(report.browserVerified, false); assert.equal(report.results![0]!.evidenceMode, "node_check");
   assert.equal(Object.hasOwn(report.results[0]!, "actionId"), false);
-  assert.ok(calls.at(-1)!.args.at(-1)!.endsWith("checks/page.mjs"));
+  assert.ok(calls.at(-1)!.args.at(-1)!.endsWith(join("checks", "page.mjs")));
   assert.notEqual(objectFields(calls.at(-1)!.options).cwd, input.codeDir);
   assert.match(calls.at(-1)!.args[1]!, /\(deny network\*\)/);
 });
@@ -268,7 +268,8 @@ test("运行工作目录存在隐藏凭据、符号链接或硬链接时停止�
   const workspaceDir = join(input.root, "runtime"); await mkdir(workspaceDir);
   const outside = join(input.root, "outside.txt"); await writeFile(outside, "private");
   for (const prepare of [() => writeFile(join(workspaceDir, ".env"), "private"),
-    () => symlink(outside, join(workspaceDir, "visible.txt")), () => link(outside, join(workspaceDir, "visible.txt"))]) {
+    () => process.platform === "win32" ? symlink(input.codeDir, join(workspaceDir, "visible"), "junction")
+      : symlink(outside, join(workspaceDir, "visible.txt")), () => link(outside, join(workspaceDir, "visible.txt"))]) {
     await prepare();
     const result = await executor.run({ ...input, input: "", workspaceDir, workspaceReadOnly: true });
     assert.equal(result.status, "error"); assert.equal(result.reason, "workspace_contains_unsafe_files");
@@ -280,7 +281,14 @@ test("运行工作目录存在隐藏凭据、符号链接或硬链接时停止�
 test("真实只读工作目录能读取用户材料，但只有独立 scratch 可以写入", async (t) => {
   const executor = new DevelopmentExecutor();
   if (!await requireIsolation(t, executor)) return;
-  const source = "import fs from 'node:fs'; import path from 'node:path'; let denied=false; try{fs.writeFileSync('forbidden.txt','bad')}catch(e){denied=['EPERM','EACCES'].includes(e.code)} fs.writeFileSync(path.join(process.env.TMPDIR,'scratch.txt'),'ok'); console.log(JSON.stringify({content:fs.readFileSync('input.txt','utf8'),denied}));";
+  const source = `import fs from 'node:fs'; import path from 'node:path';
+let denied=false;
+try { fs.writeFileSync('forbidden.txt','bad'); } catch(e) {
+  denied=['EPERM','EACCES'].includes(e.code) ||
+    (process.platform==='win32' && e.code==='ERR_ACCESS_DENIED' && e.permission==='FileSystemWrite');
+}
+fs.writeFileSync(path.join(process.env.TMPDIR,'scratch.txt'),'ok');
+console.log(JSON.stringify({content:fs.readFileSync('input.txt','utf8'),denied}));`;
   const input = await fixture(t, source), workspaceDir = join(input.root, "readonly"); await mkdir(workspaceDir);
   await writeFile(join(workspaceDir, "input.txt"), "user material");
   const result = await executor.run({ ...input, input: "", workspaceDir, workspaceReadOnly: true });

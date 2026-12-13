@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkPreviewRelease } from "./check-preview-release.mjs";
 import { execute } from "./build.mjs";
 
-if (process.platform === "win32") throw new Error("Windows 请在真实终端验证 Ctrl+C；child.kill(SIGINT) 不能替代控制台验收。");
+const windows = process.platform === "win32";
 if (!process.argv[2]) throw new Error("请提供 npm pack 实际生成的 tgz 路径");
 const archive = resolve(process.argv[2]);
 const cleanInstall = process.argv[3] === "--install";
@@ -27,9 +27,9 @@ async function permissions(path: string, readonly: boolean): Promise<void> {
   const info = await lstat(path);
   if (info.isSymbolicLink()) throw new Error("安装包包含非预期链接。");
   if (info.isDirectory()) {
-    if (!readonly) await chmod(path, 0o700);
+    if (!windows && !readonly) await chmod(path, 0o700);
     for (const entry of await readdir(path)) await permissions(join(path, entry), readonly);
-    if (readonly) await chmod(path, 0o555);
+    if (!windows && readonly) await chmod(path, 0o555);
   } else await chmod(path, readonly ? 0o444 | (info.mode & 0o111) : 0o600 | (info.mode & 0o111));
 }
 
@@ -37,15 +37,21 @@ async function stop() {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, "exit");
   const timeout = setTimeout(() => child?.kill("SIGKILL"), 5000);
-  child.kill("SIGINT");
-  try { assert.equal((await exited)[0], 0); } finally { clearTimeout(timeout); child = null; }
+  try {
+    // On Windows child.kill cannot send a console Ctrl+C. Exercise recovery after termination instead.
+    assert.ok(child.kill(windows ? "SIGKILL" : "SIGINT"));
+    const [code, signal] = await exited;
+    if (windows) assert.equal(signal, "SIGKILL");
+    else assert.equal(code, 0);
+  } finally { clearTimeout(timeout); child = null; }
 }
 
 async function start(port?: number): Promise<string> {
   let text = "", errors = "";
   const currentChild = child = spawn(process.execPath, [join(root, "bin", "neuma.cjs"), "--no-open", "--data-dir", dataDir,
     ...(port === undefined ? [] : ["--port", String(port)])], {
-    cwd: temporary, env: { PATH: process.env.PATH, NODE_OPTIONS: "--max-old-space-size=128" },
+    cwd: temporary, env: { PATH: process.env.PATH, NODE_OPTIONS: "--max-old-space-size=128",
+      ...(windows ? { SystemRoot: process.env.SystemRoot, TEMP: tmpdir(), TMP: tmpdir(), USERPROFILE: temporary } : {}) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   currentChild.stdout.on("data", (chunk) => { text += chunk; });
@@ -77,8 +83,11 @@ try {
     assert.equal(installed.ok, true, installed.failures.join("\n"));
   } else {
     // Resolve dependencies outside the readonly package; this is explicitly not a clean install.
-    await symlink(process.argv[4] ? join(resolve(process.argv[4]), "node_modules") : fileURLToPath(new URL("../node_modules", import.meta.url)), join(temporary, "node_modules"), "dir");
+    await symlink(process.argv[4] ? join(resolve(process.argv[4]), "node_modules") : fileURLToPath(new URL("../node_modules", import.meta.url)),
+      join(temporary, "node_modules"), windows ? "junction" : "dir");
   }
+  if (windows) await execute(process.execPath, [join(root, "bin/neuma.cjs"), "doctor", "--data-dir", dataDir],
+    { cwd: temporary, capture: true });
   await permissions(root, true);
   const reservation = createServer(); reservation.listen(0, "127.0.0.1"); await once(reservation, "listening");
   const port = (reservation.address() as AddressInfo).port; await new Promise((done) => reservation.close(done));
@@ -94,7 +103,7 @@ try {
     await page.locator("#agents-list").waitFor({ state: "attached" });
   });
   assert.equal(browserPage.browser.channel, "bundled");
-  assert.equal(await realpath(browserPage.browser.executablePath), await realpath(join(root, "browser", "chrome-headless-shell")));
+  assert.equal(await realpath(browserPage.browser.executablePath), await realpath(join(root, "browser", windows ? "chrome-headless-shell.exe" : "chrome-headless-shell")));
   assert.ok(browserPage.ok, JSON.stringify(browserPage));
   const html = await (await request("")).text();
   assert.match(html, /agents-list/);
@@ -119,8 +128,9 @@ try {
   assert.equal(await start(), url);
   assert.equal(objectFields(await (await request("api/settings")).json()).model, "fixture-package-model");
   await stop();
-  process.stdout.write(`实际 tgz 从任意目录、只读程序目录启动：通过；随包浏览器加载工作台：通过；${loaded.size} 个前端模块、vendor、设置保存、重启与 Ctrl+C：通过。\n`
-    + (cleanInstall ? "独立临时 npm 安装生产依赖：通过；未复用仓库 node_modules。\n" : "依赖复用仓库 node_modules；本项是解包 smoke，不是干净安装验收。\n"));
+  process.stdout.write(`实际 tgz 从独立目录启动，随包浏览器加载工作台，${loaded.size} 个前端模块、vendor、设置和重启均通过。\n`
+    + (windows ? "Windows doctor、只读程序文件与强制结束后重启通过。控制台 Ctrl+C 需另行实测。\n" : "只读程序目录和 Ctrl+C 退出通过。\n")
+    + (cleanInstall ? "独立临时 npm 安装生产依赖通过。\n" : "本次解包测试复用了仓库 node_modules。\n"));
 } finally {
   try { await stop(); }
   finally { await permissions(root, false).catch(() => {}); await rm(temporary, { recursive: true, force: true }); }

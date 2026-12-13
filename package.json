@@ -1,7 +1,7 @@
 {
   "name": "@chrissliu/neuma",
-  "version": "0.1.0-preview.2",
-  "description": "NEUMA 本机智能体与项目工作台（Apple 芯片 Mac 试用版）",
+  "version": "0.1.0-preview.3",
+  "description": "NEUMA 本机智能体与项目工作台（桌面试用版）",
   "private": false,
   "type": "module",
   "bin": {
@@ -24,10 +24,12 @@
     "docs/images/readme-projects.jpg"
   ],
   "os": [
-    "darwin"
+    "darwin",
+    "win32"
   ],
   "cpu": [
-    "arm64"
+    "arm64",
+    "x64"
   ],
   "publishConfig": {
     "access": "public",

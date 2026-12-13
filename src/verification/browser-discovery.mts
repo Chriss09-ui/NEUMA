@@ -120,7 +120,7 @@ async function* candidates(explicit: string | undefined, bundled: boolean) {
     return;
   }
   if (bundled) {
-    yield { browserName: "Chrome Headless Shell", executablePath: join(bundledDirectory, "chrome-headless-shell"),
+    yield { browserName: "Chrome Headless Shell", executablePath: join(bundledDirectory, process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell"),
       engine: "chromium", channel: "bundled" } as const;
     return;
   }

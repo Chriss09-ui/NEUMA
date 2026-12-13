@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkPreviewRelease } from "../../scripts/check-preview-release.mjs";
+import { checkPreviewRelease, WINDOWS_HELPERS, bundledBrowserFiles } from "../../scripts/check-preview-release.mjs";
 import { REQUIRED_ENTRIES } from "../../scripts/build.mjs";
 
 async function fixture(t: test.TestContext) {
@@ -22,7 +22,7 @@ async function fixture(t: test.TestContext) {
   async function save({ syncManifest = false } = {}) {
     if (syncManifest) {
       lock.name = manifest.name; lock.version = manifest.version;
-      for (const key of ["name", "version", "dependencies", "os", "cpu", "bin"])
+      for (const key of ["name", "version", "dependencies", "os", "cpu", "bin", "engines"])
         Reflect.set(lock.packages[""], key, manifest[key]);
     }
     for (const [path, value] of [["package.json", manifest], ["package-lock.json", lock], ["npm-shrinkwrap.json", lock]] as const)
@@ -90,6 +90,14 @@ test("两种依赖捆绑配置均拒绝启用，允许空清单或显式禁用",
   }
 });
 
+test("源码可安装到两种平台，未收窄的清单禁止直接作为发布产物", async t => {
+  const { root, manifest, save } = await fixture(t);
+  manifest.os = ["darwin", "win32"]; manifest.cpu = ["arm64", "x64"];
+  await save({ syncManifest: true });
+  assert.equal((await checkPreviewRelease(root)).ok, true);
+  assert.ok((await checkPreviewRelease(root, { artifact: true })).failures.some(message => message.includes("分别打包")));
+});
+
 test("试用检查拒绝稳定版本号和扩大安装平台", async (t) => {
   for (const change of [{ version: "0.1.0" }, { os: ["darwin", "win32", "linux"] }, { cpu: ["x64", "arm64"] }]) {
     const { root, manifest, save } = await fixture(t);
@@ -143,19 +151,42 @@ test("入口文件存在但发布清单遗漏完整源码目录时必须失败",
   assert.deepEqual(result.failures, ["发布文件清单必须包含完整源码目录 src/"]);
 });
 
-async function compiledFixture(t: test.TestContext) {
+async function compiledFixture(t: test.TestContext, windows = false) {
   const { root, manifest, save } = await fixture(t);
   manifest.neumaBuild = { format: 1, sourceHash: "a".repeat(64) };
   manifest.scripts = { start: "node bin/neuma.cjs" };
   manifest.files.push("browser/");
-  await save();
-  for (const path of REQUIRED_ENTRIES) {
+  if (windows) {
+    manifest.version += ".windows";
+    manifest.os = ["win32"]; manifest.cpu = ["x64"];
+    manifest.engines = { node: ">=26.0.0" }; manifest.publishConfig.tag = "windows";
+    manifest.files.push(...WINDOWS_HELPERS);
+  }
+  await save({ syncManifest: true });
+  for (const path of [...REQUIRED_ENTRIES, ...(windows ? [...WINDOWS_HELPERS, ...bundledBrowserFiles(true)] : [])]) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), "synthetic artifact");
   }
   await rm(join(root, "package-lock.json"));
   return root;
 }
+
+test("Windows x64 包要求独立标签、浏览器、许可和两份原生程序", async t => {
+  const root = await compiledFixture(t, true);
+  const check = () => checkPreviewRelease(root, { bundledBrowser: true });
+  assert.deepEqual(await check(), { ok: true, failures: [] });
+  for (const path of ["browser/chrome-headless-shell.exe", "browser/LICENSE.headless_shell", "browser/locales/zh-CN.pak", ...WINDOWS_HELPERS]) {
+    await rm(join(root, path));
+    assert.ok((await check()).failures.some(message => message.includes(path)));
+    await writeFile(join(root, path), "fixture");
+  }
+  const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+  for (const patch of [{ publishConfig: { ...manifest.publishConfig, tag: "preview" } }, { files: [...manifest.files, "native/"] },
+    { cpu: ["arm64"] }, { engines: { node: ">=22" } }]) {
+    await writeFile(join(root, "package.json"), JSON.stringify({ ...manifest, ...patch }));
+    assert.equal((await check()).ok, false);
+  }
+});
 
 test("编译检查允许尚未装入浏览器的产物，发行包必须包含可执行浏览器和许可", async (t) => {
   const root = await compiledFixture(t);
@@ -165,7 +196,8 @@ test("编译检查允许尚未装入浏览器的产物，发行包必须包含�
   const executable = join(root, "browser/chrome-headless-shell");
   await writeFile(executable, "synthetic browser entry", { mode: 0o644 });
   await writeFile(join(root, "browser/LICENSE.headless_shell"), "synthetic distribution license");
-  assert.ok((await checkPreviewRelease(root, { bundledBrowser: true })).failures.some((value) => value.includes("chrome-headless-shell")));
+  if (process.platform !== "win32")
+    assert.ok((await checkPreviewRelease(root, { bundledBrowser: true })).failures.some((value) => value.includes("chrome-headless-shell")));
   await chmod(executable, 0o755);
   assert.deepEqual(await checkPreviewRelease(root, { bundledBrowser: true }), { ok: true, failures: [] });
   await rm(join(root, "browser/LICENSE.headless_shell"));

@@ -163,6 +163,7 @@ test("真实源码树依赖图通过全部规则", async () => {
   const sourceRoot = JSON.parse(String(await readFile(new URL("../../.neuma-build.json", import.meta.url), "utf8"))).sourceRoot;
   const graph = await buildDependencyGraph(sourceRoot);
   assert.ok(graph.scannedFiles > 200);
+  assert.ok(graph.edges.some(edge => edge.source === "bin/neuma.cts" && edge.target === "src/installation/installation-cli.mts"));
   assert.deepEqual(graph.unresolved, []);
   assert.equal(runtimeCycleMembers(graph).length, 2);
   assert.deepEqual(checkGraphRules(graph).violations, []);

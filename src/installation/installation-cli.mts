@@ -21,7 +21,8 @@ const HELP = `NEUMA ${APP_VERSION}
   neuma --help                  显示帮助
   neuma --version               显示版本
 
-需要 Node.js 22.22.2+（22.x）、24.15+（24.x）或 26+。默认数据目录：用户主目录下的 .neuma。
+${process.platform === "win32" ? "Windows 版需要 x64 Node.js 26+。请在已登录的桌面会话中运行。" : "需要 Node.js 22.22.2+（22.x）、24.15+（24.x）或 26+。"}
+数据默认保存在用户主目录下的 .neuma。
 更新后重新启动；更新与卸载程序均不会删除用户数据。
 `;
 

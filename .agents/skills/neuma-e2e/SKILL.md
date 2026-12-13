@@ -91,7 +91,9 @@ npm run test:browser
 ```
 
 源码测试默认探测 PATH、桌面安装位置，再查 Playwright 的 Chromium 和 Firefox 缓存。每个候选默认限时 7 秒，须无头打开 `about:blank`、执行脚本并退出。探活失败会记录原因并试下一项。
-从当前源码构建的 Apple 芯片 Mac 安装包默认使用自带的 Chrome Headless Shell，报告的 `browser.channel` 为 `bundled`。随包浏览器探活失败时，可查看跳过原因并重新安装同一发行包。
+从当前源码构建的 Windows x64 和 Apple 芯片 Mac 安装包默认使用自带的 Chrome Headless Shell，报告的 `browser.channel` 为 `bundled`。随包浏览器探活失败时，可查看跳过原因并重新安装同一发行包。
+
+Windows 请在普通用户桌面会话中使用 x64 Node.js 26+，先运行 `node dist/ts-build/package/bin/neuma.cjs doctor`。服务会话的加载结果和桌面可能不同。隔离失败时确认临时目录为当前用户可完全控制的 NTFS 目录，再检查两份原生程序和 `node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs` 输出的各项结果。
 要复核某个浏览器，把 `browser_exe` 设为已安装浏览器的可执行文件绝对路径。显式指定只试该路径，专测自动回退的用例会跳过。
 
 ```sh

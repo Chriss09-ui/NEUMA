@@ -6,6 +6,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, 
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const SOURCE_ROOT = fileURLToPath(new URL(import.meta.url).searchParams.get("sourceRoot") ?? new URL("../", import.meta.url));
 const require = createRequire(join(SOURCE_ROOT, "package.json"));
@@ -68,16 +69,22 @@ function projectFor(path: string) {
 
 export function execute(command: string, args: readonly string[], options: SpawnOptions & { capture?: boolean } = {}): Promise<string> {
   return new Promise((done, reject) => {
+    // npm.cmd cannot be spawned without a shell. Use the CLI that started this build.
+    if (process.platform === "win32" && command === "npm") {
+      const cli = process.env.npm_execpath || join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js");
+      args = [cli, ...args];
+      command = process.execPath;
+    }
     const child = spawn(command, args, { stdio: options.capture ? ["ignore", "pipe", "pipe"] : "inherit",
       windowsHide: true, ...options });
-    let output = "";
+    let output = "", errors = "";
     if (options.capture) {
       child.stdout!.on("data", (chunk) => { output += chunk; });
-      child.stderr!.on("data", (chunk) => { output += chunk; });
+      child.stderr!.on("data", (chunk) => { errors += chunk; });
     }
     child.once("error", reject);
     child.once("close", (code, signal) => code === 0 ? done(output)
-      : reject(new Error(`命令失败（${signal ?? code}）：${command}\n${output.slice(0, 16000)}`)));
+      : reject(new Error(`命令失败（${signal ?? code}）：${command}\n${(errors + output).slice(0, 16000)}`)));
   });
 }
 
@@ -163,6 +170,34 @@ export async function assertFreshBuild(root: string) {
   return marker;
 }
 
+// npm treats os and cpu as independent filters. Each installable archive must pin one pair.
+async function stageTarget(root: string, manifest: PackageManifest): Promise<PackageManifest> {
+  if (!isDeepStrictEqual(manifest.os, ["darwin", "win32"]) || !isDeepStrictEqual(manifest.cpu, ["arm64", "x64"])) return manifest;
+  const windows = process.platform === "win32" && process.arch === "x64";
+  if (!windows && !(process.platform === "darwin" && process.arch === "arm64")) return manifest;
+  const target = { os: [process.platform], cpu: [process.arch], version: windows ? manifest.version + ".windows" : manifest.version,
+    engines: windows ? { node: ">=26.0.0" } : manifest.engines };
+  const lock = await json<{ version: string; packages: Record<string, PackageManifest> }>(join(root, "package-lock.json"));
+  lock.version = target.version;
+  Object.assign(lock.packages[""]!, target);
+  for (const file of ["npm-shrinkwrap.json", "package-lock.json"])
+    await writeFile(join(root, file), JSON.stringify(lock, null, 2) + "\n");
+  if (!windows) return { ...manifest, ...target };
+  const helpers = ["isolation", "projects"].map(name => `native/${name}/bin/win32-x64/neuma-${name}.exe`);
+  return { ...manifest, ...target, description: "NEUMA 本机智能体与项目工作台（Windows x64 试用版）",
+    files: [...manifest.files as string[], ...helpers], publishConfig: { ...manifest.publishConfig as object, tag: "windows" } };
+}
+
+async function moveStage(from: string, to: string) {
+  for (let attempt = 0; ; attempt++) {
+    try { await rename(from, to); return; }
+    catch (error) {
+      if (process.platform !== "win32" || attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(String(errorCode(error)))) throw error;
+      await delay(100 * (attempt + 1));
+    }
+  }
+}
+
 export async function buildProject({ root = SOURCE_ROOT } = {}) {
   root = resolve(root);
   const parent = join(root, "dist/ts-build"), destination = join(root, BUILD_PATH), lockPath = join(parent, ".lock");
@@ -195,7 +230,7 @@ export async function buildProject({ root = SOURCE_ROOT } = {}) {
       else await copy(root, path, join(assembled, output));
     }
     const tool = await json<{ version: string }>(require.resolve("typescript/package.json"));
-    const stagedManifest = { ...manifest, scripts: { start: "node bin/neuma.cjs" },
+    const stagedManifest = { ...await stageTarget(assembled, manifest), scripts: { start: "node bin/neuma.cjs" },
       neumaBuild: { format: 1, sourceHash: inputs.hash, typescript: tool.version } };
     await writeFile(join(assembled, "package.json"), JSON.stringify(stagedManifest, null, 2) + "\n");
     await validateArtifact(assembled);
@@ -204,8 +239,16 @@ export async function buildProject({ root = SOURCE_ROOT } = {}) {
     for (const path of owners.keys()) outputs[path] = digest(await readFile(join(assembled, path)));
     await writeFile(join(assembled, ".neuma-build.json"), JSON.stringify({ version: 1, id: randomUUID(),
       sourceRoot: root, sourceHash: inputs.hash, outputs }, null, 2) + "\n");
-    try { await rename(destination, join(work, "previous")); } catch (error) { if (errorCode(error) !== "ENOENT") throw error; }
-    await rename(assembled, destination);
+    const previous = join(work, "previous");
+    const restore = await moveStage(destination, previous).then(() => true, error => {
+      if (errorCode(error) !== "ENOENT") throw error;
+      return false;
+    });
+    try { await moveStage(assembled, destination); }
+    catch (error) {
+      if (restore) await moveStage(previous, destination);
+      throw error;
+    }
     process.stdout.write(`构建完成：${destination}（${typedFiles.length} 个 TypeScript 实现）\n`);
     return destination;
   } finally {
@@ -233,7 +276,7 @@ export async function runBuildCommand() {
     const result = preview ? await checker.checkPreviewRelease(root, { artifact: true }) : await checker.checkRelease(root);
     if (preview) { const source = await checker.checkPreviewRelease(SOURCE_ROOT); result.failures.unshift(...source.failures); result.ok &&= source.ok; }
     if (!result.ok) throw new Error(result.failures.join("\n"));
-    process.stdout.write(preview ? "Apple 芯片 Mac 试用版源配置与编译产物检查通过。\n" : "发布检查通过。\n");
+    process.stdout.write(preview ? `${process.platform}/${process.arch} 试用版源配置与编译产物检查通过。\n` : "发布检查通过。\n");
   }
   if (command === "test") await execute(process.execPath, [join(root, "scripts/run-tests.mjs"), ...args], { cwd: root });
   if (command === "start") await execute(process.execPath, ["--env-file-if-exists=" + join(SOURCE_ROOT, ".env"),

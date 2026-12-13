@@ -2,7 +2,7 @@ import type * as TypeScriptSync from "typescript/unstable/sync";
 import type * as TypeScriptAst from "typescript/unstable/ast";
 import { createRequire } from "node:module";
 import { access } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isJavaScript, isTypeScript, sourceTreeFiles, type HygieneResult } from "./hygiene-tree.mjs";
 
@@ -102,7 +102,7 @@ export async function buildDependencyGraph(root: string, { projects = PROJECTS, 
           externals.add(item.specifier.startsWith("@") ? item.specifier.split("/").slice(0, 2).join("/") : item.specifier.split("/")[0]!);
           continue;
         }
-        const normalized = relative(root, resolve(root, dirname(file), item.specifier));
+        const normalized = relative(root, resolve(root, dirname(file), item.specifier)).split(sep).join("/");
         const target = implementationIndex.get(normalized)
           ?? (isJavaScript(normalized) && await access(join(root, normalized)).then(() => true, () => false) ? normalized : undefined)
           ?? declarationIndex.get(normalized);

@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { copyFile, cp, mkdtemp, readFile, rm, writeFile, readdir, mkdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { createServer } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -39,16 +39,18 @@ test("CLI 拒绝依赖不支持的 Node 版本，并接受各版本线边界", a
     const result = spawnSync(process.execPath, ["--require", preload, cli, "--version"], {
       cwd: root, env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT }, encoding: "utf8", timeout: 5000,
     });
-    assert.equal(result.status, supported ? 0 : 1, version!);
-    if (supported) assert.match(result.stdout, /^\d+\.\d+\.\d+-preview\.\d+\n$/, version!);
-    else { assert.match(result.stderr, /22\.22\.2.*24\.15.*26\+/, version!); assert.equal(result.stdout, "", version!); }
+    const windows = process.platform === "win32";
+    const allowed = windows ? Number.parseInt(version) >= 26 : supported;
+    assert.equal(result.status, allowed ? 0 : 1, version);
+    if (allowed) assert.match(result.stdout, /^\d+\.\d+\.\d+-preview\.\d+(?:\.windows)?\r?\n$/, version);
+    else { assert.match(result.stderr, windows ? /Windows.*26\+/ : /22\.22\.2.*24\.15.*26\+/, version); assert.equal(result.stdout, "", version); }
   }
 });
 
 test("CLI 校验端口和迁移参数，独立于启动时所在目录", () => {
   const args = parseCliArgs([], { home: "/test-home" });
   assert.equal(args.command, "start"); assert.equal(args.open, true);
-  assert.equal(args.dataDir, join("/test-home", ".neuma"));
+  assert.equal(args.dataDir, resolve("/test-home", ".neuma"));
   assert.equal(parseCliArgs(["--port", "3010", "--no-open"]).port, 3010);
   assert.equal(parseCliArgs(["--no-open"]).open, false);
   for (const port of ["0", "65536", "3.1", "3000abc", "-1"]) assert.throws(() => parseCliArgs(["--port", port]), /端口/);

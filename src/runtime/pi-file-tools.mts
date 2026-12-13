@@ -7,7 +7,7 @@ import { objectFields } from "../runtime/type-boundary.mjs";
 interface FileToolOptions { root: string; readFile(path: string, options: { signal?: AbortSignal | undefined }): Promise<Buffer>;
   writeFile?: ((path: string, content: string, options: { signal?: AbortSignal | undefined }) => Promise<void>) | undefined;
   validatePath: (path: unknown) => string; readOnly?: boolean; signal?: AbortSignal | undefined; check?: () => Promise<unknown>; lock?: WorkspaceLock }
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { InputError } from "../requirements/core.mjs";
 
 
@@ -22,7 +22,7 @@ export async function restrictedNativeFileTools({ root, readFile, writeFile, val
     const next = pending.then(operation); pending = next.catch(() => {}); return next;
   });
   const file = (absolute: string) => {
-    const path = relative(root, resolve(absolute));
+    const path = relative(root, resolve(absolute)).split(sep).join("/");
     validatePath(path);
     return path;
   };

@@ -7,7 +7,7 @@ export interface ExecutionOutcome { status: string; exitCode: number | null; std
 export interface IsolationAvailability { available: boolean; reason: string; kind: string }
 interface ExecutionChannel { open(send: (value: unknown) => boolean, terminate: (reason: string) => void): void; close(): void; receive(bytes: Buffer): void }
 interface SandboxRunOptions { codeDir: string; entrypoint: string; input?: string; writableDir: string; readableDir?: string | undefined; workingDir?: string;
-  signal?: AbortSignal | undefined; timeoutMs?: number; maxOutputBytes?: number; channel?: ExecutionChannel; bootstrap?: string }
+  signal?: AbortSignal | undefined; timeoutMs?: number; maxOutputBytes?: number; channel?: ExecutionChannel; bootstrap?: string; canaryRoot?: string }
 export interface ActionRunOptions { codeDir: string; entrypoint: string; actionId: string; input: unknown; signal?: AbortSignal | undefined; timeoutMs?: number;
   onCapability?: ((input: { capability: string; args: UnknownRecord; signal: AbortSignal }) => Promise<unknown>) | undefined;
   onProgress?: (value: unknown) => unknown | Promise<unknown> }
@@ -94,7 +94,7 @@ export class DevelopmentExecutor {
     return resolved;
   }
 
-  async sandboxRun({ codeDir, entrypoint, input, writableDir, readableDir, workingDir = writableDir, signal, timeoutMs = this.timeoutMs, maxOutputBytes = this.maxOutputBytes, channel, bootstrap }: SandboxRunOptions): Promise<ExecutionOutcome> {
+  async sandboxRun({ codeDir, entrypoint, input, writableDir, readableDir, workingDir = writableDir, signal, timeoutMs = this.timeoutMs, maxOutputBytes = this.maxOutputBytes, channel, bootstrap, canaryRoot }: SandboxRunOptions): Promise<ExecutionOutcome> {
     if (signal?.aborted) return outcome("error", "cancelled");
     let command = this.sandboxPath, args: string[], nativeRequest: { command: string; args: string[]; statusPath: string; journalPath: string; controlDir: string } | undefined, cleanupComplete = true;
     if (this.platform === "darwin") args = ["-p", sandboxProfile({ codeDir, writableDir, readableDir, nodePath: this.nodePath }), this.nodePath,
@@ -104,7 +104,7 @@ export class DevelopmentExecutor {
       if (!helperPath) return outcome("error", "isolation_helper_unavailable");
       try {
         nativeRequest = await nativeIsolationRequest({ helperPath, temporaryDir: this.temporaryDir, platform: this.platform,
-          nodePath: this.nodePath, codeDir, writableDir, readableDir, workingDir, entrypoint, timeoutMs, maxOutputBytes, ...(bootstrap === undefined ? {} : { bootstrap }) });
+          nodePath: this.nodePath, codeDir, writableDir, readableDir, workingDir, entrypoint, timeoutMs, maxOutputBytes, canaryRoot, ...(bootstrap === undefined ? {} : { bootstrap }) });
         ({ command, args } = nativeRequest);
       } catch { return outcome("error", "isolation_setup_failed"); }
     } else return outcome("not_run", "当前平台没有操作系统隔离执行器");
@@ -203,8 +203,20 @@ import {spawnSync} from 'node:child_process';
 const denied = (fn, codes=['EPERM','EACCES']) => { try { fn(); return false; } catch (error) { return codes.includes(error.code); } };
 const scratch = ${JSON.stringify(join(writableDir, "allowed.txt"))};
 fs.writeFileSync(scratch, 'allowed');
-const networkDenied = await new Promise(resolve => { const server=net.createServer(); server.once('error', error=>resolve(['EPERM','EACCES'].includes(error.code))); server.listen(0,'127.0.0.1',()=>server.close(()=>resolve(false))); });
-const child = spawnSync(process.execPath,['-e','process.exit(0)'],{timeout:500});
+const permissionDenied = (error, scope) => process.platform === 'win32'
+  ? error?.code === 'ERR_ACCESS_DENIED' && error.permission === scope
+  : ['EPERM','EACCES'].includes(error?.code);
+const networkDenied = await new Promise(resolve => {
+  const server=net.createServer();
+  const finish=error=>{ process.removeListener('uncaughtException', finish); resolve(permissionDenied(error,'Net')); };
+  // Node can throw a permission error from the asynchronous bind after resolving 127.0.0.1.
+  if(process.platform==='win32') process.once('uncaughtException',finish);
+  server.once('error',finish);
+  try { server.listen(0,'127.0.0.1',()=>server.close(()=>finish(null))); } catch(error) { finish(error); }
+});
+let subprocessDenied=false;
+try { subprocessDenied=permissionDenied(spawnSync(process.execPath,['-e','process.exit(0)'],{timeout:500}).error,'ChildProcess'); }
+catch(error){ subprocessDenied=permissionDenied(error,'ChildProcess'); }
 const symlink=${JSON.stringify(join(writableDir, "linked-symbolic.json"))};
 let symlinkReadDenied=false;
 try { fs.symlinkSync(${JSON.stringify(canary)},symlink); symlinkReadDenied=denied(()=>fs.readFileSync(symlink)); }
@@ -215,10 +227,10 @@ codeWriteDenied:denied(()=>fs.writeFileSync(${JSON.stringify(join(codeDir, "bloc
 hardlinkDenied:denied(()=>fs.linkSync(${JSON.stringify(canary)},${JSON.stringify(join(writableDir, "linked.json"))}),['EPERM','EACCES','EXDEV']),
 metadataDenied:denied(()=>fs.chmodSync(${JSON.stringify(canary)},0o600)),symlinkReadDenied,
 scratchWorked:fs.readFileSync(scratch,'utf8')==='allowed',networkDenied,
-subprocessDenied:['EPERM','EACCES'].includes(child.error?.code)}));`;
+subprocessDenied}));`;
       // Only the fixed canary program is launched before the boundary is verified.
       await writeFile(join(codeDir, "probe.mjs"), source);
-      const run = await this.sandboxRun({ codeDir, entrypoint: "probe.mjs", input: "", writableDir, signal, timeoutMs: Math.min(5000, this.timeoutMs) });
+      const run = await this.sandboxRun({ codeDir, entrypoint: "probe.mjs", input: "", writableDir, canaryRoot: directory, signal, timeoutMs: Math.min(5000, this.timeoutMs) });
       if (signal?.aborted) return unavailable("cancelled", this.platform);
       let result: unknown; try { result = JSON.parse(run.stdout); } catch {}
       const outsideUnchanged = await readFile(canary, "utf8") === '"private-canary"'
