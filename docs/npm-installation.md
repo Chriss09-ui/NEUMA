@@ -10,7 +10,7 @@
 
 材料解析原生依赖要求 macOS 14+，锁定依赖中的 `which@7` 要求上述 Node 分支。CLI 在加载应用模块前检查 Node 版本，不能用更宽的“22.22.2 或更新版本”代替这些分支。
 
-本地源码已经完成 TypeScript M0–M8 迁移，npm 安装包包含编译后的运行程序，消费者无需 TypeScript 编译器或开发依赖。可用 `npm view @chrissliu/neuma@preview version dist.integrity --registry=https://registry.npmjs.org/` 查询当前 Mac 版和安装包摘要。2026-12-13 发布前核对时，`preview` 指向 `0.1.0-preview.2`。
+本地源码已经完成 TypeScript M0–M8 迁移，npm 安装包包含编译后的运行程序，消费者无需 TypeScript 编译器或开发依赖。可用 `npm view @chrissliu/neuma@preview version dist.integrity --registry=https://registry.npmjs.org/` 查询当前 Mac 版和安装包摘要。最近一次实测见[发布验证记录](#6-验证证据与边界)。
 
 Windows、Linux 和 Intel Mac 不属于当前发布与打包验收范围。已有跨平台源码、原生辅助程序或历史云端检查不代表这些系统已经获得完整支持，也不要求为了 Mac 试用包补做其他平台打包。
 
@@ -179,6 +179,18 @@ npm run package:pack
 `package:pack` 本身不上传 npm。源码根直接 `npm pack` / `npm publish` 会被保护入口拒绝。独立临时安装会下载生产依赖；复用本机依赖的 smoke 检查不能代替它。每次准备发布都要检查实际包，不能用此前同名包或相同版本号代替当前产物。
 
 ## 6. 验证证据与边界
+
+2026-12-13 在 Apple 芯片 Mac 上使用 Node 26.3.0 和 npm 11.16.0 发布 `@chrissliu/neuma@0.1.0-preview.4`。发版分支 `codex/npm-macos-release` 的本地提交为 `fa53ee5`。npm 公开记录显示 `preview` 从 `0.1.0-preview.2` 更新到 `0.1.0-preview.4`，`latest` 保持 `0.1.0-preview.1`，`windows` 保持 `0.1.0-preview.3.windows`。
+
+本次通过 Mac 发布检查、13 项发布规则测试、仓库规范检查和免费桌面旅程。使用匹配 Playwright 修订号 1255 的本机 Chrome Headless Shell 缓存，已核对签名和版本。实际安装包的解包启动与独立临时安装均通过，包括随包浏览器、47 个前端模块、设置保存、重启和 Ctrl+C。未运行全量回归。安装包共 349 个文件，SHA-1 为 `a919f19865c260ed500c9e5f26c95f6eff358c2d`，打包记录中的 SHA-1 和 SHA-512 均与 npm 公开记录一致。
+
+公开下载地址最初返回 404，稍后恢复。分段下载的 101,294,351 字节与本地安装包逐字节一致。以下命令在独立目录安装公开包并核对版本，返回 `0.1.0-preview.4`。本次安装约用 50 分钟，期间 npm 提示间接依赖 `node-domexception@1.0.0` 已弃用。
+
+```sh
+verify=$(mktemp -d /tmp/neuma-npm-check.XXXXXX) &&
+npm install -g --prefix "$verify" @chrissliu/neuma@preview --registry=https://registry.npmjs.org/ --ignore-scripts --no-fund --no-audit --prefer-online &&
+HOME="$verify" "$verify/bin/neuma" --version
+```
 
 TypeScript M8 的本地验收已在 Mac ARM64 上用 Node 22.22.2、24.15.0、26.3.0 分别执行同包 smoke 和独立生产依赖安装，并检查只读程序目录、任意 cwd、网页资源、SDK、原生材料解析、设置保存、重启及 Ctrl+C。证据与当时的包摘要见 [M6–M8 实施与验收](history/typescript-m6-m8-results-2026-10-24.md)。这些是对应代码和安装包的历史结果，后续源码或依赖变化需要重新验证。
 
