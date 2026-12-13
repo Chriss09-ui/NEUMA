@@ -19,12 +19,12 @@ interface PlanningLocation { offset: number; line: number; column: number }
 type CaseStub = UnknownRecord & { id: string; acceptanceId: string };
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { createSchemaCompiler } from "../runtime/schema-compiler.mjs";
 import { AgentStorage } from "../agents/agent-storage.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { validateCodePath } from "./development-workspace.mjs";
+import { finishSnapshotSeal, validateCodePath, writeSnapshotDirectory } from "./development-workspace.mjs";
 import { restrictedNativeFileTools } from "./development-file-tools.mjs";
 import { diagnosePlanningPlan, pagePlanDiagnostics, planDiagnosticLedger, planningInputFailure, planningInputRejectionFailure, planningFixtureFailure } from "./development-plan-diagnostics.mjs";
 import { hashValue, activationCaseEntries } from "./development-contract.mjs";
@@ -574,35 +574,17 @@ function checkCaseDraft(source: PlanningSource, path: string, cases: Development
     message: "仅保存了当前局部用例草稿；索引应用仍有问题，尚未提交或通过。按来源修正后仍须完整检查与独立评审。" };
 }
 
-async function seal(path: string, mode: number): Promise<void> {
-  if (mode === 0o700) await chmod(path, mode);
-  for (const entry of await readdir(path, { withFileTypes: true }))
-    if (entry.isDirectory() && !entry.isSymbolicLink()) await seal(join(path, entry.name), mode);
-  if (mode !== 0o700) await chmod(path, mode);
-}
-
 async function freezeBundle(source: PlanningSource, parent: string, signal?: AbortSignal) {
   const path = join(parent, source.hash);
   let frozen;
   try { frozen = await inspect(path); }
   catch (error) {
     if (errorField(error, "code") !== "ENOENT") throw error;
-    const temporary = join(parent, `pending-${randomUUID()}`); await mkdir(temporary, { mode: 0o700 });
-    try {
-      for (const file of source.files) {
-        abort(signal); const destination = join(temporary, file.path); await mkdir(dirname(destination), { mode: 0o700, recursive: true });
-        await writeFile(destination, source.contents.get(file.path)!, { mode: 0o444, flag: "wx" });
-      }
-      await seal(temporary, 0o555); abort(signal);
-      try { await rename(temporary, path); }
-      catch (error) { if (!["EEXIST", "ENOTEMPTY"].includes(String(errorField(error, "code")))) throw error; }
-    } finally {
-      try { await seal(temporary, 0o700); await rm(temporary, { recursive: true, force: true }); }
-      catch (error) { if (errorField(error, "code") !== "ENOENT") throw error; }
-    }
+    await writeSnapshotDirectory(path, source, signal);
     frozen = await inspect(path);
   }
   if (frozen.hash !== source.hash) throw new InputError("规划材料快照校验失败");
+  await finishSnapshotSeal(path);
   abort(signal);
   return { path, frozen };
 }

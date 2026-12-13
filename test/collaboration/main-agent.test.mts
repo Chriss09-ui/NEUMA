@@ -1085,9 +1085,12 @@ test("已完成的委派结果不会因主对话保存失败改成取消或丢�
 });
 
 test("定时保存失败同样阻止工具执行并保留安全失败原因", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = await fixture(t, async (record, _session, emit) => {
+    const aborted = new Promise<void>((resolve) => { record.release = resolve; });
     emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "部分回复" } });
-    await new Promise<void>((resolve) => { record.release = resolve; });
+    t.mock.timers.tick(1000);
+    await aborted;
     await assert.rejects(record.tools.create_group!.execute("late", { name: "新群", memberIds: ["worker"], userRequest: "创建新群" }), /未能保存/);
   });
   const write = f.main.store.write.bind(f.main.store); let failOnce = true;

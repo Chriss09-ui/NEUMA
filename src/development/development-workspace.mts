@@ -116,6 +116,77 @@ export async function inspectDevelopmentCode(root: string) {
   return { path: root, hash: developmentSnapshotHash(files), files, contents };
 }
 
+async function setSnapshotDirectoryMode(path: string, mode: 0o555 | 0o700, includeRoot = true): Promise<void> {
+  if (mode === 0o700) await chmod(path, mode);
+  for (const entry of await readdir(path, { withFileTypes: true }))
+    if (entry.isDirectory()) await setSnapshotDirectoryMode(join(path, entry.name), mode);
+  if (mode === 0o555 && includeRoot) await chmod(path, mode);
+}
+
+const openSnapshotRoot = (path: string) => open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+
+// A crash between rename and chmod can leave a complete, hash-verified snapshot with a writable root.
+export async function finishSnapshotSeal(path: string) {
+  if (process.platform !== "darwin") return;
+  const info = await lstat(path);
+  if (!info.isDirectory()) throw new InputError("快照目录无效");
+  if (!(info.mode & 0o222)) return;
+  const root = await openSnapshotRoot(path);
+  try {
+    const current = await root.stat();
+    if (current.dev !== info.dev || current.ino !== info.ino) throw new InputError("快照目录已被替换");
+    await root.chmod(0o555);
+  } finally { await root.close(); }
+}
+
+// Some macOS versions require write access to the directory being renamed, even within one parent.
+async function publishSnapshotDirectory(temporary: string, destination: string, signal?: AbortSignal) {
+  const deferRoot = process.platform === "darwin";
+  await setSnapshotDirectoryMode(temporary, 0o555, !deferRoot);
+  const root = deferRoot ? await openSnapshotRoot(temporary) : null;
+  try {
+    signal?.throwIfAborted();
+    try { await rename(temporary, destination); }
+    catch (error) {
+      if (["EEXIST", "ENOTEMPTY"].includes(String(errorField(error, "code")))) return false;
+      throw error;
+    }
+    if (root) {
+      try { await root.chmod(0o555); }
+      catch (error) {
+        // Only withdraw our own directory. The caller cleans it up under its temporary name.
+        const [ours, current] = await Promise.all([root.stat(), lstat(destination)]);
+        if (ours.dev === current.dev && ours.ino === current.ino) await rename(destination, temporary);
+        throw error;
+      }
+    }
+    return true;
+  } finally { await root?.close(); }
+}
+
+export async function writeSnapshotDirectory(destination: string, source: {
+  files: readonly { path: string }[]; contents: ReadonlyMap<string, Buffer>;
+}, signal?: AbortSignal) {
+  const temporary = join(dirname(destination), "pending-" + randomUUID());
+  await mkdir(temporary, { mode: 0o700 });
+  let published = false;
+  try {
+    for (const file of source.files) {
+      signal?.throwIfAborted();
+      const path = join(temporary, file.path);
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await writeFile(path, source.contents.get(file.path)!, { flag: "wx", mode: 0o444 });
+    }
+    published = await publishSnapshotDirectory(temporary, destination, signal);
+    return published;
+  } finally {
+    if (!published) {
+      try { await setSnapshotDirectoryMode(temporary, 0o700); await rm(temporary, { recursive: true, force: true }); }
+      catch (error) { if (errorField(error, "code") !== "ENOENT") throw error; }
+    }
+  }
+}
+
 export async function validateRuntimeWorkspace(root: string, { signal }: { signal?: AbortSignal | undefined } = {}) {
   root = await safeDirectory(root);
   const walk = async (directory: string, prefix = ""): Promise<void> => {
@@ -214,24 +285,13 @@ export class DevelopmentWorkspace {
       try {
         const existing = await inspectDevelopmentCode(destination);
         if (existing.hash !== source.hash) throw new InputError("已有代码快照校验失败");
+        await finishSnapshotSeal(destination);
         return { agentId, path: destination, hash: source.hash, files: source.files };
       } catch (error) { if (errorField(error, "code") !== "ENOENT") throw error; }
-      const temporary = join(snapshots, "pending-" + randomUUID()); await mkdir(temporary, { mode: 0o700 });
-      try {
-        for (const file of source.files) {
-          const path = join(temporary, file.path); await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-          await writeFile(path, source.contents.get(file.path)!, { flag: "wx", mode: 0o444 });
-        }
-        const seal = async (path: string): Promise<void> => { for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await seal(join(path, entry.name)); await chmod(path, 0o555); };
-        await seal(temporary);
-        try { await rename(temporary, destination); }
-        catch (error) {
-          if (!["EEXIST", "ENOTEMPTY"].includes(String(errorField(error, "code")))) throw error;
-          if ((await inspectDevelopmentCode(destination)).hash !== source.hash) throw new InputError("并发快照校验失败");
-        }
-      } finally {
-        const unseal = async (path: string): Promise<void> => { await chmod(path, 0o700); for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await unseal(join(path, entry.name)); };
-        try { await unseal(temporary); await rm(temporary, { recursive: true, force: true }); } catch (error) { if (errorField(error, "code") !== "ENOENT") throw error; }
+      const created = await writeSnapshotDirectory(destination, source);
+      if (!created) {
+        if ((await inspectDevelopmentCode(destination)).hash !== source.hash) throw new InputError("并发快照校验失败");
+        await finishSnapshotSeal(destination);
       }
       return { agentId, path: destination, hash: source.hash, files: source.files };
     });
