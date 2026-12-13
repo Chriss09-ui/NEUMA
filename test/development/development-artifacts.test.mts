@@ -87,6 +87,10 @@ test("原生规划工具保存分批用例，封存后组装与完整旧校验�
   assert.deepEqual(validatePlan(submitted.plan, { architecture }), plan);
   assert.equal(hashValue(submitted.plan), hashValue(plan));
   assert.equal((await stat(join(submitted.snapshot.path, "index.json"))).mode & 0o222, 0);
+  if (process.platform !== "win32") {
+    assert.equal((await stat(submitted.snapshot.path)).mode & 0o222, 0);
+    assert.equal((await stat(join(submitted.snapshot.path, "cases"))).mode & 0o222, 0);
+  }
   assert.deepEqual((await artifacts.validateSnapshot(submitted.snapshot)).plan, plan);
   await call(tools, "edit", { path: "index.json", edits: [{ oldText: plan.summary, newText: "修改规划摘要" }] });
   assert.equal((await artifacts.submit("agent_one", "run_one", "index.json")).plan.summary, "修改规划摘要");

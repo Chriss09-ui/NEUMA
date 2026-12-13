@@ -1,8 +1,9 @@
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, chmod, readdir, writeFile, readFile, mkdir, symlink, link, stat, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import fsPromises, { mkdtemp, rm, chmod, readdir, writeFile, readFile, mkdir, symlink, link, stat, realpath } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { DevelopmentWorkspace, DEVELOPMENT_LIMITS, inspectDevelopmentCode } from "../../src/development/development-workspace.mjs";
 import type { PathLike } from "fs";
@@ -84,6 +85,65 @@ test("路径穿越、隐藏凭据、元数据、符号链接及硬链接均拒�
   await link(outside, join(code, "linked.txt"));
   await assert.rejects(call(tools, "read_code_file", { path: "linked.txt" }), /链接/);
   assert.equal(await readFile(outside, "utf8"), "not code");
+});
+
+test("Mac 快照改名时只有临时根目录可写，发布后根目录也只读", { skip: process.platform !== "darwin" }, async t => {
+  const { workspace } = await fixture(t);
+  const tools = await workspace.tools("agent_one", "snapshot", { allowedFiles: ["src/main.mjs"] });
+  await call(tools, "write_code_file", { path: "src/main.mjs", content: "version one" });
+  const rename = fsPromises.rename;
+  let checked = false;
+  const wrapped = t.mock.method(fsPromises, "rename", async (from: PathLike, to: PathLike) => {
+    if (typeof from === "string" && basename(from).startsWith("pending-")) {
+      assert.equal((await stat(from)).mode & 0o777, 0o700);
+      assert.equal((await stat(join(from, "src"))).mode & 0o222, 0);
+      assert.equal((await stat(join(from, "src/main.mjs"))).mode & 0o222, 0);
+      checked = true;
+    }
+    await rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const snapshot = await workspace.snapshot("agent_one", "snapshot");
+    assert.ok(checked);
+    assert.equal((await stat(snapshot.path)).mode & 0o222, 0);
+    assert.deepEqual(await readdir(dirname(snapshot.path)), [snapshot.hash]);
+  } finally { wrapped.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("Mac 只读封存失败时撤回新快照，已有快照仍可用", { skip: process.platform !== "darwin" }, async t => {
+  const { workspace } = await fixture(t);
+  const tools = await workspace.tools("agent_one", "snapshot", { allowedFiles: ["a.mjs"] });
+  await call(tools, "write_code_file", { path: "a.mjs", content: "old" });
+  const previous = await workspace.snapshot("agent_one", "snapshot");
+  await call(tools, "write_code_file", { path: "a.mjs", content: "new" });
+  const open = fsPromises.open, failure = new Error("封存失败");
+  const wrapped = t.mock.method(fsPromises, "open", async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (typeof args[0] === "string" && basename(args[0]).startsWith("pending-"))
+      t.mock.method(handle, "chmod", async () => { throw failure; });
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(workspace.snapshot("agent_one", "snapshot"), error => error === failure);
+  } finally { wrapped.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual(await readdir(dirname(previous.path)), [previous.hash]);
+  assert.equal((await stat(previous.path)).mode & 0o222, 0);
+  await workspace.validateSnapshot(previous);
+  assert.notEqual((await workspace.snapshot("agent_one", "snapshot")).hash, previous.hash);
+});
+
+test("Mac 中断后只对内容仍匹配的快照补做只读封存", { skip: process.platform !== "darwin" }, async t => {
+  const { workspace } = await fixture(t);
+  const snapshot = await workspace.snapshot("agent_one", "snapshot");
+  await chmod(snapshot.path, 0o700);
+  assert.deepEqual(await workspace.snapshot("agent_one", "snapshot"), snapshot);
+  assert.equal((await stat(snapshot.path)).mode & 0o222, 0);
+  await chmod(snapshot.path, 0o700);
+  await writeFile(join(snapshot.path, "unexpected.txt"), "unexpected");
+  await assert.rejects(workspace.snapshot("agent_one", "snapshot"), /校验失败/);
+  assert.equal((await stat(snapshot.path)).mode & 0o777, 0o700);
 });
 
 test("快照绑定实际内容、去重且工作区后续写入不修改旧快照", async (t) => {

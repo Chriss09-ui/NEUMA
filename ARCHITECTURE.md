@@ -50,6 +50,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 | 要改的功能 | 先看实现 | 对应测试 |
 | --- | --- | --- |
 | 研发分组规划、用例与修复派单 | [规划派单](src/development/development-planning-dispatch.mts) · [用例容量](src/development/development-planning-capacity.mts) · [修复调度](src/development/development-repair.mts) | [研发派单](test/development/development-work-dispatch.test.mts) |
+| 规划、草稿与代码快照的只读封存和校验 | [规划材料](src/development/development-artifacts.mts) · [快照写入与代码工作区](src/development/development-workspace.mts) | [规划快照](test/development/development-artifacts.test.mts) · [快照权限与失败清理](test/development/development-workspace.test.mts) |
 | 新页面的规划检查、字段反馈和冻结步骤怎样交给开发与评审 | [规划契约](src/development/development-contract.mts) · [清单诊断](src/development/application-manifest-diagnostics.mts) · [节点投递](src/development/development-context.mts) · [角色提示](src/development/development-prompts.mts) | [新旧计划契约](test/development/development-contract.test.mts) · [任务上下文](test/development/development-context.test.mts) |
 | 研发任务停点、退回与续测 | [研发控制器](src/development/development.mts) · [退回策略](src/development/development-policy.mts) · [续测入口](scripts/resume-development.mts) | [会话恢复](test/development/development-session-recovery.test.mts) |
 | 自测反复失败、用例异议与规划订正 | [失败签名和历史归属](src/development/development-self-test.mts) · [规划仲裁与订正](src/development/development-case-arbitration.mts) | [控制器与续跑回归](test/development/development.test.mts) |
