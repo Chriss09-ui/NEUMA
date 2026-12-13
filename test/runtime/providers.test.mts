@@ -224,7 +224,7 @@ test("小米 MiMo 使用 JSON 模式并关闭需求提取时的深度思考", as
   assert.match(body!.messages[0].content, /routingCondition/);
   assert.match(body!.messages[0].content, /左侧独立入口.*默认通过 NEUMA 对话使用/);
   assert.match(body!.messages[0].content, /NEUMA（纽玛）是用户正在使用的本地工作台/);
-  assert.match(body!.messages[0].content, /浏览器自动操作页面/);
+  assert.match(body!.messages[0].content, /当前做不到[^。\n]*工作助手[^。\n]*操控浏览器/);
   assert.match(body!.messages[0].content, /不要向用户追问模型名称/);
   assert.match(body!.messages[0].content, /interaction.*defaultEntry/);
   assert.match(body!.messages[0].content, /联网搜索和公开网页读取是默认能力/);
