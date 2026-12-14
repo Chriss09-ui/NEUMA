@@ -40,12 +40,15 @@ export function createMainContext({ api, current, submit, edit, build }: { api: 
       ["inputSource", "每次输入"], ["task", "核心任务与处理方式"], ["deliverable", "输出结果"], ["successCriteria", "完成标准", "暂无额外标准"]] as const;
     const valueOf = (key: RequirementFieldKey) => typeof draft[key] === "string" ? draft[key] : draft[key]?.value;
     const hasDraft = fields.some(([key]) => valueOf(key)) || valueOf("routingCondition") || draft.constraints?.length || draft.unresolved?.length;
-    const changes = context!.changes, pending = context!.pendingPreference;
+    const changes = context!.changes, pending = context!.pendingPreference, submission = context!.buildSubmission;
+    const checking = context!.systemReviewPending === true && context!.status === "needs_input";
+    const handoff = context!.buildState?.handoff || context!.buildState?.updateStatus?.handoff;
     byId("main-context-title").textContent = changes ? "修改助手" : "需求说明";
     const status = byId("main-context-requirement-status"); status.className = `status ${context!.status}`;
-    status.textContent = pending ? "待保存偏好" : context!.confirmed ? "需求已确认"
-      : changes && context!.status === "ready" ? (changes.length ? "待确认修改" : "等待修改")
-        : context!.status === "ready" ? "待你确认" : hasDraft ? "待补充" : "等待描述";
+    status.textContent = pending ? "待保存偏好" : checking ? "系统待复查"
+      : context!.confirmed ? (handoff ? "等你选择" : submission ? (submission.submitted ? "已提交" : "已保存待核对") : "需求已确认")
+      : context!.status === "ready" ? (changes?.length === 0 ? "等待修改" : "等你确认")
+      : hasDraft ? "等你选择" : "等待描述";
     if (changes) {
       if (pending) target.append(node("p", "muted-note", pending.text));
       else if (changes.length) {
@@ -90,16 +93,25 @@ export function createMainContext({ api, current, submit, edit, build }: { api: 
       appendField("未解决事项", draft.unresolved?.join("；"), "", "暂无");
     }
     if (changes) disclosure("查看完整需求").append(content); else target.append(content);
-    if (!pending && hasDraft && !context!.confirmed && context!.lastQuestion) { const question = node("div", "main-context-question"); question.append(node("h3", "", "当前待确认"), node("p", "", context!.lastQuestion)); target.append(question); }
+    if (!pending && hasDraft && !context!.confirmed && context!.lastQuestion) {
+      const question = node("div", "main-context-question");
+      question.append(node("h3", "", checking ? "核实进度" : context!.status === "ready" ? "确认制作" : "当前问题"), node("p", "", context!.lastQuestion));
+      target.append(question);
+    }
     const actions = node("div", "panel-actions");
     if (!pending && !context!.confirmed && context!.status === "ready" && (!changes || changes.length))
-      actions.append(button(changes ? "确认本次修改" : "确认需求并开始制作", () => submit(changes ? "确认修改" : "确认需求"), "primary"));
-    const handoff = context!.buildState?.handoff || context!.buildState?.updateStatus?.handoff;
+      actions.append(button(changes ? "确认本次修改并开始制作" : "确认需求并开始制作", () => submit(changes ? "确认修改" : "确认需求"), "primary"));
+    if (checking) actions.append(button("重试核实", () => submit("重试核实"), "primary"));
     if (handoff) actions.append(button("继续澄清需求", () => submit("继续澄清这个智能体的需求"), "primary"));
+    else if (context!.confirmed && submission && context!.agentId) {
+      const link = node("a", "secondary collaboration-action-link", submission.submitted ? "查看制作进度" : "核对制作状态");
+      link.href = `#agent/${encodeURIComponent(context!.agentId)}`; actions.append(link);
+    }
     else if (context!.confirmed && context!.agentId) actions.append(button("制作智能体", () => build(context!.agentId, context!.requirement), "primary"));
     if (actions.children.length) target.append(actions);
     const buildStatus = context!.buildState?.status || context!.buildStatus;
-    if (buildStatus && buildStatus !== "ready") target.append(node("p", "main-context-status",
+    if (submission?.submitted === false) target.append(node("p", "main-context-status", "需求已保存，尚未核对到本次制作回执。请先核对原请求，避免重复制作。"));
+    else if (buildStatus && buildStatus !== "ready") target.append(node("p", "main-context-status",
       buildLabels[buildStatus] || "制作尚未完成，请打开智能体查看。"));
     else if (!buildStatus && context!.confirmed) target.append(node("p", "muted-note small", "需求确认后仍需架构评估与运行检查，进度会依据实际状态更新。"));
     function disclosure(label: string) {
@@ -164,13 +176,18 @@ export function createMainContext({ api, current, submit, edit, build }: { api: 
   }
   async function readRequirement() {
     if (!open || page !== "chat" || context?.type !== "requirements" || !context!.confirmed || !context!.agentId || polling) return;
-    const token = generation, key = identity(); controller = new AbortController(); polling = true;
+    const token = generation, key = identity(), agentId = context!.agentId; controller = new AbortController(); polling = true;
     try {
-      const result = await api.inspectAgent(context!.agentId, { signal: controller.signal });
+      const result = await api.inspectAgent(agentId, { signal: controller.signal });
       if (token !== generation || key !== identity() || !open || page !== "chat") return;
-      const requirement = context!.requirement || { id: context!.agentId, name: context!.name || context!.draft?.name?.value, draft: context!.draft };
+      const reference = result.operationReference, submission = context!.buildSubmission;
+      const recovered = submission?.submitted === false && reference?.domain === "build" && reference.ownerId === context!.agentId
+        && reference.operationId === submission.operationId && reference.version === 1 && !!reference.generation;
+      if (submission && !submission.submitted && !recovered) return;
+      if (recovered) context = { ...context!, buildSubmission: { ...submission, submitted: true } };
+      const requirement = context!.requirement || { id: agentId, name: context!.name || context!.draft?.name?.value, draft: context!.draft };
       const buildState = agentBuildState(requirement, result), changed = JSON.stringify(context!.buildState) !== JSON.stringify(buildState);
-      context = { ...context, buildState }; notice(byId("main-context-error"), ""); if (changed) render();
+      context = { ...context, buildState }; notice(byId("main-context-error"), ""); if (changed || recovered) render();
     } catch (caught) { const error = errorInfo(caught); if (token === generation && !controller?.signal.aborted) notice(byId("main-context-error"), error.message, true); }
     finally { if (token === generation) { polling = false; controller = null; } }
   }

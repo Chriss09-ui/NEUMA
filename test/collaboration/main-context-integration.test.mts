@@ -264,13 +264,40 @@ test("需求说明空态与澄清确认生成步骤对应当前上下文，确�
   assert.equal(ui.find("brief-empty").length, 1); assert.equal(currentStep(), 0);
   const draft = validDraft("核对第二项需求"), ready = { type: "requirements", agentId: "second", draft, status: "ready", confirmed: false };
   ui.panel.set(ready, { reveal: true });
-  assert.equal(currentStep(), 1); assert.equal(ui.get("main-context-requirement-status").textContent, "待你确认");
+  assert.equal(currentStep(), 1); assert.equal(ui.get("main-context-requirement-status").textContent, "等你确认");
   ui.button("确认需求并开始制作").click(); assert.deepEqual(ui.calls.at(-1), { type: "submit", message: "确认需求" });
   const requirement = { id: "second", name: "第二项需求", draft };
   ui.panel.set({ ...ready, confirmed: true, status: "needs_build", requirement }, { reveal: true }); await settle();
   assert.equal(currentStep(), 2); assert.equal(ui.get("main-context-requirement-status").textContent, "需求已确认");
   ui.button("制作智能体").click(); assert.deepEqual(ui.calls.at(-1), { type: "build", agentId: "second", requirement });
   assert.equal(ui.find("brief-empty").length, 0); ui.panel.reset(null);
+});
+
+test("需求面板区分业务待选、系统复查和制作回执，未知提交不再提供开工按钮", async () => {
+  let operationId = "old";
+  const ui = contextUI({ inspectAgent: async () => ({
+    operationReference: { version: 1, domain: "build", operationId, ownerId: "worker", generation: "generation" },
+  }) });
+  const input = { type: "requirements", agentId: "worker", draft: validDraft("会议助手"), status: "needs_input", confirmed: false };
+  const status = () => ui.get("main-context-requirement-status").textContent;
+  ui.panel.set(input, { reveal: true });
+  assert.equal(status(), "等你选择");
+  ui.panel.set({ ...input, systemReviewPending: true, lastQuestion: "系统尚未完成核实" });
+  assert.equal(status(), "系统待复查");
+  ui.button("重试核实").click();
+  assert.deepEqual(ui.calls.at(-1), { type: "submit", message: "重试核实" });
+  ui.panel.set({ ...input, confirmed: true, status: "needs_build", buildSubmission: { operationId: "actual", submitted: false } });
+  const poll = [...ui.timers.values()][0]!;
+  poll(); await settle();
+  assert.equal(status(), "已保存待核对");
+  assert.match(ui.text("main-context-content"), /核对制作状态/);
+  assert.doesNotMatch(ui.text("main-context-content"), /制作智能体|查看制作进度/);
+  operationId = "actual";
+  poll(); await settle();
+  assert.equal(status(), "已提交");
+  assert.match(ui.text("main-context-content"), /查看制作进度/);
+  assert.doesNotMatch(ui.text("main-context-content"), /制作智能体/);
+  ui.panel.reset(null);
 });
 
 test("需求说明切换群任务后隐藏状态标记并清理需求面板样式与字段", async () => {

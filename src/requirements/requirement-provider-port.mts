@@ -3,11 +3,16 @@ import type { TransportModelConfig } from "../runtime/model-idle-timeout.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 export interface ProviderConfig extends TransportModelConfig { chatUrl: string; model: string; apiKey: string; jevApiKey: string; jevModel: string; llmTimeoutMs: number; llmConfigured: boolean; jevConfigured: boolean }
 export interface TurnInput { message: string; previousDraft: RequirementDraft; lastQuestion?: string | undefined; userMessages?: string[] | undefined; signal?: AbortSignal | undefined; evidenceMessages?: EvidenceMessage[] | undefined; consultation?: Consultation | null; platform?: unknown; taskSpecVersion?: number }
-export interface GeneratedDraft extends UnknownRecord { draft?: unknown; proposedGap?: unknown; question?: unknown; answeredPoint?: unknown; confirmed?: unknown }
+export interface GeneratedDraft extends UnknownRecord { draft?: unknown; proposedGap?: unknown; question?: unknown; answeredPoint?: unknown; alternative?: unknown; confirmed?: unknown }
 export interface JevScore { type: "score"; score: number; confidence: number; probabilities: Record<"0" | "1" | "2", number> }
-export interface JevResult { model?: string; answers: { point_sufficiency: JevScore } }
-export interface JudgeInput { message: string; draft: RequirementDraft; lastQuestion: string; userMessages: string[]; answeredPoint: string; signal?: AbortSignal | undefined }
-export interface ReaskInput extends Omit<JudgeInput, "draft"> { score: number; confidence: number; probabilities: JevScore["probabilities"]; passLine: { score: number; confidence: number } }
+export type Adoption = "accepted" | "rejected" | "conditional" | "unclear";
+interface JevChoice { type: "choice"; choice: Adoption; confidence?: number; probabilities: Record<Adoption, number> }
+export interface JevResult { model?: string; answers: { point_sufficiency: JevScore } | { suggestion_adoption: JevChoice } }
+export interface JudgeInput {
+  message: string; lastQuestion: string; userMessages: string[]; answeredPoint: string;
+  candidate: string; alternative: string; suggestion?: string; signal?: AbortSignal | undefined;
+}
+export interface ReaskInput extends JudgeInput { constraints: string[] }
 export interface Providers {
   streamReply?: ((input: { summary: string; signal?: AbortSignal | undefined; onDelta?: ((text: string) => void) | undefined }) => Promise<string | undefined>) | undefined;
   generateDraft?(input: TurnInput): Promise<GeneratedDraft>;

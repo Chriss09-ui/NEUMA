@@ -365,8 +365,11 @@ export function consultationGate(draft: RequirementDraft, consultation: Consulta
       message: question || "系统尚未完成这项交付条件的评估。本轮已结束，可以回复“重试”立即复查。", issue };
   }
   if (unresolved) return { allowed: false, reason: "critical_requirement_unknown", message: `还需要明确：${unresolved.content || unresolved.dimension}`, requirementId: unresolved.id };
-  if (consultation?.handoff && !consultation.handoff.resolved)
-    return { allowed: false, reason: "handoff_pending", message: consultation.handoff.issues.find((item) => item.blocking && item.owner === "user")?.question ?? "方案评审提出的技术条件尚未处理，可以回复“重试”重新评估。" };
+  if (consultation?.handoff && !consultation.handoff.resolved) {
+    const issue = consultation.handoff.issues.find(item => item.blocking && item.owner === "user");
+    return { allowed: false, reason: "handoff_pending", issue,
+      message: issue?.question ?? "方案评审提出的技术条件尚未处理，可以回复“重试”重新评估。" };
+  }
   return { allowed: true, requirementHash, platformHash: assessment.platformHash, assessmentId: assessment.id };
 }
 

@@ -12,6 +12,7 @@ import { InputError, ProviderError } from "../../src/requirements/core.mjs";
 import { validDraft } from "../helpers/architecture.mjs";
 import { assessedDraft, sufficientPreflight } from "../helpers/consultation.mjs";
 import { checkedConsultation } from "../../src/requirements/consultation-storage.mjs";
+import { substantiveRequirementHash } from "../../src/requirements/task-spec.mjs";
 import { WebCapabilities } from "../../src/runtime/web-capabilities.mjs";
 import { REQUIREMENT_DRAFT_MAX_BYTES, REQUIREMENT_CONVERSATION_MAX_BYTES } from "../../src/requirements/requirement-limits.mjs";
 import type { UnknownRecord } from "../../src/contracts/json.mjs";
@@ -535,7 +536,7 @@ test("创建 Agent 在同一主对话澄清并用真实追问覆盖模型改写�
   });
   const events: UnknownRecord[] = [], first = await f.main.prompt(f.input("我要创建新 Agent"), (event) => events.push(event));
   assert.equal(first.context!.type, "requirements"); assert.equal(first.context!.status, "ready"); assert.equal(first.context!.confirmed, false);
-  assert.match(first.reply, /这份需求可以确认吗/); assert.doesNotMatch(first.reply, /模型伪造/); assert.equal(f.calls.length, 0);
+  assert.match(first.reply, /确认需求并开始制作吗/); assert.doesNotMatch(first.reply, /模型伪造/); assert.equal(f.calls.length, 0);
   assert.ok(events.some((event) => event.type === "context" && objectFields(event.context).type === "requirements"));
   const confirmed = await f.main.prompt(f.input("确认需求", "confirm_requirement"));
   assert.equal(f.records.length, 1, "明确确认不再请求主模型或需求模型");
@@ -543,8 +544,7 @@ test("创建 Agent 在同一主对话澄清并用真实追问覆盖模型改写�
   assert.deepEqual(confirmed.actions.map(({ type, agentId }) => ({ type, agentId })), [{ type: "build_agent", agentId: first.context!.agentId }]);
   assert.deepEqual(confirmed.context!.savedRequirement, f.calls[0]!.requirement); assert.equal(confirmed.sources[0]!.type, "agent_created");
   assert.match(confirmed.reply, /需求已确认并保存/);
-  assert.match(confirmed.reply, /正在打开左侧的这个智能体，开始架构评估与制作/);
-  assert.doesNotMatch(confirmed.reply, /这份需求可以确认吗/);
+  assert.doesNotMatch(confirmed.reply, /已提交|开始架构评估|确认需求并开始制作吗/);
   assert.equal(confirmed.conversation.messages.length, 4);
 });
 
@@ -552,16 +552,104 @@ test("后台确认接受后切页断开仍提交制作一次，重读与重放�
   const f = await fixture(t, async ({ tools }) => { await tools.open_agent_requirements!.execute("create", { mode: "new" }); });
   const first = await f.main.prompt(f.input("帮我创建一位智能体"));
   const submitted: Record<string, unknown>[] = [];
-  f.main.agents.submitOperation = async (_kind, input) => { submitted.push(input); };
+  f.main.agents.submitOperation = async (domain, input) => {
+    submitted.push(input);
+    return { operation: { version: 1, domain, ownerId: input.id, operationId: input.mutationId, generation: "build-one" } };
+  };
   const page = new AbortController(), body = f.input("确认需求", "confirm_and_leave");
   const finished = await f.main.prompt(body, () => {}, { background: true, signal: page.signal, onAccepted: () => page.abort() });
   assert.equal(submitted.length, 1); assert.equal(submitted[0]!.id, first.context!.agentId);
   assert.deepEqual(submitted[0]!.draft, finished.context!.draft);
   assert.equal(finished.actions[0]?.type, "open_agent");
+  assert.equal(finished.actions[0]?.label, "查看制作进度");
+  assert.deepEqual(finished.context?.buildSubmission, { operationId: submitted[0]!.mutationId, submitted: true });
   const viewed = await f.main.operation(f.conversation.id, "confirm_and_leave");
   assert.equal(viewed.snapshot!.actions[0]?.type, "open_agent");
   await f.main.prompt(body, () => {}, { background: true });
   assert.equal(submitted.length, 1);
+});
+
+test("制作提交响应丢失时只查原请求，不能凭其他请求宣称已提交", async t => {
+  for (const recovered of [false, true]) {
+    const f = await fixture(t);
+    await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "new_agent" });
+    await f.main.prompt(f.input("创建会议助手", "describe"));
+    const submissions: unknown[] = [], lookups: string[] = [];
+    f.main.agents.submitOperation = async (_kind, input) => { submissions.push(input.mutationId); throw new Error("响应丢失"); };
+    f.main.agents.operation = async (ownerId, operationId) => {
+      lookups.push(operationId);
+      return { operation: { version: 1, domain: "build", ownerId, operationId: recovered ? operationId : "previous", generation: "build-one" } };
+    };
+    const body = f.input("确认", "confirm");
+    const response = await f.main.prompt(body, () => {}, { background: true });
+    assert.equal(response.actions[0]?.type, "open_agent");
+    assert.equal(response.actions[0]?.label, recovered ? "查看制作进度" : "核对制作状态");
+    assert.match(response.reply, recovered ? /制作任务已提交/ : /需求已保存，制作状态待核对/);
+    assert.deepEqual(lookups, submissions);
+    const restored = await f.main.getConversation(f.conversation.id);
+    assert.deepEqual(restored.conversation.context?.buildSubmission, { operationId: submissions[0], submitted: recovered });
+    await f.main.prompt(body, () => {}, { background: true });
+    assert.equal(submissions.length, 1); assert.equal(lookups.length, recovered ? 1 : 2);
+    assert.ok(lookups.every(id => id === submissions[0]));
+  }
+});
+
+test("旧版后台确认记录可按主聊请求编号只读查回制作回执，保留原历史", async t => {
+  const f = await fixture(t);
+  await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "new_agent" });
+  await f.main.prompt(f.input("创建会议助手", "describe"));
+  let operationId: unknown;
+  f.main.agents.submitOperation = async (_kind, input) => { operationId = input.mutationId; throw new Error("响应丢失"); };
+  await f.main.prompt(f.input("确认", "confirm"), () => {}, { background: true });
+  const legacy = await f.main.store.update(f.conversation.id, record => {
+    delete record.context!.buildSubmission;
+    const action = record.messages.at(-1)!.actions[0]!;
+    delete action.buildSubmission; action.label = "查看制作进度";
+  });
+  const uncertain = await f.main.getConversation(f.conversation.id);
+  assert.deepEqual(uncertain.conversation.context?.buildSubmission, { operationId, submitted: false });
+  assert.equal(uncertain.conversation.messages.at(-1)?.actions[0]?.label, "核对制作状态");
+  f.main.agents.operation = async (ownerId, id) => ({
+    operation: { version: 1, domain: "build", ownerId, operationId: id, generation: "build-one" },
+  });
+  const recovered = await f.main.getConversation(f.conversation.id);
+  assert.deepEqual(recovered.conversation.context?.buildSubmission, { operationId, submitted: true });
+  assert.deepEqual(await f.main.store.get(f.conversation.id), legacy);
+});
+
+test("主聊最终确认仅接收当前助手与已展示版本，口头赞同和带新材料的确认均不保存", async t => {
+  const f = await fixture(t);
+  await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "open" });
+  const first = await f.main.prompt(f.input("创建会议助手", "describe"));
+  const displayed = { expectedRequirementAgentId: first.context!.agentId, expectedRequirementVersion: first.context!.version };
+  f.main.requirementRouter = async () => assert.fail("待确认的简短回应不需要重新寻址");
+  f.providers.generateDraft = async () => assert.fail("不得用模型把普通短答改为确认");
+  const reply = await f.main.prompt({ ...f.input("可以", "informal"), ...displayed });
+  assert.equal(reply.context?.confirmed, false);
+  assert.equal(reply.context?.status, "ready"); assert.match(reply.reply, /回复“确认”/);
+  await assert.rejects(f.main.prompt({ ...f.input("确认需求", "stale"), ...displayed }), /重新加载/);
+  await assert.rejects(f.main.prompt({ ...f.input("确认需求", "new_material"), attachmentIds: ["new_file"] }), /新增材料/);
+  assert.equal(f.calls.length, 0);
+  const current = await f.main.prompt({ ...f.input("确认需求", "current"), ...displayed, expectedRequirementVersion: reply.context!.version });
+  assert.equal(current.context?.confirmed, true);
+});
+
+test("确认前新到的返需只恢复对应问题，保留原稿且不启动制作", async t => {
+  const f = await fixture(t);
+  await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "open", agentId: "worker" });
+  const drafted = await f.main.prompt(f.input("整理本轮材料", "edit"));
+  assert.equal(drafted.context?.status, "ready");
+  const question = "需要保留历史结果吗？";
+  f.main.agents.getRequirementHandoff = async () => ({
+    id: "history", architectureVersion: 2, requirementHash: substantiveRequirementHash(drafted.context!.draft),
+    issues: [{ id: "retain", owner: "user", blocking: true, question, impact: "决定数据保存", requirementIds: ["task"] }],
+  });
+  const updated = await f.main.prompt(f.input("确认修改", "confirm_after_handoff"));
+  assert.equal(updated.context?.status, "needs_input");
+  assert.equal(updated.context?.lastQuestion, question);
+  assert.deepEqual(updated.context?.draft, drafted.context?.draft);
+  assert.equal(updated.conversation.requirement?.consultation?.handoff?.id, "history");
+  assert.deepEqual(updated.actions, []); assert.equal(f.calls.length, 0);
 });
 
 test("助手迭代首次为空，同名助手、创建历史各自独立，并发打开和重启后继续原记录", async t => {
@@ -625,19 +713,20 @@ test("快捷需求激活不调用模型或增加消息，幂等保留最新草�
   assert.deepEqual((await f.main.getConversation(f.conversation.id)).conversation, next.conversation);
 });
 
-test("旧主对话重新迭代读取其他会话确认的新需求，快捷确认保存最新内容", async (t) => {
+test("旧主对话重新迭代读取其他会话确认的新需求，无改动时不重新制作", async (t) => {
   const f = await fixture(t);
   await f.main.activateRequirements({ conversationId: f.conversation.id, agentId: "worker", mutationId: "first_edit" });
-  await f.main.prompt(f.input("确认需求", "confirm_original"));
+  await f.main.prompt(f.input("改为按本轮目标整理材料", "formal_change"));
+  await f.main.prompt(f.input("确认修改", "confirm_original"));
   const revision = await assessedDraft(validDraft("另一会话保存的新目标"));
   const updated = { id: "worker", name: "新版整理助手", draft: revision.draft, updatedAt: new Date().toISOString() };
   f.consultations.set("worker", revision.consultation);
   f.requirements.set("worker", updated);
   const editing = await f.main.activateRequirements({ conversationId: f.conversation.id, agentId: "worker", mutationId: "latest_edit" });
   assert.deepEqual(editing.context!.draft, updated.draft); assert.deepEqual(editing.context!.savedRequirement, updated);
-  const result = await f.main.prompt(f.input("确认需求", "confirm_latest"));
-  assert.deepEqual(f.requirements.get("worker")!.draft, { ...updated.draft, taskSpec: { version: 1, items: [] } }); assert.equal(result.context!.agentId, "worker");
-  assert.equal(f.records.length, 0); assert.equal(result.actions[0]!.type, "build_agent");
+  const result = await f.main.prompt(f.input("确认修改", "confirm_latest"));
+  assert.deepEqual(f.requirements.get("worker")!.draft, updated.draft); assert.equal(result.context!.agentId, "worker");
+  assert.equal(f.records.length, 0); assert.deepEqual(result.actions, []); assert.match(result.reply, /已经保存/);
 });
 
 test("已选助手的长期偏好在迭代对话里生效，重试复用结果，后续正式需求不会引用记忆回合", async t => {
@@ -859,7 +948,8 @@ test("确认工具拒绝新建和不同目标，当前待确认需求继续确�
     await assert.rejects(tool!.execute("different_agent", { agentId: "another", mode: "edit" }), /只能确认当前展示/);
   } finally { f.main.active.delete(f.conversation.id); }
   assert.equal(f.calls.length, 0); assert.deepEqual((await f.main.getConversation(f.conversation.id)).conversation.requirement, activated.conversation.requirement);
-  const confirmed = await f.main.prompt(f.input("确认需求", "proper_confirmation"));
+  await f.main.prompt(f.input("改为整理本轮材料", "formal_change"));
+  const confirmed = await f.main.prompt(f.input("确认修改", "proper_confirmation"));
   assert.equal(confirmed.context!.agentId, "worker"); assert.equal(confirmed.context!.status, "needs_build");
   assert.equal(f.records.length, 0); assert.equal(f.calls.filter((value) => value.type === "requirements").length, 1);
 });
@@ -907,10 +997,27 @@ test("主对话的纯进度追问留在原需求，回复只展示本轮待选�
     { id: "delivery_choice", owner: "user", stage: "requirements", blocking: true, question, impact: "改变交付范围", requirementIds: ["deliverable"] }],
     issueDecisions: [{ issueId: "delivery_choice", owner: "user", stage: "requirements", status: "open", reason: "需用户选择", evidence: [] }] });
   const pending = await f.main.prompt(f.input("制作会议助手", "new_request"));
+  assert.ok(!pending.context?.systemReviewPending);
   const result = await f.main.prompt(f.input("可以了吗", "ask_status"));
   assert.equal(result.reply, question); assert.equal(result.context?.agentId, pending.context?.agentId);
   assert.deepEqual(result.conversation.requirement?.draft, pending.conversation.requirement?.draft);
   assert.equal(result.conversation.requirement?.confirmed, false); assert.deepEqual(result.actions, []);
+});
+
+test("系统核实失败的主聊显示复查，纯重试复用草稿并停在待确认", async t => {
+  const f = await fixture(t);
+  await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "open" });
+  f.providers.preflight = async () => { throw new Error("核实未完成"); };
+  const first = await f.main.prompt(f.input("整理会议材料", "describe"));
+  assert.equal(first.context?.systemReviewPending, true);
+  assert.equal(first.context?.status, "needs_input");
+  f.main.requirementRouter = async () => assert.fail("纯重试不需要寻址");
+  f.providers.generateDraft = async () => assert.fail("纯重试不应重写需求");
+  f.providers.preflight = sufficientPreflight;
+  const retry = await f.main.prompt(f.input("重试核实", "retry"));
+  assert.deepEqual(retry.context?.draft, first.context?.draft);
+  assert.equal(retry.context?.status, "ready"); assert.ok(!retry.context?.systemReviewPending);
+  assert.equal(retry.context?.confirmed, false); assert.deepEqual(retry.actions, []);
 });
 
 test("明确新建的只读寻址直接创建另一份草稿，保留未确认的原需求", async (t) => {

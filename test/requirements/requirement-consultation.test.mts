@@ -145,11 +145,38 @@ test("真实预评估 provider 能修复结构并返回完整六维判断", asyn
   assert.equal(calls, 2);
 });
 
-test("即使模型表示充分，仍未知的关键要求也不能确认", async () => {
+test("按次粘贴且无规模承诺时可以保留非关键未知，核实边界只需一次预评估", async () => {
+  const message = "每次在对话里粘贴本周工作记录，整理成中文周报，放不下先提醒我。";
+  const value = { ...validDraft(), taskSpec: emptyTaskSpec() };
+  value.inputSource.value = "按次在对话里粘贴本周工作记录";
+  value.constraints.push({ text: "放不下先提醒我", source: "user" });
+  value.taskSpec.items.push({ id: "scale", dimension: "input_scale", content: "规模未约定", critical: false,
+    applicability: "unknown", source: { kind: "unknown", evidence: [] } });
+  const assessment = await sufficientPreflight();
+  Object.assign(assessment.dimensionChecks.find(check => check.dimension === "input_scale")!, {
+    status: "unknown", reason: "按次接收粘贴内容，超出单次入口时明确提示，无批量承诺。", requirementIds: ["inputSource"],
+  });
+  const real = scriptedPreflight([{ draft: value, proposedGap: "none", question: "" }, assessment]);
+  const ready = await processTurn({ message }, real, strict);
+  assert.equal(ready.status, "ready");
+  assert.equal(ready.confirmationGate!.allowed, true);
+  assert.deepEqual(ready.draft.taskSpec, value.taskSpec);
+  assert.match(ready.summary, /规模未约定/);
+  assert.match(ready.summary, /放不下先提醒我/);
+  assert.equal(real.requests.length, 2);
+});
+
+test("批量全覆盖的量级仍是关键未知时，先问业务范围，跳过技术预评估", async () => {
   const value = draft(); value.taskSpec.items.push({ id: "scale", dimension: "input_scale", content: "材料规模待明确",
     critical: true, applicability: "unknown", source: { kind: "unknown", evidence: [] as { messageId: string; quote: string }[] } });
-  const ready = await processTurn(input(value), providers(value), strict);
+  value.inputSource.value = "每月批量上传发票";
+  value.task.value = "逐张核对全部发票，不能遗漏";
+  const ready = await processTurn({ message: "每月批量上传发票，逐张核对全部发票，不能遗漏。" },
+    { ...providers(value), preflight: () => assert.fail("用户尚未确定批量范围") }, strict);
   assert.equal(ready.status, "needs_input"); assert.equal(ready.confirmationGate!.reason, "critical_requirement_unknown");
+  assert.equal(ready.consultation!.assessments.length, 0);
+  const previous = await evaluateConsultation({ draft: value, consultation: null, platform: {}, requestId: "older", preflight: sufficientPreflight });
+  assert.equal(consultationGate(value, previous, {}).reason, "critical_requirement_unknown", "旧评估认为充分也不能绕过关键未知");
 });
 
 test("编辑已保存任务从独立协商记录恢复原始证据", async () => {
@@ -732,6 +759,25 @@ test("真实需求生成器对错字引用只修复一次，只应用来源补�
   assert.equal(validate({ ...sourcePatch(repair), draft: repaired.draft }), false);
   assert.equal(validate({ items: [{ ...sourcePatch(repair).items[0]!, kind: "unknown" }], retired: [] }), false);
   assert.equal(validate({ items: [{ id: "invented", evidenceRefIds: [] }], retired: [] }), false);
+});
+
+test("来源补丁仅能修复待修编号，不能顺带替换已核实的引文", async () => {
+  const initial = generatedWithReference("输出CSV必须使用UTF8");
+  initial.draft.taskSpec.items.push({ id: "header", dimension: "delivery", content: "包含固定表头",
+    applicability: "applies", critical: true, source: { kind: "user", evidence: [{ messageId: "original", quote: "包含固定表头" }] } });
+  const evidenceMessages: EvidenceMessage[] = [...sourceEvidence, { id: "other", role: "user", content: "其他格式以后再说。" }];
+  const patch = (request: unknown) => {
+    const result = sourcePatchResponse(request);
+    result.items.push({ id: "header", evidenceRefIds: referenceIds(sourceContext(request), "other") });
+    return result;
+  };
+  const real = scriptedPreflight([initial, patch]);
+  await assert.rejects(real.generateDraft!({ message: sourceEvidence[0]!.content, previousDraft: draft(), taskSpecVersion: 1, evidenceMessages }),
+    (error: TestFailure) => error.diagnostic?.rejection === "evidence_patch_invalid");
+  assert.equal(real.requests.length, 2);
+  const validate = new Ajv({ strict: true }).compile(sourceContext(real.requests[1]!).sourcePatchSchema);
+  assert.equal(validate(patch(real.requests[1]!)), false);
+  assert.equal(validate(sourcePatchResponse(real.requests[1]!)), true);
 });
 
 test("引用修复使用未知片段时诚实失败，不进行第三次生成且内部条目编号不进入用户错误", async () => {

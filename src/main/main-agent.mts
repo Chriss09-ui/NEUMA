@@ -30,8 +30,8 @@ interface MainTurn {
 }
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { isAssessmentStatusQuestion } from "../requirements/requirement-progress.mjs";
-import { InputError, ProviderError, isRequirementApproval, normalizeDraft } from "../requirements/core.mjs";
+import { isAssessmentContinuation, isAssessmentStatusQuestion } from "../requirements/requirement-progress.mjs";
+import { InputError, ProviderError, isRequirementApproval, isRequirementConfirmationReply, normalizeDraft } from "../requirements/core.mjs";
 import { createExecutionSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
 import { modelOutputBudget } from "../runtime/model-limits.mjs";
 import { MAIN_PROMPT } from "./main-prompts.mjs";
@@ -47,6 +47,8 @@ import { textWithinLimit } from "../runtime/text-length.mjs";
 import { REQUIREMENT_MESSAGE_MAX_CHARACTERS } from "../requirements/requirement-limits.mjs";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const buildRequestId = (conversationId: string, mutationId: string, agentId: string) =>
+  "main_build_" + hash(JSON.stringify([conversationId, mutationId, agentId]));
 const schema = (properties: Record<string, ToolSchema>, required = Object.keys(properties)): ToolSchema => ({ type: "object", properties, required, additionalProperties: false });
 const text = (maxLength = 2000) => ({ type: "string", minLength: 1, maxLength });
 const id = text(100), authorization = text(REQUIREMENT_MESSAGE_MAX_CHARACTERS);
@@ -110,6 +112,12 @@ function requireAuthorization(ctx: MainTurn, quote: unknown, intent: keyof typeo
 
 function failed(reason: string, message: string) {
   return new ProviderError(message, { stage: "main", reason });
+}
+
+function hasBuildReceipt(result: unknown, agentId: string, operationId: string) {
+  const reference = objectFields(objectFields(result).operation);
+  return reference.version === 1 && reference.domain === "build" && reference.ownerId === agentId
+    && reference.operationId === operationId && typeof reference.generation === "string" && !!reference.generation;
 }
 
 const legacyInputRejection = (request: MainRequest) => request.diagnostic?.stage === "main" && request.diagnostic.reason === "invalid_request";
@@ -188,12 +196,30 @@ export class MainAgent {
     const pending = this.agents.applyIterationPreference && pendingIterationPreference(record);
     if (pending && (await this.agents.getActiveArchitecture?.(record.requirement!.agentId))?.delivery === "ready") return pending;
   }
+  private async readBuildReceipt(agentId: string, operationId: string) {
+    try { return hasBuildReceipt(await this.agents.operation?.(agentId, operationId), agentId, operationId); }
+    catch { return false; }
+  }
   private async conversationView(conversation: MainRecord) {
     const r = conversation.requirement;
-    if (r && !r.confirmed && r.savedRequirement?.id === r.agentId && conversation.context?.type === "requirements" && conversation.context.agentId === r.agentId) {
+    if (!r || conversation.context?.type !== "requirements" || conversation.context.agentId !== r.agentId) return showLegacyInputFailures(conversation);
+    if (!r.confirmed && r.savedRequirement?.id === r.agentId) {
       const pending = await this.recoverablePreference(conversation);
       const displayed = pending ? { ...r, draft: normalizeDraft(r.savedRequirement.draft) } : r;
       conversation.context = { ...requirementContext(displayed)!, ...(pending ? { pendingPreference: { text: pending.text, messageId: pending.messageId } } : {}) };
+    } else if (r.confirmed && r.savedRequirement?.id === r.agentId && objectFields(conversation.context.buildSubmission).submitted !== true) {
+      // Older background replies also said “查看制作进度” when submission failed. Reconstruct the original id from the saved request.
+      const reply = conversation.messages.findLast(message => message.role === "assistant" && message.status === "complete"
+        && message.actions.some(action => action.agentId === r.agentId && ["open_agent", "build_agent"].includes(action.type)));
+      const action = reply?.actions.find(item => item.agentId === r.agentId && item.type === "open_agent");
+      const request = reply && conversation.requests.find(item => item.assistantId === reply.id && item.status === "complete");
+      if (action && request && isDeepStrictEqual(objectFields(action.requirement).draft, r.savedRequirement.draft)) {
+        const operationId = buildRequestId(conversation.id, request.mutationId, r.agentId);
+        const submitted = await this.readBuildReceipt(r.agentId, operationId);
+        conversation.context.buildSubmission = { operationId, submitted };
+        conversation.context.needsBuild = false;
+        action.label = submitted ? "查看制作进度" : "核对制作状态";
+      }
     }
     return showLegacyInputFailures(conversation);
   }
@@ -272,6 +298,8 @@ export class MainAgent {
       if (ctx.pendingRequirement && effective === "complete") {
         ctx.requirementBefore ??= { requirement: structuredClone(record.requirement ?? null), requirements: structuredClone(record.requirements ?? []), context: structuredClone(record.context ?? null) };
         rememberRequirement(record, ctx.pendingRequirement);
+        const submitted = assistant.actions.find(action => action.type === "open_agent" && action.agentId === ctx.pendingRequirement!.agentId);
+        if (submitted?.buildSubmission) Object.assign(record.context!, { buildSubmission: submitted.buildSubmission, needsBuild: false });
       } else if (wasComplete && effective === "cancelled" && ctx.pendingRequirement && ctx.requirementBefore
         && record.requirement?.agentId === ctx.pendingRequirement.agentId && record.requirement.version === ctx.pendingRequirement.version) {
         Object.assign(record, structuredClone(ctx.requirementBefore));
@@ -294,18 +322,26 @@ export class MainAgent {
     if (background && action && saved && saved.id === action.agentId) {
       // The accepted turn owns the handoff even when all observing pages disconnect.
       this.guard(ctx);
-      const mutationId = "main_build_" + hash(JSON.stringify([ctx.conversationId, ctx.mutationId, saved.id]));
+      const mutationId = buildRequestId(ctx.conversationId, ctx.mutationId, saved.id);
+      let submitted = false, detail = "";
       try {
         if (!this.agents.submitOperation) throw new InputError("当前制作服务不可用");
-        await this.agents.submitOperation("build", { id: saved.id, name: saved.name, draft: saved.draft, mutationId },
+        const result = await this.agents.submitOperation("build", { id: saved.id, name: saved.name, draft: saved.draft, mutationId },
           { signal: ctx.controller.signal });
-        ctx.reply = "需求已确认并保存，制作任务已提交。可在智能体工作区查看进度。";
+        submitted = hasBuildReceipt(result, saved.id, mutationId);
       } catch (error) {
-        this.guard(ctx);
-        const detail = error instanceof InputError ? error.message : "请在智能体工作区核对任务状态。";
-        ctx.reply = `需求已确认并保存。制作请求未能确认：${detail}`;
+        if (error instanceof InputError) detail = error.message;
       }
-      action.type = "open_agent"; action.label = "查看制作进度";
+      if (!submitted && this.agents.operation) {
+        this.guard(ctx);
+        // A transport failure can follow a durable handoff. Only look up the original mutation.
+        submitted = await this.readBuildReceipt(saved.id, mutationId);
+      }
+      this.guard(ctx);
+      ctx.reply = submitted ? "需求已确认并保存，制作任务已提交。可在智能体工作区查看进度。"
+        : `需求已保存，制作状态待核对。${detail ? detail + "。" : ""}请先到智能体工作区核对原请求，避免重复制作。`;
+      action.type = "open_agent"; action.label = submitted ? "查看制作进度" : "核对制作状态";
+      action.buildSubmission = { operationId: mutationId, submitted };
     }
     if (ctx.forcedReply !== undefined) {
       ctx.onProgress({ type: "text-start" }); ctx.onProgress({ type: "text-delta", delta: ctx.reply });
@@ -500,10 +536,23 @@ export class MainAgent {
         throw Object.assign(new InputError("请先选择要确认的需求。群任务中的确认不会确认旧草稿。"), { reason: "requirement_confirmation_context" });
       if (mode === "new" || agentId && agentId !== record.context.agentId || record.requirement.confirmed)
         throw Object.assign(new InputError("只能确认当前展示且待确认的需求，请查看目标助手的当前草稿。"), { reason: "requirement_confirmation_context" });
+      if (ctx.attachmentIds?.length)
+        throw Object.assign(new InputError("请先说明新增材料会怎样影响需求，再确认更新后的草稿。"), { reason: "requirement_confirmation_context" });
+      if (record.context.version !== record.requirement.version || !isDeepStrictEqual(record.context.draft, record.requirement.draft))
+        throw Object.assign(new InputError("草稿版本已变化，请重新查看当前需求。"), { reason: "requirement_confirmation_context" });
     }
     const another = !agentId && record.requirement?.confirmed && /再.{0,6}(?:创建|做|建)|另一个|新建一个/i.test(ctx.message);
     const selectedMode = mode ?? (agentId ? "edit" : another || !record.requirement ? "new" : "continue");
     const current = await prepareRequirement({ record, conversationId: ctx.conversationId, mutationId: mutationId ?? ctx.mutationId, agentId, mode: selectedMode }, this.agents);
+    if (isMainConfirmation(ctx.message) && record.requirement?.status === "ready" && current.status === "needs_input") {
+      // Persist a newly discovered block instead of leaving the obsolete confirmation button active.
+      this.guard(ctx, signal);
+      ctx.pendingRequirement = current;
+      ctx.forcedReply = current.question || "草稿已保存，需要先完成核实。";
+      ctx.context = requirementContext(current)!; ctx.contextChanged = true;
+      ctx.onProgress({ type: "context", context: structuredClone(ctx.context) });
+      return { context: ctx.context };
+    }
     const evidence = requirementEvidence(record, ctx.mutationId);
     if (current.consultation) current.consultation.evidenceMessages = current.consultation.evidenceMessages.filter(entry => !evidence.excluded.has(entry.id));
     const measurements = ctx.attachmentIds?.length ? await this.materials.measure?.(ctx.conversationId, ctx.attachmentIds, { signal }) ?? [] : [];
@@ -559,8 +608,11 @@ export class MainAgent {
     if (this.removals.has(conversationId) || this.activating.has(conversationId))
       throw mainConversationFailure("conversation_conflict", "这份主对话正在更新，请等待完成后重试");
     const expectedReplyId = input.expectedReplyId === undefined ? undefined : mainId(input.expectedReplyId, "待处理的回复");
-    const record = await this.store.get(conversationId), fingerprint = attachmentIds.length || expectedReplyId
-      ? hash(JSON.stringify({ message, attachmentIds, expectedReplyId })) : hash(message);
+    const expected = input.expectedRequirementVersion === undefined && input.expectedRequirementAgentId === undefined ? undefined
+      : { agentId: mainId(input.expectedRequirementAgentId, "待确认的智能体"), version: input.expectedRequirementVersion };
+    if (expected && (!Number.isSafeInteger(expected.version) || Number(expected.version) < 1)) throw new InputError("待确认需求版本无效");
+    const record = await this.store.get(conversationId), fingerprint = attachmentIds.length || expectedReplyId || expected
+      ? hash(JSON.stringify({ message, attachmentIds, expectedReplyId, expected })) : hash(message);
     this.store.assertAvailable(conversationId);
     if (this.removals.has(conversationId) || this.activating.has(conversationId))
       throw mainConversationFailure("conversation_conflict", "这份主对话正在更新，请等待完成后重试");
@@ -579,6 +631,8 @@ export class MainAgent {
       return { reply: assistant.content, conversation: showLegacyInputFailures(record), context: record.context ?? null, actions: assistant.actions, sources: assistant.sources };
     }
     if (this.active.has(conversationId)) throw new InputError("当前主 Agent 对话正在处理，请等待完成或停止");
+    if (expected && (record.context?.type !== "requirements" || expected.agentId !== record.context.agentId || expected.version !== record.context.version))
+      throw mainConversationFailure("conversation_conflict", "当前草稿已变化，请重新加载并核对最新需求。");
     const ctx: MainTurn = { conversationId, message, mutationId, fingerprint, expectedReplyId, attachmentIds, attachments: [],
       visibleAttachmentIds: new Set(record.messages.flatMap((item) => item.role === "user" ? (item.attachments ?? []).map((ref) => ref.id) : [])),
       onProgress, controller: new AbortController(), reply: "", sources: [], actions: [], operations: new Map() };
@@ -618,7 +672,7 @@ export class MainAgent {
       const preference = requirement && !ctx.attachmentIds.length && this.agents.applyIterationPreference
         ? iterationPreference(ctx.message, requirement) : undefined;
       const onlyPreference = ctx.message.trim() === "只保存这项偏好";
-      const approval = isRequirementApproval(ctx.message);
+      const approval = isRequirementApproval(ctx.message, requirement?.mode === "edit");
       const pending = requirement && !ctx.attachmentIds.length && (preference?.direct || onlyPreference || approval)
         ? await this.recoverablePreference(record) : undefined;
       if (onlyPreference && !pending) throw new InputError("待保存的偏好已变化，请重新查看当前对话。");
@@ -633,15 +687,14 @@ export class MainAgent {
         ctx.context = requirementContext(ctx.pendingRequirement); ctx.contextChanged = true;
         ctx.onProgress({ type: "context", context: structuredClone(ctx.context) });
       } else if (requirement && preference?.direct) await this.saveIterationPreference(ctx, requirement, preference.text);
-      if (!ctx.forcedReply && approval && !ctx.attachmentIds.length && requirement?.status === "ready"
-        && requirementContext(requirement)?.changes?.length === 0 && (await this.agents.getActiveArchitecture?.(requirement.agentId))?.delivery === "ready")
-        ctx.forcedReply = "这位助手的正式需求已经保存。你可以直接告诉我想改哪一项。";
       const allowMemory = preference?.direct === false;
       if (requirement && (record.iterationAgentId || !requirement.confirmed || allowMemory) && ctx.forcedReply === undefined) {
         const assessment = requirement.consultation?.assessments.at(-1), handoff = requirement.consultation?.handoff;
-        const assessmentStatus = requirement.status === "needs_input" && !ctx.attachmentIds.length && isAssessmentStatusQuestion(ctx.message)
+        const assessmentStatus = requirement.status === "needs_input" && !ctx.attachmentIds.length
+          && (isAssessmentStatusQuestion(ctx.message) || record.context?.systemReviewPending === true && isAssessmentContinuation(ctx.message))
           && (assessment ? assessment.verdict !== "sufficient" : handoff && !handoff.resolved);
-        if (isMainConfirmation(ctx.message) || assessmentStatus) await this.requirements(ctx, { mode: "continue" });
+        if (isMainConfirmation(ctx.message) || assessmentStatus || requirement.status === "ready"
+          && !ctx.attachmentIds.length && isRequirementConfirmationReply(ctx.message)) await this.requirements(ctx, { mode: "continue" });
         else {
           const route = await this.requirementRouter({ config: this.config, cwd: this.store.root, dataDir: this.store.root,
             sessionFactory: this.sessionFactory, message: ctx.message, requirement, allowMemory,

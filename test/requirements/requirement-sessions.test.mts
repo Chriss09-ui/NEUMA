@@ -148,6 +148,26 @@ test("旧确认重试及并发编辑不能覆盖其他会话后来保存的需�
   assert.equal((await agents.getRequirements()).requirements[0]!.draft.goal.value, "整理月报");
 });
 
+test("独立会话迭代先展示变化，确认时另一会话已保存就重新展示差异", async t => {
+  let saved = validDraft("周报");
+  const sessions = new RequirementSessions({ dataDir: await folder(t), agents: {
+    getRequirements: async () => ({ requirements: [{ id: "reports", draft: saved }] }),
+  } });
+  t.after(() => sessions.close());
+  const model = withPreflight({ generateDraft: async () => ({ draft: validDraft("月报") }) });
+  const turn = (message: string, requestId: string, requirementVersion: number) =>
+    sessions.turn({ agentId: "reports", requirementSessionId: "edit_reports", requestId, message, requirementVersion }, model);
+  const first = await turn("改为月报", "change", 0);
+  assert.equal(first.status, "ready"); assert.match(String(first.summary), /本次修改.*月报/s);
+  const wrong = await turn("确认需求", "wrong", 1);
+  assert.equal(wrong.confirmed, false);
+  saved = validDraft("季报");
+  const stale = await turn("确认修改", "stale", 2);
+  assert.equal(stale.confirmed, false); assert.match(String(stale.summary), /其他会话已更新需求/);
+  const confirmed = await turn("确认本次修改", "approve", 3);
+  assert.equal(confirmed.confirmed, true);
+});
+
 test("真实 HTTP 入口、模型适配器、需求保存门槛串联；确认重放不产生重复智能体", async (t) => {
   const dataDir = await folder(t);
   const config = { llmConfigured: true, model: "test", apiKey: "fixture", chatUrl: "https://fixture.invalid/chat" };

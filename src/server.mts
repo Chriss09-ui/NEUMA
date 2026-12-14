@@ -196,7 +196,7 @@ async function streamProjectSetup(response: HttpResponse, action: (options: { si
 }
 
 function requirementReply(result: RequirementTurnResult) {
-  if (result.confirmed) return `需求已确认：\n${result.summary}\n\n已加入左侧“我的智能体”，正在设计与检查方案。通过检查并生成执行定义后即可使用；缺少能力时会说明下一步。`;
+  if (result.confirmed) return `需求已确认。保存成功后将提交制作。\n${result.summary}`;
   if (result.status === "ready") return `我整理出的需求是：\n${result.summary}\n\n${result.confirmationQuestion}`;
   return `${result.summary}\n\n${result.question}`;
 }
@@ -233,7 +233,7 @@ async function buildAgentReply(request: HttpRequest, response: HttpResponse, age
   }
 }
 
-async function streamRequirementReply(response: HttpResponse, providers: Providers, body: Record<string, unknown>, config: Partial<ProviderConfig>, externalSignal: AbortSignal | undefined, processRequirement: ProcessRequirement) {
+async function streamRequirementReply(response: HttpResponse, body: Record<string, unknown>, config: Partial<ProviderConfig>, externalSignal: AbortSignal | undefined, processRequirement: ProcessRequirement) {
   const controller = new AbortController();
   const signal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
   const disconnected = () => {
@@ -245,43 +245,16 @@ async function streamRequirementReply(response: HttpResponse, providers: Provide
   const write = (event: unknown) => {
     if (!response.destroyed && !response.writableEnded && !signal.aborted) response.write!(`${JSON.stringify(event)}\n`);
   };
-  let reply = "";
-  const append = (delta: unknown) => {
-    signal.throwIfAborted();
-    if (typeof delta !== "string" || !delta) return;
-    if (!reply && !delta.trim()) return;
-    if (!reply) write({ type: "text-start" });
-    reply += delta;
-    write({ type: "text-delta", delta });
-  };
   try {
     if (response.destroyed) return;
     write({ type: "status", phase: "thinking", label: "正在整理需求…" });
     const result = await processRequirement(body, { signal, onProgress: write });
     signal.throwIfAborted();
-    let replyDiagnostic: { mode: string; failure?: unknown } = { mode: "direct" };
-    // Confirmation text stays exact; ordinary replies may rephrase only the checked summary.
-    if (result.status === "needs_input" && objectFields(objectFields(result.diagnostic).model).used !== false
-        && typeof providers.streamReply === "function") {
-      write({ type: "status", phase: "writing", label: "正在组织回复…" });
-      try {
-        await providers.streamReply({ summary: result.summary as string, signal, onDelta: append });
-        signal.throwIfAborted();
-        if (!reply.trim()) throw new ProviderError("模型未返回回复文字", { stage: "llm", reason: "missing_content" });
-        append(`\n\n${result.question}`);
-        replyDiagnostic = { mode: "stream" };
-      } catch (error) {
-        signal.throwIfAborted();
-        // Before any visible text, the validated response is a safe fallback. Never replay a partial reply.
-        if (reply) throw error;
-        append(requirementReply(result));
-        replyDiagnostic = { mode: "fallback", failure: safeFailure(error, config).payload.diagnostic };
-      }
-    } else {
-      append(requirementReply(result));
-    }
+    const reply = requirementReply(result);
+    write({ type: "text-start" });
+    write({ type: "text-delta", delta: reply });
     write({ type: "done", result: { ...result, reply,
-      diagnostic: { ...objectFields(result.diagnostic), reply: replyDiagnostic, providerModel: config.model || null } } });
+      diagnostic: { ...objectFields(result.diagnostic), reply: { mode: "direct" }, providerModel: config.model || null } } });
   } catch (error) {
     if (!signal.aborted) write({ type: "error", ...safeFailure(error, config).payload });
   } finally {
@@ -642,7 +615,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
         response.on?.("close", disconnected);
         try {
           if (request.headers.accept?.includes("application/x-ndjson"))
-            return await streamRequirementReply(response, providers, body, config, controller.signal, processRequirement);
+            return await streamRequirementReply(response, body, config, controller.signal, processRequirement);
           const result = await processRequirement(body, { signal: controller.signal });
           if (!controller.signal.aborted) return sendJson(response, 200, { ...result,
             diagnostic: { ...objectFields(result.diagnostic), providerModel: config.model || null } });

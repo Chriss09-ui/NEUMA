@@ -282,7 +282,7 @@ test("没有 TypeSafe API Key 时不创建 Jev 判断，也不发请求", async 
   assert.equal(calls, 0);
 });
 
-test("低于通过线时草稿整理收到分数、置信度和通过线", async () => {
+test("复问仅接收业务原话和有分歧的两种理解，不传打分数据", async () => {
   let seen;
   const fetchImpl: FetchPort<ModelResponseTransport> = async (_url, init) => {
     seen = JSON.parse(fixtureString(init!.body));
@@ -291,18 +291,15 @@ test("低于通过线时草稿整理收到分数、置信度和通过线", async
   const { decideReask } = makeProviders(config, fetchImpl);
   const decision = await callFixture(decideReask!, undefined, [{
     message: "会议记录我发你", lastQuestion: "资料从哪来？", userMessages: ["做会议纪要"],
-    answeredPoint: "source", score: 0.4, confidence: 0.9,
-    probabilities: { "0": 0.7, "1": 0.2, "2": 0.1 },
-    passLine: { score: 1.5, confidence: 0.6 },
+    answeredPoint: "source", candidate: "粘贴文字", alternative: "上传录音", constraints: ["仅临时使用"],
   }]);
   assert.equal(objectFields(decision).reask, false);
   const context = JSON.parse(seen!.messages[1].content);
   assert.equal(context.matchedPoint, "source");
-  assert.equal(context.score, 0.4);
-  assert.equal(context.confidence, 0.9);
-  assert.deepEqual(context.passLine, { score: 1.5, confidence: 0.6 });
-  assert.match(context.requirement, /量级/);
-  assert.match(seen!.messages[0].content, /低于通过线/);
+  for (const field of ["score", "confidence", "probabilities", "passLine", "levels"]) assert.equal(field in context, false);
+  assert.equal(context.candidate, "粘贴文字"); assert.equal(context.alternative, "上传录音");
+  assert.deepEqual(context.constraints, ["仅临时使用"]);
+  assert.match(context.requirement, /量级.*按次/);
   assert.equal(seen!.messages[0].content.includes("重写需求"), true);
 });
 
@@ -327,8 +324,15 @@ test("Jev 只对已匹配的点打一次分，没有匹配点时不发请求", a
   assert.equal(question.type, "score");
   assert.equal(question.criteria.length, 3);
   assert.equal(question.criteria.some((item: string) => /^\d+$/.test(item)), false);
-  assert.match(seen!.body.state.matched_requirement, /magnitude/);
-  assert.match(question.instructions, /user's own words/);
+  assert.match(seen!.body.state.matched_requirement, /量级.*按次/);
+  assert.match(question.instructions, /否定/);
+  await judgeJev!({ message: "只保留摘要", answeredPoint: "deliverable", userMessages: [],
+    lastQuestion: "摘要外建议附报告", candidate: "附报告", suggestion: "建议附报告", alternative: "不附报告" });
+  assert.equal(calls, 2);
+  assert.deepEqual(Object.keys(seen!.body.questions), ["suggestion_adoption"]);
+  assert.deepEqual(Object.keys(seen!.body.questions.suggestion_adoption.criteria), ["accepted", "rejected", "conditional", "unclear"]);
+  assert.equal(seen!.body.state.suggestion, "建议附报告");
+  assert.equal(seen!.body.state.proposed_interpretation, "附报告");
   assert.equal(seen!.authorization, "Bearer test-jev-key");
 });
 

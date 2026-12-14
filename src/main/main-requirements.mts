@@ -12,7 +12,7 @@ export interface MainRequirementAgents {
 type TurnOptions = NonNullable<Parameters<typeof processTurn>[2]>;
 type AdvanceOptions = Pick<TurnOptions, "signal" | "onProgress" | "requestId" | "platform" | "research"> & { agents?: MainRequirementAgents; evidenceMessages?: Parameters<typeof processTurn>[0]["evidenceMessages"] };
 import { createHash } from "node:crypto";
-import { CHANGE_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, InputError, ProviderError, decideNext, emptyDraft, normalizeDraft, processTurn } from "../requirements/core.mjs";
+import { CHANGE_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, InputError, ProviderError, decideNext, emptyDraft, isRequirementApproval, isRequirementConfirmationReply, normalizeDraft, processTurn, systemReviewPending } from "../requirements/core.mjs";
 import { requirementChanges } from "./main-requirement-changes.mjs";
 import { claimRequirementHandoff, consultationGate, newConsultation } from "../requirements/consultation.mjs";
 import { substantiveRequirementHash } from "../requirements/task-spec.mjs";
@@ -21,7 +21,7 @@ import { errorField } from "../runtime/type-boundary.mjs";
 import { REQUIREMENT_HISTORY_MAX_MESSAGES, REQUIREMENT_HISTORY_MAX_CHARACTERS } from "../requirements/requirement-limits.mjs";
 
 const stableId = (conversationId: string, mutationId: string) => `agent_${createHash("sha256").update(`${conversationId}:${mutationId}`).digest("hex").slice(0, 32)}`;
-export const isMainConfirmation = (message: unknown) => typeof message === "string" && /^确认(?:需求|(?:本次)?修改)?[\s。！!，,]*$/.test(message.trim());
+export const isMainConfirmation = (message: unknown) => typeof message === "string" && (isRequirementApproval(message) || isRequirementApproval(message, true));
 const recentMessages = (messages: string[]) => {
   const selected = []; let size = 0;
   for (const message of [...messages].reverse()) {
@@ -38,8 +38,15 @@ export function requirementContext(requirement: MainRequirement | null | undefin
   const changes = !confirmed && savedRequirement?.id === agentId ? requirementChanges(savedRequirement.draft, draft) : undefined;
   const confirmChange = changes && status === "ready" ? (changes.length ? CHANGE_CONFIRMATION_QUESTION : null) : undefined;
   const changeSummary = changes?.length ? ["本次修改", ...changes.map(line => `• ${line}`)].join("\n") : "当前没有正式需求变更。";
+  const gate = status === "needs_input" && question && decideNext(draft).status === "ready"
+    ? consultationGate(draft, requirement.consultation) : undefined;
+  const handoff = requirement.consultation?.handoff;
+  const pending = gate && !gate.allowed && gate.message === question && systemReviewPending(gate)
+    || handoff && !handoff.resolved && !requirement.consultation?.assessments.length
+      && !handoff.issues.some(issue => issue.owner === "user" && issue.blocking);
   return { type: "requirements", agentId, mode, draft: structuredClone(draft), name: savedRequirement?.name ?? draft.name?.value ?? "",
     status, confirmed, summary: changes ? changeSummary : summary, question, version, needsBuild: status === "needs_build",
+    ...(pending ? { systemReviewPending: true } : {}),
     lastQuestion: confirmChange === undefined ? lastQuestion : confirmChange,
     confirmationQuestion: confirmChange === undefined ? confirmationQuestion : confirmChange, ...(changes ? { changes } : {}),
     ...(requirement.consultation ? { consultation: { revision: requirement.consultation.revision,
@@ -95,9 +102,10 @@ export async function prepareRequirement({ record, conversationId, mutationId, a
   const decision = decideNext(draft), gate = decision.status === "ready" ? consultationGate(draft, consultation) : null;
   const ready = gate?.allowed === true;
   const question = decision.question ?? (gate && !gate.allowed ? gate.message : null);
+  const confirmationQuestion = ready && !targetId ? CONFIRMATION_QUESTION : null;
   const requirement: MainRequirement = { agentId: targetId ?? stableId(conversationId, mutationId), mode: targetId ? "edit" : "create", draft,
-    status: ready ? "ready" : "needs_input", confirmed: false, lastQuestion: ready ? CONFIRMATION_QUESTION : question,
-    question, confirmationQuestion: ready ? CONFIRMATION_QUESTION : null, summary: "",
+    status: ready ? "ready" : "needs_input", confirmed: false, lastQuestion: confirmationQuestion ?? question,
+    question, confirmationQuestion, summary: "",
     userMessages: [], consultation,
     version: refresh ? existing.version + 1 : 1, createdAt: refresh ? existing.createdAt : new Date().toISOString(), updatedAt: new Date().toISOString(),
     ...(savedRequirement ? { savedRequirement: structuredClone(savedRequirement) } : {}) };
@@ -109,8 +117,14 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
   signal?.throwIfAborted();
   if (isMainConfirmation(message) && requirement.status !== "ready")
     throw Object.assign(new InputError("草稿已保存，仍有待澄清或核实的事项，本次确认未生效。"), { reason: "requirement_not_ready" });
+  const change = requirement.mode === "edit";
+  if (change && requirement.status === "ready" && isRequirementConfirmationReply(message)) {
+    const context = requirementContext(requirement)!;
+    if (context.changes?.length === 0)
+      return { requirement, context, action: undefined, source: undefined, reply: "这位助手的正式需求已经保存。你可以直接告诉我想改哪一项。" };
+  }
   const userMessages = recentMessages([...(requirement.userMessages ?? []), message]);
-  const result = await processTurn({ message, draft: requirement.draft, lastQuestion: requirement.lastQuestion, userMessages,
+  const result = await processTurn({ message, change, draft: requirement.draft, lastQuestion: requirement.lastQuestion, userMessages,
     consultation: requirement.consultation, evidenceMessages }, providers, { signal, onProgress, enforceConsultation: true,
     requestId: requestId ?? `req_${requirement.agentId}_${requirement.version}`, platform, research,
     verificationContext: { agentId: requirement.agentId } });
@@ -144,7 +158,7 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
   const context = requirementContext(next)!;
   next.summary = context.summary; next.lastQuestion = context.lastQuestion; next.confirmationQuestion = context.confirmationQuestion;
   const reply = next.confirmed
-    ? "需求已确认并保存。正在打开左侧的这个智能体，开始架构评估与制作。"
+    ? "需求已确认并保存。请在智能体工作区核对制作进度。"
     : ["system_retry", "assessment_status"].includes(result.diagnostic.decision.selectedBy) && next.question ? next.question
     : [versionNotice, next.summary, next.question ?? next.confirmationQuestion].filter(Boolean).join("\n\n");
   return { requirement: next, context, reply, action, source };

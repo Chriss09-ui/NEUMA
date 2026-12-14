@@ -194,14 +194,18 @@ export function validateTaskSpecTransition(previous: unknown, current: unknown, 
   const next = normalizeTaskSpec(current);
   for (const item of normalizeTaskSpec(previous).items.filter((entry) => entry.critical)) {
     const replacement = next.items.find((entry) => entry.id === item.id);
-    if (replacement?.critical && (item.applicability !== "applies" || replacement.applicability === "applies")) continue;
+    // A stable ID alone cannot authorize rewriting an already agreed commitment.
+    const agreed = item.applicability === "applies" && ["accepted", "user"].includes(item.source.kind);
+    if (replacement?.critical && (item.applicability !== "applies" || replacement.applicability === "applies")
+      && (!agreed || replacement.dimension === item.dimension && replacement.content === item.content
+        && ["accepted", "user"].includes(replacement.source.kind))) continue;
     if (replacement && ["user", "accepted"].includes(replacement.source.kind)
       && replacement.source.evidence.some((ref) => messages.get(ref.messageId)?.role === "user"
         && messages.get(ref.messageId)?.content === latestMessage && latestMessage.includes(ref.quote))) continue;
     const retirement = next.retired?.find((entry) => entry.id === item.id);
-    if (!retirement?.evidence.some((ref) => messages.get(ref.messageId)?.role === "user"
+    if (replacement || !retirement?.evidence.some((ref) => messages.get(ref.messageId)?.role === "user"
       && messages.get(ref.messageId)?.content === latestMessage && latestMessage.includes(ref.quote)))
-      throw new Error(`关键要求 ${item.id} 不能在没有用户修改依据时删除或降级`);
+      throw new Error(`关键要求 ${item.id} 不能在没有用户修改依据时删除、改写或降级`);
   }
 }
 

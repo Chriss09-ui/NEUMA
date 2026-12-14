@@ -289,7 +289,9 @@ async function send({ message: shortcutMessage, expectedReplyId }: { message?: s
   if (!selected) { await create(); if (!selected) return; }
   const id = selected.id;
   const previousContext = structuredClone(selected.context ?? null), previousPanel = contextPanel.capture();
-  const input = { message, ...(attachmentIds.length ? { attachmentIds } : {}), ...(expectedReplyId ? { expectedReplyId } : {}) }, fingerprint = JSON.stringify(input);
+  const displayed = previousContext?.type === "requirements" && previousContext.status === "ready" && previousContext.agentId && previousContext.version
+    ? { expectedRequirementAgentId: previousContext.agentId, expectedRequirementVersion: previousContext.version } : {};
+  const input = { message, ...displayed, ...(attachmentIds.length ? { attachmentIds } : {}), ...(expectedReplyId ? { expectedReplyId } : {}) }, fingerprint = JSON.stringify(input);
   const request = retryRequest?.id === id && retryRequest.fingerprint === fingerprint
     ? retryRequest.body : { ...input, mutationId: crypto.randomUUID() };
   retryRequest = { id, fingerprint, body: request };
@@ -318,7 +320,7 @@ async function send({ message: shortcutMessage, expectedReplyId }: { message?: s
     applyContext(result.context ?? selected.context, { reveal: true, syncRequirement: true });
     if (result.actions?.length && selected.messages?.length) selected.messages.at(-1)!.actions = result.actions;
     for (const action of result.actions || []) {
-      if (action.type === "open_agent" && action.agentId === selected.context?.agentId)
+      if (action.type === "open_agent" && action.agentId === selected.context?.agentId && selected.context?.buildSubmission?.submitted !== false)
         document.dispatchEvent(new CustomEvent("neuma:navigate", { detail: { page: "agent", agentId: action.agentId } }));
       else if (action.type === "build_agent") buildRequirement(action.agentId, action.requirement || selected.context?.requirement);
     }
@@ -333,6 +335,7 @@ async function send({ message: shortcutMessage, expectedReplyId }: { message?: s
     selected.context = previousContext; contextPanel.restore(previousPanel);
     selected!.messages!.splice(previous);
     if (!stopped && (error.status === 400 || error.status === 409)) {
+      if (error.status === 409 && previousContext?.type === "requirements") showRecovery(error.message || "草稿已变化，请重新加载。");
       selected.messages!.push(user, { role: "assistant", content: "", status: "failed",
         diagnostic: { stage: "input", message: error.message || "这条请求未生效，请核对输入。" } });
       retryRequest = null;

@@ -2,7 +2,7 @@ import type { Providers } from "../../src/requirements/requirement-provider-port
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CONFIRMATION_QUESTION, decideNext, emptyDraft, normalizeDraft, processTurn, ProviderError } from "../../src/requirements/core.mjs";
+import { CHANGE_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, decideNext, emptyDraft, normalizeDraft, processTurn, ProviderError } from "../../src/requirements/core.mjs";
 import { REQUIREMENT_DRAFT_MAX_BYTES, REQUIREMENT_MESSAGE_MAX_CHARACTERS, REQUIREMENT_NAME_MAX_CHARACTERS } from "../../src/requirements/requirement-limits.mjs";
 import { emptyTaskSpec } from "../../src/requirements/task-spec.mjs";
 import { withPreflight } from "../helpers/consultation.mjs";
@@ -116,15 +116,15 @@ test("完整会议需求直接可交接，不安排例行追问", async () => {
   assert.equal(result.status, "ready");
   assert.equal(result.question, null);
   assert.equal(result.confirmationQuestion, CONFIRMATION_QUESTION);
-  assert.equal(result.jev.used, true);
-  assert.equal(result.jev.reason, "sufficient");
+  assert.equal(result.jev.used, false);
+  assert.equal(result.jev.reason, "not_needed");
   assert.match(result.summary, /会议转写/);
   assert.match(result.summary, /建议的调用场景/);
   assert.deepEqual(result.diagnostic.decision.gaps, []);
   assert.equal(result.diagnostic.decision.questionSource, "none");
   assert.equal(result.diagnostic.model.proposedGap, "none");
   assert.equal(result.diagnostic.model.answeredPoint, "deliverable");
-  assert.equal(result.diagnostic!.jev.answers!.point_sufficiency.score, 2);
+  assert.equal(result.diagnostic.jev.answers, null);
 });
 
 test("场景和核心工作不清楚时不能提前确认", () => {
@@ -154,27 +154,16 @@ test("建议调用场景可从已明确的场景和任务生成", async () => {
   assert.match(result.draft.routingCondition.value, /会议结束后/);
 });
 
-test("低于通过线时由草稿整理决定再问，而且只问匹配到的点", async () => {
-  const draft = completeDraft();
-  draft.inputSource = { value: "", source: "unknown" };
-  draft.deliverable = { value: "", source: "unknown" };
-  let seen;
-  const result = await processTurn({ message: "资料我发你" }, {
-    generateDraft: async () => ({ draft, proposedGap: "deliverable", question: "要什么样的结果？", answeredPoint: "source" }),
-    judgeJev: async () => jevAnswers({ score: 0.2, confidence: 0.95, probabilities: { "0": 0.8, "1": 0.2, "2": 0 } }),
-    decideReask: async (input) => {
-      seen = input;
-      return { reask: true, question: "这些资料大概有多少？" };
-    },
+test("程序已知道缺口时直接展示，保留其他待决项，不评分也不复问", async () => {
+  const draft = completeDraft(); draft.inputSource = draft.deliverable = { value: "", source: "unknown" };
+  let calls = 0;
+  const result = await processTurn({ message: "资料我发你", lastQuestion: "怎么提供资料？" }, {
+    generateDraft: async () => ({ draft, proposedGap: "deliverable", question: "要什么样的结果？", answeredPoint: "source", alternative: "发文件" }),
+    judgeJev: async () => { calls++; }, decideReask: async () => { calls++; },
   });
-  assert.equal(seen!.answeredPoint!, "source");
-  assert.equal(seen!.score!, 0.2);
-  assert.equal(seen!.passLine!.score, 1.5);
-  assert.equal(seen!.passLine!.confidence, 0.6);
-  assert.equal(result.diagnostic.decision.selectedBy, "reask");
-  assert.equal(result.diagnostic.decision.selectedGap, "source");
-  assert.equal(result.question, "这些资料大概有多少？");
-  assert.equal(result.jev.reason, "reask");
+  assert.equal(calls, 0);
+  assert.equal(result.question, "要什么样的结果？");
+  assert.deepEqual(result.diagnostic.decision.gaps, ["source", "deliverable"]);
 });
 
 test("只说周报助手时追问资料来源，而且只问一个问题", () => {
@@ -207,6 +196,23 @@ test("对外动作不能仅凭系统暂定的信息标为可交接", () => {
   assert.equal(decideNext(draft).selectedGap, "external_boundary");
 });
 
+test("用户禁止外发或只说可以时，候选和 JEV 都不能追加发送权限", async () => {
+  for (const [message, expected] of [["只写草稿，先别发给主管", "none"], ["可以", "possible"], ["发给主管还是财务？", "possible"],
+    ["新增一份发给主管的邮件草稿", "possible"],
+    ["不要发给主管，发给财务", "possible"], ["我确认后发送周报给主管", "requested"]] as const) {
+    let calls = 0;
+    const draft = completeDraft();
+    draft.externalAction = { mode: "requested", operation: "发送", target: "主管", scope: "周报", trigger: "用户确认后", source: "user" };
+    const turn = await processTurn({ message, draft: completeDraft(), lastQuestion: "建议增加发送功能" }, {
+      generateDraft: async () => ({ draft, answeredPoint: "external_boundary" }),
+      judgeJev: async () => { calls++; return jevAnswers(); },
+    });
+    assert.equal(turn.draft.externalAction.mode, expected, message);
+    if (expected === "possible") assert.equal(turn.diagnostic.decision.selectedGap, "external_boundary");
+    assert.equal(calls, 0);
+  }
+});
+
 test("冲突要求必须澄清，不能用轮数强制完成", () => {
   const draft = completeDraft();
   draft.conflict = { left: "写详细报告", right: "只能写一句话" };
@@ -222,74 +228,61 @@ test("定时执行未给具体时间时追问触发条件", () => {
   assert.equal(decision.selectedGap, "trigger");
 });
 
-test("草稿整理认为低于通过线仍可接受时，不改问另一项", async () => {
-  const draft = completeDraft();
-  draft.inputSource = { value: "", source: "unknown" };
-  draft.deliverable = { value: "", source: "unknown" };
-  const result = await processTurn({ message: "资料我发你" }, {
-    generateDraft: async () => ({ draft, proposedGap: "deliverable", question: "要什么样的结果？", answeredPoint: "source" }),
-    judgeJev: async () => jevAnswers({ score: 1.2, confidence: 0.9, probabilities: { "0": 0, "1": 0.8, "2": 0.2 } }),
-    decideReask: async () => ({ reask: false, question: "" }),
-  });
-  assert.equal(result.question, "要什么样的结果？");
-  assert.equal(result.diagnostic.decision.selectedGap, "deliverable");
-  assert.equal(result.jev.reason, "waived");
-});
+const disputed = { message: "资料应该是发文字吧", lastQuestion: "提供文字还是录音？" };
+const proposed = async () => ({ draft: completeDraft(), proposedGap: "none", answeredPoint: "source", alternative: "上传原始录音" });
 
-test("已填字段低于通过线且草稿整理决定再问时，阻止提前交接", async () => {
-  const result = await processTurn({ message: "会议记录我发你" }, {
-    generateDraft: async () => ({ draft: completeDraft(), proposedGap: "none", question: "", answeredPoint: "source" }),
-    judgeJev: async () => jevAnswers({ score: 0.4, confidence: 0.9, probabilities: { "0": 0.7, "1": 0.2, "2": 0.1 } }),
-    decideReask: async () => ({ reask: true, question: "你希望以什么形式交这些资料，通常大概有多少？" }),
-  });
-  assert.equal(result.status, "needs_input");
-  assert.equal(result.confirmationQuestion, null);
-  assert.equal(result.diagnostic.decision.selectedBy, "reask");
-  assert.deepEqual(result.diagnostic.decision.ruleGaps, []);
-  assert.deepEqual(result.diagnostic.decision.jevAddedGaps, ["source"]);
-  assert.match(result.question!, /形式/);
-  assert.match(result.question!, /多少/);
-});
-
-test("达到通过线时直接放行，不再交给草稿整理", async () => {
+test("三档充分性按概率多数判断，置信度和加权均值不直接决定复问", async () => {
   let reviews = 0;
-  const result = await processTurn({ message: "我每次在对话里粘贴，大概三五页" }, {
-    generateDraft: async () => ({ draft: completeDraft(), proposedGap: "none", question: "", answeredPoint: "source" }),
-    judgeJev: async () => jevAnswers(),
-    decideReask: async () => { reviews += 1; return { reask: true, question: "不该再问" }; },
-  });
-  assert.equal(reviews, 0);
-  assert.equal(result.status, "ready");
-  assert.equal(result.question, null);
-  assert.equal(result.jev.reason, "sufficient");
-});
-
-test("低于置信度线时交给草稿整理，它也可以决定不再问", async () => {
-  const result = await processTurn({ message: "结论和待办列表" }, {
-    generateDraft: async () => ({ draft: completeDraft(), proposedGap: "none", question: "", answeredPoint: "deliverable" }),
-    judgeJev: async () => jevAnswers({ score: 1.6, confidence: 0.4, probabilities: { "0": 0, "1": 0.4, "2": 0.6 } }),
-    decideReask: async (input) => {
-      assert.equal(input.confidence, 0.4);
-      return { reask: false, question: "" };
+  const result = await processTurn(disputed, {
+    generateDraft: proposed,
+    judgeJev: async input => {
+      assert.equal(input.candidate, "用户提供的会议转写");
+      assert.equal(input.alternative, "上传原始录音");
+      return jevAnswers({ score: 1.2, confidence: 0.1, probabilities: { 0: 0.4, 1: 0, 2: 0.6 } });
     },
+    decideReask: async () => { reviews++; },
   });
-  assert.equal(result.status, "ready");
-  assert.equal(result.jev.reason, "waived");
-  assert.equal(result.diagnostic!.review!.used, true);
+  assert.equal(result.jev.reason, "sufficient");
+  assert.equal(result.status, "ready"); assert.equal(reviews, 0);
+  assert.deepEqual(result.diagnostic.jev.answers, jevAnswers({ score: 1.2, confidence: 0.1, probabilities: { 0: 0.4, 1: 0, 2: 0.6 } }).answers);
 });
 
-test("Jev 故障时按草稿缺口继续", async () => {
-  const draft = completeDraft();
-  draft.inputSource = { value: "", source: "unknown" };
-  const result = await processTurn({ message: "做周报助手" }, {
-    generateDraft: async () => ({ draft, proposedGap: "source", question: "资料从哪里来？", answeredPoint: "source" }),
-    judgeJev: async () => { throw new Error("timeout"); },
-  });
-  assert.equal(result.status, "needs_input");
-  assert.equal(result.question, "资料从哪里来？");
+test("三档存在分歧时只复核当前点一次，保留未决问题或允许跳过", async () => {
+  for (const reask of [true, false]) {
+    let calls = 0, reviews = 0, seen;
+    const result = await processTurn(disputed, {
+      generateDraft: proposed,
+      judgeJev: async () => { calls++; return jevAnswers({ score: 1.5, confidence: 0.9, probabilities: { 0: 0, 1: .5, 2: .5 } }); },
+      decideReask: async input => { reviews++; seen = input; return { reask, question: reask ? "发文字还是原始录音？" : "" }; },
+    });
+    assert.equal(calls, 1); assert.equal(reviews, 1);
+    assert.equal(seen!.answeredPoint, "source");
+    assert.equal("score" in seen!, false);
+    assert.equal(result.jev.reason, reask ? "reask" : "waived");
+    assert.equal(result.status, reask ? "needs_input" : "ready");
+    assert.deepEqual(result.diagnostic.decision.jevAddedGaps, reask ? ["source"] : []);
+    if (reask) assert.equal(result.question, "发文字还是原始录音？");
+  }
+});
+
+test("明确回答、明确拒绝和唯一选项跳过评分，已解决的相同问题不再展示", async () => {
+  for (const message of ["结论和待办列表", "不要", "第一个"]) {
+    let calls = 0;
+    const question = "需要结论和待办列表，还是完整报告？";
+    const result = await processTurn({ message, lastQuestion: question }, {
+      generateDraft: async () => ({ draft: completeDraft(), proposedGap: "deliverable", answeredPoint: "deliverable", question }),
+      judgeJev: async () => { calls++; },
+    });
+    assert.equal(calls, 0); assert.equal(result.status, "ready");
+  }
+});
+
+test("JEV 故障记录诊断并按草稿继续，不把异常当作复问依据", async () => {
+  const result = await processTurn(disputed, { generateDraft: proposed, judgeJev: async () => { throw new Error("timeout"); } });
+  assert.equal(result.status, "ready");
   assert.equal(result.jev.used, false);
   assert.equal(result.jev.reason, "unavailable");
-  assert.equal(result.diagnostic!.jev.failure!.reason, "unknown");
+  assert.equal(result.diagnostic.jev.failure!.reason, "unknown");
 });
 
 test("用户纠正长期要求时返回更新后的同一份草稿", async () => {
@@ -310,7 +303,7 @@ test("用户纠正长期要求时返回更新后的同一份草稿", async () =>
 
 test("用户明确确认后停止追问，但不进入创建阶段", async () => {
   let providerCalls = 0;
-  const result = await processTurn({ message: "是的，就是这样", draft: completeDraft(),
+  const result = await processTurn({ message: "确认需求。", draft: completeDraft(),
     lastQuestion: CONFIRMATION_QUESTION }, {
     generateDraft: async () => {
       providerCalls += 1;
@@ -325,7 +318,7 @@ test("用户明确确认后停止追问，但不进入创建阶段", async () =>
 
 test("简短明确同意直接确认，不让 Jev 重新打开已完成的缺口", async () => {
   let calls = 0;
-  const result = await processTurn({ message: "先这样吧", draft: completeDraft(),
+  const result = await processTurn({ message: "确认修改", change: true, draft: completeDraft(),
     lastQuestion: CONFIRMATION_QUESTION }, {
     generateDraft: async () => { calls += 1; throw new Error("should not call model"); },
     judgeJev: async () => { calls += 1; throw new Error("should not call Jev"); },
@@ -441,24 +434,15 @@ test("都不对也可用短选项纠正，后续编号不会直接确认旧方�
   assert.equal(next.confirmationQuestion, null);
 });
 
-test("模型和 Jev 收到当前用户原话，下一份请求不会继承前一份对话", async () => {
-  const seen: ({ "message": (unknown); "userMessages": (unknown); "lastQuestion": (unknown); "answeredPoint"?: (unknown); })[] = [];
+test("只向单项判断传递相关原话，新的会话不沿用上次的材料", async () => {
+  const seen: unknown[] = [];
   const providers: Providers = {
-    generateDraft: async ({ message, userMessages, lastQuestion }) => {
-      seen.push({ message, userMessages, lastQuestion });
-      return { draft: completeDraft(), proposedGap: "none", question: "", answeredPoint: "deliverable" };
-    },
-    judgeJev: async ({ message, userMessages, lastQuestion, answeredPoint }) => {
-      seen.push({ message, userMessages, lastQuestion, answeredPoint });
-      return jevAnswers();
-    },
+    generateDraft: async input => { seen.push(input.userMessages); return proposed(); },
+    judgeJev: async input => { seen.push(input.userMessages); return jevAnswers(); },
   };
-  const current = { message: "简短要点", userMessages: ["我提供会议转写", "提取结论和待办"], lastQuestion: "先要简短要点还是详细解释？" };
-  await processTurn(current, providers);
-  await processTurn({ message: "全新任务" }, providers);
-  assert.deepEqual(seen, [current, { ...current, answeredPoint: "deliverable" },
-    { message: "全新任务", userMessages: [], lastQuestion: "" },
-    { message: "全新任务", userMessages: [], lastQuestion: "", answeredPoint: "deliverable" }]);
+  await processTurn({ ...disputed, userMessages: ["无关业务内容"] }, providers);
+  await processTurn(disputed, providers);
+  assert.deepEqual(seen, [["无关业务内容"], [], [], []]);
 });
 
 test("用户暂时说不出额外标准时不重复追问同一个边界问题", async () => {
@@ -473,8 +457,8 @@ test("用户暂时说不出额外标准时不重复追问同一个边界问题",
   assert.equal(result.status, "ready");
   assert.equal(result.question, null);
   assert.equal(result.confirmationQuestion, CONFIRMATION_QUESTION);
-  assert.equal(result.jev.used, true);
-  assert.equal(result.jev.reason, "sufficient");
+  assert.equal(result.jev.used, false);
+  assert.equal(result.jev.reason, "not_needed");
   assert.equal(result.diagnostic.decision.skipOptionalBoundary, true);
 });
 
@@ -506,42 +490,35 @@ test("没有匹配到回答点时不调用 Jev", async () => {
   assert.equal(result.status, "ready");
 });
 
-test("Jev 分数格式无效时按草稿继续", async () => {
-  const draft = completeDraft();
-  draft.inputSource = { value: "", source: "unknown" };
-  const result = await processTurn({ message: "做周报助手" }, {
-    generateDraft: async () => ({ draft, proposedGap: "source", question: "资料从哪里来？", answeredPoint: "source" }),
-    judgeJev: async () => ({ answers: { point_sufficiency: { type: "noul", noul: 1 } } }),
-  });
-  assert.equal(result.question, "资料从哪里来？");
-  assert.equal(result.jev.reason, "unavailable");
-  assert.equal(result.diagnostic!.jev.failure!.reason, "invalid_response");
+test("JEV 拒绝档位、分布、均值和题型错误的响应，按程序结论继续", async () => {
+  for (const answer of [{ type: "noul", noul: 1 }, { type: "score", score: 2, confidence: 1, probabilities: { 0: 1, 1: 0, 2: 0 } },
+    { type: "score", score: 2, confidence: 1, probabilities: { 0: 0, 1: 0, 2: 1, 3: 0 } }]) {
+    const result = await processTurn(disputed, { generateDraft: proposed, judgeJev: async () => ({ answers: { point_sufficiency: answer } }) });
+    assert.equal(result.jev.reason, "unavailable");
+    assert.equal(result.diagnostic.jev.failure!.reason, "invalid_response");
+  }
 });
 
-test("预评估已通过时，Jev 低分仍重问匹配到的点", async () => {
-  const draft = completeDraft();
-  draft.taskSpec = emptyTaskSpec();
-  const result = await processTurn({ message: "会议转写", draft, lastQuestion: "资料从哪来？" }, withPreflight({
-    generateDraft: async () => ({ draft: structuredClone(draft), proposedGap: "none", question: "", answeredPoint: "source" }),
-    judgeJev: async () => jevAnswers({ score: 0.4, confidence: 0.9, probabilities: { "0": 0.7, "1": 0.2, "2": 0.1 } }),
-    decideReask: async () => ({ reask: true, question: "你希望以什么形式交这些资料，通常大概有多少？" }),
-  }), { enforceConsultation: true, platform: { version: 1 }, requestId: "jev_reask" });
-  assert.equal(result.diagnostic.decision.selectedBy, "reask");
-  assert.equal(result.status, "needs_input");
-  assert.equal(result.confirmationQuestion, null);
-  assert.match(result.question!, /形式/);
-  assert.match(result.question!, /多少/);
+test("已有材料和决定没有变化时不重新评分", async () => {
+  const draft = completeDraft(); draft.taskSpec = emptyTaskSpec();
+  let calls = 0;
+  const result = await processTurn({ ...disputed, draft }, withPreflight({
+    generateDraft: async () => ({ ...await proposed(), draft }),
+    judgeJev: async () => { calls++; },
+  }), { enforceConsultation: true, platform: { version: 1 }, requestId: "same_facts" });
+  assert.equal(calls, 0);
+  assert.equal(result.status, "ready");
 });
 
-test("确认阶段含糊回复不会原样重复整份需求", async () => {
+test("待确认时普通附和仅提示明确确认，不交给模型代为确认", async () => {
   const result = await processTurn({ message: "嗯", draft: completeDraft(),
     lastQuestion: CONFIRMATION_QUESTION }, {
     generateDraft: async () => ({ draft: completeDraft(), proposedGap: "none",
       question: "", confirmed: false }),
   });
-  assert.equal(result.status, "needs_input");
-  assert.equal(result.confirmationQuestion, null);
-  assert.match(result.question!, /请回复“确认”/);
+  assert.equal(result.status, "ready");
+  assert.equal(result.confirmed, false);
+  assert.match(result.confirmationQuestion!, /请回复“确认”/);
 });
 
 test("确认问题后提出修改时更新草稿并重新确认", async () => {
@@ -565,6 +542,127 @@ test("首次描述即使模型误报确认也必须等待用户确认", async ()
   });
   assert.equal(result.confirmed, false);
   assert.equal(result.confirmationQuestion, CONFIRMATION_QUESTION);
+});
+
+test("只有当前模式的完整确认词可以触发确认，模型不能代签", async () => {
+  for (const change of [false, true]) {
+    const wrong = change ? "确认需求" : "确认本次修改";
+    for (const message of ["可以", "按建议", "先这样吧", "是的，就是这样", "确认？", "确认?", wrong, "确认，但只做摘要", "不确认", "确认一下可以吗"]) {
+      const draft = completeDraft();
+      const result = await processTurn({ message, draft, change, lastQuestion: change ? CHANGE_CONFIRMATION_QUESTION : CONFIRMATION_QUESTION },
+        { generateDraft: async () => ({ draft, confirmed: true }) });
+      assert.equal(result.confirmed, false, message);
+      assert.equal(result.confirmation, undefined);
+    }
+  }
+});
+
+function suggested(message: string, lastQuestion: string, items: string[]) {
+  const draft = completeDraft();
+  draft.deliverable.value = items.join("、");
+  draft.taskSpec = { version: 1, items: items.map((content, index) => ({ id: "output_" + index,
+    dimension: "delivery", content, critical: true, applicability: "applies",
+    source: { kind: "accepted", evidence: [{ messageId: "proposal", quote: content }, { messageId: "reply", quote: message }] } })) };
+  const input = { message, lastQuestion, draft: completeDraft(), evidenceMessages: [
+    { id: "proposal", role: "assistant" as const, content: lastQuestion }, { id: "reply", role: "user" as const, content: message },
+  ] };
+  return { input, generateDraft: async () => ({ draft, answeredPoint: "deliverable" }) };
+}
+
+test("选中第二项时剔除错误采纳的第一项，保留原文和编号", async () => {
+  const { input, generateDraft } = suggested("第二项", "1）摘要 2）详细报告", ["摘要", "详细报告"]);
+  let calls = 0;
+  const result = await processTurn(input, withPreflight({ generateDraft, judgeJev: async () => { calls++; } }), { enforceConsultation: true });
+  assert.equal(calls, 0); assert.equal(result.status, "ready");
+  assert.deepEqual(result.draft.taskSpec!.items.map(item => item.id), ["output_1"]);
+  assert.equal(result.draft.deliverable.value, "详细报告");
+  assert.doesNotMatch(result.summary, /摘要/);
+});
+
+test("明确说只要摘要、不需要报告时，即使关闭 JEV 也逐项保留选择", async () => {
+  const { input, generateDraft } = suggested("只要摘要，不需要报告", "建议提供摘要和报告", ["摘要", "报告"]);
+  const result = await processTurn(input, withPreflight({ generateDraft }), { enforceConsultation: true });
+  assert.equal(result.status, "ready");
+  assert.equal(result.draft.deliverable.value, "摘要");
+  assert.deepEqual(result.draft.taskSpec!.items.map(item => item.id), ["output_0"]);
+  assert.doesNotMatch(result.summary, /报告/);
+});
+
+test("明确拒绝直接排除建议，保留已有交付和当轮禁止外发的限制", async () => {
+  const { input, generateDraft } = suggested("不需要详细报告，先别外发", "建议加详细报告", ["详细报告"]);
+  let calls = 0;
+  const result = await processTurn(input, withPreflight({ generateDraft: async () => {
+    const result = await generateDraft();
+    result.draft.constraints.push({ source: "user", text: "先别外发" });
+    return result;
+  }, judgeJev: async () => { calls++; } }), { enforceConsultation: true });
+  assert.equal(calls, 0); assert.equal(result.draft.taskSpec!.items.length, 0);
+  assert.equal(result.draft.deliverable.value, input.draft.deliverable.value);
+  assert.match(result.summary, /先别外发/);
+});
+
+test("部分采纳只核对一项，拒绝、歧义和失败均不能写成已接受", async () => {
+  for (const choice of ["accepted", "rejected", "conditional", "unclear", "invalid", "unavailable"]) {
+    const { input, generateDraft } = suggested("再补一点也行", "建议加详细报告", ["详细报告"]);
+    let calls = 0, reviews = 0, request;
+    const provider: Providers = { generateDraft, judgeJev: async target => {
+      calls++; request = target;
+      if (choice === "unavailable") throw new Error("timeout");
+      const probabilities = Object.fromEntries(["accepted", "rejected", "conditional", "unclear"].map(key => [key, Number(key === choice)]));
+      return { answers: { suggestion_adoption: { type: "choice", choice, probabilities } } };
+    }, decideReask: async () => { reviews++; return { reask: false, question: "" }; } };
+    const result = await processTurn(input, withPreflight(provider), { enforceConsultation: true });
+    assert.equal(calls, 1); assert.equal(request!.suggestion, "详细报告");
+    assert.equal("draft" in request!, false); assert.equal("item" in request!, false);
+    assert.equal(reviews, Number(["conditional", "unclear"].includes(choice)));
+    assert.equal(result.draft.taskSpec!.items.length, Number(choice === "accepted"));
+    assert.equal(result.draft.deliverable.value, choice === "accepted" ? "详细报告" : input.draft.deliverable.value);
+    assert.equal(result.confirmed, false);
+    if (choice === "invalid" || choice === "unavailable") assert.equal(result.status, "needs_input");
+  }
+});
+
+test("同轮多项争议只判断一个，保留未核对的关键业务点", async () => {
+  const { input, generateDraft } = suggested("可以", "建议增加摘要以及详细报告", ["摘要", "详细报告"]);
+  let calls = 0;
+  const result = await processTurn(input, withPreflight({ generateDraft, judgeJev: async () => {
+    calls++;
+    return { answers: { suggestion_adoption: { type: "choice", choice: "accepted",
+      probabilities: { accepted: .4, rejected: .3, conditional: .3, unclear: 0 } } } };
+  }, decideReask: async () => ({ reask: true, question: "你希望单独提供一份摘要吗？" }) }), { enforceConsultation: true });
+  assert.equal(calls, 1); assert.equal(result.diagnostic.jev.verdict, "unclear");
+  assert.equal(result.status, "needs_input"); assert.deepEqual(result.draft.unresolved, ["deliverable"]);
+  assert.equal(result.draft.taskSpec!.items.length, 0);
+  assert.equal(result.question, "你希望单独提供一份摘要吗？");
+});
+
+test("用户修改的关键项即使复用编号也要有当轮依据，引文无效时不调用判断", async () => {
+  const { input, generateDraft } = suggested("其他不变", "建议加报告", ["报告"]);
+  const draft = (await generateDraft()).draft;
+  const prior = structuredClone(draft);
+  const earlier = { id: "earlier", role: "user" as const, content: "完整报告" };
+  prior.taskSpec!.items[0]!.content = "完整报告";
+  prior.taskSpec!.items[0]!.source = draft.taskSpec!.items[0]!.source = { kind: "user", evidence: [{ messageId: earlier.id, quote: "报告" }] };
+  let calls = 0;
+  await assert.rejects(processTurn({ ...input, draft: prior, evidenceMessages: [earlier] },
+    { generateDraft, judgeJev: async () => { calls++; } }), /没有用户修改依据/);
+  assert.equal(calls, 0);
+});
+
+test("旧展示缺少绑定或平台发生变化时先展示新评估，再次确认才签发回执", async () => {
+  const providers = withPreflight({ generateDraft: async () => ({ draft: completeDraft() }) });
+  const original = await processTurn({ message: "制作会议助手" }, providers, { enforceConsultation: true, platform: { version: 1 } });
+  for (const version of [1, 2]) {
+    const consultation = structuredClone(original.consultation!);
+    if (version === 1) delete consultation.displayedReviewHash;
+    const request = { message: "确认", lastQuestion: CONFIRMATION_QUESTION, draft: original.draft, consultation };
+    const next = await processTurn(request, providers, { platform: { version } });
+    assert.equal(next.confirmed, false); assert.equal(next.confirmation, undefined);
+    assert.equal(next.status, "ready"); assert.equal(next.confirmationQuestion, CONFIRMATION_QUESTION);
+    const confirmed = await processTurn({ ...request, consultation: next.consultation }, providers, { platform: { version } });
+    assert.equal(confirmed.confirmed, true);
+    assert.equal(confirmed.confirmation!.assessmentId, next.consultation!.assessments.at(-1)!.id);
+  }
 });
 
 test("模型缺少关键字段时拒绝把残缺草稿标为完成", async () => {

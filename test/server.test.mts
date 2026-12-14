@@ -204,7 +204,7 @@ test("本地服务提供测试页面、配置状态和需求接口", async () =>
   const result = JSON.parse(String(response.text));
   assert.equal(result.status, "ready");
   assert.equal(result.question, null);
-  assert.match(result.confirmationQuestion, /这份需求可以确认吗/);
+  assert.equal(result.confirmationQuestion, CONFIRMATION_QUESTION);
   assert.equal(result.diagnostic.decision.selectedGap, "none");
   assert.equal(result.diagnostic.providerModel, null);
 });
@@ -419,67 +419,43 @@ function requirementStream(handler: RequestHandler, body: unknown = { message: "
   return { response, pending: handler(input, response), events: () => response.text.trim().split("\n").filter(Boolean).map((text) => JSON.parse(text)) };
 }
 
-test("主 Agent 先核对需求再真正送出回复片段，最后追加规则选定的问题", async () => {
-  let release!: (value?: unknown) => void, started!: (value?: unknown) => void;
-  const hold = new Promise((resolve) => { release = resolve; });
-  const ready = new Promise((resolve) => { started = resolve; });
-  const draft = emptyDraft();
-  let checked = false;
+test("独立需求会话直接流式返回校验后的摘要与问题，已知缺口不再评分或润色", async () => {
+  let checks = 0, replies = 0;
   const handler = createRequestHandler({ config: {}, providers: {
-    generateDraft: async () => ({ draft, proposedGap: "invalid", answeredPoint: "goal", question: "不能显示的模型候选问题" }),
-    judgeJev: async () => { checked = true; throw new Error("暂时不可用"); },
-    async streamReply({ summary, onDelta }) {
-      assert.equal(checked, true);
-      assert.equal(summary, "我先确认你最想解决的事。");
-      onDelta!("我们先从"); started();
-      await hold;
-      onDelta!("最想解决的事情开始。");
-    },
+    generateDraft: async () => ({ draft: emptyDraft(), proposedGap: "invalid", answeredPoint: "goal", question: "不能显示的模型候选问题" }),
+    judgeJev: async () => { checks++; },
+    async streamReply() { replies++; },
   } });
   const stream = requirementStream(handler);
-  await ready;
-  assert.equal(stream.response.writableEnded, false);
-  assert.equal(stream.events().some((e) => e.delta === "我们先从"), true);
-  assert.equal(stream.events().some((e) => e.type === "done"), false);
-  release!(); await stream.pending;
+  await stream.pending;
   const events = stream.events(), result = events.at(-1).result;
   assert.equal(result.question, "你最希望这个 Agent 先帮你完成哪一件具体的事？");
-  assert.equal(result.reply, `我们先从最想解决的事情开始。\n\n${result.question}`);
-  assert.equal(events.filter((e) => e.type === "text-delta").map((e) => e.delta).join(""), result.reply);
-  assert.equal(stream.response.text.includes("不能显示的模型候选问题"), true); // Diagnostic only, never reply text.
+  assert.equal(result.reply, `${result.summary}\n\n${result.question}`);
+  assert.equal(events.filter(e => e.type === "text-start").length, 1);
+  assert.equal(events.filter(e => e.type === "text-delta").map(e => e.delta).join(""), result.reply);
   assert.equal(result.reply.includes("不能显示的模型候选问题"), false);
-  assert.equal(result.diagnostic.reply.mode, "stream");
+  assert.equal(result.diagnostic.reply.mode, "direct");
+  assert.deepEqual([checks, replies], [0, 0]);
 });
 
-test("首字前失败使用已校验回复；已有文字后失败不重播或提交需求", async () => {
-  for (const output of ["", "\n  ", "我们先梳理"]) {
-    let calls = 0;
-    const handler = createRequestHandler({ config: {}, providers: {
-      generateDraft: async () => ({ draft: emptyDraft(), proposedGap: "goal", question: "你最想做什么？" }),
-      async streamReply({ onDelta }) {
-        calls++;
-        if (output) onDelta!(output);
-        throw new Error("private-upstream-data");
-      },
-    } });
-    const stream = requirementStream(handler);
-    await stream.pending;
-    const events = stream.events();
-    assert.equal(calls, 1);
-    assert.equal(stream.response.text.includes("private-upstream-data"), false);
-    if (output.trim()) {
-      assert.equal(events.at(-1).type, "error");
-      assert.equal(events.some((e) => e.type === "done"), false);
-      assert.equal(events.filter((e) => e.type === "text-delta").length, 1);
-    } else {
-      assert.equal(events.at(-1).result.reply, "我先确认你最想解决的事。\n\n你最想做什么？");
-      assert.equal(events.at(-1).result.diagnostic.reply.mode, "fallback");
-    }
-  }
+test("系统核实未完成时直接显示真实停点，保留流式错误隔离", async () => {
+  const draft = emptyDraft();
+  for (const key of ["goal", "scenario", "inputSource", "task", "deliverable"] as const) draft[key] = { value: key, source: "user" };
+  const handler = createRequestHandler({ config: {}, providers: {
+    generateDraft: async () => ({ draft, proposedGap: "none", question: "" }),
+    preflight: async () => { throw new Error("private-upstream-data"); },
+  } });
+  const stream = requirementStream(handler);
+  await stream.pending;
+  const result = stream.events().at(-1).result;
+  assert.equal(result.systemReviewPending, true);
+  assert.equal(result.confirmed, false);
+  assert.match(result.reply, /预评估未完成/);
+  assert.doesNotMatch(stream.response.text, /private-upstream-data/);
 });
 
-test("主 Agent 在提取、核对、输出期间断开都取消上游且不发送完成事件", async () => {
-  for (const phase of ["draft", "judge", "reply"]) {
+test("独立需求会话在整理、单项核对、预评估期间断开都取消上游且不发送完成事件", async () => {
+  for (const phase of ["draft", "judge", "preflight"]) {
     let started!: (value?: unknown) => void, seenSignal;
     const ready = new Promise((resolve) => { started = resolve; });
     const pendingUntilAbort = async (signal?: AbortSignal) => {
@@ -490,15 +466,17 @@ test("主 Agent 在提取、核对、输出期间断开都取消上游且不发�
     const handler = createRequestHandler({ config: {}, providers: {
       async generateDraft({ signal }) {
         if (phase === "draft") await pendingUntilAbort(signal);
-        return { draft: emptyDraft(), proposedGap: "goal", answeredPoint: "goal", question: "你最想做什么？" };
+        const draft = emptyDraft();
+        for (const key of ["goal", "scenario", "inputSource", "task", "deliverable"] as const) draft[key] = { value: key, source: "user" };
+        return { draft, proposedGap: "none", answeredPoint: "goal", alternative: "改为批量处理" };
       },
       async judgeJev({ signal }) {
         if (phase === "judge") await pendingUntilAbort(signal);
         throw new Error("不可用");
       },
-      async streamReply({ signal, onDelta }) {
-        onDelta!("先来了解你的想法。");
-        if (phase === "reply") await pendingUntilAbort(signal);
+      async preflight({ signal }) {
+        if (phase === "preflight") await pendingUntilAbort(signal);
+        return sufficientPreflight();
       },
     } });
     const stream = requirementStream(handler);
@@ -530,7 +508,7 @@ test("确认清单与明确确认保持原文，无需额外调用模型", async
   await approved.pending;
   const approvedResult = approved.events().at(-1).result;
   assert.equal(approvedResult.confirmed, true);
-  assert.match(approvedResult.reply, /正在设计与检查方案/);
+  assert.match(approvedResult.reply, /保存成功后将提交制作/);
   assert.equal(draftCalls, 1);
   assert.equal(replyCalls, 0);
 });

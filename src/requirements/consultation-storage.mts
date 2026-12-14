@@ -58,7 +58,7 @@ const assessment: Check = value => fields(value, { id: string, requirementHash: 
 /** Checks stored field shapes without normalizing, upgrading, or modifying the saved history. Semantic gates still run on use. */
 export function checkedConsultation(value: unknown): Consultation {
   const valid = fields(value, { version: integer, revision: integer, evidenceMessages: array(message), assessments: array(assessment), issues: array(issue), receipts: array(receipt) }, {
-    displayedHash: string,
+    displayedHash: string, displayedReviewHash: string,
     notes: array(value => fields(value, { id: string, kind: value => value === "system_unresolved", issueId: string, sourceRequirementHash: string, assessmentId: string, text: string })),
     handoff: value => fields(value, { id: string, requirementHash: string, architectureVersion: integer, issues: array(issue) }, { resolved: boolean }),
   });

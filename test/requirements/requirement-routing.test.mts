@@ -76,6 +76,16 @@ test("长材料后的明确切换可以引用短句，不要求复制整段材�
   assert.equal(await f.route(message), "outside");
 });
 
+test("寻址不可摘除否定和转折，继续当前需求必须使用空引文", async () => {
+  const f = fixture(async ({ submit }) => {
+    await assert.rejects(submit({ route: "new", quote: "创建另一位助手" }), /原话短句/);
+    await assert.rejects(submit({ route: "outside", quote: "暂停创建" }), /原话短句/);
+    await assert.rejects(submit({ route: "continue", quote: "继续" }));
+    await submit({ route: "continue", quote: "" });
+  });
+  assert.equal(await f.route("不要创建另一位助手，也不要暂停创建，继续。"), "continue");
+});
+
 test("只有自然语言回答而没有有效提交，不能替代需求寻址", async () => {
   const f = fixture(async () => {});
   await assert.rejects(f.route("补充要求"), (error) => error instanceof ProviderError && error.diagnostic.reason === "requirement_routing_failed");

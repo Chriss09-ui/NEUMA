@@ -1,7 +1,7 @@
 import type { AgentProfile, AgentRequirement, Message, RequirementDraft, RequirementSession, ReplyResult } from "./ui-types.js";
 import type { UiRoute } from "./browser-events.js";
 interface LocalAgent extends AgentRequirement { localBackup?: boolean | undefined }
-interface RequirementReply extends ReplyResult { draft: RequirementDraft; status: string; requirementSessionId: string; requirementVersion: number; confirmed: boolean; question?: string | undefined; confirmationQuestion?: string | undefined; jev: RequirementSession["jev"]; summary: string }
+interface RequirementReply extends ReplyResult { draft: RequirementDraft; status: string; requirementSessionId: string; requirementVersion: number; confirmed: boolean; systemReviewPending?: boolean; question?: string | undefined; confirmationQuestion?: string | undefined; jev: RequirementSession["jev"]; summary: string }
 import { pageElement, type PageElements } from "./page-elements.js";
 import { errorInfo } from "./ui-types.js";
 import { agentDisplayDescription, agentDisplayName, blankSession, clearSession, deleteAgentConversationBackups, deleteAgentPreview, deleteRequirement, initializeSession, loadSavedRequirements,
@@ -163,8 +163,8 @@ function renderDraft() {
   const draft = session.draft;
   statusEl.className = `status ${session.status}`;
   statusEl.textContent = session.confirmed ? "需求已确认"
-    : session.status === "ready" ? "待你确认"
-    : session.status === "needs_input" ? "待补充" : "等待描述";
+    : session.status === "ready" ? (session.lastQuestion ? "等你确认" : "等待修改")
+    : session.status === "needs_input" ? (session.systemReviewPending ? "系统待复查" : "等你选择") : "等待描述";
   exportEl.disabled = !draft || busy;
   const currentStep = session.confirmed ? "preview" : session.status === "ready" ? "confirm" : "describe";
   for (const step of ["describe", "confirm", "preview"]) {
@@ -204,26 +204,23 @@ function renderDraft() {
   appendField("未解决事项", draft.unresolved?.join("；"), "", "暂无");
 }
 
+const jevLabels: Record<string, string> = {
+  not_needed: "本轮已有明确处理方式，无需额外判断",
+  no_matched_point: "本轮没有需要单独核对的回答",
+  not_configured: "未配置 JEV，沿用需求检查结果",
+  unavailable: "JEV 暂不可用，按原话和需求规则继续",
+  sufficient: "这项回答已经明确",
+  accepted: "仅采纳有明确依据的建议",
+  rejected: "已排除这条建议",
+  conditional: "仅保留明确接受的部分和条件",
+  unclear: "尚未明确是否采纳，保留原约束",
+  reask: "还有一处影响交付的分歧，需要你选择",
+  waived: "这项回答无需再追问",
+  review_unavailable: "追问复核未完成，保留原有依据和限制",
+};
+
 function renderJev() {
-  if (!session.jev) {
-    jevEl.textContent = "Jev 尚未参与判断";
-  } else if (session.jev.used && session.jev.reason === "sufficient") {
-    jevEl.textContent = "Jev 已达到通过线";
-  } else if (session.jev.used && session.jev.reason === "reask") {
-    jevEl.textContent = "Jev 低于通过线 · 需求整理决定再问这一点";
-  } else if (session.jev.used && session.jev.reason === "waived") {
-    jevEl.textContent = "Jev 低于通过线 · 需求整理决定不再追问";
-  } else if (session.jev.used) {
-    jevEl.textContent = "Jev 已参与判断";
-  } else if (session.jev.reason === "not_needed") {
-    jevEl.textContent = "本轮处理确认或纠正方向，未再次调用 Jev";
-  } else if (session.jev.reason === "not_configured") {
-    jevEl.textContent = "未提供 Jev API · 已跳过判断，本轮由需求整理和规则继续";
-  } else if (session.jev.reason === "no_matched_point") {
-    jevEl.textContent = "本轮没有需要对上的回答，未调用 Jev";
-  } else {
-    jevEl.textContent = "Jev 暂不可用 · 已自动按需求草稿继续";
-  }
+  jevEl.textContent = jevLabels[session.jev?.reason ?? ""] ?? (session.jev?.used ? "已核对本轮回答" : "尚未进行单项判断");
 }
 
 function formatTime(value: string | undefined) {
@@ -614,14 +611,15 @@ pageElement(document, "chat-form").addEventListener("submit", async (event) => {
     session.requirementVersion = payload.requirementVersion;
     delete session.pendingRequest;
     session.status = payload.status;
+    session.systemReviewPending = payload.systemReviewPending === true;
     session.confirmed = payload.confirmed === true;
     session.lastQuestion = payload.question || payload.confirmationQuestion || "";
     session.jev = payload.jev;
     user.delivery = "sent";
     const assistantMessage = typeof payload.reply === "string" ? payload.reply : payload.confirmed
-      ? `需求已确认：\n${payload.summary}\n\n已加入左侧“我的智能体”，正在设计与检查。通过后生成可对话的助手；需要补充信息、连接能力或研发时会明确说明。`
+      ? `需求已确认。\n${payload.summary}\n\n保存成功后将提交制作，请在智能体工作区查看进度。`
       : payload.status === "ready"
-        ? `我整理出的需求是：\n${payload.summary}\n\n${payload.confirmationQuestion}`
+        ? [`我整理出的需求是：\n${payload.summary}`, payload.confirmationQuestion].filter(Boolean).join("\n\n")
         : `${payload.summary}\n\n${payload.question}`;
     Object.assign(reply, { content: assistantMessage, status: "complete" });
     diagnosticTurn.result = {
@@ -641,13 +639,15 @@ pageElement(document, "chat-form").addEventListener("submit", async (event) => {
     pendingLegacy = null;
   } catch (caught) { const error = errorInfo(caught);
     const stopped = controller.signal.aborted || error.reason === "cancelled";
+    let currentSummary = "";
     if (error.reason === "requirement_conflict" && session.requirementSessionId) {
       try {
         const response = await fetch(`/api/requirements/sessions/${encodeURIComponent(session.requirementSessionId)}`);
         const latest = await response.json();
         if (response.ok) {
-          Object.assign(session, { draft: latest.draft, status: latest.status, confirmed: latest.confirmed,
+          Object.assign(session, { draft: latest.draft, status: latest.status, confirmed: latest.confirmed, systemReviewPending: latest.systemReviewPending === true, jev: latest.jev,
             lastQuestion: latest.question || latest.confirmationQuestion || "", requirementVersion: latest.requirementVersion });
+          currentSummary = ["已载入最新需求，请重新核对。", latest.summary, session.lastQuestion].filter(Boolean).join("\n\n");
           delete session.pendingRequest; saveSession(browserStorage, session);
         }
       } catch { /* The current draft stays available if recovery cannot reach the local server. */ }
@@ -655,7 +655,7 @@ pageElement(document, "chat-form").addEventListener("submit", async (event) => {
     user.delivery = stopped ? "stopped" : "failed";
     reply.status = stopped ? "stopped" : "error";
     if (!stopped && !inputEl.value.trim()) { inputEl.value = message; inputEl.dispatchEvent(new Event("input")); }
-    const errorMessage = caught instanceof Error ? caught.message : "请求失败，请重试";
+    const errorMessage = currentSummary || (caught instanceof Error ? caught.message : "请求失败，请重试");
     reply.error = stopped ? "本轮未完成，需求说明未更新。" : errorMessage;
     if (!stopped) showError(errorMessage);
     diagnosticTurn.result = { outcome: stopped ? "cancelled" : "error", stage, httpStatus,

@@ -6,7 +6,8 @@ import { isArray, isInteger, objectFields, errorField } from "../runtime/type-bo
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { GroupStorage, id } from "../collaboration/group-store.mjs";
-import { InputError, normalizeDraft, processTurn } from "./core.mjs";
+import { requirementChanges } from "../main/main-requirement-changes.mjs";
+import { CHANGE_CONFIRMATION_QUESTION, InputError, normalizeDraft, processTurn, systemReviewPending } from "./core.mjs";
 import { contentHash, savedRequirementHash } from "./task-spec.mjs";
 import { issueConfirmation, newConsultation } from "./consultation.mjs";
 import { assertRequirementDraftSize, REQUIREMENT_CONVERSATION_MAX_BYTES } from "./requirement-limits.mjs";
@@ -85,26 +86,45 @@ export class RequirementSessions {
       if (existing && input.requirementVersion !== existing.version || !existing && (input.requirementVersion as number) > 0) throw conflict();
       const record: RequirementRecord = existing ?? { schemaVersion: 1, id: sessionId, version: 0, draft: normalizeDraft(input.draft),
         lastQuestion: "", consultation: newConsultation(), requests: [], baseRequirementHash: null };
+      const targetId = record.boundAgentId ?? (!existing ? input.agentId : undefined);
+      if (!existing && targetId) id(targetId, "智能体");
+      const baseline = targetId ? (await this.agents?.getRequirements?.())?.requirements.find(item => item.id === targetId) : undefined;
       if (!existing && input.agentId) {
-        id(input.agentId, "智能体");
-        const saved = (await this.agents?.getRequirements?.())?.requirements?.find((item) => item.id === input.agentId);
+        const saved = baseline;
         if (!saved) throw new InputError("没有找到要编辑的智能体需求");
         record.baseRequirementHash = savedRequirementHash(saved);
         record.draft = normalizeDraft(saved.draft); record.boundAgentId = input.agentId as string;
         record.consultation = await this.agents?.getRequirementConsultation?.(input.agentId as string) ?? newConsultation();
       }
+      const latestHash = baseline ? savedRequirementHash(baseline) : null;
+      const stale = latestHash !== record.baseRequirementHash;
+      const prior = checkedConsultation(record.consultation);
+      // Invalidate the preview before processTurn can issue an approval for an obsolete baseline.
+      if (stale) delete prior.displayedReviewHash;
       const turnOptions = { signal, onProgress, enforceConsultation: true, requestId,
         ...(record.boundAgentId ? { verificationContext: { agentId: record.boundAgentId } } : {}) };
-      const result = await processTurn({ message: input.message, draft: record.draft, lastQuestion: record.lastQuestion,
-        consultation: checkedConsultation(record.consultation), userMessages: [], evidenceMessages: [{
+      const result = await processTurn({ message: input.message, change: Boolean(record.boundAgentId), draft: record.draft, lastQuestion: record.lastQuestion,
+        consultation: prior, userMessages: [], evidenceMessages: [{
           id: `request_user_${contentHash({ sessionId, requestId }).slice(0, 32)}`,
           role: "user", content: typeof input.message === "string" ? input.message.trim() : "",
         }] }, providers,
       turnOptions);
       signal?.throwIfAborted();
+      if (record.boundAgentId && baseline && result.status === "ready") {
+        const changes = requirementChanges(baseline.draft, result.draft);
+        if (!changes.length) {
+          result.confirmed = false; result.status = "needs_input"; result.confirmationQuestion = null;
+          result.summary = "当前没有正式需求变更。";
+          result.question = "你希望调整哪一项？";
+        } else if (!result.confirmed) {
+          result.confirmationQuestion = CHANGE_CONFIRMATION_QUESTION;
+          result.summary = [stale ? "其他会话已更新需求，请核对与最新版本的差异。" : "本次修改", ...changes.map(line => `• ${line}`)].join("\n");
+        }
+        record.baseRequirementHash = latestHash;
+      }
       const { confirmation, consultation, ...publicResult } = result;
       const version = record.version + 1;
-      const response = { ...publicResult, requirementSessionId: sessionId, requirementVersion: version };
+      const response = { ...publicResult, systemReviewPending: systemReviewPending(result.confirmationGate), requirementSessionId: sessionId, requirementVersion: version };
       const next = { ...record, version, draft: result.draft, lastQuestion: result.question ?? result.confirmationQuestion ?? "",
         consultation, confirmed: result.confirmed, confirmedRequestId: result.confirmed ? requestId : null,
         requests: [...record.requests, { id: requestId, inputHash, result: response }].slice(-100), updatedAt: new Date().toISOString() };

@@ -165,6 +165,25 @@ function assertStarAvatar(target:RequirementElement, icon:string|undefined, {sha
   return world.children[0];
 }
 
+test("需求会话区分系统复查与业务选择，单项判断按接受范围和实际动作显示", async () => {
+  const steps = [
+    result({ systemReviewPending: true, jev: { used: true, reason: "conditional" } }),
+    result({ jev: { used: true, reason: "reask" } }),
+    result({ status: "ready", question: "", confirmationQuestion: "确认需求并开始制作吗？", jev: { used: true, reason: "sufficient" } }),
+  ];
+  const ui = setup(async () => Response.json(steps.shift()));
+  for (const [message, status, diagnostic] of [
+    ["只要摘要，别代发", "系统待复查", /条件/],
+    ["重试核实", "等你选择", /需要你选择/],
+    ["只在对话里展示", "等你确认", /已经明确/],
+  ] as const) {
+    await ui.submit(message);
+    assert.equal(ui.get("draft-status").textContent, status);
+    assert.match(ui.get("jev-status").textContent, diagnostic);
+    assert.doesNotMatch(ui.get("jev-status").textContent, /通过线/);
+  }
+});
+
 test("主 Agent 逐段显示且复用气泡，完成前不更新需求说明，并保留下一条草稿", async () => {
   const reply = stream(), ui = setup(async () => reply.response);
   const pending = ui.submit("做一个会议助手");
@@ -284,7 +303,7 @@ test("旧版 JSON 仍按原有确认语义显示，确认完成才创建智能�
   assert.equal(ui.agents().length, 0);
   await ui.submit("确认");
   assert.match(ui.session().messages.at(-1)!.content, /需求已确认/);
-  assert.match(ui.session().messages.at(-1)!.content, /正在设计与检查.*通过后生成/s);
+  assert.match(ui.session().messages.at(-1)!.content, /保存成功后将提交制作/);
   assert.equal(ui.agents().length, 1);
   assert.equal(ui.agents()[0]!.name, "会议助手");
   assert.deepEqual(builds, ["test-agent"]);

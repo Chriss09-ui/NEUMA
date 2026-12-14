@@ -106,6 +106,12 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 网关对话使用托管动作时，NEUMA 按会话启动进程。每个 NEUMA 后台最多保留四个空闲进程，空闲两分钟后回收。后续追问按需启动进程，跨轮业务数据通过原会话范围的 `ctx.state` 或工作文件读取。
 
+## 工作台需求与制作回执
+
+主聊在展示待确认草稿后，提交时带上 `expectedRequirementAgentId` 和 `expectedRequirementVersion`。当前助手或草稿版本已变时，重新读取对应主聊并核对最新差异。独立会话 `POST /api/requirements/turn` 沿用服务端的 `requirementSessionId` 与 `requirementVersion`。返回 `systemReviewPending=true` 表示系统仍需核实。流式回复直接传递经检查的摘要和问题。
+
+主聊后台确认时先保存，再提交制作。若上下文 `buildSubmission.submitted=false`，用对应的 `operationId` 读取原操作回执。核对所属助手、操作编号和代次后再显示已提交。确认需求、提交制作、验收通过是三个不同结果。[需求与交接规则](node-flow-and-fields.md#二节点-1需求澄清与确认srcrequirements)
+
 ## 桌面旅程的本机只读查询
 
 在源码检出中运行 `npm run e2e:journey -- --live --observe --url http://127.0.0.1:3000 --agent <agentId>`。观察器通过工作台本机 HTTP 接口读取已保存的状态。以下路径均以 `/api/agents/<agentId>` 为前缀。

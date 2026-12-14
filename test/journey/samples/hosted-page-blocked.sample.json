@@ -54,7 +54,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "list_agents",
-        "sha256": "16178893b36992685be85557341294a8d05aa041ac092a7d6f208c484ef40151"
+        "sha256": "c66dcc2654c0d2d36b151a2ded3b52ce8e79024c310b163ed109e270ca8d8cfe"
       },
       "response": {
         "status": 200,
@@ -125,7 +125,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "1e48732db776cc89f26199601118c7f3c5b17f92ac2fba705e07a097c863cc50"
+        "sha256": "c9dbc7524f02c8359528c89dbe57304192a88e49f82b579370ee82c4d5847e98"
       },
       "response": {
         "status": 200,
@@ -154,7 +154,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_requirement_route",
-        "sha256": "b95cb178e9f13bbc84690b10205d9b1a3478a1da3c80fa2308dea5846e996601"
+        "sha256": "bdc002b0769f7746a41fb2bfe3fa156bd362811366f4e760a20d4b34bdffa0ce"
       },
       "response": {
         "status": 200,
@@ -225,7 +225,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "ac3bf5494821ce68639c84894ccb4e9127dfe06c3c2e96c3f2969c235953d37d"
+        "sha256": "ca74f740ad04e7a1495ed64f8632daa7d380ce0c59180721fe8e2b7fad426c05"
       },
       "response": {
         "status": 200,
@@ -254,7 +254,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "488f486e8a53a2741c8c40891fe2081f5d46a97b5e624a8204a651152b2f37d9"
+        "sha256": "46bc4eeaa3bcb75763fd90ba47867adefdeca1eefe62963666b5452a283eab44"
       },
       "response": {
         "status": 200,

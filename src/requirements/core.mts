@@ -1,17 +1,18 @@
 import type { RequirementDraft, RequirementField, RequirementSource, Consultation, EvidenceMessage, ProviderDiagnostic, RequirementReceipt } from "../contracts/requirements.mjs";
-import type { Providers, JevScore, JevResult, ReaskReview } from "./requirement-provider-port.mjs";
+import type { Providers, JevResult, ReaskReview } from "./requirement-provider-port.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 const member = (values: Set<string>, value: unknown): value is string => typeof value === "string" && values.has(value);
 type DraftFieldKey = "name" | "agentType" | "goal" | "scenario" | "inputSource" | "task" | "deliverable" | "successCriteria" | "routingCondition";
-interface TurnRequest { message: unknown; draft?: unknown; lastQuestion?: unknown; userMessages?: unknown; consultation?: Consultation | undefined; evidenceMessages?: EvidenceMessage[] | undefined }
+interface TurnRequest { message: unknown; change?: boolean; draft?: unknown; lastQuestion?: unknown; userMessages?: unknown; consultation?: Consultation | undefined; evidenceMessages?: EvidenceMessage[] | undefined }
 interface NextDecision { status: string; question: string | null; selectedGap: string; gaps: string[]; ruleGaps: string[]; jevAddedGaps: string[]; selectedBy: string; questionSource: string }
 interface TurnResult { draft: RequirementDraft; status: string; question: string | null; summary: string; confirmed: boolean; confirmationQuestion: string | null;
   jev: { used: boolean; reason: string; selectedGap: string | null; model: string | null; appliedGap: string };
-  diagnostic: { model: UnknownRecord; jev: { used: boolean; durationMs: number | null; answers: JevResult["answers"] | null; failure: ProviderDiagnostic | null }; review?: ReaskReview;
+  diagnostic: { model: UnknownRecord; jev: { policy?: 2; verdict?: string; point?: string; itemId?: string; used: boolean; durationMs: number | null; answers: JevResult["answers"] | null; failure: ProviderDiagnostic | null }; review?: ReaskReview;
     decision: Omit<NextDecision, "status" | "question"> & { skipOptionalBoundary?: boolean; needsConfirmationClarification?: boolean } };
   consultation?: Consultation; confirmationGate?: ReturnType<typeof consultationGate>; confirmation?: RequirementReceipt }
-import { emptyTaskSpec, mergeEvidence, normalizeTaskSpec, substantiveRequirementHash, validateTaskEvidence, validateTaskSpecTransition } from "./task-spec.mjs";
+import { answerChecks, answerVerdict, explicitAnswer, guardExternalAction, pointValue, validJevAnswers, withholdAnswer } from "./answer-review.mjs";
+import { contentHash, emptyTaskSpec, mergeEvidence, normalizeTaskSpec, substantiveRequirementHash, validateTaskEvidence, validateTaskSpecTransition } from "./task-spec.mjs";
 import { isAssessmentContinuation, isAssessmentStatusQuestion } from "./requirement-progress.mjs";
 import { evidenceSinceAssessment, consultationGate, evaluateConsultation, issueConfirmation, mergeConsultationIssues, newConsultation, separateSystemUnresolved } from "./consultation.mjs";
 import { normalizeVerificationContext } from "../applications/input-framing.mjs";
@@ -25,16 +26,18 @@ const GAP_ORDER = ["goal", "scenario", "source", "task", "deliverable", "boundar
   "conflict", "external_boundary", "trigger"];
 const GAP_SET = new Set([...GAP_ORDER, "none"]);
 const LEGACY_CONFIRMATION_QUESTION = "这是你想要的吗？如果没有需要修改的地方，我们就可以进入下一步创建。";
-export const CONFIRMATION_QUESTION = "这份需求可以确认吗？请回复“确认”，或直接说需要修改的地方。";
-export const CHANGE_CONFIRMATION_QUESTION = "确认本次修改吗？可以回复“确认修改”，或继续调整。";
+const OLD_CONFIRMATION_QUESTION = "这份需求可以确认吗？请回复“确认”，或直接说需要修改的地方。";
+const OLD_CHANGE_QUESTION = "确认本次修改吗？可以回复“确认修改”，或继续调整。";
+export const CONFIRMATION_QUESTION = "确认需求并开始制作吗？请回复“确认”，或直接说需要修改的地方。";
+export const CHANGE_CONFIRMATION_QUESTION = "确认本次修改并开始制作吗？请回复“确认修改”，或继续调整。";
 const CONFIRMATION_CLARIFICATION_QUESTION = "你说的“没有”，是没有需要修改、可以确认吗？请回复“确认”；如果这份需求不对，请说要改哪里。";
 const CONFIRMATION_OPTIONS_QUESTION = "请回复“确认”，或直接说要修改哪一部分。";
 const REVISION_QUESTION = "我们先找出偏差：1）目标理解错了；2）处理方式不合适；3）结果的形式或深度不合适；4）我还说不清。你只需选一个，我再接着问。";
 const BOUNDARY_QUESTION = "这件事做到什么程度才算合格？有没有必须遵守或绝对不能做的事？";
-// Score levels are 0, 1 and 2. 1.5 sits nearer “settled” than “still vague”.
-// Confidence is how concentrated that distribution is, not a second copy of the score.
-export const POINT_ACCEPT_SCORE = 1.5;
-export const POINT_ACCEPT_CONFIDENCE = 0.6;
+export function systemReviewPending(gate: ReturnType<typeof consultationGate> | undefined) {
+  return Boolean(gate && !gate.allowed && !["needs_input", "critical_requirement_unknown"].includes(gate.reason)
+    && !(gate.reason === "handoff_pending" && gate.issue?.owner === "user"));
+}
 
 export class InputError extends Error {
   [key: string]: unknown;
@@ -59,15 +62,21 @@ function shortReply(value: string) {
 }
 
 function isConfirmationPrompt(question: string) {
-  return [LEGACY_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, CHANGE_CONFIRMATION_QUESTION,
+  return [LEGACY_CONFIRMATION_QUESTION, OLD_CONFIRMATION_QUESTION, OLD_CHANGE_QUESTION, CONFIRMATION_QUESTION, CHANGE_CONFIRMATION_QUESTION,
     CONFIRMATION_CLARIFICATION_QUESTION, CONFIRMATION_OPTIONS_QUESTION].includes(question);
 }
 
-export function isRequirementApproval(value: string) {
+export function isRequirementApproval(value: string, change = false) {
+  const reply = value.trim().replace(/[。！!.]+$/u, "");
+  return reply === "确认" || (change ? reply === "确认修改" || reply === "确认本次修改" : reply === "确认需求");
+}
+
+// Route ambiguous replies without treating them as approval.
+export function isRequirementConfirmationReply(value: string) {
   return new Set(["确认", "确认需求", "确认修改", "确认本次修改", "是", "是的", "是的就是这样", "对",
     "对的就是这样", "可以", "可以确认",
     "没问题", "没有修改", "没有需要修改", "不需要修改", "就这样",
-    "就这样吧", "先这样吧"]).has(shortReply(value));
+    "就这样吧", "先这样吧", "按建议", "同意", "好", "好的", "嗯", "确认制作", "确认需求并开始制作", "确认本次修改并开始制作"]).has(shortReply(value));
 }
 
 function isRejection(value: string) {
@@ -244,21 +253,7 @@ export function matchedAnswerPoint(value: unknown) {
   return typeof value === "string" && GAP_SET.has(value) ? value : "none";
 }
 
-export function validJevAnswers(result: unknown): result is JevResult {
-  const answer = objectFields(objectFields(objectFields(result).answers).point_sufficiency);
-  const probabilities = objectFields(answer.probabilities);
-  if (answer?.type !== "score" || typeof answer.score !== "number" || !Number.isFinite(answer.score)
-    || answer.score < 0 || answer.score > 2
-    || typeof answer.confidence !== "number" || !Number.isFinite(answer.confidence)
-    || answer.confidence < 0 || answer.confidence > 1 || !probabilities) return false;
-  return ["0", "1", "2"].every((level) => typeof probabilities[level] === "number"
-    && Number(probabilities[level]) >= 0 && Number(probabilities[level]) <= 1)
-    && Math.abs(Number(probabilities["0"]) + Number(probabilities["1"]) + Number(probabilities["2"]) - 1) <= 0.02;
-}
-
-export function pointScoreBelowLine(answer: JevScore) {
-  return answer.score < POINT_ACCEPT_SCORE || answer.confidence < POINT_ACCEPT_CONFIDENCE;
-}
+export { validJevAnswers };
 
 export function decideNext(draft: RequirementDraft, modelSuggestion: { proposedGap?: unknown; question?: unknown } = {}, _jevResult: unknown = null,
   { skipOptionalBoundary = false } = {}): NextDecision {
@@ -298,10 +293,11 @@ export function decideNext(draft: RequirementDraft, modelSuggestion: { proposedG
     addGap(gaps, "trigger");
   }
   const ruleGaps = GAP_ORDER.filter((gap) => gaps.includes(gap));
-  const ordered = GAP_ORDER.filter((gap) => gaps.includes(gap));
-  const jevAddedGaps = ordered.filter((gap) => !ruleGaps.includes(gap));
-  const selectedBy = proposedGap !== undefined && ordered.includes(proposedGap) ? "model" : "gap_order";
-  const selectedGap = selectedBy === "model" ? proposedGap! : ordered[0] ?? "none";
+  const ordered = [...ruleGaps], jevAddedGaps: string[] = [];
+  const priority = ["conflict", "external_boundary"].find(gap => gaps.includes(gap))
+    ?? (gaps.includes("goal") && !["task", "scenario"].includes(proposedGap ?? "") ? "goal" : undefined);
+  const selectedGap = priority ?? (proposedGap && ordered.includes(proposedGap) ? proposedGap : ordered[0] ?? "none");
+  const selectedBy = selectedGap !== "none" && selectedGap === proposedGap ? "model" : "gap_order";
   const suggestedQuestion = cleanText(modelSuggestion.question, 500);
   const questionSource = selectedGap === "none" ? "none"
     : modelSuggestion.proposedGap === selectedGap && suggestedQuestion ? "model" : "fallback";
@@ -311,11 +307,18 @@ export function decideNext(draft: RequirementDraft, modelSuggestion: { proposedG
     gaps: ordered, ruleGaps, jevAddedGaps, selectedBy, questionSource };
 }
 
+function pendingScale(draft: RequirementDraft) {
+  return draft.taskSpec?.items.find(item => item.dimension === "input_scale" && item.critical
+    && (item.applicability === "unknown" || item.source.kind === "unknown"));
+}
+
 function questionForGap(gap: string, draft: RequirementDraft) {
   switch (gap) {
     case "goal": return "你最希望这个 Agent 先帮你完成哪一件具体的事？";
     case "scenario": return "你通常在什么情况下会用到它？能说说最近一次类似任务吗？";
-    case "source": return "它要依据什么资料工作？你希望以什么形式把这些资料交给它，例如在对话里粘贴、上传文件、发链接，或从某处读取？这些资料通常大概有多少？";
+    case "source": return draft.inputSource.source === "user" && pendingScale(draft)
+      ? "为了确认能否按你的要求处理，这批资料通常有多少份或多长？"
+      : "你会把什么资料交给助手，打算在对话里粘贴、上传文件、发链接，还是从指定位置读取？";
     case "task": return "做这件事时，你最容易卡在哪一步？可以只说一个困难；还没想好也可以，我会给你几个选择。";
     case "deliverable": return draft.deliverable.value
       ? `我暂时建议交付“${cleanText(draft.deliverable.value, 180)}”。你希望按这个建议，还是换一种内容或形式？可以只说“按建议”或一个要调整的点。`
@@ -346,7 +349,8 @@ function summaryFor(draft: RequirementDraft, status: string) {
   const dimensionLabels = { input_scale: "输入与规模", processing: "处理要求", delivery: "交付标准",
     workflow: "工作过程", data_lifecycle: "数据保存与使用", external_conditions: "外部条件" };
   const taskDetails = Object.entries(dimensionLabels).flatMap(([dimension, label]) => {
-    const items = (draft.taskSpec?.items ?? []).filter((item) => item.dimension === dimension && item.applicability === "applies");
+    const items = (draft.taskSpec?.items ?? []).filter((item) => item.dimension === dimension && (item.applicability === "applies"
+      || dimension === "input_scale" && item.applicability === "unknown" && item.content));
     return items.length ? [`${label}：${items.map((item) => item.content).join("；")}`] : [];
   });
   return [
@@ -359,6 +363,9 @@ function summaryFor(draft: RequirementDraft, status: string) {
     ...(draft.interaction ? [`打开方式：${draft.interaction.defaultEntry === "application" ? "以交互页面为主" : "以对话为主"}`,
       ...(draft.interaction.page ? [`页面 AI 助手：${draft.interaction.assistant?.enabled
         ? draft.interaction.assistant.purpose : "无需浮窗助手"}`] : [])] : []),
+    ...(draft.usage.mode !== "on_demand" ? [`触发方式：${draft.usage.detail}`] : []),
+    ...(draft.interaction?.persistentData ? [`保存的数据：${draft.interaction.persistentData}`] : []),
+    ...(draft.connections ?? []).map(connection => `服务连接（${connection.required ? "必需" : "可选"}）：${connection.description}`),
     `关键规则与边界：${boundary || "暂无额外要求"}`,
     `建议的调用场景：${draft.routingCondition.value || "待根据需求确定"}`,
   ].join("\n");
@@ -450,6 +457,8 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   const previousDraft = normalizeDraft(request.draft);
   const lastQuestion = cleanText(request.lastQuestion, 500);
   const userMessages = userMessagesForTurn(request.userMessages);
+  const change = request.change ?? [CHANGE_CONFIRMATION_QUESTION, OLD_CHANGE_QUESTION].includes(lastQuestion);
+  const confirmationQuestion = change ? CHANGE_CONFIRMATION_QUESTION : CONFIRMATION_QUESTION;
   const awaitingConfirmation = isConfirmationPrompt(lastQuestion);
   const consultation: Consultation | null = enforceConsultation ? structuredClone(request.consultation ?? newConsultation()) : null;
   if (consultation) {
@@ -458,20 +467,33 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
       [...(request.evidenceMessages ?? []), ...(lastQuestion ? [{ role: "assistant", content: lastQuestion }] : []),
         { ...(messageId ? { id: messageId } : {}), role: "user", content: message }]);
   }
-  const finish = async (result: TurnResult): Promise<TurnResult> => {
-    if (!enforceConsultation || !consultation) return result;
-    result.draft.taskSpec ??= emptyTaskSpec();
+  const validateEvidence = (draft: RequirementDraft) => {
+    if (!consultation) return;
+    draft.taskSpec ??= emptyTaskSpec();
     try {
-      validateTaskEvidence(result.draft.taskSpec, consultation.evidenceMessages);
-      validateTaskSpecTransition(previousDraft.taskSpec, result.draft.taskSpec, consultation.evidenceMessages, message);
-    }
-    catch (error) { throw new ProviderError(String(objectFields(error).message), { stage: "llm", reason: "invalid_evidence" }); }
+      validateTaskEvidence(draft.taskSpec, consultation.evidenceMessages);
+      validateTaskSpecTransition(previousDraft.taskSpec, draft.taskSpec, consultation.evidenceMessages, message);
+    } catch (error) { throw new ProviderError(String(objectFields(error).message), { stage: "llm", reason: "invalid_evidence" }); }
+  };
+  const finish = async (result: TurnResult): Promise<TurnResult> => {
+    if (!consultation) return result;
+    validateEvidence(result.draft);
+    delete consultation.displayedReviewHash;
     const gap = result.diagnostic.decision.selectedGap;
     if (result.status === "needs_input" && result.question && (gap !== "none" && GAP_SET.has(gap) || result.diagnostic.decision.selectedBy === "assessment_status")) {
       result.consultation = consultation;
       result.confirmationGate = { allowed: false, reason: "needs_input", message: result.question };
       result.confirmed = false;
       result.confirmationQuestion = null;
+      return result;
+    }
+    const scale = pendingScale(result.draft);
+    if (scale) {
+      result.status = "needs_input"; result.confirmed = false; result.confirmationQuestion = null;
+      result.question = questionForGap("source", result.draft);
+      result.summary = summaryFor(result.draft, result.status);
+      result.consultation = consultation;
+      result.confirmationGate = { allowed: false, reason: "critical_requirement_unknown", requirementId: scale.id, message: result.question };
       return result;
     }
     const actualPlatform = platform ?? await getPlatform?.({ draft: result.draft, message }) ?? {};
@@ -485,16 +507,24 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
       result.confirmed = false; result.status = "needs_input"; result.confirmationQuestion = null;
       result.question = gate.message;
       result.summary = summaryFor(result.draft, "needs_input");
-    } else if (result.confirmed) {
-      result.confirmation = issueConfirmation(result.draft, result.consultation, {
-        platform: actualPlatform, requestId, displayedHash: request.consultation?.displayedHash });
+    } else {
+      const reviewHash = contentHash({ draft: result.draft, assessment: gate.assessmentId, platform: gate.platformHash });
+      if (result.confirmed && request.consultation?.displayedHash === gate.requirementHash
+        && request.consultation.displayedReviewHash === reviewHash) {
+        result.confirmation = issueConfirmation(result.draft, result.consultation, {
+          platform: actualPlatform, requestId, displayedHash: request.consultation.displayedHash });
+      } else if (result.confirmed || !["confirmation", "reask"].includes(result.diagnostic.decision.selectedBy)
+        && decideNext(result.draft).status === "ready") {
+        // A stale or legacy display must be shown again after verifying the current platform.
+        result.confirmed = false; result.status = "ready"; result.question = null;
+        result.confirmationQuestion = confirmationQuestion;
+        result.summary = summaryFor(result.draft, "ready");
+      }
+      if (result.status === "ready" && !result.confirmed) {
+        result.consultation.displayedHash = gate.requirementHash;
+        result.consultation.displayedReviewHash = reviewHash;
+      }
     }
-    if (gate.allowed && !result.confirmed && decideNext(result.draft).status === "ready"
-      && !["confirmation", "reask"].includes(result.diagnostic?.decision?.selectedBy)) {
-      result.status = "ready"; result.question = null; result.confirmationQuestion = CONFIRMATION_QUESTION;
-      result.summary = summaryFor(result.draft, "ready");
-    }
-    if (result.status === "ready" && !result.confirmed) result.consultation!.displayedHash = substantiveRequirementHash(result.draft);
     return result;
   };
   if (awaitingConfirmation && isRejection(message)) {
@@ -511,8 +541,14 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     return finish(result);
   }
   if (awaitingConfirmation && decideNext(previousDraft).status === "ready") {
-    if (isRequirementApproval(message)) {
+    if (isRequirementApproval(message, change)) {
       return finish(confirmationOnly(previousDraft, true, null, "explicit_approval"));
+    }
+    if (isRequirementConfirmationReply(message)) {
+      const result = confirmationOnly(previousDraft, false, null, "approval_required");
+      result.status = "ready"; result.summary = summaryFor(previousDraft, "ready");
+      result.confirmationQuestion = confirmationQuestion;
+      return finish(result);
     }
   }
   const followUp = consultation && assessmentFollowUp(message, previousDraft, consultation, request.consultation);
@@ -532,67 +568,81 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   const draft = requireModelDraft(modelResult?.draft);
   draft.routingCondition = resolvedRoutingCondition(draft);
 
+  validateEvidence(draft);
+  guardExternalAction(draft, previousDraft, message);
   const skipOptionalBoundary = declinesExtraBoundary(message, lastQuestion);
   const answeredPoint = matchedAnswerPoint(modelResult?.answeredPoint);
+  const alternative = cleanText(modelResult.alternative, 200);
+  const duplicate = answeredPoint !== "none" && modelResult.proposedGap === answeredPoint
+    && lastQuestion && cleanText(modelResult.question, 500) === lastQuestion && !alternative
+    && explicitAnswer(message, lastQuestion, pointValue(draft, answeredPoint));
+  const suggestion = duplicate ? {} : modelResult;
+  const baseDecision = decideNext(draft, suggestion, null, { skipOptionalBoundary });
+  const checks = answerChecks({ draft, previous: previousDraft, message, lastQuestion,
+    answeredPoint, alternative, evidence: consultation?.evidenceMessages ?? [] });
+  const check = baseDecision.status === "ready" && !draft.taskSpec?.items.some(item => item.critical
+    && (item.applicability === "unknown" || item.source.kind === "unknown")) && !awaitingConfirmation
+    && !skipOptionalBoundary && !isAssessmentContinuation(message)
+    ? checks.find(item => !item.direct && item.answeredPoint !== "external_boundary" && item.item?.critical !== false) : undefined;
+
   let jevResult: JevResult | null = null;
   let jevFailure: ProviderDiagnostic | null = null;
   let jevMs: number | null = null;
   let review: ReaskReview = { used: false, reask: false, question: null, failure: null };
-  let jev: Omit<TurnResult["jev"], "appliedGap"> = { used: false, reason: judgeJev ? "no_matched_point" : "not_configured", selectedGap: null, model: null };
-  if (judgeJev && answeredPoint !== "none") {
+  const jev: Omit<TurnResult["jev"], "appliedGap"> = { used: false,
+    reason: !judgeJev ? "not_configured" : answeredPoint === "none" ? "no_matched_point" : "not_needed",
+    selectedGap: null, model: null };
+  if (judgeJev && check) {
     onProgress?.({ type: "status", phase: "checking", label: "正在核对需求…" });
     const jevStartedAt = Date.now();
+    const { item, direct, ...target } = check;
     try {
-      const result = await judgeJev({ message, draft, lastQuestion, userMessages, answeredPoint, signal });
+      const result = await judgeJev({ ...target, signal });
       signal?.throwIfAborted();
-      if (!validJevAnswers(result)) {
-        throw new ProviderError("Jev 返回的判断格式无效",
-          { stage: "jev", reason: "invalid_response" });
-      }
+      if (!validJevAnswers(result, Boolean(check.suggestion))) throw new ProviderError("JEV 返回的判断格式无效",
+        { stage: "jev", reason: "invalid_response" });
       jevResult = result;
-      jev = { used: true, reason: "sufficient", selectedGap: null, model: cleanText(result.model, 80) || null };
+      jev.used = true; jev.reason = answerVerdict(result); jev.model = cleanText(result.model, 80) || null;
     } catch (error) {
       signal?.throwIfAborted();
-      jev = { used: false, reason: "unavailable", selectedGap: null, model: null };
-      jevFailure = error instanceof ProviderError ? error.diagnostic
-        : { stage: "jev", reason: "unknown" };
+      jev.reason = "unavailable";
+      jevFailure = error instanceof ProviderError ? error.diagnostic : { stage: "jev", reason: "unknown" };
     }
     jevMs = Date.now() - jevStartedAt;
-  }
-  const sufficiency = jevResult?.answers?.point_sufficiency;
-  const belowLine = Boolean(sufficiency && pointScoreBelowLine(sufficiency)
-    && !(skipOptionalBoundary && answeredPoint === "boundary"));
-  if (belowLine && sufficiency) {
-    if (!decideReask) jev.reason = "review_unavailable";
-    else {
-      try {
-        const raw = await decideReask({ message, lastQuestion, userMessages, answeredPoint,
-          score: sufficiency.score, confidence: sufficiency.confidence,
-          probabilities: sufficiency.probabilities,
-          passLine: { score: POINT_ACCEPT_SCORE, confidence: POINT_ACCEPT_CONFIDENCE }, signal });
-        signal?.throwIfAborted();
-        const followUp = normalizeReaskDecision(raw);
-        if (!followUp) throw new ProviderError("草稿整理未返回是否再问的判断",
-          { stage: "llm", reason: "invalid_reask" });
-        review = { used: true, reask: followUp.reask, question: followUp.question, failure: null };
-        jev.reason = followUp.reask ? "reask" : "waived";
-        jev.selectedGap = followUp.reask ? answeredPoint : null;
-      } catch (error) {
-        signal?.throwIfAborted();
-        jev.reason = "review_unavailable";
-        review = { used: false, reask: false, question: null,
-          failure: error instanceof ProviderError ? error.diagnostic : { stage: "llm", reason: "unknown" } };
+    if (jevResult && ["missing", "partial", "conditional", "unclear"].includes(jev.reason)) {
+      if (!decideReask) jev.reason = "review_unavailable";
+      else {
+        try {
+          const constraints = draft.constraints.flatMap(entry => entry.source === "user" && entry.text ? [entry.text] : []);
+          const raw = await decideReask({ ...target, constraints, signal });
+          signal?.throwIfAborted();
+          const followUp = normalizeReaskDecision(raw);
+          if (!followUp) throw new ProviderError("草稿整理未返回是否再问的判断", { stage: "llm", reason: "invalid_reask" });
+          review = { used: true, ...followUp, failure: null };
+          jev.reason = followUp.reask ? "reask" : "waived";
+          jev.selectedGap = followUp.reask ? check.answeredPoint : null;
+        } catch (error) {
+          signal?.throwIfAborted();
+          jev.reason = "review_unavailable";
+          review.failure = error instanceof ProviderError ? error.diagnostic : { stage: "llm", reason: "unknown" };
+        }
       }
     }
   }
   signal?.throwIfAborted();
-  const baseDecision = decideNext(draft, modelResult, null, { skipOptionalBoundary });
-  const decision = review.reask ? applyModelReask(baseDecision, answeredPoint, review.question) : baseDecision;
+  for (const pending of checks) {
+    const outcome = pending === check && jevResult ? answerVerdict(jevResult) : pending.direct;
+    if (outcome === "accepted" || outcome === "sufficient") continue;
+    if (!pending.item && (!jevResult || pending !== check || review.used && !review.reask)) continue;
+    withholdAnswer(draft, previousDraft, pending);
+    if (pending.item?.critical !== false && outcome !== "rejected" && !(pending === check && review.used && !review.reask))
+      addGap(draft.unresolved, pending.answeredPoint);
+  }
+  if (checks.length) guardExternalAction(draft, previousDraft, message);
+  const guarded = checks.length ? decideNext(draft, suggestion, null, { skipOptionalBoundary }) : baseDecision;
+  const decision = review.reask && check ? applyModelReask({ ...baseDecision, gaps: guarded.gaps }, check.answeredPoint, review.question) : guarded;
   const draftChanged = JSON.stringify(draft) !== JSON.stringify(previousDraft);
-  const confirmed = decision.status === "ready" && awaitingConfirmation && !draftChanged
-    && modelResult?.confirmed === true;
-  const needsConfirmationClarification = decision.status === "ready" && awaitingConfirmation
-    && !confirmed && !draftChanged;
+  const needsConfirmationClarification = decision.status === "ready" && awaitingConfirmation && !draftChanged;
   const status = needsConfirmationClarification ? "needs_input" : decision.status;
   const question = needsConfirmationClarification ? CONFIRMATION_OPTIONS_QUESTION : decision.question;
   return finish({
@@ -600,14 +650,16 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     status,
     question,
     summary: summaryFor(draft, status),
-    confirmed,
-    confirmationQuestion: status === "ready" && !confirmed ? CONFIRMATION_QUESTION : null,
+    confirmed: false,
+    confirmationQuestion: status === "ready" ? confirmationQuestion : null,
     jev: { ...jev, appliedGap: decision.selectedGap },
     diagnostic: {
       model: { proposedGap: cleanText(modelResult?.proposedGap, 80) || null,
         question: cleanText(modelResult?.question, 500) || null,
         answeredPoint, confirmed: modelResult?.confirmed === true, durationMs: modelMs },
-      jev: { used: jev.used, durationMs: jevMs,
+      jev: { policy: 2, used: jev.used, durationMs: jevMs,
+        ...(check ? { point: check.answeredPoint, ...(check.item ? { itemId: check.item.id } : {}) } : {}),
+        ...(jevResult ? { verdict: answerVerdict(jevResult) } : {}),
         answers: jevResult?.answers ?? null, failure: jevFailure },
       review,
       decision: { gaps: decision.gaps, ruleGaps: decision.ruleGaps,

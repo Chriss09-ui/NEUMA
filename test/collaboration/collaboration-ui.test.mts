@@ -3054,7 +3054,7 @@ test("需求在同一主会话激活与确认，已交接制作只打开工作�
   const draft = { name: { value: "研究助手" }, goal: { value: "读资料并给出结论" }, inputSource: { value: "文字材料" } };
   const requirement = { id: "research", name: "研究助手", draft, updatedAt: "2026-10-11T00:00:00Z" };
   let conversation:FixtureConversation = { id: "main-one", title: "长期工作", messages: [{ role: "assistant", content: "上次的工作已保留", status: "complete" }] };
-  const ready = { type: "requirements", agentId: "research", mode: "create", draft, status: "ready", confirmed: false, lastQuestion: "确认这些输入输出吗？" };
+  const ready = { type: "requirements", agentId: "research", mode: "create", version: 8, draft, status: "ready", confirmed: false, lastQuestion: "确认这些输入输出吗？" };
   const ui = setup(mainSource, async (path: string, options:RequestInit = {}) => {
     requests.push(path);
     if (path.endsWith("/requirements")) { writes.push({ path, body: JSON.parse(String(options.body)) }); conversation = { ...conversation, context: ready }; return Response.json({ conversation, context: ready }); }
@@ -3078,6 +3078,7 @@ test("需求在同一主会话激活与确认，已交接制作只打开工作�
   assert.match(ui.text("main-context-content"), /导出需求 JSON/); assertDisclosure(ui.get("main-context-panel"), true);
   await ui.get("main-context-content").querySelectorAll("button").find((item) => item.textContent === "确认需求并开始制作")!.click(); await settle();
   assert.equal(writes[1]!.path, "/api/main/conversations/main-one/operations"); assert.equal(writes[1]!.body.message, "确认需求");
+  assert.equal(writes[1]!.body.expectedRequirementAgentId, ready.agentId); assert.equal(writes[1]!.body.expectedRequirementVersion, ready.version);
   assert.equal(ui.get("main-message").value, "我稍后要补充的主聊天草稿");
   assert.ok(events.some(event => objectFields(event.requirement).id === "research")); assert.ok(events.every(event => !event.build));
   assert.equal(navigations.at(-1)?.page, "agent");
@@ -3138,7 +3139,7 @@ test("旧对话的偏好可就地保存，正式编辑只展示改动和对应�
   assert.match(ui.text("main-context-content"), /补充输出：附一份术语表/);
   const full = panel.querySelectorAll("details").find(item => item.querySelector("summary")?.textContent === "查看完整需求")!;
   assert.equal(full.open, false); assert.ok(full.querySelectorAll("div").some(item => item.textContent === draft.goal.value));
-  await panel.querySelectorAll("button").find(item => item.textContent === "确认本次修改")!.click(); await settle();
+  await panel.querySelectorAll("button").find(item => item.textContent === "确认本次修改并开始制作")!.click(); await settle();
   assert.equal(writes[1]?.message, "确认修改");
 });
 

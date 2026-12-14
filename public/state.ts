@@ -79,6 +79,7 @@ function readSession(storage: StoragePort, key: string): RequirementSession {
         && typeof item.content === "string").slice(-80),
       draft: value.draft && typeof value.draft === "object" ? value.draft : null,
       status,
+      ...(status === "needs_input" && value.systemReviewPending === true ? { systemReviewPending: true } : {}),
       confirmed: status === "ready" && value.confirmed === true,
       lastQuestion: typeof value.lastQuestion === "string" ? value.lastQuestion : "",
       jev: value.jev && typeof value.jev === "object" ? value.jev : null,

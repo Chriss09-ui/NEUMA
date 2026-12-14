@@ -144,13 +144,15 @@ async function providerFixture(repeated = false, futureConflict = false) {
     premises: [{ id: "amount", value: "3", unit: "count", source: { kind: "requirement", reference: "task", detail: "仅供模拟的待核实数量" } }],
     expressions: [{ id: "bound", unit: "count", formula: { op: "add", args: [{ ref: "amount" }, { value: "2" }] } }],
   }, { draft, platform, issues: [issue], requirementIds: issue.requirementIds });
-  const candidate = { ...await sufficientPreflight(), verdict: "blocked", issues: [issue] }, requests: FixtureChatRequest[] = [];
+  const choice: RequirementIssue = { id: "cover", owner: "user", stage: "requirements", blocking: false,
+    question: "是否单独制作封面？", impact: "仅影响排版", requirementIds: ["deliverable"] };
+  const candidate = { ...await sufficientPreflight(), verdict: "blocked", issues: [issue, choice] }, requests: FixtureChatRequest[] = [];
   const verifySystemIssues = createRequirementSystemVerifier({ connections: { snapshot: async () => snapshot() } });
   let reviews = 0;
   const provider = makeProviders({ llmConfigured: true, model: "fixture", apiKey: "local-only", chatUrl: "https://model.invalid/chat" }, async (_url, options) => {
     const request = fixtureChatRequest(String(options!.body)); requests.push(request);
     const context = factPayload(JSON.parse(fixtureString(request.messages[1]!.content)));
-    let result: unknown = reviews && !repeated ? { ...candidate, verdict: "sufficient", issues: [{ ...issue, blocking: false, stage: "development" }] } : candidate;
+    let result: unknown = reviews && !repeated ? { ...candidate, verdict: "sufficient", issues: [{ ...issue, blocking: false, stage: "development" }, choice] } : candidate;
     if (context.knownIssues) {
       reviews++;
       const encoding = context.trustedFacts.find((item) => item.path === "inputFraming.encoding"), receipt = context.derivations[0];
@@ -165,7 +167,10 @@ async function providerFixture(repeated = false, futureConflict = false) {
           missingFacts: [{ factId: fact!.id, status: futureConflict ? "conflict" : "unknown",
             detail: futureConflict ? "当前测量只证明当前配置，无法证明未来任意连接和未要求群页面输入，因此称其冲突。" : "事实已经给出，但仍将其误报为未知。",
             ...(futureConflict ? { counterFactId: context.trustedFacts.find((item) => item.path === "inputFraming.task.scope")!.id } : {}) }],
-          nextAction: { kind: "review", detail: "核对设计与已提供编码事实的关系，未解决前继续保留系统阻断。" } } }] };
+          nextAction: { kind: "review", detail: "核对设计与已提供编码事实的关系，未解决前继续保留系统阻断。" } } },
+        ...context.knownIssues.filter(item => item.id === choice.id).map(item => ({
+          issueId: item.id, owner: "user", status: "open", reason: "保留可选偏好，不影响交付。", evidence: [],
+        }))] };
       assert.equal(new Ajv({ strict: false }).compile(context.decisionSchema)(result), true);
     }
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }), { status: 200 });
@@ -181,6 +186,10 @@ test("已知事实误报未知在原预算内纠正，合法当前路径进入�
   assert.equal(result.deferredIssues![0]!.status, undefined);
   const initial = JSON.parse(fixtureString(fixture.requests[0]!.messages[1]!.content));
   assert.ok(initial.trustedFacts.length); assert.equal(initial.remainingReadOnlyCalls, 1);
+  const reviews = fixture.requests.map(request => factPayload(JSON.parse(fixtureString(request.messages[1]!.content))))
+    .flatMap(context => context.knownIssues ? [context.knownIssues.map(issue => issue.id).sort()] : []);
+  assert.deepEqual(reviews, [["capacity", "cover"], ["capacity"]], "只重审依据失效的问题");
+  assert.equal(result.issueDecisions!.find(item => item.issueId === "cover")!.status, "open");
   assert.deepEqual<NonNullable<NonNullable<typeof initial>["hostExecution"]>["issuedReceiptIds"]>(initial.hostExecution.issuedReceiptIds, []); assert.ok(initial.derivations.length);
 });
 

@@ -1,0 +1,181 @@
+import type { EvidenceMessage, RequirementDraft } from "../contracts/requirements.mjs";
+import type { TaskSpecV1 } from "../contracts/versions.mjs";
+import type { Adoption, JudgeInput, JevResult } from "./requirement-provider-port.mjs";
+import { isRecord } from "../runtime/type-boundary.mjs";
+
+const choices: Adoption[] = ["accepted", "rejected", "conditional", "unclear"];
+const probability = (p: unknown): p is number => typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 1;
+
+export function validJevAnswers(result: unknown, adoption = false): result is JevResult {
+  if (!isRecord(result) || !isRecord(result.answers) || Object.keys(result.answers).length !== 1) return false;
+  const answer = result.answers[adoption ? "suggestion_adoption" : "point_sufficiency"];
+  if (!isRecord(answer) || !isRecord(answer.probabilities)) return false;
+  const p = answer.probabilities, levels = adoption ? choices : ["0", "1", "2"];
+  if (Object.keys(p).length !== levels.length || !levels.every(key => probability(p[key]))
+    || Math.abs(levels.reduce((sum, key) => sum + Number(p[key]), 0) - 1) > .02) return false;
+  if (adoption) return answer.type === "choice" && (answer.confidence === undefined || probability(answer.confidence))
+    && choices.some(choice => choice === answer.choice && choices.every(other => Number(p[choice]) >= Number(p[other])));
+  return answer.type === "score" && probability(answer.confidence)
+    && typeof answer.score === "number" && answer.score >= 0 && answer.score <= 2
+    && Math.abs(answer.score - Number(p["1"]) - 2 * Number(p["2"])) <= .06;
+}
+
+// Use the reported mass, including rounding error, without rounding the weighted score.
+export function answerVerdict({ answers }: JevResult) {
+  if ("suggestion_adoption" in answers) {
+    const { choice, probabilities: p } = answers.suggestion_adoption;
+    return p[choice] > choices.reduce((sum, other) => sum + (other === choice ? 0 : p[other]), 0) ? choice : "unclear";
+  }
+  const p = answers.point_sufficiency.probabilities;
+  if (p[2] > p[0] + p[1]) return "sufficient";
+  if (p[0] > p[1] + p[2]) return "missing";
+  return p[1] > p[0] + p[2] ? "partial" : "unclear";
+}
+
+type Item = TaskSpecV1["items"][number];
+const fieldKeys = { source: "inputSource", goal: "goal", scenario: "scenario", task: "task",
+  deliverable: "deliverable", boundary: "successCriteria" } as const;
+const points = { input_scale: "source", processing: "task", workflow: "task", delivery: "deliverable",
+  data_lifecycle: "boundary", external_conditions: "external_boundary" };
+const compact = (value: string) => value.replace(/[\s，,。！!]/gu, "");
+const qualified = /不过|除了|除外|前提|仅|先别|暂不|不要|不需要|不生成|不做|以后再|看情况|都行|随便|差不多|看着办|不确定|可能|也许|应该吧|[?？]|但|如果|只/u;
+const refuses = /^(?:不|否|不要|不用|拒绝|不接受|不需要|都不要|不同意|算了|先不做|先别|以后再说)[。！!\s]*$/u;
+const agrees = /^(?:可以|同意|好|好的|是|是的|确定|就这样|都要|全部接受|没问题|按(?:这个|你的)?建议(?:来|就行)?)$/u;
+const multiple = /还是|或者|[12一二][.)）、]|并且|同时|另外|以及|再加|[、；;]/u;
+
+function selectedOption(message: string, lastQuestion: string) {
+  const choice = /^(?:只)?(?:选|用|就选|就用)?(?:第?([一二三四五六七八九1-9])(?:个|项|种|条|个方案)?|(前者|后者))$/u.exec(compact(message));
+  if (!choice || !lastQuestion) return;
+  const index = choice[1] ? Number(choice[1]) || "一二三四五六七八九".indexOf(choice[1]) + 1 : choice[2] === "前者" ? 1 : 2;
+  const markers = [...lastQuestion.matchAll(/[（(]?([1-9一二三四五六七八九])[.)）、]/gu)];
+  if (markers.length >= 2 && markers.every((match, i) => match[1] === String(i + 1) || match[1] === "一二三四五六七八九"[i])) {
+    const marker = markers[index - 1];
+    if (marker) return lastQuestion.slice(marker.index + marker[0].length, markers[index]?.index);
+  }
+  const pair = lastQuestion.split(/还是|或者/u);
+  if (pair.length === 2) return pair[index - 1];
+}
+
+function rejectsItem(message: string, candidate: string) {
+  if (refuses.test(message)) return true;
+  return Boolean(candidate && message.split(/[，,。！!；;\n]/u).some(part => {
+    const stripped = part.trim().replace(/^(?:也|先|暂时)?(?:不需要|不要|不用|不想要|拒绝|别|不)/u, "");
+    return stripped !== part.trim() && (stripped === candidate || stripped.endsWith(candidate));
+  }));
+}
+
+function explicitlyIncludes(message: string, candidate: string) {
+  if (!candidate || /[?？]|前提|如果|只有|除非|以后再|看情况/u.test(message)) return false;
+  return message.split(/[，,。！!；;\n]/u).some(part => {
+    const clause = part.trim();
+    return clause.replace(/^(?:只要|只做|要|保留|仅保留|就要|选|接受)/u, "") === candidate
+      || clause === candidate + "要" || clause === candidate + "保留";
+  });
+}
+
+export function explicitAnswer(message: string, lastQuestion: string, candidate: string) {
+  const reply = compact(message);
+  return refuses.test(message) || explicitlyIncludes(message, candidate)
+    || Boolean(candidate && reply.includes(compact(candidate)) && !qualified.test(message))
+    || Boolean(selectedOption(message, lastQuestion))
+    || Boolean(lastQuestion && agrees.test(reply) && !multiple.test(lastQuestion));
+}
+
+// Short assent to a business suggestion cannot grant a new external action.
+// Match the complete clause, since a quoted verb can omit the user's negation.
+export function guardExternalAction(draft: RequirementDraft, previous: RequirementDraft, message: string) {
+  const action = draft.externalAction;
+  if (action.mode !== "requested" || !action.operation) return;
+  const verbs = [/发送|发给|发出|代发|转发|群发|外发/u, /删除|删掉|清空|清除/u, /写入|修改|更新|覆盖/u];
+  const verb = verbs.find(pattern => pattern.test(action.operation));
+  const clauses = message.split(/[，,。；;！!\n]/u);
+  const mentions = (clause: string) => clause.includes(action.operation) || Boolean(verb?.test(clause));
+  const related = clauses.filter(mentions);
+  const negative = related.filter(clause => /(?:不要|不许|禁止|不必|不需要|不得|先别|别|不再|不|我自己)(?:自动|直接|实际|代为|向\S{1,12})?(?:发|代发|外发|转发|群发|删|清空|清除|写入|修改|更新|覆盖)|(?:发送|删除|写入|修改).{0,6}自己来/u.test(clause));
+  if (negative.length && (negative.length !== related.length || /[?？]/u.test(message))) {
+    draft.externalAction = { ...previous.externalAction, mode: "possible", source: "unknown" };
+    return;
+  }
+  if (negative.length) {
+    draft.externalAction = { mode: "none", operation: "", target: "", scope: "", trigger: "", source: "user" };
+    return;
+  }
+  const prior = previous.externalAction;
+  const changed = prior.mode !== "requested" || (["operation", "target", "scope", "trigger"] as const).some(key => prior[key] !== action[key]);
+  if (!changed) return;
+  const explicit = related.some(clause => !/草稿|草案|拟稿|模板|示例|样例/u.test(clause)) && !/[?？]/u.test(message);
+  const completing = prior.mode === "requested" && prior.operation === action.operation && prior.source === "user"
+    && (["target", "scope", "trigger"] as const).every(key => prior[key] === action[key] || !!action[key] && message.includes(action[key]));
+  if (!explicit && !completing) draft.externalAction = { ...prior, mode: "possible", source: "unknown" };
+}
+
+export function pointValue(draft: RequirementDraft, point: string): string {
+  if (!Object.hasOwn(fieldKeys, point)) return "";
+  const field = draft[fieldKeys[point as keyof typeof fieldKeys]];
+  return field.source === "user" ? field.value : "";
+}
+
+export interface AnswerCheck extends JudgeInput { item?: Item; direct?: "rejected" | "unclear" }
+
+export function answerChecks({ draft, previous, message, lastQuestion, answeredPoint, alternative, evidence }: {
+  draft: RequirementDraft; previous: RequirementDraft; message: string; lastQuestion: string;
+  answeredPoint: string; alternative: string; evidence: EvidenceMessage[];
+}): AnswerCheck[] {
+  const checks: AnswerCheck[] = [];
+  const originals = new Map(previous.taskSpec?.items.map(item => [item.id, item]));
+  const messages = new Map(evidence.map(entry => [entry.id, entry]));
+  const selected = selectedOption(message, lastQuestion);
+  const proposed = draft.taskSpec?.items.filter(item => item.source.kind === "accepted" && item.applicability === "applies") ?? [];
+  for (const item of proposed) {
+    const before = originals.get(item.id);
+    if (before?.source.kind === "accepted" && before.content === item.content && before.dimension === item.dimension
+      && before.applicability === item.applicability && before.critical === item.critical) continue;
+    const refs = item.source.evidence;
+    const suggestion = refs.find(ref => messages.get(ref.messageId)?.role === "assistant")?.quote;
+    const currentUser = refs.some(ref => messages.get(ref.messageId)?.role === "user"
+      && messages.get(ref.messageId)?.content === message);
+    const point = points[item.dimension];
+    const exactOption = selected && suggestion && lastQuestion.indexOf(suggestion) === lastQuestion.lastIndexOf(suggestion)
+      && (suggestion.includes(item.content) || selected.includes(item.content));
+    const direct = rejectsItem(message, item.content) || selected && suggestion && exactOption && !selected.includes(suggestion) ? "rejected"
+      : !currentUser || !suggestion || !lastQuestion.includes(suggestion) ? "unclear" : undefined;
+    if (!direct && (selected && exactOption || explicitlyIncludes(message, item.content)
+      || !selected && !alternative && explicitAnswer(message, lastQuestion, item.content)
+      && (!agrees.test(compact(message)) || proposed.length === 1 && suggestion?.includes(item.content)))) continue;
+    checks.push({ item, message, lastQuestion, answeredPoint: point, candidate: item.content, userMessages: [],
+      ...(suggestion ? { suggestion } : {}), ...(direct ? { direct } : {}),
+      alternative: point === answeredPoint && alternative || "仅采纳已明确的部分，不增加这一项" });
+  }
+  if (checks.length) return checks.sort((a, b) => Number(!!b.item?.critical) - Number(!!a.item?.critical)
+    || Number(b.answeredPoint === answeredPoint) - Number(a.answeredPoint === answeredPoint));
+  const candidate = pointValue(draft, answeredPoint);
+  if (!candidate || candidate === pointValue(previous, answeredPoint) || !lastQuestion && !alternative
+      || explicitAnswer(message, lastQuestion, candidate) || !alternative && !qualified.test(message)) return [];
+  return [{ message, lastQuestion, answeredPoint, candidate, alternative: alternative || pointValue(previous, answeredPoint)
+    || "沿用原来的范围，不增加这一项", userMessages: [] }];
+}
+
+// Keep the other edits from this turn. A disputed suggestion must not be promoted
+// by the synopsis or by an unreviewed second task item on the next turn.
+export function withholdAnswer(draft: RequirementDraft, previous: RequirementDraft, check: AnswerCheck) {
+  const { item, answeredPoint } = check;
+  if (item && draft.taskSpec) {
+    const old = previous.taskSpec?.items.find(entry => entry.id === item.id);
+    draft.taskSpec.items = draft.taskSpec.items.flatMap(entry => entry.id !== item.id ? [entry] : old ? [old] : []);
+  }
+  if (Object.hasOwn(fieldKeys, answeredPoint)) {
+    const key = fieldKeys[answeredPoint as keyof typeof fieldKeys];
+    const retained = draft.taskSpec?.items.filter(entry => entry.dimension === item?.dimension && entry.applicability === "applies"
+      && ["accepted", "user"].includes(entry.source.kind) && draft[key].value.includes(entry.content)) ?? [];
+    const supported = retained.map(entry => entry.content).join("、");
+    if (item && supported && supported.length <= 1200 && !supported.includes(item.content))
+      draft[key] = { value: supported, source: "user" };
+    else if (!item || draft[key].value.includes(item.content) || !check.message.includes(draft[key].value))
+      draft[key] = structuredClone(previous[key]);
+  }
+  if (answeredPoint === "boundary" && item) {
+    draft.constraints = draft.constraints.filter(rule => rule.text !== item.content
+      || previous.constraints.some(before => before.text === rule.text));
+  }
+  if (answeredPoint === "external_boundary") draft.externalAction = structuredClone(previous.externalAction);
+}

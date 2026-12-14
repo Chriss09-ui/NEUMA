@@ -36,7 +36,7 @@ export interface SavedAssessment extends Partial<PreflightAssessment> { id: stri
   deferredIssues?: DeferredIssue[]; derivations?: RequirementDerivation[]; diagnostic?: unknown; systemProgress?: SystemProgress[] }
 export interface DeferredIssue extends RequirementIssue { stageDecision: { stage: string; reason: string; checks: string[]; assessmentId?: string; derivationIds?: string[] }; verification: SystemCheck[] }
 export interface Consultation { version: number; revision: number; evidenceMessages: EvidenceMessage[]; assessments: SavedAssessment[]; issues: RequirementIssue[]; receipts: RequirementReceipt[];
-  handoff?: ConsultationHandoff; notes?: RequirementNote[]; displayedHash?: string }
+  handoff?: ConsultationHandoff; notes?: RequirementNote[]; displayedHash?: string; displayedReviewHash?: string }
 export type CalculationFormula = { ref: string } | { value: string } | { op: string; args: CalculationFormula[] };
 export interface CalculationRequest { issueId: string; requirementIds: string[]; premises: { id: string; value: string; unit: string; source: { kind: "requirement" | "platform"; reference: string; detail: string } }[];
   expressions: { id: string; unit: string; formula: CalculationFormula }[] }

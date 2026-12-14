@@ -3,7 +3,7 @@ import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CONFIRMATION_QUESTION, InputError } from "../../src/requirements/core.mjs";
+import { CHANGE_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, InputError } from "../../src/requirements/core.mjs";
 import { advanceRequirement, prepareRequirement, rememberRequirement, requirementContext } from "../../src/main/main-requirements.mjs";
 import { validDraft } from "../helpers/architecture.mjs";
 import { assessedDraft, sufficientPreflight } from "../helpers/consultation.mjs";
@@ -31,28 +31,34 @@ test("原需求确认规则保持，未确认不保存，明确确认保存同�
   const draft = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "new", mode: "new" }, customAgents);
   const drafted = await advanceRequirement(draft, "创建一个会议助手", { preflight: sufficientPreflight, generateDraft: async (input) => { generated++; return providers.generateDraft(input); } }, { agents: customAgents });
   assert.equal(drafted.requirement.status, "ready"); assert.equal(drafted.requirement.lastQuestion, CONFIRMATION_QUESTION);
-  assert.equal(saved, 0); assert.match(drafted.reply, /这份需求可以确认吗/);
+  assert.equal(saved, 0); assert.ok(drafted.reply.endsWith(CONFIRMATION_QUESTION));
   const confirmed = await advanceRequirement(drafted.requirement, "确认需求", { generateDraft: async () => { throw new Error("明确确认不应请求模型"); } }, { agents: customAgents });
   assert.equal(confirmed.requirement.agentId, draft.agentId); assert.equal(confirmed.requirement.status, "needs_build");
   assert.equal(confirmed.context!.savedRequirement!.id, draft.agentId); assert.equal(confirmed.action!.requirement.id, draft.agentId);
   assert.equal(confirmed.source!.type, "agent_created"); assert.equal(saved, 1); assert.equal(generated, 1);
-  assert.doesNotMatch(confirmed.reply, /这份需求可以确认吗|Agent 要解决的问题/);
+  assert.doesNotMatch(confirmed.reply, /确认需求并开始制作吗|Agent 要解决的问题/);
   assert.equal(draft.confirmed, false); assert.equal(drafted.requirement.confirmed, false);
 });
 
-test("迭代复用保存的 Agent 身份，恢复已确认草稿会回到待确认编辑态", async () => {
+test("迭代复用保存的 Agent 身份，没有改动时不再次提交制作", async () => {
   const loaded = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "edit", agentId: "existing", mode: "edit" }, agents);
   assert.equal(loaded.agentId, "existing"); assert.equal(loaded.mode, "edit"); assert.equal(loaded.draft.goal.value, "已有任务");
-  const confirmed = await advanceRequirement(loaded, "确认", providers, { agents });
+  const unchanged = await advanceRequirement(loaded, "确认", providers, { agents });
+  assert.equal(unchanged.action, undefined); assert.equal(unchanged.requirement.confirmed, false);
+  assert.equal(unchanged.context.confirmationQuestion, null);
+  const edit = await advanceRequirement(loaded, "改成核对用户提供的会议记录", providers, { agents });
+  assert.equal(edit.requirement.lastQuestion, CHANGE_CONFIRMATION_QUESTION);
+  const confirmed = await advanceRequirement(edit.requirement, "确认", providers, { agents });
   assert.equal(confirmed.source!.type, "agent_updated"); const record = {}; rememberRequirement(record, confirmed.requirement);
   const reopened = await prepareRequirement({ record, conversationId: "one", mutationId: "edit_again", agentId: "existing", mode: "edit" }, agents);
-  assert.equal(reopened.agentId, "existing"); assert.equal(reopened.confirmed, false); assert.equal(reopened.lastQuestion, CONFIRMATION_QUESTION);
+  assert.equal(reopened.agentId, "existing"); assert.equal(reopened.confirmed, false); assert.equal(reopened.lastQuestion, null);
   assert.equal(requirementContext!(reopened)!.needsBuild, false); assert.equal(objectFields(objectFields(record).requirement).confirmed, true);
 });
 
 test("显式迭代已确认草稿读取另一会话保存的新需求，确认不会回写旧版本", async () => {
   const original = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "edit", agentId: "existing", mode: "edit" }, agents);
-  const confirmed = await advanceRequirement(original, "确认需求", providers, { agents });
+  const proposal = await advanceRequirement(original, "改成核对用户提供的会议记录", providers, { agents });
+  const confirmed = await advanceRequirement(proposal.requirement, "确认修改", providers, { agents });
   const record = {}; rememberRequirement(record, confirmed.requirement); const before = structuredClone(record);
   const updated = await assessedDraft(validDraft("另一会话已确认的新任务"));
   const latest = { id: "existing", name: "新的助手需求", draft: updated.draft };
@@ -64,8 +70,8 @@ test("显式迭代已确认草稿读取另一会话保存的新需求，确认�
   assert.equal(reads, 1); assert.equal(edited.agentId, "existing"); assert.deepEqual(edited.draft, latest.draft);
   assert.deepEqual(edited.savedRequirement, latest); assert.equal(edited.confirmed, false); assert.equal(edited.status, "ready");
   assert.equal(edited.version, confirmed.requirement.version + 1); assert.equal(edited.createdAt, confirmed.requirement.createdAt);
-  await advanceRequirement(edited, "确认需求", { preflight: sufficientPreflight, generateDraft: async () => assert.fail("确认不请求需求重写模型") }, { agents: currentAgents });
-  assert.deepEqual(saved!.draft!, { ...latest.draft, taskSpec: { version: 1, items: [] } }); assert.deepEqual(record, before);
+  const noChange = await advanceRequirement(edited, "确认修改", { generateDraft: async () => assert.fail("确认不请求需求重写模型") }, { agents: currentAgents });
+  assert.equal(noChange.action, undefined); assert.equal(saved, undefined); assert.deepEqual(record, before);
 });
 
 test("重新打开有完整业务轮廓但缺预评估的旧稿时，先评估再展示确认", async () => {
@@ -101,10 +107,15 @@ test("正式迭代只确认相对已保存版本的增删改，确认后仍完�
     preflight: sufficientPreflight, generateDraft: async () => ({ draft: changed, proposedGap: "none", question: "" }),
   }, { agents: api });
   assert.deepEqual(result.context.changes, ["补充输出：附上行动清单", "新增工作约束：保留负责人", "移除工作约束：分两栏"]);
-  assert.doesNotMatch(result.reply, /这个旧目标|保留原文证据|核心使用场景|这份需求可以确认吗/);
-  assert.match(result.reply, /确认本次修改/);
+  assert.doesNotMatch(result.reply, /这个旧目标|保留原文证据|核心使用场景|确认需求并开始制作吗/);
+  assert.ok(result.reply.endsWith(CHANGE_CONFIRMATION_QUESTION));
   assert.equal(result.action, undefined);
-  const approved = await advanceRequirement(result.requirement, "确认修改", {
+  const wrong = await advanceRequirement(result.requirement, "确认需求", {
+    generateDraft: async () => assert.fail("新建确认词不能确认迭代，也不重写需求"),
+  }, { agents: api });
+  assert.equal(wrong.action, undefined); assert.equal(wrong.requirement.confirmed, false);
+  assert.ok(wrong.reply.endsWith(CHANGE_CONFIRMATION_QUESTION));
+  const approved = await advanceRequirement(wrong.requirement, "确认修改", {
     generateDraft: async () => assert.fail("确认当前差异不重写需求"),
   }, { agents: api });
   assert.equal(approved.action?.agentId, "existing"); assert.equal(approved.requirement.draft.goal.value, base.goal.value);
