@@ -1,5 +1,5 @@
 import { checkedText } from "./helpers/http-assertions.mjs";
-import type { Progress } from "../src/runtime/pi-port.mjs";
+import type { Progress } from "../src/runtime/execution-port.mjs";
 import type { IncomingHttpHeaders } from "node:http";
 import type { ServerAgents } from "../src/server-port.mjs";
 import test, { after } from "node:test";
@@ -195,6 +195,8 @@ test("本地服务提供测试页面、配置状态和需求接口", async () =>
   const health = JSON.parse(String((await invoke(handler, "GET", "/api/health")).text));
   assert.equal(health.llmConfigured, true);
   assert.equal(health.jevConfigured, false);
+  assert.deepEqual(health.runtime, { engine: "neuma", configured: true });
+  assert.deepEqual(health.pi, health.runtime);
   assert.equal("apiKey" in health, false);
 
   const response = await invoke(handler, "POST", "/api/requirements/turn", { message: "整理会议纪要" });
@@ -577,7 +579,7 @@ test("项目流在整轮结束前送出进度，最后返回完整结果", async
   assert.equal(events.at(-1).result.reply, "你好");
 });
 
-test("流中异常只发送安全错误，不泄露 SDK 原始内容", async () => {
+test("项目对话流发生异常时只发送安全错误，隐藏原始异常内容", async () => {
   const handler = createRequestHandler({ config: {}, projectAgent: { prompt: async () => { throw new Error("private-provider-payload"); } } });
   const input = request("POST", "/api/projects/turn", { message: "你好" }); input.headers.accept = "application/x-ndjson";
   const response = new StreamingResponse();

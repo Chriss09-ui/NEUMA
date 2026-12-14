@@ -1,6 +1,6 @@
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
-import type { Progress } from "../../src/runtime/pi-port.mjs";
+import type { Progress } from "../../src/runtime/execution-port.mjs";
 import type { CollaborationOptions } from "../../src/agents/prototype-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";

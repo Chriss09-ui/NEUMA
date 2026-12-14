@@ -11,7 +11,7 @@ import type { ApplicationService } from "../applications/application-service.mjs
 import type { ApplicationContext } from "../applications/application-context.mjs";
 import type { ManagedServiceManager } from "../services/managed-service-manager.mjs";
 import type { WebCapabilities } from "../runtime/web-capabilities.mjs";
-import type { SessionFactory, PiSessionPort, NeumaTool } from "../runtime/execution-port.mjs";
+import type { SessionFactory, ExecutionSession, NeumaTool } from "../runtime/execution-port.mjs";
 import type { ConnectionSnapshot } from "../contracts/connection.mjs";
 import type { ArchitectureReference } from "../development/development-controller-types.mjs";
 export interface AgentProfile { name: string; description: string; icon: string }
@@ -22,8 +22,8 @@ export interface AgentDefinition { id: string; name: string; draft: RequirementD
 export interface ActivationBinding { id: string; architectureRef: ArchitectureReference; codeHash: string; planHash: string; packageId: string }
 export interface ActivationTransaction { status: string; direction?: string; prior?: AgentDefinition | null | undefined; previousProfile?: string; deliveryVersion: string; migrationId?: string; developmentBinding?: ActivationBinding }
 export interface DeliveryHistoryEntry { browserVerified?: boolean; browserEvidenceId?: string; browser?: import("../verification/browser-discovery.mjs").BrowserSelection | null; deliveryVersion: string; agent: AgentDefinition; connectionProfile?: string; stateVersion: number; dataVersion: number; language: string; host: string }
-export interface BuildContext { controller: AbortController; cancelled: boolean; done: Promise<void>; finish(): void; session?: PiSessionPort | null; failed?: boolean }
-export interface PrototypeSession { agentId: string; revision: number; connectionVersion?: number; session: PiSessionPort | null; busy: boolean;
+export interface BuildContext { controller: AbortController; cancelled: boolean; done: Promise<void>; finish(): void; session?: ExecutionSession | null; failed?: boolean }
+export interface PrototypeSession { agentId: string; revision: number; connectionVersion?: number; session: ExecutionSession | null; busy: boolean;
   usedAt: number; controller: AbortController; cancelled?: boolean; failed?: boolean; failure?: { message: string; reason: string } | null;
   retries?: number; turns: number; applicationContext?: ApplicationContext | null; allowNetwork: boolean; connectionSnapshot: ConnectionSnapshot;
   refreshWeb?: boolean; hasImages?: boolean; runtimeEvidence: UnknownRecord[]; done: Promise<void>; finish(): void }

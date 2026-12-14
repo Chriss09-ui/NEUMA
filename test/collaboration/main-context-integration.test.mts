@@ -1,6 +1,6 @@
 import {pageElement} from "../../public/page-elements.js";
 import {errorInfo} from "../../public/ui-types.js";
-import type {PiSessionOptions} from "../../src/runtime/pi-port.mjs";
+import type {ExecutionOptions} from "../../src/runtime/execution-port.mjs";
 import type {TurnInput as DraftProviderInput} from "../../src/requirements/requirement-provider-port.mjs";
 import type {RequirementDraft} from "../../src/contracts/requirements.mjs";
 import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
@@ -17,13 +17,13 @@ import { tmpdir } from "node:os";
 import vm from "node:vm";
 import { MainAgent } from "../../src/main/main-agent.mjs";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { emptyDraft, processTurn } from "../../src/requirements/core.mjs";
 import { agentBuildState } from "../../public/agent-runtime.js";
 import { validDraft } from "../helpers/architecture.mjs";
 import { sufficientPreflight } from "../helpers/consultation.mjs";
 import type { SavedRequirement } from "../../src/contracts/storage.mjs";
-import type { NeumaPiSession } from "../../src/runtime/pi-port.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 
 const deferred = fixtureDeferred;
 const settle = async () => { for (let index = 0; index < 4; index++) await new Promise(setImmediate); };
@@ -45,7 +45,7 @@ function generate({ message, previousDraft }:Pick<DraftProviderInput,"message"|"
 
 async function sdkFixture(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), "neuma-main-context-sdk-")), requests: {body:Record<string,unknown>;payload:Record<string,unknown>}[] = [], providerCalls: ({ "message": (unknown); "previousDraft": (unknown); })[] = [], errors: ((unknown))[] = [], saves: ((unknown))[] = [];
-  const sessions: ((NeumaPiSession))[] = []; let main: MainAgent, agents: PrototypeAgents;
+  const sessions: ((RuntimeSession))[] = []; let main: MainAgent, agents: PrototypeAgents;
   const providers = { preflight: sufficientPreflight, generateDraft: async (input:DraftProviderInput) => { providerCalls.push(structuredClone({ message: input.message, previousDraft: input.previousDraft })); return generate(input); } };
   const model = createServer(async (request, response) => {
     try {
@@ -90,14 +90,14 @@ async function sdkFixture(t: test.TestContext) {
   const saveRequirements = agents.saveRequirements.bind(agents);
   agents.saveRequirements = async (id, value, options) => { const saved = await saveRequirements(id, value, options); saves.push(saved.requirement); return saved; };
   const collaboration = { activity: async () => ({ agents: [], groups: [], tasks: [], activities: [] }), listGroups: async () => ({ groups: [] }) };
-  const sessionFactory = async (options:PiSessionOptions) => { const session = await createPiSession(options); sessions.push(session); return session; };
+  const sessionFactory = async (options:ExecutionOptions) => { const session = await createExecutionSession(options); sessions.push(session); return session; };
   main = new MainAgent({ config, dataDir, agents, collaboration, sessionFactory, getRequirementProviders: () => providers });
   await main.ready;
   const conversation = (await main.createConversation({ mutationId: "conversation-one" })).conversation;
   return { main, agents, config, dataDir, collaboration, sessionFactory, providers, conversation, requests, providerCalls, errors, saves, sessions };
 }
 
-test("真实 Pi 需求路由终止后返回 processTurn 原文，同一主聊续问和确认实际保存需求", { timeout: 20_000 }, async (t) => {
+test("NEUMA 运行时 需求路由终止后返回 processTurn 原文，同一主聊续问和确认实际保存需求", { timeout: 20_000 }, async (t) => {
   const f = await sdkFixture(t), progress: ({  })[] = []; let streamed = "";
   const initialMessage = "帮我创建一个研究 Agent";
   const initial = await f.main.prompt({ conversationId: f.conversation.id, message: initialMessage, mutationId: "start-research" }, (event) => {

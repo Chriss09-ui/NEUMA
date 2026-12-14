@@ -2,8 +2,8 @@ import type { StoredArchitectureRecord } from "../../src/architecture/architectu
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";

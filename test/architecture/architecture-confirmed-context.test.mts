@@ -3,7 +3,7 @@ import type { IssueDecision } from "../../src/contracts/requirements.mjs";
 type ConfirmedSource = Awaited<ReturnType<typeof source>>;
 interface ConfirmedPayload { requirements: RequirementItem[]; [key: string]: unknown }
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ import { sufficientPreflight } from "../helpers/consultation.mjs";
 import { handoffChecker, requirementReference } from "../helpers/handoff.mjs";
 import { fidelityChecker } from "../helpers/fidelity.mjs";
 import { architectureStageSubmission } from "../helpers/architecture-stages.mjs";
-import type { PiSessionOptions, RegisteredTool } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions, RegisteredTool } from "../../src/runtime/execution-port.mjs";
 import type { RequirementItem } from "../../src/contracts/architecture.mjs";
 
 async function source() {
@@ -136,7 +136,7 @@ function candidate(requirements: readonly RequirementItem[]) {
 }
 
 async function fixture(t: test.TestContext, script?: (input: { role: string; payload: ConfirmedPayload; tools: ReturnType<typeof fixtureTools> }) => unknown | Promise<unknown>) {
-  const root = await mkdtemp(join(tmpdir(), "neuma-confirmed-architecture-")), calls: { role: string; payload: ConfirmedPayload }[] = [], candidates = new Map<unknown, ReturnType<typeof candidate>>(), handoffChecks: PiSessionOptions[] = [];
+  const root = await mkdtemp(join(tmpdir(), "neuma-confirmed-architecture-")), calls: { role: string; payload: ConfirmedPayload }[] = [], candidates = new Map<unknown, ReturnType<typeof candidate>>(), handoffChecks: ExecutionOptions[] = [];
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd: root, dataDir: root,
     handoffSessionFactory: async (options) => { handoffChecks.push(options); return handoffChecker()(options); },
     fidelitySessionFactory: fidelityChecker(),

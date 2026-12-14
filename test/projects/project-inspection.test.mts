@@ -1,5 +1,5 @@
 import {fixtureTools,callFixture} from "../helpers/m7-test-boundaries.mjs";
-import type {SessionEvent} from "../../src/runtime/pi-port.mjs";
+import type {SessionEvent} from "../../src/runtime/execution-port.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -9,8 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProjectReader, validateProjectPlan } from "../../src/projects/project-inspection.mjs";
 import { ProjectManager } from "../../src/projects/projects.mjs";
-import { createProjectAnalyzer } from "../../src/runtime/pi-runtime.mjs";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { createProjectAnalyzer } from "../../src/projects/project-agent.mjs";
 import type { UnknownRecord } from "../../src/contracts/json.mjs";
 import type { ToolResult } from "../../src/contracts/tools.mjs";
 
@@ -64,7 +63,7 @@ test("识别静态网页和 Python 模块入口，缺口结果不生成可执行
   assert.equal(result.kind, "python");
   await assert.rejects(validateProjectPlan(project, { status: "ready", summary: "入口", command: "python3", args: ["-m", "streamlit", "run", "missing.py"] }));
   assert.deepEqual(await validateProjectPlan(project, { status: "needs_input", summary: "目录下有两个应用，你想打开哪一个？" }),
-    { setup: { status: "needs_input", source: "pi", summary: "目录下有两个应用，你想打开哪一个？" } });
+    { setup: { status: "needs_input", source: "neuma", summary: "目录下有两个应用，你想打开哪一个？" } });
 });
 
 function fakeAnalyzer(action:(tools:Record<string,(args:unknown)=>Promise<ToolResult>>)=>Promise<unknown>) {
@@ -75,7 +74,7 @@ function fakeAnalyzer(action:(tools:Record<string,(args:unknown)=>Promise<ToolRe
     } });
 }
 
-test("路径添加自动调用 PI，读文件后持久化配置，无需手填或再次启用，并可实际预览", async (t) => {
+test("按路径添加项目会自动检查文件并保存配置，无需手填或再次启用即可预览", async (t) => {
   const { root, app } = await fixture(t);
   await writeFile(join(app, "index.html"), "<h1>自动配置</h1>");
   let calls = 0;
@@ -89,7 +88,7 @@ test("路径添加自动调用 PI，读文件后持久化配置，无需手填�
   t.after(() => manager.dispose());
   const progress:UnknownRecord[] = [];
   const project = await manager.add({ path: app }, { onProgress: (event) => progress.push(event) });
-  assert.equal(project.canLaunch, true); assert.equal(project.allowLaunch, true); assert.equal(project.setup!.source, "pi");
+  assert.equal(project.canLaunch, true); assert.equal(project.allowLaunch, true); assert.equal(project.setup!.source, "neuma");
   assert.equal(progress[0]!.label, "NEUMA 正在识别项目…");
   assert.equal((await manager.add({ path: app })).id, project.id); assert.equal(calls, 1);
   const persisted = JSON.parse(await readFile(join(root, "data", "projects.json"), "utf8"));
@@ -281,7 +280,7 @@ test("已有项目重新检查失败保留登记，不留下永久检查状态",
   assert.equal((await manager.list()).length, 1); assert.equal(manager.inspections.size, 0);
 });
 
-test("PI 只描述没有提交方案时不算完成；模型未连接返回具体缺口", async (t) => {
+test("项目检查未提交启动方案时不能完成，模型未连接时提示配置缺口", async (t) => {
   const { project } = await fixture(t);
   await assert.rejects(fakeAnalyzer(async () => {})(project), /尚未确认/);
   const analyze = createProjectAnalyzer({ config: { llmConfigured: false } });
@@ -352,7 +351,7 @@ test("项目检查不设置执行计时器，持续读取直到模型完成", as
   assert.equal((await pending).setup.status, "ready"); assert.equal(disposed, 1);
 });
 
-test("主动取消会终止并释放 PI 检查", async (t) => {
+test("主动取消会终止并释放项目检查会话", async (t) => {
   const { project } = await fixture(t);
   let ready!:()=>void, finish!:()=>void, disposed = false;
   const started = new Promise<void>((done) => { ready = done; });

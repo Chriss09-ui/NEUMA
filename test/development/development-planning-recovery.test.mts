@@ -2,7 +2,7 @@ import { callFixture, fixtureTools, recordArray, listeningAddress } from "../hel
 import type { DevelopmentPlan } from "../../src/contracts/development.mjs";
 import type { PlanningBlockerReport } from "../../src/development/development-planning-blocker.mjs";
 import type { ValueSchema } from "../../src/contracts/application.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { fixtureChatRequest, type FixtureChatRequest } from "../helpers/http-model.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import test from "node:test";
@@ -13,13 +13,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DevelopmentController } from "../../src/development/development.mjs";
 import { hashValue, PLAN_V3_SCHEMA, validatePlan } from "../../src/development/development-contract.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import type { PathLike } from "fs";
 import type { DevelopmentContext } from "../../src/development/development-controller-types.mjs";
 import type { DevelopmentReview } from "../../src/contracts/development.mjs";
 import type { DevelopmentHandle } from "../../src/development/development-controller-types.mjs";
 
-test("真实Pi完整诊断后同hash重交只给有界未修改反馈，模型主动改原生fixture及变更hash后仍完整重验", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时完整诊断后同hash重交只给有界未修改反馈，模型主动改原生fixture及变更hash后仍完整重验", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-planning-recovery-"));
   const valueSchema: ValueSchema = { type: "object", properties: { value: { type: "integer", minimum: 0, maximum: 10 } }, required: ["value"], additionalProperties: false };
   const architecture = { requirements: [{ id: "business", text: "处理实际值" }], design: { schemaVersion: 3,
@@ -81,7 +81,7 @@ test("真实Pi完整诊断后同hash重交只给有界未修改反馈，模型�
   });
   controller = Reflect.construct(DevelopmentController, [{ cwd: root, dataDir: join(root, "data"), config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions` }, store: { save: async (value: object) => ({ ...value, revision: Number(objectFields(value).revision) + 1 }) },
-    sessionFactory: async (options: PiSessionOptions) => { const session = await createPiSession(options); session.setAutoRetryEnabled(false); return session; } }]);
+    sessionFactory: async (options: ExecutionOptions) => { const session = await createExecutionSession(options); session.setAutoRetryEnabled(false); return session; } }]);
   assert.ok(controller instanceof DevelopmentController);
   const record = { id: "dev_recovery", agentId: "recovery", architecture, architectureRef: { version: 1, candidateHash: hashValue(architecture.design) }, phase: "planning", revision: 0 };
   ctx = { record, signal: new AbortController().signal, writes: Promise.resolve(), handles: new Set() }; callFixture(controller.active.set, controller.active, [record.agentId, ctx]);

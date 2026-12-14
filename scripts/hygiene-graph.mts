@@ -157,11 +157,9 @@ const KNOWN_RUNTIME_CYCLES: { members: string[]; reason: string }[] = [
 ];
 
 const NON_LITERAL_IMPORT_REGISTRY: { file: string; count: number; reason: string }[] = [
-  { file: "src/runtime/model-profile.mts", count: 1, reason: "从本机 provider 清单解析导出路径后加载模型目录" },
-  { file: "src/runtime/pi-runtime.mts", count: 4, reason: "按 Pi SDK 子清单解析 core/adapter/lazy/extensions 实际路径后加载" },
   { file: "src/services/node-service-worker.mts", count: 2, reason: "按运行时传入的应用服务入口路径加载用户模块" },
   { file: "scripts/build-core.mts", count: 2, reason: "构建完成后从产物目录动态导入打包与发布检查入口" },
-  { file: "scripts/smoke-package.mts", count: 1, reason: "从临时安装目录加载实际安装包的浏览器验收入口" },
+  { file: "scripts/smoke-package.mts", count: 1, reason: "从临时安装目录加载实际安装包的浏览器、执行和技能入口" },
   { file: "scripts/hygiene-graph.mts", count: 2, reason: "从源码根解析 TypeScript 官方 API 子路径后加载（本检查自身）" },
 ];
 
@@ -220,15 +218,13 @@ export function checkGraphRules(graph: DependencyGraph): HygieneResult {
     if (edge.category === "runtime" && graph.declarationTargets.has(edge.target))
       message("契约运行时", edge.source, `运行时导入 ${edgeText(edge)} 指向仅声明文件 ${edge.target}，产物中不存在该模块`);
 
-  const sdkAdapters = new Set(["src/runtime/pi-port.mts", "src/runtime/pi-runtime.mts", "src/runtime/pi-session-state.mts",
-    "src/runtime/pi-file-tools.mts", "src/runtime/pi-skill-parser.mts", "src/runtime/model-profile.mts"]);
   for (const edge of graph.externalImports ?? [])
-    if (edge.specifier.startsWith("@earendil-works/pi-") && !sdkAdapters.has(edge.source))
+    if (/^@(?:earendil-works|mariozechner)\/pi-/.test(edge.specifier))
       message("运行接口", edge.source, "业务模块必须使用 NEUMA execution-port，不得导入 Pi SDK 类型或实现");
   for (const edge of graph.edges)
     if (edge.source.startsWith("src/") && !edge.source.startsWith("src/runtime/")
-      && ["src/runtime/pi-port.mts", "src/runtime/pi-session-state.mts"].includes(edge.target))
-      message("运行接口", edge.source, "业务必须使用 execution-port 和 execution-history，不得取得原生会话管理器");
+      && ["src/runtime/tool-dispatch.mts", "src/runtime/model-adapter.mts", "src/runtime/model-transport.mts"].includes(edge.target))
+      message("运行接口", edge.source, "业务必须使用 execution-port 和 execution-history，不得绕过执行层访问底层工具和模型");
 
   for (const rule of ENTRY_IMPORT_RULES) {
     const importers = graph.edges.filter((edge) => edge.target === rule.target);

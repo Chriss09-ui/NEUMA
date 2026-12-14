@@ -13,7 +13,7 @@ import { createRequestHandler } from "../../src/server.mjs";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { CollaborationService } from "../../src/collaboration/groups.mjs";
 import { MainAgent } from "../../src/main/main-agent.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { emptyDraft } from "../../src/requirements/core.mjs";
 import { validDraft, validDesign, passingReview } from "./architecture.mjs";
 import { sufficientPreflight } from "./consultation.mjs";
@@ -226,13 +226,13 @@ export async function startUnifiedWorkspaceFixture({ port = 4372 } = {}) {
   try {
     await listen(model, 0);
     const config = { llmConfigured: true, jevConfigured: false, model: "fixture-model", apiKey: "fixture-only", chatUrl: `http://127.0.0.1:${fixturePort(model)}/v1/chat/completions` };
-    agents = new PrototypeAgents({ config, cwd: root, dataDir, sessionFactory: createPiSession });
+    agents = new PrototypeAgents({ config, cwd: root, dataDir, sessionFactory: createExecutionSession });
     for (const [id, name] of [["researcher", "资料研究员"], ["reviewer", "内容核对员"]] as const) {
       const draft = validDraft("核对用户本轮明确分享的事实、风险和待办，并保存文本报告"); draft.name = { value: name, source: "user" };
       const built = await agents.build({ id, name, draft }); assert.equal(built.agent?.status, "ready", JSON.stringify(built.architecture));
     }
     collaboration = new CollaborationService({ dataDir, agents });
-    main = new MainAgent({ config, dataDir, agents, collaboration, sessionFactory: createPiSession });
+    main = new MainAgent({ config, dataDir, agents, collaboration, sessionFactory: createExecutionSession });
     handler = createRequestHandler({ config, dataDir, envPath: join(root, "fixture.env"), port, prototypeAgents: agents, collaboration, mainAgent: main });
     await handler.ready; server = createServer(handler); await listen(server, port);
     const url = `http://127.0.0.1:${fixturePort(server)}`, health = await fetch(`${url}/api/health`);

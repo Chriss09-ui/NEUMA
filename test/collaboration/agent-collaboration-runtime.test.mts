@@ -1,14 +1,14 @@
-interface CollaborationRecord {options:PiSessionOptions;tools:ReturnType<typeof fixtureTools>;prompts:string[];disposed:boolean;aborted:boolean;reply:string;autoCompaction?:unknown;release?:()=>void;session?:PiSessionPort}
-import type {SessionEvent} from "../../src/runtime/pi-port.mjs";
+interface CollaborationRecord {options:ExecutionOptions;tools:ReturnType<typeof fixtureTools>;prompts:string[];disposed:boolean;aborted:boolean;reply:string;autoCompaction?:unknown;release?:()=>void;session?:ExecutionSession}
+import type {SessionEvent} from "../../src/runtime/execution-port.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { dispatchModelEvent } from "../helpers/m7-test-boundaries.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
-import type { PiSessionPort } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
+import type { ExecutionSession } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { ActivityStore } from "../../src/runtime/activity-store.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { CAPABILITIES } from "../../src/architecture/architecture-contract.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 
@@ -35,12 +35,12 @@ const routingTools = (submit = async () => ({ content: [{ type: "text", text: "a
 const routingRound = (sessionId = "routing-session-12345", overrides = {}) => round("a", sessionId, {
   role: "routing", allowBusinessTools: false, customTools: routingTools(), ...overrides });
 
-async function fixture(t:test.TestContext,run:(record:CollaborationRecord,session:PiSessionPort,emit:(event:SessionEvent)=>void)=>unknown|Promise<unknown>=async()=>{}) {
+async function fixture(t:test.TestContext,run:(record:CollaborationRecord,session:ExecutionSession,emit:(event:SessionEvent)=>void)=>unknown|Promise<unknown>=async()=>{}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-collaboration-runtime-")), records:CollaborationRecord[]=[];
-  const options = { config: { llmConfigured: true }, cwd: root, dataDir: join(root, "data"), sessionFactory: async (options: PiSessionOptions) => {
-    const listeners = new Set<Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]>(), tools = fixtureTools(options.customTools);
+  const options = { config: { llmConfigured: true }, cwd: root, dataDir: join(root, "data"), sessionFactory: async (options: ExecutionOptions) => {
+    const listeners = new Set<Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]>(), tools = fixtureTools(options.customTools);
     const record:CollaborationRecord = { options, tools, prompts: [], disposed: false, aborted: false, reply: "已完成当前任务" };
-    const session = { messages: [] as SessionMessage[], subscribe(listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { listeners.add(listener); return () => listeners.delete(listener); },
+    const session = { messages: [] as SessionMessage[], subscribe(listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]) { listeners.add(listener); return () => listeners.delete(listener); },
       setAutoCompactionEnabled(value: unknown) { record.autoCompaction = value; }, getLastAssistantText: () => record.reply,
       async abort() { record.aborted = true; record.release?.(); }, dispose() { record.disposed = true; },
       async prompt(message: string) {
@@ -394,7 +394,7 @@ test("活动保留最近200条，原子保存失败不发布内存状态", async
   assert.equal((await store.snapshot()).activities.some((item) => item.sessionId === "failed-save"), false);
 });
 
-test("真实 Pi 群工具终止无额外回执，上限阻止第二个模型请求", async (t) => {
+test("NEUMA 运行时 群工具终止无额外回执，上限阻止第二个模型请求", async (t) => {
   const { agents } = await fixture(t);
   let requests = 0;
   const model = createServer(async (request, response) => {
@@ -410,7 +410,7 @@ test("真实 Pi 群工具终止无额外回执，上限阻止第二个模型请�
   await new Promise<void>((resolve, reject) => { model.once("error", reject); model.listen(0, "127.0.0.1", resolve); });
   t.after(() => new Promise<void>((resolve, reject) => model.close(error => error ? reject(error) : resolve())));
   Object.assign(agents.config, { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" });
-  agents.sessionFactory = createPiSession;
+  agents.sessionFactory = createExecutionSession;
   const tool = (terminate: boolean) => ({ name: "claim_work", label: "认领任务", description: "提交认领", parameters: { type: "object", properties: {}, additionalProperties: false },
     execute: async () => ({ content: [{ type: "text", text: "accepted" }], details: {}, ...(terminate ? { terminate: true } : {}) }) });
   assert.deepEqual(await agents.executeCollaboration(round("a", "real-claim-session-12345", {
@@ -422,7 +422,7 @@ test("真实 Pi 群工具终止无额外回执，上限阻止第二个模型请�
   assert.equal(agents.scheduler.snapshot().running, 0);
 });
 
-test("真实 Pi 平台寻址请求仅包含中立系统身份与两个只读决策工具", async (t) => {
+test("NEUMA 运行时 平台寻址请求仅包含中立系统身份与两个只读决策工具", async (t) => {
   const { agents } = await fixture(t), requests: FixtureModelRequest[] = [];
   await agents.setMemory("a", "PRIVATE_MEMORY_FIXTURE");
   await agents.setProfile("a", { name: "PRIVATE_AGENT_NAME_FIXTURE", description: "公开简介", icon: "star:0:0" });
@@ -440,7 +440,7 @@ test("真实 Pi 平台寻址请求仅包含中立系统身份与两个只读决�
   await new Promise<void>((resolve, reject) => { model.once("error", reject); model.listen(0, "127.0.0.1", resolve); });
   t.after(() => new Promise<void>((resolve, reject) => model.close(error => error ? reject(error) : resolve())));
   Object.assign(agents.config, { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" });
-  agents.sessionFactory = createPiSession;
+  agents.sessionFactory = createExecutionSession;
   assert.deepEqual(await agents.executeCollaboration(routingRound("real-routing-session-12345", { maxTurns: 1 })), { reply: "", turns: 1 });
   assert.equal(requests.length, 1, "寻址提交后不再请求模型生成成员回执");
   assert.deepEqual(recordArray(objectFields(requests[0]).tools).map((tool) => objectFields(tool.function).name), ["read_group_turn_context", "submit_group_route"]);

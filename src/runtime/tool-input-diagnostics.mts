@@ -164,7 +164,7 @@ export function toolInputValidation(value: unknown, schema: ToolSchema, { root =
     const key = JSON.stringify(entry);
     if (seen.has(key)) continue;
     seen.add(key); total++;
-    // Leave room for the controller's budget and domain-specific hints below Pi's 16k ceiling.
+    // Leave room for the controller's budget and domain-specific hints below the 16k feedback limit.
     const compact = () => {
       const trim = (hint: DiagnosticHint) => {
         for (const key of ["allowedFields", "requiredFields", "forbiddenFields", "fields", "allowedValues"] as const)

@@ -6,7 +6,7 @@ import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ToolSchema, DiagnosticHint } from "../contracts/tools.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
 import { PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
-import type { AssistantSessionMessage, SessionMessage, PiSessionPort, PiSessionOptions, VerificationSessionFactory, VerificationSessionPort, SessionStorage, NeumaTool } from "../runtime/execution-port.mjs";
+import type { AssistantSessionMessage, SessionMessage, ExecutionSession, ExecutionOptions, VerificationSessionFactory, VerificationSessionPort, SessionStorage, NeumaTool } from "../runtime/execution-port.mjs";
 import { modelOutputLimitReceipt, type ModelOutputLimitReceipt } from "../runtime/execution-port.mjs";
 import { objectFields, isArray, isInteger } from "../runtime/type-boundary.mjs";
 interface FidelityContext extends UnknownRecord { requirements: RequirementItem[]; candidate?: unknown }
@@ -20,7 +20,7 @@ interface FidelityFeedback { valid: boolean; stage: "schema" | "semantic"; total
 export interface FidelityDiagnostic extends UnknownRecord { stopReason: string; resultAvailable: boolean; requestedMaxOutputTokens: number; contextVersion?: string; history?: { status: string; reason: string }; schemaVersion: 1; contextHash: string; modelCalls: number; submissionAttempts: number; schemaRejections: number; semanticRejections: number; lastSubmission?: FidelityFeedback; repeatedFailure?: ReviewDiagnostic["repeatedFailure"] }
 export interface FidelityState { contextHash: string; schemaHash: string; sessionFile: string; sessionBindingHash: string; calls: number; diagnostic: UnknownRecord; contextVersion?: "full-v2" }
 export type FidelitySnapshot = Omit<FidelityState, "diagnostic"> & { diagnostic: FidelityDiagnostic };
-export interface FidelityOptions { context: unknown; meterRequests?: boolean | undefined; sessionFactory?: VerificationSessionFactory; config: ModelConfig; cwd: string; dataDir: string; charge?: ((event: Partial<Parameters<NonNullable<PiSessionOptions["onModelCall"]>>[0]>) => unknown | Promise<unknown>) | undefined; signal?: AbortSignal | undefined; sessionStorage?: SessionStorage | undefined; progress?: FidelityState | null | undefined; onProgress?: ((state: FidelitySnapshot) => unknown | Promise<unknown>) | undefined; historyUnavailable?: boolean | undefined }
+export interface FidelityOptions { context: unknown; meterRequests?: boolean | undefined; sessionFactory?: VerificationSessionFactory; config: ModelConfig; cwd: string; dataDir: string; charge?: ((event: Partial<Parameters<NonNullable<ExecutionOptions["onModelCall"]>>[0]>) => unknown | Promise<unknown>) | undefined; signal?: AbortSignal | undefined; sessionStorage?: SessionStorage | undefined; progress?: FidelityState | null | undefined; onProgress?: ((state: FidelitySnapshot) => unknown | Promise<unknown>) | undefined; historyUnavailable?: boolean | undefined }
 interface FidelitySchema extends ToolSchema { properties: { restrictions: ToolSchema & { maxItems: number; items: ToolSchema & { properties?: Record<string, ToolSchema> } }; [key: string]: ToolSchema } }
 interface FidelityContract { validate: ValidateFunction<FidelityValue>; wireValidate: ValidateFunction<FidelityWireValue>; schema: FidelitySchema; canonicalSchema: FidelitySchema; normalize: (value: FidelityWireValue) => { value: FidelityValue; issues: { path: string; reason: string }[] }; current: FidelityContext; ids: string[] }
 function fidelityContext(value: unknown): FidelityContext {
@@ -34,10 +34,10 @@ import { createArchitectureRoundContext } from "./architecture-round-context.mjs
 import { architectureMaterialPointer, ARCHITECTURE_ID_READ_RULE } from "./architecture-material-path.mjs";
 import { createModelContextReader, MODEL_CONTEXT_INSTRUCTIONS } from "../runtime/model-context.mjs";
 import { legacyVerificationModelContext, verificationModelContext } from "./architecture-model-context.mjs";
-import { createExecutionSession as createPiSession } from "../runtime/execution-runtime.mjs";
+import { createExecutionSession } from "../runtime/execution-runtime.mjs";
 import { modelOutputBudget, reasoningModelOutputBudget } from "../runtime/model-limits.mjs";
 import { modelSubmissionTool, modelSubmissionFormatRecovery, modelReadInputIssues, modelReadRecoveryResult } from "../runtime/model-submission-arguments.mjs";
-import { renderPiSubmissionContract, readPiStructuredSubmission } from "../runtime/pi-submission-contract.mjs";
+import { renderSubmissionContract, readStructuredSubmission } from "../runtime/submission-contract.mjs";
 import { designHash } from "./architecture-contract.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE } from "../verification/acceptance-contract.mjs";
 import { basename } from "node:path";
@@ -139,7 +139,7 @@ function diagnoseFidelity(input: unknown, { validate, wireValidate = validate, s
       ...(includeIds ? { allowedRequirementIds: safeIds.slice(0, 120), allowedRequirementIdsTotal: safeIds.length,
         allowedRequirementIdsTruncated: safeIds.length > 120 } : {}), ...(allowedSourceValues.size ? { allowedSources: [...allowedSourceValues] } : {}),
       ...(references.length ? { referenceHints: referenceFeedback(current, references) } : {}) };
-    // Pi's raw rejection feedback has a 16000-character ceiling.
+    // The runtime's raw rejection feedback has a 16000-character ceiling.
     while (issues.length && JSON.stringify(feedback).length > 14000) { issues.pop(); feedback.truncated = true; }
     if (JSON.stringify(feedback).length > 14000) delete feedback.referenceHints;
     return feedback;
@@ -227,7 +227,7 @@ function at(value: unknown, path: unknown): { found: false } | { found: true; va
   return { found: true, value };
 }
 
-function completedFidelityCall(messages: NonNullable<PiSessionPort["messages"]>, name: string) {
+function completedFidelityCall(messages: NonNullable<ExecutionSession["messages"]>, name: string) {
   const receipts: { index: number; id: string }[] = [];
   for (const [index, message] of messages.entries()) {
     if (message.role !== "toolResult" || message.toolName !== name || message.isError !== false
@@ -340,7 +340,7 @@ export function diagnoseStoredFidelityReport(context: unknown, { contextHash, ve
   return diagnoseRequirementFidelitySubmission(context, { contextHash, verdict, checks, restrictions }, { canonical: true, schemaHash });
 }
 
-export async function verifyRequirementFidelity({ context, sessionFactory = createPiSession, config, cwd, dataDir, charge, signal,
+export async function verifyRequirementFidelity({ context, sessionFactory = createExecutionSession, config, cwd, dataDir, charge, signal,
   sessionStorage, progress, onProgress, historyUnavailable = false, meterRequests = true }: FidelityOptions) {
   signal?.throwIfAborted();
   const contract = fidelitySubmissionContract(context, { schemaHash: progress?.schemaHash }), { current, contextHash, schema, schemaHash, normalize, contextVersion } = contract;
@@ -411,7 +411,7 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
       ...(meterRequests ? {} : { remainingModelCalls: Math.max(0, 2 - calls) }) };
   };
   const feedbackResult = (feedback: FidelityFeedback) => ({ content: [{ type: "text" as const, text: JSON.stringify(feedbackPayload(feedback)) }], details: {} });
-  const account = async (event: Partial<Parameters<NonNullable<PiSessionOptions["onModelCall"]>>[0]> = {}) => {
+  const account = async (event: Partial<Parameters<NonNullable<ExecutionOptions["onModelCall"]>>[0]> = {}) => {
     signal?.throwIfAborted();
     if (stalled()) { stopReason = "review_repair_stalled"; throw new InputError("范围复核连续三次提交因同一问题被退回"); }
     if ((event.retryAttempt ?? 0) > 0) return;
@@ -491,7 +491,7 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
 
         + "\n" + MODEL_CONTEXT_INSTRUCTIONS
         + "\n" + ARCHITECTURE_ID_READ_RULE
-        + "\n" + renderPiSubmissionContract({ role: "requirement-fidelity", submitName: tool.name, tools, structuredResponse: true }),
+        + "\n" + renderSubmissionContract({ role: "requirement-fidelity", submitName: tool.name, tools, structuredResponse: true }),
       rawInputValidators: Object.fromEntries(tools.map(currentTool => [currentTool.name, async ({ args, toolCallId }: { args: unknown; toolCallId: string }) => {
         if (stalled()) throw new InputError("范围复核连续三次因同一问题提交失败");
         const formal = currentTool === tool;
@@ -577,7 +577,7 @@ export async function verifyRequirementFidelity({ context, sessionFactory = crea
         throw new InputError("范围复核响应被截断");
       }
       if (modelFailed || ["error", "aborted"].includes(last?.role === "assistant" ? last.stopReason! : "")) { stopReason = "model_error"; throw new InputError("范围复核模型响应失败"); }
-      const structured = !result && !incomplete ? readPiStructuredSubmission(last, { tools: [tool] }) : null;
+      const structured = !result && !incomplete ? readStructuredSubmission(last, { tools: [tool] }) : null;
       if (structured) {
         try { await structured.tool.execute(`structured_fidelity_${prompt}`, structured.args); }
         catch (error) { signal?.throwIfAborted(); if (!(error instanceof InputError)) throw error; }

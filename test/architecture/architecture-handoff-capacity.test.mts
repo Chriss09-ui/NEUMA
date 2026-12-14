@@ -4,8 +4,8 @@ import type { ModelConfig } from "../../src/contracts/model.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { PiSessionPort } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
+import type { ExecutionSession } from "../../src/runtime/execution-port.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -16,7 +16,6 @@ import { requirementItems, designSubmissionSchema, validateDesign, designHash } 
 import { architectureToolValidation, diagnoseArchitectureReferences } from "../../src/architecture/architecture-tool-diagnostics.mjs";
 import { diagnoseRequirementFidelitySubmission, verifyRequirementFidelity } from "../../src/architecture/requirement-fidelity.mjs";
 import { validDraft, validDesign } from "../helpers/architecture.mjs";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { RequirementItem } from "../../src/contracts/architecture.mjs";
 
 const ajv = new Ajv({ strict: false, allErrors: true, coerceTypes: false });
@@ -182,8 +181,8 @@ test("已核实模型的范围复核请求该模型最高输出，未知模型�
     contextWindow: 131072, maxOutputTokens: 8192, reasoning: false, input: ["text"], compat: {} };
   let requested = 0;
   await assert.rejects(verifyRequirementFidelity({ context, config, cwd: "/tmp", dataDir: "/tmp", sessionFactory: async (options) => {
-    assert.equal(options.maxOutputTokens, 8192); let notify: ((event: AgentSessionEvent) => void)|((arg0: { type: string; message: { role: string; stopReason: string; content: never[]; }; }) => void);
-    return { modelCallAccounting: true, dispose() {}, subscribe(listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { notify = listener; return () => {}; }, async prompt() {
+    assert.equal(options.maxOutputTokens, 8192); let notify: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0];
+    return { modelCallAccounting: true, dispose() {}, subscribe(listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]) { notify = listener; return () => {}; }, async prompt() {
       await callFixture(options.onModelCall!, options, []); requested++; callFixture(notify, undefined, [{ type: "message_end",
         message: { role: "assistant", stopReason: "length", content: [], usage: { output: 8132, reasoning: 7400 } } }]);
     } };

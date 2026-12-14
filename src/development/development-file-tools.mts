@@ -3,7 +3,7 @@ import type { UnknownRecord } from "../contracts/json.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { validateCodePath } from "./development-workspace.mjs";
-import { restrictedNativeFileTools as nativeFileTools } from "../runtime/pi-file-tools.mjs";
+import { restrictedNativeFileTools as nativeFileTools } from "../runtime/file-tools.mjs";
 export const restrictedNativeFileTools = (options: Omit<Parameters<typeof nativeFileTools>[0], "validatePath"> & { validatePath?: (path: unknown) => string }) =>
   nativeFileTools({ ...options, validatePath: options.validatePath ?? validateCodePath });
 
@@ -33,6 +33,6 @@ export async function createDevelopmentFileTools(workspace: Pick<DevelopmentWork
     },
     writeFile: async (path, content, { signal: toolSignal }) => { await invoke("write_code_file", { path, content }, toolSignal); },
   });
-  // Character paging remains available when Pi's line-based reader meets an oversized line.
+  // The host's character paging remains available for lines that exceed the byte limit.
   return [...native, ...(await workspace.tools(agentId, runId, { readOnly: true, signal }))];
 }

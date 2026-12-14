@@ -2,7 +2,7 @@ import { fixtureMaterialSources } from "../helpers/model-context.mjs";
 import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
 import { callFixture, recordArray } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
@@ -17,8 +17,8 @@ import { verifyArchitectureHandoff } from "../../src/architecture/architecture-h
 import { handoffChecker } from "../helpers/handoff.mjs";
 import { validDraft, validDesign } from "../helpers/architecture.mjs";
 import { fixtureChatRequest, fixtureRequirements, fixtureText as modelText } from "../helpers/http-model.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
-import type { PiSessionOptions,RegisteredTool, VerificationSessionFactory } from "../../src/runtime/pi-port.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
+import type { ExecutionOptions,RegisteredTool, VerificationSessionFactory } from "../../src/runtime/execution-port.mjs";
 
 const requirements = [{ id: "extension", text: "扩展名1至16字符，包含点并转小写。" }];
 const proposal = () => ({ id: "allowed_characters", question: "是否只允许点和英文字母？", impact: "决定允许字符", requirementIds: ["extension"],
@@ -27,7 +27,7 @@ const parameters = { type: "object", additionalProperties: false, required: ["do
 
 for (const wrapped of [false, true]) test(`返需复核完整JSON${wrapped ? "终止封装" : "参数正文"}首轮通过同一提交校验`, async () => {
   const prompts: ((unknown))[] = [];
-  const sessionFactory = async (options: PiSessionOptions) => {
+  const sessionFactory = async (options: ExecutionOptions) => {
     assert.deepEqual(options.customTools!.map((tool) => tool.name), ["submit_handoff_necessity", "read_model_context"]);
     assert.match(options.systemPrompt!, /role=handoff-verifier，submitName=submit_handoff_necessity/u);
     assert.match(options.systemPrompt!, /技术问题一律不得判user_choice/);
@@ -49,8 +49,8 @@ for (const wrapped of [false, true]) test(`返需复核完整JSON${wrapped ? "�
   assert.equal((await run()).modelCalls, 1); assert.equal(prompts.length, 1);
 });
 
-async function fixture(t: test.TestContext, script: (input: { payload: unknown; options: PiSessionOptions; tools: ReturnType<typeof fixtureTools>; aborted: boolean }) => unknown | Promise<unknown>, classification = "candidate_design_issue", checker?: VerificationSessionFactory) {
-  const root = await mkdtemp(join(tmpdir(), "neuma-handoff-guard-")), main: ({ "options": (PiSessionOptions); "tools": (Record<string, import("../helpers/m7-test-boundaries.mjs").FixtureTool>); "aborted": (boolean); })[] = [];
+async function fixture(t: test.TestContext, script: (input: { payload: unknown; options: ExecutionOptions; tools: ReturnType<typeof fixtureTools>; aborted: boolean }) => unknown | Promise<unknown>, classification = "candidate_design_issue", checker?: VerificationSessionFactory) {
+  const root = await mkdtemp(join(tmpdir(), "neuma-handoff-guard-")), main: ({ "options": (ExecutionOptions); "tools": (Record<string, import("../helpers/m7-test-boundaries.mjs").FixtureTool>); "aborted": (boolean); })[] = [];
   const designer = new ArchitectureDesigner({ config: {}, cwd: root, dataDir: root, handoffSessionFactory: checker ?? handoffChecker(classification),
     sessionFactory: async (options) => {
       const tools = fixtureTools(options.customTools!);
@@ -122,7 +122,7 @@ test("必要性模型失败与伪造引用都不能生成needs_input", async (t)
 
 test("独立复核保留完整确认证据，取消仍传播原cancelled原因", async (t) => {
   const controller = new AbortController(); let entered = false;
-  const f = await fixture(t, async ({ tools }) => tools.request_requirements!.execute("handoff", { issues: [proposal()] }), "user_choice", async (options: PiSessionOptions) => ({
+  const f = await fixture(t, async ({ tools }) => tools.request_requirements!.execute("handoff", { issues: [proposal()] }), "user_choice", async (options: ExecutionOptions) => ({
     modelCallAccounting: true, setAutoCompactionEnabled() {}, dispose() {}, async abort() {},
     async prompt(text: string) { await options.onModelCall!({}); const payload = JSON.parse(String(text)); entered = true;
       assert.equal(payload.confirmedRequirementContext.sourceQuotes[0].quote, "已给出的原始范围"); controller.abort(); },
@@ -133,7 +133,7 @@ test("独立复核保留完整确认证据，取消仍传播原cancelled原因",
   assert.equal(entered, true);
 });
 
-test("真实Pi主会话返需先触发独立检查，被认定候选新增限制后当轮改设计", async (t) => {
+test("NEUMA 运行时主会话返需先触发独立检查，被认定候选新增限制后当轮改设计", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-handoff-pi-")), requests: (("checker" | "main"))[] = [];
   let alwaysInvalid = false;
   const server = createServer(async (request, response) => {
@@ -200,7 +200,7 @@ for (const failBudgetSave of [false, true]) test(`正式主独评返需复核${f
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const config = { llmConfigured: true, chatUrl: `http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" };
-  const nativeSession = async (options: PiSessionOptions) => { const session = await createPiSession(options); session.setAutoRetryEnabled(false); return session; };
+  const nativeSession = async (options: ExecutionOptions) => { const session = await createExecutionSession(options); session.setAutoRetryEnabled(false); return session; };
   designer = new ArchitectureDesigner({ config, cwd: root, dataDir: join(root, "data"), handoffSessionFactory: nativeSession,
     sessionFactory: async (options) => {
       const submit = fixtureTools(options.customTools).submit_architecture;

@@ -33,15 +33,14 @@ const normalEdges = [
   edge("scripts/resume-development-service.mts", "src/server.mts"),
   edge("scripts/run-tests.mts", "scripts/build.mjs"),
 ];
-const normalNonLiteral: [string, number][] = [["src/runtime/model-profile.mts", 1], ["src/runtime/pi-runtime.mts", 4],
-  ["src/services/node-service-worker.mts", 2], ["scripts/build-core.mts", 2], ["scripts/smoke-package.mts", 1], ["scripts/hygiene-graph.mts", 2]];
+const normalNonLiteral: [string, number][] = [["src/services/node-service-worker.mts", 2], ["scripts/build-core.mts", 2], ["scripts/smoke-package.mts", 1], ["scripts/hygiene-graph.mts", 2]];
 
 test("登记后的依赖结构通过全部规则", () => {
   assert.deepEqual(checkGraphRules(graphFrom(normalEdges, { nonLiteral: normalNonLiteral })).violations, []);
 });
 
-test("业务不能重新导入SDK类型或原生会话管理器", () => {
-  const graph = graphFrom([...normalEdges, edge("src/main/main-agent.mts", "src/runtime/pi-session-state.mts")], { nonLiteral: normalNonLiteral });
+test("业务不能重新导入SDK类型或底层模型适配器", () => {
+  const graph = graphFrom([...normalEdges, edge("src/main/main-agent.mts", "src/runtime/model-adapter.mts")], { nonLiteral: normalNonLiteral });
   graph.externalImports = [{ source: "src/development/development.mts", target: "@earendil-works/pi-coding-agent", specifier: "@earendil-works/pi-coding-agent", line: 1, category: "type" }];
   const failures = checkGraphRules(graph).violations;
   assert.equal(failures.filter(failure => failure.rule === "依赖/运行接口").length, 2);
@@ -83,8 +82,8 @@ test("未登记运行时环被报告，登记环与入口/跨域例外失效时�
 test("非字面量动态导入按文件计数核对，未登记或数量变化都会失败", () => {
   const unknown = checkGraphRules(graphFrom(normalEdges, { nonLiteral: [...normalNonLiteral, ["src/agents/agent-prototype.mts", 1]] })).violations;
   assert.ok(unknown.some((violation) => violation.file === "src/agents/agent-prototype.mts" && violation.rule === "依赖/动态导入"));
-  const changed = checkGraphRules(graphFrom(normalEdges, { nonLiteral: normalNonLiteral.map(([file, count]) => [file, file === "src/runtime/pi-runtime.mts" ? 3 : count] as [string, number]) })).violations;
-  assert.ok(changed.some((violation) => violation.file === "src/runtime/pi-runtime.mts" && violation.rule === "依赖/动态导入"));
+  const changed = checkGraphRules(graphFrom(normalEdges, { nonLiteral: normalNonLiteral.map(([file, count]) => [file, file === "scripts/build-core.mts" ? 3 : count] as [string, number]) })).violations;
+  assert.ok(changed.some((violation) => violation.file === "scripts/build-core.mts" && violation.rule === "依赖/动态导入"));
 });
 
 test("TS 解析区分运行时、类型导入、字面量与非字面量动态导入", async (t) => {

@@ -1,7 +1,7 @@
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { fixtureDeferred, callFixture } from "../helpers/m7-test-boundaries.mjs";
 import type { FixtureTool } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionPort, SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionSession, SessionMessage } from "../../src/runtime/execution-port.mjs";
 import type { AgentDefinition } from "../../src/agents/prototype-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -38,14 +38,14 @@ function rejectedReview(hash: string) {
   return review;
 }
 
-interface ArchitectureFixtureRecord { role: string; options: PiSessionOptions; tools: Record<string, FixtureTool>; prompts: string[]; aborted: boolean; disposed: boolean; release?: (() => void) | undefined; session?: PiSessionPort }
+interface ArchitectureFixtureRecord { role: string; options: ExecutionOptions; tools: Record<string, FixtureTool>; prompts: string[]; aborted: boolean; disposed: boolean; release?: (() => void) | undefined; session?: ExecutionSession }
 interface ArchitectureFixtureScript {
   before?: (record: ArchitectureFixtureRecord, payload: unknown) => unknown | Promise<unknown>;
   design?: (payload: { requirements: readonly RequirementItem[] }) => unknown | Promise<unknown>;
   review?: (payload: { candidateHash: string }) => unknown | Promise<unknown>;
 }
 function fakeSessions(records: ArchitectureFixtureRecord[], script: ArchitectureFixtureScript) {
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools);
     const role = tools.submit_architecture ? "designer" : tools.submit_architecture_review ? "reviewer" : "runtime";
     const record: ArchitectureFixtureRecord = { role, options, tools, prompts: [], aborted: false, disposed: false };

@@ -35,7 +35,7 @@ import { getProviderConfig, makeProviders } from "./requirements/providers.mjs";
 import { createRequirementSystemVerifier } from "./agents/requirement-verification.mjs";
 import { ProjectManager } from "./projects/projects.mjs";
 import { createProjectFolderPicker } from "./projects/project-folder-picker.mjs";
-import { PiProjectAgent, createProjectAnalyzer } from "./runtime/pi-runtime.mjs";
+import { ProjectAgent, createProjectAnalyzer } from "./projects/project-agent.mjs";
 import { PrototypeAgents } from "./agents/agent-prototype.mjs";
 import { configEnv, settingsUpdates, settingsView, writeEnvFile } from "./settings.mjs";
 import { testAgentModelConnection, testJevConnection, testModelConnection } from "./model-connection.mjs";
@@ -303,7 +303,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   modelConnectionTester = testModelConnection,
   agentModelConnectionTester = testAgentModelConnection,
   jevConnectionTester = testJevConnection,
-  projectAgent = new PiProjectAgent({ config, manager: projects, cwd, dataDir }),
+  projectAgent = new ProjectAgent({ config, manager: projects, cwd, dataDir }),
   prototypeAgents = new PrototypeAgents({ config, cwd, dataDir, enforceRequirementConfirmation: true }),
   requirementSessions: injectedRequirementSessions,
   collaboration: injectedCollaboration, mainAgent: injectedMainAgent }: RequestHandlerOptions = {}): RequestHandler {
@@ -373,13 +373,14 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
         }
       }
       if (request.method === "GET" && path === "/api/health") {
+        const runtime = { engine: "neuma", configured: config.llmConfigured };
         return sendJson(response, state === "ready" ? 200 : 503, {
           ok: state === "ready", version: APP_VERSION, state, instanceId,
           llmConfigured: config.llmConfigured,
           jevConfigured: config.jevConfigured,
           jevModel: config.jevModel,
           experimental: true,
-          pi: { engine: "pi", configured: config.llmConfigured },
+          runtime, pi: runtime, // Compatibility key for installed clients that still read pi.configured.
         });
       }
       await handler.ready;

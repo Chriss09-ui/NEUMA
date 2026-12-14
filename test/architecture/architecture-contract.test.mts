@@ -74,7 +74,7 @@ test("新候选的提交工具完整公布v3必填字段和正式需求引用，
   assert.equal(legacy(design()), true);
 });
 
-test("v3通用连接的自由接口schema与参数映射可同时通过SDK和架构校验", () => {
+test("v3 通用连接的自定义接口和参数映射可同时通过 JSON Schema 和架构校验", () => {
   const connection = { id: "service", purpose: "business", required: false, description: "已授权检索接口", protocol: "http",
     configFields: [{ key: "collection", label: "资料库", type: "select", required: true,
       options: [{ value: "docs", label: "文档" }] }], operations: [{ id: "search", method: "POST", path: "/search", readOnly: true,

@@ -1,6 +1,6 @@
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureDeferred } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
@@ -23,7 +23,7 @@ const result = { proposal: "保留原单位并逐项核对。", interfaces: "沿
 async function fixture(t: test.TestContext, { hold = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-module-recovery-")), controller = new AbortController(), entered = deferred(), release = deferred();
   const definition = { id: "module_recovery", name: "模块断点", fingerprint: "same-requirement", draft: validDraft() }, calls: ({ "role": (string); "question"?: (unknown); })[] = [];
-  const factory = async (options: PiSessionOptions) => {
+  const factory = async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools);
     return { messages: [] as SessionMessage[], modelCallAccounting: true, subscribe: () => () => {}, dispose() {}, async abort() {}, async prompt(text: string) {
       await options.onModelCall!({}); const payload = JSON.parse(String(text));

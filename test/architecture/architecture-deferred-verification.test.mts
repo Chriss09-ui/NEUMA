@@ -4,7 +4,7 @@ import type { RequirementDraft, RequirementIssue, SystemCheck } from "../../src/
 import type { CandidateDraft } from "../../src/contracts/architecture-stages.mjs";
 interface SessionScript { change?(value: CandidateDraft, payload: Record<string, unknown>): void; review?(value: ReturnType<typeof review>, payload: Record<string, unknown>): void }
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
@@ -65,7 +65,7 @@ function review(hash: string, candidate: Parameters<typeof passingReview>[1]) {
 }
 function sessions(script: SessionScript = {}) {
   const candidates = new Map<unknown, CandidateDraft>();
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools), storage = options.sessionStorage;
     return { messages: [], modelCallAccounting: true,
       ...(storage ? { sessionFile: join(storage.directory, storage.file ?? `${objectFields(storage.binding).key}-${objectFields(storage.binding).generation}.jsonl`) } : {}),

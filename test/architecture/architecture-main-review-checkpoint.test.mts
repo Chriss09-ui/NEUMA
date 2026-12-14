@@ -2,7 +2,7 @@ import { architectureReviewEvidenceContext } from "../../src/architecture/archit
 import { readArchitectureRejectedFidelityReference } from "../../src/architecture/architecture-fidelity-rejected-reference.mjs";
 import { callFixture, recordArray, fixtureToolAt } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureString } from "../helpers/http-model.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 interface CheckpointPayload extends Record<string, unknown> {
   requirements?: RequirementItem[]; candidateHash?: string; design?: Parameters<typeof passingReview>[1]; priorFindings?: Parameters<typeof passingReview>[2];
   reviewEvidenceIndex?: { acceptanceScope: { acceptanceId: string; adapterRulePaths: string[] }[] };
@@ -25,13 +25,13 @@ import { designHash } from "../../src/architecture/architecture-contract.mjs";
 import { createMainReviewCheckpoint, readMainReviewCheckpoint } from "../../src/architecture/architecture-main-review-checkpoint.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { fidelityResult } from "../helpers/fidelity.mjs";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { openExecutionHistory } from "../../src/runtime/execution-history.mjs";
 import { createReviewTaskCheckpoint } from "../../src/runtime/repair-scheduler.mjs";
 import { designSubmissionCounts, readDesignSubmissionPolicy } from "../../src/architecture/architecture-design-rejections.mjs";
 import { architectureStageSubmission, createArchitectureStageSessionFactory } from "../helpers/architecture-stages.mjs";
 import type { RequirementItem } from "../../src/contracts/architecture.mjs";
 import type { StoredArchitectureRecord } from "../../src/architecture/architecture-controller-port.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 
 function assertRevisionBase(payload: CheckpointPayload, original: StoredArchitectureRecord|null) {
   assert.equal(payload.baseHash, designHash(payload.baseCandidate));
@@ -96,7 +96,7 @@ async function fixture(t: test.TestContext) {
         throw new Error("synthetic interruption before revised stage submission");
     },
   });
-  const sessionFactory = async (options: PiSessionOptions) => {
+  const sessionFactory = async (options: ExecutionOptions) => {
     if ((state.moduleTextRejection || state.moduleMalformedText) && objectFields(options.sessionStorage?.binding).stage === "module") {
       const messages: SessionMessage[] = [];
       let payload: CheckpointPayload;
@@ -137,9 +137,9 @@ async function fixture(t: test.TestContext) {
     } };
     return session;
   };
-  const fidelitySessionFactory = async (options: PiSessionOptions) => {
-    const native = SessionManager.open(join(options.sessionStorage!.directory, options.sessionStorage!.file!), options.sessionStorage!.directory);
-    const messages: SessionMessage[] = native.buildSessionContext().messages;
+  const fidelitySessionFactory = async (options: ExecutionOptions) => {
+    const native = await openExecutionHistory({ cwd: options.cwd, storage: options.sessionStorage! });
+    const messages: SessionMessage[] = native.messages();
     const source = messages.filter((message) => message.role === "user").map((message) => {
       try { return JSON.parse(typeof message.content === "string" ? message.content : toolText(message)); } catch { return null; }
     }).find((payload) => payload?.requirements);

@@ -46,7 +46,7 @@ async function pageFixture(f: Awaited<ReturnType<typeof startDashboardApplicatio
     close: async () => { releaseApplicationContext(DASHBOARD_AGENT_ID, instance.instanceId); await f.api(`${f.route}/application/close`, { method: "POST", body: { instanceId: instance.instanceId } }); } };
 }
 
-// The model is a local substitute; architecture, development, Pi, OS-isolated
+// The model is a local substitute; architecture, development, the runtime, OS-isolated
 // actions, HTTP and the generated page's update/state code execute for real.
 test("通用看板通过真实交付和聊天动作更新页面，恢复草稿并拒绝旧筛选结果", { timeout: 45000 }, async (t) => {
   let f;

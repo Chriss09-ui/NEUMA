@@ -3,7 +3,7 @@ import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createModelContextReader, modelContextPacket } from "../../src/runtime/model-context.mjs";
-import type { NeumaTool } from "../../src/runtime/pi-port.mjs";
+import type { NeumaTool } from "../../src/runtime/execution-port.mjs";
 import { toolInputValidation } from "../../src/runtime/tool-input-diagnostics.mjs";
 
 const read = async (tool: NeumaTool, requests: { section: string; pointer?: string; limit?: number; offset?: number; expectedHash?: unknown; cursor?: string }[], signal?: AbortSignal) => JSON.parse(String(toolText((await tool.execute("read", { requests }, signal))))).results;

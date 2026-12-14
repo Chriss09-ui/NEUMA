@@ -1,9 +1,9 @@
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { checkedGroupRecord } from "../../src/collaboration/group-record.mjs";
 import { fixtureDeferred } from "../helpers/m7-test-boundaries.mjs";
 import type { CollaborationOptions } from "../../src/agents/prototype-port.mjs";
-import type { NeumaTool, Progress } from "../../src/runtime/pi-port.mjs";
+import type { NeumaTool, Progress } from "../../src/runtime/execution-port.mjs";
 import type { MemberCard, GroupChild, GroupMessage, CollaborationLimits } from "../../src/contracts/collaboration.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";

@@ -3,7 +3,7 @@ import { recordArray, fixtureText } from "../helpers/m7-test-boundaries.mjs";
 import type { ModelConfig } from "../../src/contracts/model.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -13,9 +13,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { validDraft, validDesign } from "../helpers/architecture.mjs";
-import type { NeumaPiSession } from "../../src/runtime/pi-port.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 import type { UnknownRecord } from "../../src/contracts/json.mjs";
 
 const assignments = [
@@ -26,7 +26,7 @@ const moduleResult = { proposal: "保留原单位并逐项核对。", interfaces
 const text = (content: unknown) => typeof content === "string" ? content : recordArray(content).filter((entry) => entry.type === "text").map((entry) => fixtureText(entry.text)).join("\n");
 
 async function fixture(t: test.TestContext, { parallel = false, cancel = false, usage = true, guard = false, childGuard = false, loop = false, queued = null as string | null } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "neuma-module-output-limit-")), requests: FixtureModelRequest[] = [], sessions: ((NeumaPiSession))[] = [], progress: ({  })[] = [], controller = new AbortController();
+  const root = await mkdtemp(join(tmpdir(), "neuma-module-output-limit-")), requests: FixtureModelRequest[] = [], sessions: ((RuntimeSession))[] = [], progress: ({  })[] = [], controller = new AbortController();
   const model = createServer(async (request, response) => {
     try {
       const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
@@ -74,7 +74,7 @@ async function fixture(t: test.TestContext, { parallel = false, cancel = false, 
     compat: { maxTokensField: "max_completion_tokens", thinkingFormat: "zai", supportsReasoningEffort: true } } };
   const designer = new ArchitectureDesigner({ config, cwd: root, dataDir: join(root, "data"), sessionFactory: async (options) => {
     let calls = 0;
-    const session = await createPiSession({ ...options, onModelCall: async event => {
+    const session = await createExecutionSession({ ...options, onModelCall: async event => {
       if (guard && options.customTools!.some(tool => tool.name === "delegate_module") && calls > 0
         || childGuard && options.customTools!.some(tool => tool.name === "submit_module_design")) throw Object.assign(new Error("fixture-private-guard-message"), {
         requestAdmission: { source: "real_test_guard", reason: "request_limit", used: 2, limit: 2 } });
@@ -93,7 +93,7 @@ async function fixture(t: test.TestContext, { parallel = false, cancel = false, 
     run: () => designer.design(definition, { signal: controller.signal, onProgress: event => progress.push(event) }) };
 }
 
-for (const parallel of [false, true]) test(`原生Pi子模块thinking-only达到length即阻断且不追加请求（并行=${parallel}）`, { timeout: 20000 }, async t => {
+for (const parallel of [false, true]) test(`运行时子模块thinking-only达到length即阻断且不追加请求（并行=${parallel}）`, { timeout: 20000 }, async t => {
   const f = await fixture(t, { parallel }); let diagnostic;
   await assert.rejects(f.run(), (error: TestFailure) => {
     diagnostic = error.diagnostic;
@@ -150,7 +150,7 @@ test("子length之后测试护栏拒发下一请求，保留原子原因并单�
   assert.doesNotMatch(JSON.stringify(diagnostic), /fixture-private-guard-message|api_error|unknown_tool_error/u);
 });
 
-test("原生Pi产品原五轮限制保留turn_limit主因，拒发证据单列且不执行第六个请求", { timeout: 20000 }, async t => {
+test("运行时产品原五轮限制保留turn_limit主因，拒发证据单列且不执行第六个请求", { timeout: 20000 }, async t => {
   const f = await fixture(t, { loop: true }); let diagnostic;
   await assert.rejects(f.runRole(), (error: TestFailure) => { diagnostic = error.diagnostic; return diagnostic!.reason === "turn_limit"; });
   assert.equal(f.requests.length, 5); assert.equal(diagnostic!.modelCalls!, 5);

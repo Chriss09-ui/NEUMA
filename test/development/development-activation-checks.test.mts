@@ -20,7 +20,7 @@ import { diagnosePlanningPlan } from "../../src/development/development-plan-dia
 import { DevelopmentArtifacts } from "../../src/development/development-artifacts.mjs";
 import { submissionIssues } from "../../src/development/development-diagnostics.mjs";
 import { DevelopmentController } from "../../src/development/development.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import type { PathLike } from "fs";
 import type { DevelopmentHandle } from "../../src/development/development-controller-types.mjs";
 
@@ -371,7 +371,7 @@ test("独立激活用例材料按索引分组保存、全局查重、完整诊�
     changes: [{ op: "remove", id: "activation_valid" }] }), /冻结/u);
 });
 
-test("真实Pi正式提交收到完整有界台账及材料定位，按同hash续页修正后仍走原完整校验", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时正式提交收到完整有界台账及材料定位，按同hash续页修正后仍走原完整校验", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-plan-ledger-sdk-")), { architecture, plan } = dedicatedFixture();
   const dataDir = join(root, "data");
   const good = Array.from({ length: 42 }, (_, index) => ({ ...structuredClone(plan.activationCases[0])!, id: `activation_${index}` }));
@@ -425,7 +425,7 @@ test("真实Pi正式提交收到完整有界台账及材料定位，按同hash�
   });
   const controllerOptions = { cwd: root, dataDir, config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions` },
-    sessionFactory: async (options: Parameters<typeof createPiSession>[0]) => { const session = await createPiSession(options); session.setAutoRetryEnabled(false); return session; } };
+    sessionFactory: async (options: Parameters<typeof createExecutionSession>[0]) => { const session = await createExecutionSession(options); session.setAutoRetryEnabled(false); return session; } };
   Reflect.set(controllerOptions, "store", { save: async (value: { revision: number; [key: string]: unknown }) => ({ ...value, revision: value.revision + 1, updatedAt: "fixture" }) });
   controller = new DevelopmentController(controllerOptions);
   const record = { id: "dev_ledger", agentId: "ledger", architecture, architectureRef: { version: 1, candidateHash: hashValue(architecture.design) },

@@ -5,12 +5,11 @@ import assert from "node:assert/strict";
 import { appendFile, link, mkdtemp, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import * as sdk from "@earendil-works/pi-coding-agent";
 import { AgentStorage } from "../../src/agents/agent-storage.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { developmentSessionBinding, projectDevelopmentPlanningToolFailures, readDevelopmentPlanningToolFailures,
   validatedDevelopmentPlanningToolFailures, PLANNING_TOOL_FAILURE_MAX_BYTES } from "../../src/development/development-sessions.mjs";
-import { piSessionManager, readPiBoundSession, PI_READ_ONLY_SESSION_MAX_BYTES } from "../../src/runtime/pi-session-state.mjs";
+import { openExecutionHistory, readExecutionHistory, READ_ONLY_SESSION_MAX_BYTES } from "../../src/runtime/execution-history.mjs";
 import { developmentRevisionReference, developmentRevisionContext, developmentRevisionReadTool,
   DEVELOPMENT_REVISION_MAX_BYTES } from "../../src/architecture/architecture-development-revision.mjs";
 
@@ -42,12 +41,12 @@ async function fixture(t: test.TestContext) {
   const binding = developmentSessionBinding(record, "planner", { previousPlanHash: null }), key = hashValue(binding);
   const directory = await storage.directory(record.agentId, `development/sessions/${record.id}/${key}`, { create: true });
   const cwd = await storage.directory(record.agentId, `development/workspaces/${record.id}/code`, { create: true });
-  const native = await piSessionManager(sdk, { cwd, storage: { directory, binding } });
-  native.manager.appendMessage({ role: "user", content: "仅合成本地会话", timestamp: 0 });
-  record.sessions[key] = { bindingHash: key, role: "planner", file: basename(native.manager.getSessionFile()!), turns: 2 };
+  const native = await openExecutionHistory({ cwd, storage: { directory, binding } });
+  native.appendMessage({ role: "user", content: "仅合成本地会话", timestamp: 0 });
+  record.sessions[key] = { bindingHash: key, role: "planner", file: basename(native.file!), turns: 2 };
   const options = { cwd, storage: { directory, binding, file: record.sessions[key].file } };
   const file = join(directory, options.storage.file);
-  const add = (callId: string, issues?: Parameters<typeof reply>[1]) => { callFixture(native.manager.appendMessage, native.manager, [assistant(callId)]); return callFixture(native.manager.appendMessage, native.manager, [reply(callId, issues)]); };
+  const add = (callId: string, issues?: Parameters<typeof reply>[1]) => { callFixture(native.appendMessage, native, [assistant(callId)]); return callFixture(native.appendMessage, native, [reply(callId, issues)]); };
   return { root, storage, record, binding, key, native, cwd, directory, options, file, add };
 }
 
@@ -68,8 +67,8 @@ test("原生只读提取绑定planner失败，保留公开字节诊断与精确�
 });
 
 test("只采用当前原生分支最近四条失败，兄弟分支不泄漏且完整计数遗漏", async (t) => {
-  const f = await fixture(t), root = f.native.manager.getLeafId();
-  f.add("sibling"); f.native.manager.branch(root!);
+  const f = await fixture(t), root = f.native.leafId;
+  f.add("sibling"); f.native.branch(root!);
   const entries = [];
   for (let index = 0; index < 6; index++) entries.push(f.add(`current-${index}`));
   const projection = await readDevelopmentPlanningToolFailures(f.storage, f.record); assert.ok("failures" in projection);
@@ -136,8 +135,8 @@ test("非固定失败、非error及非法JSON不被当作planning_case_invalid�
   }
 });
 
-test("只读入口拒绝旧头、错误cwd/绑定、重复ID、环断链及被native跳过的坏行，原文件不变", async (t) => {
-  const f = await fixture(t); f.add("validation"); const original = await readFile(f.file, "utf8"), entries = recordArray(sdk.parseSessionEntries(original));
+test("只读入口拒绝旧头、错误cwd/绑定、重复ID、环断链及坏行，原文件不变", async (t) => {
+  const f = await fixture(t); f.add("validation"); const original = await readFile(f.file, "utf8"), entries = recordArray(original.trim().split("\n").map(line => JSON.parse(line)));
   const variants: ((rows: Record<string, unknown>[]) => void)[] = [
     (rows) => { rows[0]!.version = Number(rows[0]!.version) - 1; },
     (rows) => { rows[0]!.cwd = join(f.root, "foreign"); },
@@ -152,10 +151,10 @@ test("只读入口拒绝旧头、错误cwd/绑定、重复ID、环断链及被na
   for (const mutate of variants) {
     const rows = structuredClone(entries); mutate(rows); const changed = rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
     await writeFile(f.file, changed);
-    await assert.rejects(readPiBoundSession(sdk, f.options)); assert.equal(await readFile(f.file, "utf8"), changed);
+    await assert.rejects(readExecutionHistory(f.options)); assert.equal(await readFile(f.file, "utf8"), changed);
   }
   const malformed = original + "not-json\n"; await writeFile(f.file, malformed);
-  await assert.rejects(readPiBoundSession(sdk, f.options), { reason: "session_file_invalid" });
+  await assert.rejects(readExecutionHistory(f.options), { reason: "session_file_invalid" });
   assert.equal(await readFile(f.file, "utf8"), malformed);
 });
 
@@ -165,11 +164,11 @@ test("缺失/链接/超限文件和陈旧摘要不可用，不创建替代会话
   assert.equal(objectFields(await readDevelopmentPlanningToolFailures(f.storage, f.record, { expectedSessionHash: initial.source!.sessionHash! })).reason, "session_changed");
   for (const [name, create] of [["linked.jsonl", () => symlink(f.file, join(f.directory, "linked.jsonl"))],
     ["hard.jsonl", () => link(f.file, join(f.directory, "hard.jsonl"))]] as const) {
-    await create!(); await assert.rejects(readPiBoundSession(sdk, { ...f.options, storage: { ...f.options.storage, file: name } }), { reason: "session_file_invalid" });
+    await create!(); await assert.rejects(readExecutionHistory({ ...f.options, storage: { ...f.options.storage, file: name } }), { reason: "session_file_invalid" });
     await rm(join(f.directory, name));
   }
-  await assert.rejects(readPiBoundSession(sdk, { ...f.options, storage: { ...f.options.storage, file: "../outside.jsonl" } }), { reason: "session_reference_invalid" });
-  await truncate(f.file, PI_READ_ONLY_SESSION_MAX_BYTES + 1);
+  await assert.rejects(readExecutionHistory({ ...f.options, storage: { ...f.options.storage, file: "../outside.jsonl" } }), { reason: "session_reference_invalid" });
+  await truncate(f.file, READ_ONLY_SESSION_MAX_BYTES + 1);
   assert.equal(objectFields(await readDevelopmentPlanningToolFailures(f.storage, f.record)).reason, "session_size_limit");
   await rm(f.file); assert.equal(objectFields(await readDevelopmentPlanningToolFailures(f.storage, f.record)).reason, "planner_session_missing");
   await assert.rejects(stat(f.file), { code: "ENOENT" });
@@ -179,7 +178,7 @@ test("缺失/链接/超限文件和陈旧摘要不可用，不创建替代会话
 
 test("投影64KiB严格计UTF8，源绑定篡改不可继承，全部记录仍适用512KiB额度", async (t) => {
   const f = await fixture(t); f.add("limits"); const projection = await readDevelopmentPlanningToolFailures(f.storage, f.record); assert.ok("failures" in projection);
-  const native = await readPiBoundSession(sdk, f.options), branch = native.manager.getBranch();
+  const native = await readExecutionHistory(f.options), branch = native.entries;
   const last = branch.at(-1), large = Array.from({ length: 30 }, () => ({ ...issue(), remedy: "中".repeat(1200) }));
   assert.ok(last && last.type === "message"); callFixture(Reflect.set, Reflect, [last, "message", reply("limits", large)]);
   assert.equal(objectFields(projectDevelopmentPlanningToolFailures({ getBranch: () => branch }, projection.source!)).reason, "planning_tool_failures_too_large");
@@ -218,10 +217,10 @@ test("首包按独立问题去重保留第4项关键反证，含验收引用和�
   const f = await fixture(t), cases = Array.from({ length: 4 }, (_, index) => ({ ...metadata,
     id: index === 3 ? metadata.id : `case_${index}`, acceptanceId: index === 3 ? metadata.acceptanceId : `acceptance_${index}` }));
   const proposal = assistant("four-issues"); proposal.content[1]!.arguments!.cases = cases;
-  callFixture(f.native.manager.appendMessage, f.native.manager, [proposal]);
+  callFixture(f.native.appendMessage, f.native, [proposal]);
   const issues = cases.map((item, index) => ({ ...issue(), source: { path: "cases/boundary.json", localIndex: index, caseId: item.id },
     path: `planningFiles.cases[${index}].kind`, remedy: index === 3 ? issue().remedy : `公开错误${index}` }));
-  callFixture(f.native.manager.appendMessage, f.native.manager, [reply("four-issues", issues)]);
+  callFixture(f.native.appendMessage, f.native, [reply("four-issues", issues)]);
   const projection = await readDevelopmentPlanningToolFailures(f.storage, f.record); assert.ok("failures" in projection);
   const summary = developmentRevisionContext(callFixture(developmentRevisionReference, undefined, [f.record, f.record.architecture, { planningToolFailures: projection }])).planningToolFailuresSummary;
   assert.equal(summary!.total, 4); assert.equal(summary!.retained, 4); assert.equal(summary!.omitted, 0);

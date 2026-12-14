@@ -1,5 +1,5 @@
-import { parseRuntimeSkill } from "../runtime/pi-skill-parser.mjs";
-import type { SkillSource, SkillSummary, SkillDiagnostic, SkillTrashRecord, SkillLocation } from "../contracts/skill.mjs";
+import { parseRuntimeSkill, type ParsedSkill } from "../runtime/skill-parser.mjs";
+import type { SkillSource, SkillSummary, SkillTrashRecord, SkillLocation } from "../contracts/skill.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { Stats } from "node:fs";
 import { objectFields, isRecord, isArray, errorField } from "../runtime/type-boundary.mjs";
@@ -11,14 +11,13 @@ function isTrashRecord(value: unknown): value is SkillTrashRecord {
 interface SkillOptions { signal?: AbortSignal | undefined; refresh?: boolean }
 interface SkillEntry extends SkillSummary { _content: string | null; _revision: string | null }
 interface SkillCatalog { entries: Map<string, SkillEntry>; sources: SkillSource[]; checkedAt: string; warnings: string[] }
-interface ParsedSkill { skill: { name: string; description: string; filePath: string; baseDir: string; sourceInfo: unknown } | null; diagnostics: SkillDiagnostic[] }
 type TreeEntry = { path: string; size: number } & ({ type: "link"; _target: string } | { type: "file"; _mode: number } | { type: "directory" | "other" });
 interface ImportInput { path?: unknown; targetId?: unknown; name?: unknown; revision?: unknown }
 interface RemovalInput { locationId?: unknown; action?: unknown; revision?: unknown; confirm?: unknown }
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rename, rm, rmdir, symlink } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { lstat, mkdir, open, readdir, readlink, realpath, rename, rm, rmdir, symlink } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { InputError } from "../requirements/core.mjs";
 
@@ -295,17 +294,6 @@ export class SkillManager {
     return [...found.values()];
   }
 
-  async _parse(buffer: Buffer, originalPath: string, signal?: AbortSignal): Promise<ParsedSkill> {
-    check(signal);
-    const temporary = await mkdtemp(join(tmpdir(), "neuma-skill-parse-"));
-    try {
-      const leaf = basename(dirname(originalPath)) || "skill";
-      const directory = join(temporary, leaf), file = join(directory, "SKILL.md");
-      await mkdir(directory, { mode: 0o700 }); await writeExclusive(file, buffer);
-      return await parseRuntimeSkill(temporary, file, originalPath, signal);
-    } finally { await rm(temporary, { recursive: true, force: true }); }
-  }
-
   async _scan({ signal }: SkillOptions = {}) {
     check(signal);
     const sources = await this._sources(signal), protectedRoots = await this._protected();
@@ -340,7 +328,7 @@ export class SkillManager {
             try {
               const data = await readBounded(canonicalFile, MAIN_LIMIT, { signal });
               content = data.buffer.toString("utf8"); revision = hash(data.buffer);
-              parsed = await this._parse(data.buffer, join(canonical, "SKILL.md"), signal);
+              parsed = parseRuntimeSkill(data.buffer, join(canonical, "SKILL.md"), signal);
             } catch (error) {
               check(signal); parsed.diagnostics.push(diagnostic(error instanceof InputError ? error.message : "SKILL.md 无法读取"));
             }
@@ -475,7 +463,7 @@ export class SkillManager {
       const normalized = content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
       if (/^---(?:\n|$)/.test(normalized) && !/\n---(?:\n|$)/.test(normalized.slice(3)))
         throw fail("SKILL.md 的 YAML 头部缺少结束分隔符");
-      const parsed = await this._parse(Buffer.from(content), item.filePath, signal);
+      const parsed = parseRuntimeSkill(Buffer.from(content), item.filePath, signal);
       if (!parsed.skill && parsed.diagnostics.length && !parsed.diagnostics.some((item) => item.message === "description is required"))
         throw fail("SKILL.md 的 YAML 格式无效，请修正后再保存");
       const path = await this._owned(item.filePath), current = await readBounded(path, MAIN_LIMIT, { singleLink: true, signal });
@@ -539,7 +527,7 @@ export class SkillManager {
     const skills = [], diagnostics = [];
     for (const file of tree.files.filter((item) => item.type === "file" && basename(item.path) === "SKILL.md")) {
       const original = join(source, file.path);
-      const parsed = await this._parse((await readBounded(original, MAIN_LIMIT, { signal })).buffer, original, signal);
+      const parsed = parseRuntimeSkill((await readBounded(original, MAIN_LIMIT, { signal })).buffer, original, signal);
       skills.push({ name: parsed.skill?.name || basename(dirname(original)), path: file.path });
       diagnostics.push(...parsed.diagnostics);
     }

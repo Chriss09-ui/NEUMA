@@ -7,10 +7,10 @@ interface VerificationOptions { sessionFactory?: VerificationSessionFactory; con
 type ConversationObservation = { message: string; reply: string; toolEvidence: JsonValue }
 import { Ajv } from "ajv";
 import { InputError } from "../requirements/core.mjs";
-import { createExecutionSession as createPiSession } from "../runtime/execution-runtime.mjs";
+import { createExecutionSession } from "../runtime/execution-runtime.mjs";
 import { knownModelLimits, reasoningModelOutputBudget } from "../runtime/model-limits.mjs";
 import { modelSubmissionTool } from "../runtime/model-submission-arguments.mjs";
-import { renderPiSubmissionContract, readPiStructuredSubmission } from "../runtime/pi-submission-contract.mjs";
+import { renderSubmissionContract, readStructuredSubmission } from "../runtime/submission-contract.mjs";
 import { acceptanceEvidenceHash, validateAcceptanceVerification } from "./acceptance-contract.mjs";
 
 const MAX_MODEL_CALLS = 3;
@@ -67,7 +67,7 @@ function resultFor({ acceptance, observation, observationHash, decisions, stopRe
     evidence: { schemaVersion: 1, observation, decisions, ...(stopReason ? { stopReason } : {}) } };
 }
 
-export async function verifyConversationTurn({ sessionFactory = createPiSession, config, cwd, dataDir, acceptance,
+export async function verifyConversationTurn({ sessionFactory = createExecutionSession, config, cwd, dataDir, acceptance,
   message, reply, toolEvidence = [], signal }: VerificationOptions) {
   signal?.throwIfAborted();
   if (typeof message !== "string" || typeof reply !== "string" || !Array.isArray(acceptance) || acceptance.length > 100
@@ -117,7 +117,7 @@ export async function verifyConversationTurn({ sessionFactory = createPiSession,
       decision = validateDecision(value); session?.setAutoCompactionEnabled?.(false);
       return { content: [{ type: "text", text: JSON.stringify({ submitted: true }) }], details: {}, terminate: true };
     } });
-  const rolePrompt = CONVERSATION_VERIFICATION_PROMPT + "\n" + renderPiSubmissionContract({ role: "conversation-verifier", submitName: tool.name, tools: [tool], structuredResponse: true });
+  const rolePrompt = CONVERSATION_VERIFICATION_PROMPT + "\n" + renderSubmissionContract({ role: "conversation-verifier", submitName: tool.name, tools: [tool], structuredResponse: true });
   if (prompt.length + rolePrompt.length > contextCharacters) return pending("observation_too_large");
   const abort = () => { try { Promise.resolve(session?.abort?.()).catch(() => {}); } catch { /* Cancellation still propagates through the caller signal. */ } };
   try {
@@ -138,7 +138,7 @@ export async function verifyConversationTurn({ sessionFactory = createPiSession,
       signal?.throwIfAborted();
       if (!decision) {
         const last = session.messages?.slice(messageCount).findLast((entry) => entry.role === "assistant");
-        const structured = readPiStructuredSubmission(last, { tools: [tool] });
+        const structured = readStructuredSubmission(last, { tools: [tool] });
         if (structured) {
           try { await structured.tool.execute(`structured_conversation_${prompts + 1}`, structured.args, signal); }
           catch (error) {

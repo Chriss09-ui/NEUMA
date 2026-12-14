@@ -1,6 +1,6 @@
 import type { ArchitectureBlueprint, ArchitectureModule, CandidateDraft } from "../../src/contracts/architecture-stages.mjs";
 import type { DesignCheckpoint, DesignStageRole, PipelineHandoff } from "../../src/architecture/architecture-design-pipeline.mjs";
-import type { SessionStorage } from "../../src/runtime/pi-port.mjs";
+import type { SessionStorage } from "../../src/runtime/execution-port.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";

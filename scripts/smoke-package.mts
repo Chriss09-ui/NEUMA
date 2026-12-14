@@ -5,7 +5,7 @@ import { objectFields } from "../src/runtime/type-boundary.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, lstat, mkdtemp, readFile, readdir, realpath, rm, symlink } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,10 +18,69 @@ if (!process.argv[2]) throw new Error("请提供 npm pack 实际生成的 tgz �
 const archive = resolve(process.argv[2]);
 const cleanInstall = process.argv[3] === "--install";
 if ((await lstat(archive)).size > 128 * 1024 * 1024) throw new Error("含验收浏览器的安装包超过 128 MiB 测试预算。");
-const temporary = await mkdtemp(join(tmpdir(), "neuma-packed-test-"));
+// npm compares file: paths literally. Use the same root for install and ls even when /var aliases /private/var.
+const temporary = await realpath(await mkdtemp(join(tmpdir(), "neuma-packed-test-")));
 let root = join(temporary, "package");
 const dataDir = join(temporary, "用户 数据");
 let child: ChildProcessByStdio<null, Readable, Readable> | null = null;
+
+function packagedModule(name: "runtime/execution-runtime"): Promise<typeof import("../src/runtime/execution-runtime.mjs")>;
+function packagedModule(name: "runtime/skill-parser"): Promise<typeof import("../src/runtime/skill-parser.mjs")>;
+function packagedModule(name: "verification/browser-page"): Promise<typeof import("../src/verification/browser-page.mjs")>;
+function packagedModule(name: string): Promise<unknown> {
+  return import(pathToFileURL(join(root, "src", name + ".mjs")).href);
+}
+
+async function verifyInstalledRuntime(prefix: string): Promise<void> {
+  const locked = objectFields(JSON.parse(await readFile(join(root, "npm-shrinkwrap.json"), "utf8")));
+  const tree = await execute("npm", ["ls", "--prefix", prefix, "--all", "--omit=dev", "--json", "--offline"], { cwd: prefix, capture: true });
+  for (const source of [Object.keys(objectFields(locked.packages)).join("\n"), tree])
+    assert.doesNotMatch(source, /@(?:earendil-works|mariozechner)\/pi-/, "安装包依赖中仍包含 Pi");
+
+  const { parseRuntimeSkill } = await packagedModule("runtime/skill-parser");
+  const file = join(temporary, "packed", "SKILL.md");
+  const parsed = parseRuntimeSkill(Buffer.from("---\nname: packed\ndescription: 读取材料\n---\n"), file);
+  assert.equal(parsed.skill?.filePath, file);
+  assert.equal(parsed.skill?.name, "packed");
+  assert.equal(parsed.skill?.description, "读取材料");
+
+  const { createExecutionSession } = await packagedModule("runtime/execution-runtime");
+  const requests: unknown[] = [];
+  let calls = 0, executions = 0;
+  const session = await createExecutionSession({ cwd: temporary, dataDir, systemPrompt: "使用提供的本机测试工具。",
+    onModelCall: () => { if (++calls > 2) throw new Error("安装包模拟模型超出两次请求"); },
+    config: { model: "fixture-package-model", modelAuthType: "none", chatUrl: "http://127.0.0.1:65535/v1/chat/completions",
+      async modelFetch(input, init) {
+        requests.push(await new Request(input, init).json());
+        const tool = requests.length === 1;
+        const delta = tool ? { tool_calls: [{ index: 0, id: "packed-1", type: "function",
+          function: { name: "read_fixture", arguments: '{"index":1}' } }] } : { content: "测试完成" };
+        const chunk = { id: "packed-response", object: "chat.completion.chunk", created: 1, model: "fixture-package-model",
+          choices: [{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: tool ? "tool_calls" : "stop" }] };
+        return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+      } },
+    customTools: [{ name: "read_fixture", label: "读取样例", description: "按序号读取样例",
+      parameters: { type: "object", required: ["index"], properties: { index: { type: "integer" } }, additionalProperties: false },
+      async execute(_id, input) {
+        executions++;
+        assert.deepEqual(input, { index: 1 });
+        return { content: [{ type: "text", text: "packed-tool-receipt" }], details: {} };
+      } }],
+  });
+  try {
+    await session.prompt("读取样例 1");
+    assert.equal(calls, 2);
+    assert.equal(requests.length, 2);
+    assert.equal(executions, 1);
+    assert.match(JSON.stringify(objectFields(requests[0]).tools), /read_fixture/);
+    const messages = objectFields(requests[1]).messages;
+    assert.ok(Array.isArray(messages) && messages.some(message => {
+      const fields = objectFields(message);
+      return fields.role === "tool" && fields.tool_call_id === "packed-1" && JSON.stringify(fields.content)?.includes("packed-tool-receipt");
+    }));
+    assert.equal(session.getLastAssistantText?.(), "测试完成");
+  } finally { await session.dispose(); }
+}
 
 async function permissions(path: string, readonly: boolean): Promise<void> {
   const info = await lstat(path);
@@ -75,9 +134,12 @@ try {
   assert.equal(checked.ok, true, checked.failures.join("\n"));
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   if (cleanInstall) {
+    // Keep npm's file: dependency relative to its own prefix, including on machines with a localized checkout path.
     const prefix = join(temporary, "installed");
+    await mkdir(prefix);
+    await copyFile(archive, join(prefix, "neuma.tgz"));
     await execute("npm", ["install", "--prefix", prefix,
-      "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=2", "--fetch-timeout=30000", archive], { capture: true });
+      "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=2", "--fetch-timeout=30000", "./neuma.tgz"], { cwd: prefix, capture: true });
     root = join(prefix, "node_modules", manifest.name);
     const installed = await checkPreviewRelease(root, { artifact: true, bundledBrowser: true });
     assert.equal(installed.ok, true, installed.failures.join("\n"));
@@ -89,6 +151,7 @@ try {
   if (windows) await execute(process.execPath, [join(root, "bin/neuma.cjs"), "doctor", "--data-dir", dataDir],
     { cwd: temporary, capture: true });
   await permissions(root, true);
+  if (cleanInstall) await verifyInstalledRuntime(join(temporary, "installed"));
   const reservation = createServer(); reservation.listen(0, "127.0.0.1"); await once(reservation, "listening");
   const port = (reservation.address() as AddressInfo).port; await new Promise((done) => reservation.close(done));
   const url = await start(port);
@@ -97,8 +160,7 @@ try {
   assert.equal(health.ok, true); assert.equal(health.llmConfigured, false);
   delete process.env.NEUMA_TEST_BROWSER;
   process.env.PLAYWRIGHT_BROWSERS_PATH = join(temporary, "empty-browser-cache");
-  const { runBrowserPage }: typeof import("../src/verification/browser-page.mjs") =
-    await import(pathToFileURL(join(root, "src/verification/browser-page.mjs")).href);
+  const { runBrowserPage } = await packagedModule("verification/browser-page");
   const browserPage = await runBrowserPage(url, { timeoutMs: 15_000 }, async page => {
     await page.locator("#agents-list").waitFor({ state: "attached" });
   });
@@ -130,7 +192,7 @@ try {
   await stop();
   process.stdout.write(`实际 tgz 从独立目录启动，随包浏览器加载工作台，${loaded.size} 个前端模块、vendor、设置和重启均通过。\n`
     + (windows ? "Windows doctor、只读程序文件与强制结束后重启通过。控制台 Ctrl+C 需另行实测。\n" : "只读程序目录和 Ctrl+C 退出通过。\n")
-    + (cleanInstall ? "独立临时 npm 安装生产依赖通过。\n" : "本次解包测试复用了仓库 node_modules。\n"));
+    + (cleanInstall ? "独立安装的生产依赖无 Pi，模拟模型工具往返与 Skill 解析均通过。\n" : "本次解包测试复用了仓库 node_modules。\n"));
 } finally {
   try { await stop(); }
   finally { await permissions(root, false).catch(() => {}); await rm(temporary, { recursive: true, force: true }); }

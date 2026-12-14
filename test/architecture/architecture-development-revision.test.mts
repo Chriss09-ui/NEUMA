@@ -2,8 +2,8 @@ import type { StoredArchitectureRecord } from "../../src/architecture/architectu
 import type { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
@@ -18,7 +18,7 @@ import { latestDevelopmentFailure, developmentRevisionReference, DEVELOPMENT_REV
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { fidelityChecker } from "../helpers/fidelity.mjs";
-import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
+import { EXECUTION_HISTORY_VERSION } from "../../src/runtime/execution-history.mjs";
 import { developmentSessionBinding } from "../../src/development/development-sessions.mjs";
 import type { RequirementItem } from "../../src/contracts/architecture.mjs";
 
@@ -299,7 +299,7 @@ async function nativePlanningFailure(f: Awaited<ReturnType<typeof fixture>>, arc
   const issue = { path: "planningFiles.cases[0].assertions", reason: "adapter_contract_mismatch",
     remedy: "核对当前公开适配器输出范围，不要求未执行的业务输出。", source: { path: "cases/core.json", localIndex: 0, caseId: "boundary" } };
   const entries = [
-    { type: "session", version: CURRENT_SESSION_VERSION, id: "native", timestamp, cwd },
+    { type: "session", version: EXECUTION_HISTORY_VERSION, id: "native", timestamp, cwd },
     { type: "custom", id: "binding", parentId: null, timestamp, customType: "neuma.session-binding.v1", data: { version: 1, bindingHash } },
     { type: "message", id: "call", parentId: "binding", timestamp, message: { role: "assistant", content: [
       { type: "toolCall", id: "save-cases", name: "save_plan_cases", arguments: { path: "cases/core.json",

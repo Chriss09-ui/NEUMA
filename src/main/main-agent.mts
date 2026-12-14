@@ -7,7 +7,7 @@ import { objectFields, isArray } from "../runtime/type-boundary.mjs";
 import type { ProviderConfig, Providers } from "../requirements/requirement-provider-port.mjs";
 import type { MainRecord, MainRequirement, MainRequest, MainSource, MainAction, MainContext } from "../contracts/main.mjs";
 import type { ProviderDiagnostic } from "../contracts/requirements.mjs";
-import type { SessionFactory, PiSessionPort, Progress, NeumaTool } from "../runtime/execution-port.mjs";
+import type { SessionFactory, ExecutionSession, Progress, NeumaTool } from "../runtime/execution-port.mjs";
 import type { ToolSchema, ToolResult } from "../contracts/tools.mjs";
 interface ToolMetadata { mutationId: string; signal: AbortSignal; callId: string }
 interface MainPromptResult { reply: string; conversation: MainRecord; context: MainContext | null | undefined; actions: MainAction[]; sources: MainSource[] }
@@ -21,7 +21,7 @@ interface MainTurn {
   conversationId: string; message: string; mutationId: string; fingerprint: string; attachmentIds: string[]; attachments: MainAttachment[];
   expectedReplyId?: string | undefined;
   visibleAttachmentIds: Set<string>; onProgress: Progress; controller: AbortController; reply: string; sources: MainSource[]; actions: MainAction[]; operations: Map<string, unknown>;
-  result?: Promise<MainPromptResult> | undefined; session?: PiSessionPort | undefined; timer?: ReturnType<typeof setTimeout> | null | undefined;
+  result?: Promise<MainPromptResult> | undefined; session?: ExecutionSession | undefined; timer?: ReturnType<typeof setTimeout> | null | undefined;
   persistenceError?: boolean | undefined; persisted?: boolean | undefined; forcedReply?: string | undefined;
   pendingRequirement?: MainRequirement | undefined; requirementBefore?: Pick<MainRecord, "requirement" | "requirements" | "context"> | undefined;
   context?: MainContext | null | undefined; contextChanged?: boolean | undefined; requirementRoute?: string | undefined;
@@ -32,7 +32,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isAssessmentStatusQuestion } from "../requirements/requirement-progress.mjs";
 import { InputError, ProviderError, isRequirementApproval, normalizeDraft } from "../requirements/core.mjs";
-import { createExecutionSession as createPiSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
+import { createExecutionSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
 import { modelOutputBudget } from "../runtime/model-limits.mjs";
 import { MAIN_PROMPT } from "./main-prompts.mjs";
 import { classifyRequirementInput, iterationPreference, pendingIterationPreference } from "./requirement-routing.mjs";
@@ -148,7 +148,7 @@ export class MainAgent {
   store: MainStore; materials: MainAgentMaterials; ready: Promise<unknown>; active: Map<string, MainTurn>; activating: Set<string>;
   removals: Map<string, { mutationId: unknown; expectedVersion: unknown; result: ReturnType<MainStore["remove"]> }>;
   closed: boolean; permanentlyClosed: boolean;
-  constructor({ config, dataDir, agents, collaboration, sessionFactory = createPiSession, mainMaterials, getRequirementProviders,
+  constructor({ config, dataDir, agents, collaboration, sessionFactory = createExecutionSession, mainMaterials, getRequirementProviders,
     requirementRouter = classifyRequirementInput, web = new WebCapabilities() }: { config: Partial<ProviderConfig>; dataDir: string; agents: MainAgentAgents; collaboration: MainAgentCollaboration; sessionFactory?: SessionFactory; mainMaterials?: MainAgentMaterials; getRequirementProviders?: () => Providers | Promise<Providers>; requirementRouter?: typeof classifyRequirementInput; web?: WebCapabilityPort }) {
     this.config = config; this.agents = agents; this.collaboration = collaboration; this.sessionFactory = sessionFactory; this.requirementRouter = requirementRouter;
     this.web = web;

@@ -1,5 +1,5 @@
 import { callFixture, fixtureSchema, fixtureText, listeningAddress } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionPort, SessionMessage, SessionFactory } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionSession, SessionMessage, SessionFactory } from "../../src/runtime/execution-port.mjs";
 import type { ToolResult } from "../../src/contracts/tools.mjs";
 import { fixtureChatRequest } from "../helpers/http-model.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
@@ -16,11 +16,11 @@ import { createDevelopmentPlanningBlocker, samePlanningBlocker, isPlanningBlocke
 import { developmentRevisionReference } from "../../src/architecture/architecture-development-revision.mjs";
 import { compactDevelopmentContext } from "../../src/development/development-context.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { runtimeCapabilityContract } from "../../src/runtime/runtime-capability-contract.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE } from "../../src/verification/acceptance-contract.mjs";
 import { developmentArchitecture } from "../helpers/development.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import type { RequirementDraft } from "../../public/ui-types.js";
 import type { RequirementItem,ArchitectureBase,ArchitectureReview } from "../../src/contracts/architecture.mjs";
 
@@ -123,8 +123,8 @@ test("小型阻断契约保留在首包绑定，完整大schema仍分页且不�
 });
 
 interface CapturedSession {
-  tools: Record<string, FixtureTool>; options: PiSessionOptions; payload?: Record<string, unknown>; reply?: ToolResult;
-  session?: PiSessionPort & {messages: SessionMessage[]};
+  tools: Record<string, FixtureTool>; options: ExecutionOptions; payload?: Record<string, unknown>; reply?: ToolResult;
+  session?: ExecutionSession & {messages: SessionMessage[]};
 }
 interface FixtureOptions { kind?: string; sessionFactory?: SessionFactory;
   onPrompt?: (input: {controller: DevelopmentController; captured: CapturedSession; text: string}) => Promise<unknown>;
@@ -136,7 +136,7 @@ async function fixture(t: test.TestContext, { kind = "architecture", onPrompt, s
     getArchitecture: async () => architecture,
     executor: { async probe() { probes.push(true); return { available: true, kind: "synthetic" }; },
       async verify() { assert.fail("阻断后不能执行代码"); } },
-    sessionFactory: sessionFactory ?? (async (options: PiSessionOptions) => {
+    sessionFactory: sessionFactory ?? (async (options: ExecutionOptions) => {
       const tools = fixtureTools(options.customTools);
       const captured: CapturedSession = { tools, options }; sessions.push(captured);
       const session = { messages: [] as SessionMessage[], subscribe: () => () => {}, dispose() {}, async abort() {}, async prompt(text: string) {
@@ -227,7 +227,7 @@ test("报告已保存而工具尚未返回时中断，重启不用WeakSet或pend
   assert.equal(hashValue(result), hashValue(persisted)); assert.equal(f.sessions.length, 1);
 });
 
-test("真实Pi混合读取与阻断同批提交后不产生额外模型请求，沿用原生循环与原预算", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时混合读取与阻断同批提交后不产生额外模型请求，沿用原生循环与原预算", { timeout: 15000 }, async (t) => {
   let calls = 0, serverError;
   const server = createServer(async (request, response) => {
     try {
@@ -251,8 +251,8 @@ test("真实Pi混合读取与阻断同批提交后不产生额外模型请求，
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
-  const f = await fixture(t, { sessionFactory: async (options: PiSessionOptions) => {
-    const session = await createPiSession({ ...options, config: { llmConfigured: true, apiKey: "fixture-only", model: "fixture-model",
+  const f = await fixture(t, { sessionFactory: async (options: ExecutionOptions) => {
+    const session = await createExecutionSession({ ...options, config: { llmConfigured: true, apiKey: "fixture-only", model: "fixture-model",
       chatUrl: `http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions` } });
     session.setAutoRetryEnabled(false); return session;
   } });

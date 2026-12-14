@@ -1,5 +1,5 @@
 import type {ValueSchema} from "../../src/contracts/application.mjs";
-import type {SessionEvent} from "../../src/runtime/pi-port.mjs";
+import type {SessionEvent} from "../../src/runtime/execution-port.mjs";
 import {readDevelopmentRunRecord} from "../../src/development/development-record.mjs";
 import {fixtureJsonObject,fixtureString} from "../helpers/http-model.mjs";
 import {callFixture} from "../helpers/m7-test-boundaries.mjs";
@@ -15,9 +15,9 @@ function inventoryRows(value:unknown):InventoryRow[] {
 }
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -181,7 +181,7 @@ function plan(payload:{requirements:RequirementItem[];design:{acceptance:{id:str
 function fixedModel(errors:unknown[]) {
   const stages = createArchitectureStageSessionFactory(payload => candidate(payload.requirements));
   const fidelity = fidelityChecker();
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const staged = await stages(options);
     if (staged) return staged;
     if (options.customTools?.some(tool => tool.name === "submit_requirement_fidelity")) return fidelity(options);

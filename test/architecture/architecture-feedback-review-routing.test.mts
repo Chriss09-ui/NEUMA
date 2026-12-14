@@ -1,7 +1,7 @@
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -30,7 +30,7 @@ async function fixture(t: test.TestContext, { used = 4, incomplete = false } = {
   const root = await mkdtemp(join(tmpdir(), "neuma-feedback-route-")), calls: ({ "phase": (string); "role": (string); "payload": (unknown); })[] = [];
   const definition = { id: "feedback_pending", name: "反馈修订路由", fingerprint: "same-business", draft: validDraft() };
   const state = { phase: "baseline", designer: "same", reviewer: "capture" };
-  const sessionFactory = async ({ customTools }: PiSessionOptions) => {
+  const sessionFactory = async ({ customTools }: ExecutionOptions) => {
     const tools = fixtureTools(customTools), role = tools.submit_architecture ? "designer" : "reviewer";
     return { messages: [] as SessionMessage[], subscribe: () => () => {}, abort() {}, dispose() {}, async prompt(text: string) {
       const payload = JSON.parse(String(text)); calls.push({ phase: state.phase, role, payload });

@@ -1,5 +1,5 @@
 import type { CollaborationOptions } from "../../src/agents/prototype-port.mjs";
-import type { Progress } from "../../src/runtime/pi-port.mjs";
+import type { Progress } from "../../src/runtime/execution-port.mjs";
 import { isArray, objectFields } from "../../src/runtime/type-boundary.mjs";
 import { checkedText } from "../helpers/http-assertions.mjs";
 import type { RequestHandler } from "../../src/server.mjs";

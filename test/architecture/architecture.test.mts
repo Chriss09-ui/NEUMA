@@ -4,7 +4,7 @@ import { fixtureChatRequest, fixtureString } from "../helpers/http-model.mjs";
 import type { StageSchema } from "../../src/contracts/architecture-stages.mjs";
 import { fixtureTools, fixtureDeferred, dispatchModelEvent, listeningAddress, recordArray } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions, PiSessionPort, SessionFactory, SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions, ExecutionSession, SessionFactory, SessionMessage } from "../../src/runtime/execution-port.mjs";
 import type { ArchitectureOptions, ArchitectureRolePayload } from "../../src/architecture/architecture-controller-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { CAPABILITY_CATALOG_VERSION, CAPABILITIES, capabilitySnapshotCompatible, designHash, designSubmissionSchema } from "../../src/architecture/architecture-contract.mjs";
 import { InputError, ProviderError } from "../../src/requirements/core.mjs";
 import { validDraft, validDesign, passingReview, withPriorFindingDecisions } from "../helpers/architecture.mjs";
@@ -68,11 +68,11 @@ type FixturePayload = Record<string, unknown> & {
   revisionSource?: { version: number; historicalOnly: boolean; issueScope: string; kind: string; moduleCount: number; interruptedVersion?: number; attemptIndex?: number; candidateHash?: string };
 };
 interface FixtureSessionRecord {
-  options: PiSessionOptions; tools: ReturnType<typeof fixtureTools>; role: keyof typeof submissionNames;
-  disposed: boolean; aborted: boolean; payload?: FixturePayload; session?: PiSessionPort;
+  options: ExecutionOptions; tools: ReturnType<typeof fixtureTools>; role: keyof typeof submissionNames;
+  disposed: boolean; aborted: boolean; payload?: FixturePayload; session?: ExecutionSession;
   release?: (() => unknown) | undefined;
 }
-type FixturePrompt = (context: { record: FixtureSessionRecord; session: PiSessionPort; submit(value: unknown): Promise<unknown>; emit(event: unknown): unknown }) => unknown | Promise<unknown>;
+type FixturePrompt = (context: { record: FixtureSessionRecord; session: ExecutionSession; submit(value: unknown): Promise<unknown>; emit(event: unknown): unknown }) => unknown | Promise<unknown>;
 type FixtureOptions = Partial<ArchitectureOptions> & { onPrompt?: FixturePrompt | undefined };
 
 function factory(records: FixtureSessionRecord[], onPrompt?: FixturePrompt): SessionFactory {
@@ -82,10 +82,10 @@ function factory(records: FixtureSessionRecord[], onPrompt?: FixturePrompt): Ses
     assert.ok(role, "模型会话应有明确的角色提交工具");
     const record: FixtureSessionRecord = { options, tools, role, disposed: false, aborted: false };
     const submit = (value: unknown) => tools[submissionNames[role]]!.execute("fixture-submit", value);
-    let listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0] | null | undefined;
+    let listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0] | null | undefined;
     const session = {
       messages: [] as SessionMessage[],
-      subscribe(fn: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { listener = fn; return () => { listener = null; }; },
+      subscribe(fn: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]) { listener = fn; return () => { listener = null; }; },
       async prompt(message: string) {
         const firstPrompt = record.payload === undefined;
         record.payload = JSON.parse(message);
@@ -1006,7 +1006,7 @@ test("提交校验失败在轮次耗尽诊断中保留字段原因，不保存�
   assert.doesNotMatch(JSON.stringify({ progress, saved }), new RegExp(secret));
 });
 
-test("SDK预执行schema拒绝只保留白名单路径原因，忽略参数与其他工具错误", async (t) => {
+test("旧版工具校验失败回执只保留白名单路径和原因，忽略参数与其他工具错误", async (t) => {
   const progress: UnknownRecord[] = [], secret = "PRIVATE_PAYLOAD_SENTINEL";
   const { designer } = await fixture(t, { onPrompt: async ({ emit }) => {
     emit({ type: "tool_execution_end", toolName: secret, toolCallId: "other", isError: true,
@@ -1062,7 +1062,7 @@ test("同路径缺项集合改变时更新安全诊断，相同缺项不重复�
   assert.deepEqual(issues.map((issue) => issue.missingReferences), [["task", "successCriteria"], ["successCriteria"]]);
 });
 
-test("真实Pi SDK一次收到全部验收缺项后可一次修正，不靠逐项失败耗尽回合", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时一次收到全部验收缺项后可一次修正，不靠逐项失败耗尽回合", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-architecture-coverage-sdk-")), requests: string[] = [], progress: UnknownRecord[] = [], secret = "PRIVATE_INVALID_CANDIDATE";
   const draft = validDraft();
   draft.taskSpec = { version: 1, items: [{ id: "complete", dimension: "processing", content: "完整核对全部记录", applicability: "applies",
@@ -1112,7 +1112,7 @@ test("真实Pi SDK一次收到全部验收缺项后可一次修正，不靠逐�
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true,
     chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" }, cwd: root, dataDir: root,
     fidelitySessionFactory: fidelityChecker(),
-    sessionFactory: async (options) => { const session = await createPiSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
+    sessionFactory: async (options) => { const session = await createExecutionSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
   t.after(async () => { await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve) => model.close(() => resolve())); await rm(root, { recursive: true, force: true }); });
   const result = await designer.design({ ...definition(), draft }, { onProgress: (event) => progress.push(event) });
   assert.equal(result.status, "passed"); assert.deepEqual(requests, ["blueprint", "module", "module", "integration", "reviewer"]);
@@ -1122,7 +1122,7 @@ test("真实Pi SDK一次收到全部验收缺项后可一次修正，不靠逐�
   assert.doesNotMatch(JSON.stringify({ progress, result }), new RegExp(secret));
 });
 
-test("真实Pi评审语义引用拒绝保留路径和修正说明，原会话修正后才进入修订", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时评审语义引用拒绝保留路径和修正说明，原会话修正后才进入修订", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-architecture-review-reference-sdk-")), requests: string[] = [], progress: UnknownRecord[] = [];
   const feedbacks: string[] = [], sessions: string[] = [], invalidQuote = "PRIVATE_INVALID_REVIEW_QUOTE";
   let designs = 0, firstCandidate;
@@ -1164,7 +1164,7 @@ test("真实Pi评审语义引用拒绝保留路径和修正说明，原会话修
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true,
     chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" }, cwd: root, dataDir: join(root, "data"),
-    sessionFactory: async (options) => { const session = await createPiSession(options); sessions.push(options.customTools!.at(-1)!.name);
+    sessionFactory: async (options) => { const session = await createExecutionSession(options); sessions.push(options.customTools!.at(-1)!.name);
       session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
   t.after(async () => { await designer.ready; await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve) => model.close(() => resolve())); await rm(root, { recursive: true, force: true }); });
   const result = await designer.design(definition(), { onProgress: (event) => progress.push(event) });
@@ -1199,7 +1199,7 @@ test("无代码方案承诺后台操作即使模型评审通过也不能交给�
   assert.equal(result.design!.interaction!.operations, true); assert.equal(result.design!.execution!.language, "none");
 });
 
-test("真实Pi阶段工具保留完整v3连接与动态schema，不以多轮修格式绕过", async (t) => {
+test("NEUMA 运行时阶段工具保留完整v3连接与动态schema，不以多轮修格式绕过", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-architecture-v3-sdk-")), requests: string[] = [];
   let submittedSchema: StageSchema, candidate: CandidateDraft;
   const draft = validDraft();
@@ -1276,7 +1276,7 @@ test("真实Pi阶段工具保留完整v3连接与动态schema，不以多轮修�
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true,
     chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" }, cwd: root, dataDir: join(root, "data"),
     fidelitySessionFactory: fidelityChecker(),
-    sessionFactory: async (options) => { const session = await createPiSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
+    sessionFactory: async (options) => { const session = await createExecutionSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
   t.after(async () => { await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve) => model.close(() => resolve())); await rm(root, { recursive: true, force: true }); });
   const result = await designer.design({ ...definition(), draft });
   assert.equal(result.status, "passed"); assert.equal(result.delivery, "needs_development");
@@ -1284,7 +1284,7 @@ test("真实Pi阶段工具保留完整v3连接与动态schema，不以多轮修�
   assert.equal(objectFields(objectFields(Reflect.get(result.design!.connections![0]!.operations[0]!, "request")).body).query, "q");
 });
 
-test("真实 Pi SDK 按架构角色使用输出预算，并识别截断和不完整流", async (t) => {
+test("NEUMA 运行时按架构角色使用输出预算，并识别截断和不完整流", async (t) => {
   for (const outcome of ["complete", "offline", "truncated", "protocol"]) await t.test(outcome, { timeout: 10_000 }, async (child) => {
     const root = await mkdtemp(join(tmpdir(), "neuma-architecture-sdk-"));
     const requests: { role: string; maxTokens: unknown }[] = [], counts = new Map<string, number>(), allocatedBudgets: (number | undefined)[] = [];
@@ -1322,7 +1322,7 @@ test("真实 Pi SDK 按架构角色使用输出预算，并识别截断和不完
       cwd: root, dataDir: join(root, "data"),
       sessionFactory: async (options) => {
         allocatedBudgets.push(options.maxOutputTokens);
-        const session = await createPiSession(options);
+        const session = await createExecutionSession(options);
         session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false);
         return session;
       } });

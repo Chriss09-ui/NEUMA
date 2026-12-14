@@ -1,6 +1,6 @@
 import {fixturePort} from "../helpers/http-model.mjs";
 import type {FixtureChatRequest} from "../helpers/http-model.mjs";
-import type {SessionEvent,SessionMessage} from "../../src/runtime/pi-port.mjs";
+import type {SessionEvent,SessionMessage} from "../../src/runtime/execution-port.mjs";
 import type {ValueSchema,ApplicationAction} from "../../src/contracts/application.mjs";
 import type {DevelopmentApplication} from "../../src/contracts/development.mjs";
 import type {ArchitectureDesign,RequirementItem} from "../../src/contracts/architecture.mjs";
@@ -17,14 +17,14 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
 import { ManagedServiceManager } from "../../src/services/managed-service-manager.mjs";
 import { ServiceRuntimeStore } from "../../src/services/service-runtime.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { developmentReview } from "../helpers/development.mjs";
 import type { PathLike } from "fs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 
 const object=(properties:Record<string,ValueSchema>):ValueSchema=>({type:"object",properties,required:Object.keys(properties),additionalProperties:false});
 const tag = "😀😁", row = (value:unknown = 3) => ({ id: "r1", value, note: 'quoted " and \\ path' });
@@ -113,10 +113,10 @@ async function hydrate(payload:RawPlanningPayload,tools:ReturnType<typeof fixtur
 }
 
 function fixedRoles(language:"javascript"|"python") {
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools!);
     const submit = ["submit_architecture", "submit_architecture_review", "submit_development_plan", "submit_development_review", "submit_development_work"].find((name) => tools[name]);
-    if (!submit) return createPiSession(options);
+    if (!submit) return createExecutionSession(options);
     let listener:((event:SessionEvent)=>void)|null=null;
     const session = { messages:[] as SessionMessage[],model: { contextWindow: 1000000 }, setAutoCompactionEnabled() {}, getContextUsage: () => ({ percent: 1 }),
       subscribe(fn:(event:SessionEvent)=>void) { listener = fn; return () => { listener = null; }; },
@@ -219,7 +219,7 @@ async function completed(f:RawFixture,transport:string,taskId:string) {
   assert.notEqual(result.isError, true); return result.structuredContent;
 }
 
-for (const language of ["javascript", "python"] as const) test(`固定平台程序：${language}原始JSON经HTTP/MCP/实际Pi工具保真，业务错误位置由程序判定`, {
+for (const language of ["javascript", "python"] as const) test(`固定平台程序：${language}原始JSON经HTTP/MCP/实际运行时工具保真，业务错误位置由程序判定`, {
   timeout: 120000, skip: language === "python" && !process.env.NEUMA_TEST_SERVICE_PYTHON,
 }, async (t) => {
   const f = await fixture(t, language); if (!f) return;
@@ -256,9 +256,9 @@ for (const language of ["javascript", "python"] as const) test(`固定平台程�
     const before:number = f.state.observed.length;
     const answer = await f.agents.prompt({ agentId: f.id, sessionId: `raw-json-${language}-${label}`, message: "运行固定JSON参数保真测试" });
     assert.equal(answer.status, "complete"); assert.equal(f.state.observed.length, before + 1);
-    const actual = f.state.observed.at(-1); assert.deepEqual(actual!.input, f.state.input, "实际Pi SDK执行的参数仍保留原布尔值与未知业务字段");
+    const actual = f.state.observed.at(-1); assert.deepEqual(actual!.input, f.state.input, "工具收到的参数应保留原布尔值与未知业务字段");
     const task = await f.agents.applications.store.get(f.id, actual!.taskId!);
     assert.deepEqual(task.result, expected(rows, { status, position: 2 }));
   }
-  assert.ok(f.state.requests.some((request) => request.messages.some((message) => message.role === "tool")), "实际Pi工具循环完成并收到真实任务结果");
+  assert.ok(f.state.requests.some((request) => request.messages.some((message) => message.role === "tool")), "实际运行时工具循环完成并收到真实任务结果");
 });

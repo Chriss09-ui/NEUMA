@@ -1,9 +1,9 @@
 import {callFixture,fixtureNumber} from "../helpers/m7-test-boundaries.mjs";
-import type {SessionMessage} from "../../src/runtime/pi-port.mjs";
+import type {SessionMessage} from "../../src/runtime/execution-port.mjs";
 import type {RequirementItem} from "../../src/contracts/architecture.mjs";
 interface ModelPayload extends Record<string,unknown> {requirements:RequirementItem[];design:ReturnType<typeof validDesign>;candidateHash:string;previousDesign:unknown;issues:unknown;priorFindings:NonNullable<Parameters<typeof passingReview>[2]>;revisionSource:{version:number;kind:string;interruptedVersion:number;historicalOnly:boolean};modelBudget:{limit:number;used:number;remaining:number}}
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
@@ -20,7 +20,7 @@ async function fixture(t: test.TestContext, { failedRole = "designer", reason = 
   const definition = { id: "recovery", name: "固定续接测试", draft: validDraft(), fingerprint: "same-requirements" };
   let run = 1;
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd: root, dataDir: join(root, "data"),
-    sessionFactory: async (options: PiSessionOptions) => {
+    sessionFactory: async (options: ExecutionOptions) => {
       const tools = fixtureTools(options.customTools!), isDesign = Boolean(tools.submit_architecture);
       const session = { messages: [] as SessionMessage[], subscribe: () => () => {}, async abort() {}, dispose() {}, async prompt(text: string) {
         const payload:ModelPayload = JSON.parse(text); prompts.push({ run, isDesign, payload });

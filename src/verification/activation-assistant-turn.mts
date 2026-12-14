@@ -107,7 +107,7 @@ async function executeTurn(application: ApplicationService, id: string, prompt: 
         }
       } })),
   });
-  // Pi omits failed attempts from the final context after a retry. Capture only bounded, non-content fields as they arrive.
+  // The runtime omits failed attempts from the final context after a retry. Capture only bounded, non-content fields as they arrive.
   const unsubscribe = session.subscribe?.(event => {
     const row = requestTrace.at(-1);
     if (!row || signal.aborted || row.status === "blocked") return;

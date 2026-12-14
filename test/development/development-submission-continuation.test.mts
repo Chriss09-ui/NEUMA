@@ -1,5 +1,5 @@
 import { callFixture, fixtureNumber } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionPort, SessionEvent } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionSession, SessionEvent } from "../../src/runtime/execution-port.mjs";
 import type { DevelopmentExecutorPort } from "../../src/development/development.mjs";
 import type { DevelopmentTask } from "../../src/contracts/development.mjs";
 interface ContinuationPayload { requirements?: unknown; task?: DevelopmentTask; subjectHash?: string; submissionContinuation?: unknown }
@@ -8,7 +8,7 @@ import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -17,10 +17,10 @@ import { chmod, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DevelopmentController } from "../../src/development/development.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { createWorkRoundProjection } from "../../src/runtime/work-round-context.mjs";
 import { developmentArchitecture, developmentPlan, developmentReview, developmentWork } from "../helpers/development.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import type { PathLike } from "fs";
 
 const names: Record<string, string> = { planner: "submit_development_plan", developer: "submit_development_work", reviewer: "submit_development_review" };
@@ -61,7 +61,7 @@ test("同轮重试以最近整批提交为界，保留签名消息、续交提�
 async function fixture(t: test.TestContext, { role = "planner", alwaysText = false, limits = {}, stopReason = "stop", cancel = false,
   changedArchitecture = false, accounted = true, rejectedFirst = false, draftBeforeText = false, lengthAfterReminder = false, structuredResults = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-development-continuation-")), dataDir = join(root, "data");
-  const architecture = developmentArchitecture(), requests: ContinuationRequest[] = [], sessions: ({ "role": (string | undefined); "session": (PiSessionPort); "prompts": (unknown[]); "options": (PiSessionOptions); })[] = [], controllers: DevelopmentController[] = [];
+  const architecture = developmentArchitecture(), requests: ContinuationRequest[] = [], sessions: ({ "role": (string | undefined); "session": (ExecutionSession); "prompts": (unknown[]); "options": (ExecutionOptions); })[] = [], controllers: DevelopmentController[] = [];
   const abort = new AbortController(), attempts = new Map<string, number>(); let target: string | undefined, failedSubmission = false;
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
@@ -111,7 +111,7 @@ async function fixture(t: test.TestContext, { role = "planner", alwaysText = fal
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const config = { llmConfigured: true, chatUrl: `http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions`,
     model: "fixture-model", apiKey: "local-fixture-only" };
-  // Only the controller and Pi transport are under test; business execution is a declared fixed substitute.
+  // Only the controller and the model transport are under test; business execution is a declared fixed substitute.
   const executor = { async probe() { return { available: true, kind: "fixture" }; },
     async verify(options: Parameters<NonNullable<DevelopmentExecutorPort["verify"]>>[0]) {
       await readFile(join(options.snapshot.path, options.entrypoint));
@@ -119,8 +119,8 @@ async function fixture(t: test.TestContext, { role = "planner", alwaysText = fal
         results: options.cases.map((item) => ({ caseId: item.id, taskId: item.taskId, acceptanceId: item.acceptanceId,
           status: "passed", actual: JSON.parse(String(item.assertions[0]!.expectedJson)), input: item.input })) };
     } };
-  const sessionFactory = async (options: PiSessionOptions) => {
-    let session: PiSessionPort;
+  const sessionFactory = async (options: ExecutionOptions) => {
+    let session: ExecutionSession;
     const prompts: ((unknown))[] = [], kind = Object.keys(names).find((key) => options.customTools!.some((tool) => tool.name === names[key]));
     if (stopReason === "error" || stopReason === "aborted" || !accounted) {
       let listener: ((event: SessionEvent) => void) | undefined;
@@ -130,7 +130,7 @@ async function fixture(t: test.TestContext, { role = "planner", alwaysText = fal
           session.messages!.push({ role: "assistant", stopReason, errorMessage: "fixed model interruption", content: "未提交" });
           listener?.({ type: "turn_end" });
         }, setAutoCompactionEnabled() {}, async abort() {}, dispose() {} };
-    } else session = await createPiSession(options);
+    } else session = await createExecutionSession(options);
     const prompt = session.prompt.bind(session);
     session.prompt = async (message: string) => { prompts.push(JSON.parse(String(message))); return prompt(message); };
     sessions.push({ role: kind, session, prompts, options }); return session;
@@ -153,7 +153,7 @@ async function fixture(t: test.TestContext, { role = "planner", alwaysText = fal
   return { controller, architecture, requests, sessions, signal: abort.signal, target: () => target };
 }
 
-for (const role of Object.keys(names)) test(`真实Pi ${role}正常文字结束后在原会话收到一次反馈并正式提交`, { timeout: 15000 }, async (t) => {
+for (const role of Object.keys(names)) test(`NEUMA 运行时 ${role}正常文字结束后在原会话收到一次反馈并正式提交`, { timeout: 15000 }, async (t) => {
   const f = await fixture(t, { role }), result = await f.controller().run(f.architecture);
   assert.equal(result.status, "completed", result.summary);
   const session = f.sessions.find((entry) => entry.role === role);

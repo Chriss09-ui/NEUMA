@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hostSessionEvent } from "../../src/runtime/execution-runtime.mjs";
-import { classifyModelFailure } from "../../src/runtime/pi-runtime.mjs";
+import { classifyModelFailure } from "../../src/runtime/execution-runtime.mjs";
 import { boundEventStream, boundModelResponse, createModelStreamRewriter, MODEL_STREAM_LIMIT_CODE } from "../../src/runtime/model-stream-bounds.mjs";
 
 const encoder = new TextEncoder();
@@ -65,11 +65,22 @@ test("思考字段的累计全文同样只保留新增部分，且跨字节片�
     return `data: ${JSON.stringify(choice({ reasoning_content: full }))}\n`;
   }).join("") + "data: [DONE]\n";
   const bytes = chunk(lines);
-  const split = [bytes.subarray(0, 3), bytes.subarray(3, 7), bytes.subarray(7)];
+  const start = Buffer.from(bytes).indexOf("先");
+  assert.ok(start >= 0);
+  const split = [bytes.subarray(0, start + 1), bytes.subarray(start + 1, start + 2), bytes.subarray(start + 2)];
   const body = await readStream(split);
   const forwarded = payloads(body).map(item => item.choices[0]!.delta.reasoning_content);
   assert.deepEqual(forwarded, pieces);
   assert.ok(body.endsWith("data: [DONE]\n"));
+});
+
+test("工具参数含无效 UTF-8 时按协议错误拒绝，不能替换字节后继续转发", async () => {
+  const call = { id: "one", index: 0, function: { name: "edit", arguments: JSON.stringify({ path: "文档" }) } };
+  const line = Buffer.from("data: " + JSON.stringify(choice({ tool_calls: [call] })) + "\n\n");
+  const start = line.indexOf("文");
+  assert.ok(start >= 0);
+  line[start] = 0xff;
+  await assert.rejects(readStream([line]), (error: Error) => classifyModelFailure(error.message).reason === "api_protocol");
 });
 
 test("单轮累计正文超过上限时停止，不再继续转发", async () => {
@@ -88,8 +99,9 @@ test("非事件流响应不改写", async () => {
 });
 
 test("流式更新不复制整段回复，结束事件仍复制正文", () => {
-  const message = { role: "assistant", content: [{ type: "text", text: "甲".repeat(1000) }] };
-  const update = hostSessionEvent({ type: "message_update", message, assistantMessageEvent: { type: "text_delta", delta: "甲", partial: message } });
+  const message = { role: "assistant" as const, content: [{ type: "text" as const, text: "甲".repeat(1000) }] };
+  const event = { type: "message_update" as const, message, assistantMessageEvent: { type: "text_delta", delta: "甲", partial: message } };
+  const update = hostSessionEvent(event);
   assert.equal(update.type, "message_update");
   assert.equal("message" in update, false);
   assert.deepEqual(update.assistantMessageEvent, { type: "text_delta", delta: "甲" });
@@ -97,4 +109,13 @@ test("流式更新不复制整段回复，结束事件仍复制正文", () => {
   assert.deepEqual(end.message, message);
   if (end.message && Array.isArray(end.message.content) && end.message.content[0] && "text" in end.message.content[0]) end.message.content[0].text = "changed";
   assert.equal(message.content[0]!.text, "甲".repeat(1000));
+});
+
+test("无 index 的不同工具即使参数相同也分别转发，累计参数仅转发新增片段", async () => {
+  const parts = [["a", '{"n":'], ["b", '{"n":'], ["a", '{"n":1}'], ["b", '{"n":2}']];
+  const output = await readStream(parts.map(([id, args]) => chunk("data: " + JSON.stringify(choice({
+    tool_calls: [{ id, function: { arguments: args } }],
+  })) + "\n\n")));
+  assert.deepEqual(payloads(output).map(line => (line.choices[0]!.delta.tool_calls as { function: { arguments: string } }[])[0]!.function.arguments),
+    ['{"n":', '{"n":', "1}", "2}"]);
 });

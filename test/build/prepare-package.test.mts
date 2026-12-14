@@ -36,3 +36,13 @@ test("旧依赖锁不能覆盖已保存的发布锁文件", async (t) => {
   await assert.rejects(run(), /版本或依赖不一致/);
   assert.equal(await readFile(join(root, "npm-shrinkwrap.json"), "utf8"), "original published lock\n");
 });
+
+test("间接运行依赖不得带回 Pi，拒绝后保留原发布锁", async t => {
+  const { root, lock, run } = await fixture(t, { parser: "4.10.2" });
+  const path = "node_modules/parser/node_modules/@earendil-works/pi-ai";
+  await writeFile(join(root, "package-lock.json"), JSON.stringify({
+    ...lock, packages: { ...lock.packages, [path]: { version: "1.0.0" } },
+  }));
+  await assert.rejects(run(), /不能包含 Pi/);
+  assert.equal(await readFile(join(root, "npm-shrinkwrap.json"), "utf8"), "original published lock\n");
+});

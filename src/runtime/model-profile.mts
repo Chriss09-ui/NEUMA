@@ -1,25 +1,16 @@
 import type { JsonValue, UnknownRecord } from "../contracts/json.mjs";
-import type { ModelConfig, ModelCompat, ExplicitModelProfile, ResolvedModelProfile, ModelCapabilities } from "../contracts/model.mjs";
+import type { ModelConfig, ModelCompat, ExplicitModelProfile, ResolvedModelProfile } from "../contracts/model.mjs";
 import { objectFields, isRecord, isInteger, isArray } from "./type-boundary.mjs";
 import { vertexProjectAt, VERTEX_HYDROGEN_MODEL, VERTEX_HYDROGEN_THINKING_LEVELS } from "./vertex.mjs";
 import { createHash } from "node:crypto";
-import { findPackageJSON } from "node:module";
-import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { catalogRevision, models } from "./model-catalog.mjs";
 import { InputError } from "../requirements/core.mjs";
-interface CatalogEntry extends Omit<ModelCapabilities, "schemaVersion" | "maxOutputTokens" | "api"> { api: string; id: string; baseUrl: string; provider: string; maxTokens: number }
-interface LocalCatalog { getBuiltinProviders(): string[]; getBuiltinModels(provider: string): CatalogEntry[]; getBuiltinModelDataGeneratedAt(): string | undefined }
 
 const OPENAI_BASE_URL = "https://api.openai.com/v1";
 export const OPENAI_TERRA = {
   model: "gpt-6.1-terra", chatUrl: OPENAI_BASE_URL + "/chat/completions", responsesUrl: OPENAI_BASE_URL + "/responses",
 } as const;
 
-const manifestPath = findPackageJSON("@earendil-works/pi-ai", import.meta.resolve("@earendil-works/pi-coding-agent"));
-if (!manifestPath) throw new Error("锁定的 Pi 模型目录包缺失");
-const manifest: { version: string; exports: { "./providers/*": { import: string } } } = JSON.parse(await readFile(manifestPath, "utf8"));
-const catalog: LocalCatalog = await import(new URL(manifest.exports["./providers/*"].import.replace("*", "all"), pathToFileURL(manifestPath)).href);
-const models = catalog.getBuiltinProviders().flatMap((provider) => catalog.getBuiltinModels(provider));
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const booleanCompat = ["supportsStore", "supportsDeveloperRole", "supportsReasoningEffort", "supportsUsageInStreaming",
   "supportsFinishReason", "requiresToolResultName", "requiresAssistantAfterToolResult", "requiresThinkingAsText",
@@ -81,7 +72,7 @@ function checkedCompat(value: unknown = {}): ModelCompat {
 export function checkedModelProfile(value: unknown): ExplicitModelProfile {
   const profile = objectFields(jsonCopy(value));
   if (isInteger(profile?.contextWindow) && profile.contextWindow < 8192)
-    throw new InputError("模型能力配置无效：当前 Pi 运行器需要至少 8192 的上下文空间，其中须保留 SDK 安全余量");
+    throw new InputError("模型能力配置无效：NEUMA 运行器需要至少 8192 的上下文空间，其中须保留安全余量");
   if (Buffer.byteLength(JSON.stringify(profile)) > 8192 || !exact(profile,
     ["schemaVersion", "target", "api", "contextWindow", "maxOutputTokens", "reasoning", "input", "compat", "thinkingLevelMap"])) invalid();
   if (profile.schemaVersion !== 1 || profile.api !== "openai-completions" || !exact(profile.target, ["chatUrl", "model"])
@@ -112,7 +103,7 @@ export function resolvedModelProfile(config: ModelConfig = {}): ResolvedModelPro
   const vertexHydrogen = config.modelAuthType === "vertex-adc" && model === VERTEX_HYDROGEN_MODEL && Boolean(vertexProjectAt(config.chatUrl));
   const key = JSON.stringify([baseUrl, model, vertexHydrogen, explicit]);
   if (cache.has(key)) return cache.get(key)!;
-  const matches = baseUrl && !vertexHydrogen ? models.filter((entry) => entry.api === "openai-completions" && entry.id === model && endpoint(entry.baseUrl) === baseUrl) : [];
+  const matches = baseUrl && !vertexHydrogen ? models.filter((entry) => entry.id === model && endpoint(entry.baseUrl) === baseUrl) : [];
   let profile: Omit<ResolvedModelProfile, "target" | "platformRequirements">;
   if (baseUrl === OPENAI_BASE_URL && model === OPENAI_TERRA.model) {
     // Terra supports text over Chat Completions, but function calls require Responses.
@@ -122,8 +113,8 @@ export function resolvedModelProfile(config: ModelConfig = {}): ResolvedModelPro
       thinkingLevelMap: { off: "none", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" } };
   } else if (matches.length === 1) {
     const entry = matches[0]!;
-    profile = { schemaVersion: 1, source: { kind: "pi-local-catalog", provider: entry.provider, packageVersion: manifest.version,
-      generatedAt: catalog.getBuiltinModelDataGeneratedAt() ?? null }, api: entry.api as "openai-completions", contextWindow: entry.contextWindow,
+    profile = { schemaVersion: 1, source: { kind: "pi-local-catalog", provider: entry.provider, ...catalogRevision },
+    api: "openai-completions", contextWindow: entry.contextWindow,
     maxOutputTokens: entry.maxTokens, reasoning: entry.reasoning, input: [...entry.input], compat: structuredClone(entry.compat ?? {}),
     ...(entry.thinkingLevelMap ? { thinkingLevelMap: structuredClone(entry.thinkingLevelMap) } : {}),
     ...(entry.inputLimits ? { inputLimits: structuredClone(entry.inputLimits) } : {}) };

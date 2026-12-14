@@ -12,7 +12,7 @@ import type { ToolSchema, ToolResult } from "../contracts/tools.mjs";
 import type { ArchitectureDesign, ArchitectureReview, ArchitectureIssue, RequirementItem, ArchitectureContext, ReviewDiagnosticIssue, ReviewDiagnostic, Capability, ArchitectureDecision, FidelityReport } from "../contracts/architecture.mjs";
 import type { RequirementDraft, Consultation, RequirementIssue, EvidenceMessage } from "../contracts/requirements.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
-import type { AssistantSessionMessage, SessionMessage, SessionFactory, VerificationSessionFactory, PiSessionPort, NeumaTool, SessionStorage, Progress, PiSessionOptions, RawToolInput } from "../runtime/execution-port.mjs";
+import type { AssistantSessionMessage, SessionMessage, SessionFactory, VerificationSessionFactory, ExecutionSession, NeumaTool, SessionStorage, Progress, ExecutionOptions, RawToolInput } from "../runtime/execution-port.mjs";
 import { modelOutputLimitReceipt, type ModelOutputLimitReceipt } from "../runtime/execution-port.mjs";
 import type { AgentStoragePort } from "../runtime/storage-port.mjs";
 import { checkedStoredArchitectureRecord, checkedArchitectureDiagnostic } from "./architecture-storage-boundary.mjs";
@@ -20,7 +20,7 @@ import { objectFields, isArray, isInteger } from "../runtime/type-boundary.mjs";
 import { InputError, ProviderError } from "../requirements/core.mjs";
 import { basename } from "node:path";
 import { substantiveRequirementHash } from "../requirements/task-spec.mjs";
-import { createExecutionSession as createPiSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
+import { createExecutionSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
 import { modelIdleTimeoutFailure } from "../runtime/model-idle-timeout.mjs";
 import { readExecutionHistory } from "../runtime/execution-history.mjs";
 import { architectureModelOutputBudget } from "../runtime/model-limits.mjs";
@@ -39,7 +39,7 @@ import { checkedModule, moduleResultSchema, sealArchitectureReviewEvidence, revi
 import type { RevisionContext } from "./architecture-revision-source.mjs";
 import { modelSubmissionTool, modelSubmissionFormatRecovery, isModelSubmissionFormatIssue, modelReadInputIssues, MODEL_FORMAT_REJECTION_LIMIT } from "../runtime/model-submission-arguments.mjs";
 import { architectureReadRecovery, architectureReadRecoveryBinding } from "./architecture-read-recovery.mjs";
-import { renderPiSubmissionContract, readPiStructuredSubmission } from "../runtime/pi-submission-contract.mjs";
+import { renderSubmissionContract, readStructuredSubmission } from "../runtime/submission-contract.mjs";
 import { ARCHITECTURE_VERSION, ARCHITECTURE_ROLE_TURN_LIMIT, ARCHITECTURE_STORED_TURN_LIMIT, ARCHITECTURE_MODULE_LIMIT,
   CAPABILITY_CATALOG_VERSION, CAPABILITIES, designSubmissionSchema, reviewSubmissionSchema,
   requirementItems, validateDesign, validateReview, checkDesign, designHash, requiresDevelopment, validateArchitectureDecisionReferences,
@@ -231,7 +231,7 @@ export class ArchitectureDesigner {
   config: ModelConfig; cwd: string; dataDir: string; sessionFactory: SessionFactory; handoffSessionFactory: VerificationSessionFactory; fidelitySessionFactory: VerificationSessionFactory;
   research: NonNullable<ArchitectureOptions["research"]>; web: WebCapabilityPort; storage: AgentStoragePort;
   records: Map<string, StoredArchitectureRecord>; persistence: Promise<unknown>; ready: Promise<void>;
-  constructor({ config, cwd, dataDir, sessionFactory = createPiSession, handoffSessionFactory = sessionFactory, fidelitySessionFactory = sessionFactory, research = createTechnicalResearch(), storage = new AgentStorage({ dataDir }), web = new WebCapabilities() }: ArchitectureOptions) {
+  constructor({ config, cwd, dataDir, sessionFactory = createExecutionSession, handoffSessionFactory = sessionFactory, fidelitySessionFactory = sessionFactory, research = createTechnicalResearch(), storage = new AgentStorage({ dataDir }), web = new WebCapabilities() }: ArchitectureOptions) {
     this.config = config; this.cwd = cwd; this.dataDir = dataDir; this.sessionFactory = sessionFactory; this.research = research;
     this.handoffSessionFactory = handoffSessionFactory;
     this.fidelitySessionFactory = fidelitySessionFactory;
@@ -694,7 +694,7 @@ export class ArchitectureDesigner {
       architectureReadRecoveryBinding(role, id, submitName, payload, sessionStorage, currentVersion), sessionStorage);
     sessionStorage = readRecovery.sessionStorage;
     let primaryFailure: unknown;
-    let result: T | HandoffResult | undefined, session: PiSessionPort | undefined, unsubscribe = () => {}, failed = false, turns = Math.max(initialModelCalls, readRecovery.snapshot().modelCalls), retries = 0, retryError = "", turnLimit = false, truncated = false;
+    let result: T | HandoffResult | undefined, session: ExecutionSession | undefined, unsubscribe = () => {}, failed = false, turns = Math.max(initialModelCalls, readRecovery.snapshot().modelCalls), retries = 0, retryError = "", turnLimit = false, truncated = false;
     let submissionAttempts = 0, lastSubmissionError: string | undefined, lastSubmissionIssue: (ReviewDiagnosticIssue & { allowedReferences?: string[] }) | undefined, lastSubmissionFingerprint: string | undefined, lastSubmissionDiagnostics: { total: unknown; truncated: unknown; issues: ReviewDiagnosticIssue[] } | undefined;
     const resumedIssue = objectFields(resumeSubmissionIssue);
     if (isArchitectureFormatSubmissionIssue(resumeSubmissionIssue)
@@ -903,7 +903,7 @@ export class ArchitectureDesigner {
           const contextVersion = resumeFidelityReport ? architectureFidelityContextVersion(resumeFidelityReport)
             : resumeFidelityProgress ? architectureFidelityContextVersion(resumeFidelityProgress.state)
             : resumeMainReview || !reviewEvidenceContext ? undefined : ARCHITECTURE_FIDELITY_CONTEXT_VERSION;
-          const sessionFactory = onMainReviewBudget ? async (options: PiSessionOptions) => {
+          const sessionFactory = onMainReviewBudget ? async (options: ExecutionOptions) => {
             const child = await this.fidelitySessionFactory({ ...options, onModelCall: async (event) => {
               await options.onModelCall!(event); await onMainReviewBudget(turns);
             } });
@@ -951,8 +951,8 @@ export class ArchitectureDesigner {
       const proposals = validateHandoffProposal(input, context);
       let decision;
       try {
-        const handoffFactory = onStageModelCall || onMainReviewBudget ? async (options: PiSessionOptions) => {
-          const account = async (event: Parameters<NonNullable<PiSessionOptions["onModelCall"]>>[0] = {}) => {
+        const handoffFactory = onStageModelCall || onMainReviewBudget ? async (options: ExecutionOptions) => {
+          const account = async (event: Parameters<NonNullable<ExecutionOptions["onModelCall"]>>[0] = {}) => {
             await options.onModelCall!(event);
             try {
               await onStageModelCall?.(event);
@@ -1381,7 +1381,7 @@ export class ArchitectureDesigner {
           hostedPage: objectFields(objectFields(payload.draft).interaction).page !== false, flatHandoffs: Boolean(parameters.properties?.handoffText) })
           + (meteredStage ? "\n本设计任务使用两套计数：格式、字段类型等输出或工具参数错误按formatRecovery连续三次停止，前两次修正重交；缺少需求、方案不成立等内容问题按submissionRecovery累计五次停止，前四次修改方案。格式错误不占用五次内容退回。换字段、换工具或重启不能清零；有效正式提交结束格式纠错，正常读取及模型请求只记用量。" : "")
           + (validationRepair ? "\n这是历史阶段局部修复。validationRepair.previousResult是待修原稿；repairPreparation存在时提供已核验的平台事实。保留有效内容，优先用editableSubmission的submissionHash调用局部修订工具，仍须完整校验。按当前modelBudget执行：task_rejections允许按需读取，只按正式退回轮数停止；数字调用额度的旧模式在末次请求仅开放正式提交。确有不能解决的问题须在结果中如实保留，不能声称已通过。" : "")
-          + (platformContractTool && role === "designer" ? "\n" + PLATFORM_CLAIMS_PROMPT : "") + "\n" + renderPiSubmissionContract({ role, submitName, tools: roleTools,
+          + (platformContractTool && role === "designer" ? "\n" + PLATFORM_CLAIMS_PROMPT : "") + "\n" + renderSubmissionContract({ role, submitName, tools: roleTools,
           alternativeTools: [submitDraft, ...(reviseSubmission ? [reviseSubmission] : []), ...(submitReviewParts ? [submitReviewParts] : []), ...(allowHandoff ? [requestRequirements] : [])]
             .filter(tool => roleTools.some(registered => registered.name === tool.name)).map(tool => tool.name), structuredResponse: true })
           + (reviewParts?.reference().batch ? "\n当前batch的save_architecture_review_parts也明确允许用单个严格JSON正文提交分项参数，或submission包装。宿主执行同一保存校验并落盘后才派发下一批；这不是整阶段终止或通过，其他读写和外部操作仍须真实工具调用。" : ""), customTools: roleTools,
@@ -1511,7 +1511,7 @@ export class ArchitectureDesigner {
         if (failed || ["error", "aborted"].includes(last?.stopReason ?? "")) throw modelFailure(last?.errorMessage || retryError, details());
         if (last?.stopReason === "length" || truncated && result === undefined) throw outputLimitFailure(last?.usage);
         if (result !== undefined) return result;
-        const structured = readPiStructuredSubmission(last, { tools: roleTools.filter((tool) =>
+        const structured = readStructuredSubmission(last, { tools: roleTools.filter((tool) =>
           [submitName, "revise_architecture_submission", "submit_architecture_draft", "submit_architecture_review_parts",
             ...(reviewParts?.reference().batch ? ["save_architecture_review_parts"] : []), ...(allowHandoff ? ["request_requirements"] : [])].includes(tool.name)) });
         let structuredFeedback;

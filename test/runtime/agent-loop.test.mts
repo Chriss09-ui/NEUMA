@@ -1,12 +1,13 @@
 import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { dispatchModelEvent } from "../helpers/m7-test-boundaries.mjs";
-import { AgentSession } from "@earendil-works/pi-coding-agent";
-import type { ProjectTurn } from "../../src/runtime/pi-port.mjs";
+import { openExecutionHistory } from "../../src/runtime/execution-history.mjs";
+import type { ExecutionOptions, SessionEvent } from "../../src/runtime/execution-port.mjs";
+import type { ProjectTurn } from "../../src/runtime/execution-port.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionPort } from "../../src/runtime/pi-port.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionSession } from "../../src/runtime/execution-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
@@ -16,38 +17,46 @@ import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PiProjectAgent, createProjectTools, createProjectAnalyzer, createPiSession, classifyModelFailure } from "../../src/runtime/pi-runtime.mjs";
+import { ProjectAgent, createProjectTools, createProjectAnalyzer } from "../../src/projects/project-agent.mjs";
+import { createExecutionSession, classifyModelFailure } from "../../src/runtime/execution-runtime.mjs";
 import { ProjectManager } from "../../src/projects/projects.mjs";
-import { modelOutputBudget, knownModelLimits, developmentModelOutputBudget, architectureModelOutputBudget, resolvedModelProfile, modelProfileHash } from "../../src/runtime/model-limits.mjs";
-import { readPiStructuredSubmission } from "../../src/runtime/pi-submission-contract.mjs";
-import type { NeumaPiSession } from "../../src/runtime/pi-port.mjs";
+import { developmentModelOutputBudget, architectureModelOutputBudget, resolvedModelProfile, modelProfileHash } from "../../src/runtime/model-limits.mjs";
+import { readStructuredSubmission } from "../../src/runtime/submission-contract.mjs";
+
 import type { UnknownRecord } from "../../src/contracts/json.mjs";
 
 const mimoConfig = Object.freeze({ chatUrl: "https://api.xiaomimimo.com/v1/chat/completions",
   model: "mimo-v2.6-pro", apiKey: "fixture-only" });
 const flashConfig = Object.freeze({ ...mimoConfig, model: "mimo-v2.6-flash" });
-const { DEFAULT_THINKING_LEVEL }: { DEFAULT_THINKING_LEVEL: Parameters<import("@earendil-works/pi-coding-agent").AgentSession["setThinkingLevel"]>[0] } = await import(new URL("./core/defaults.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href);
+const DEFAULT_THINKING_LEVEL = "medium";
+const localFetch = (server: ReturnType<typeof createServer>): typeof fetch =>
+  (_, init) => fetch(`http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions`, init);
 
-async function capturePiPayload(session: NeumaPiSession) {
-  const payloads: ({ "model": (unknown); "thinking": (unknown); "reasoningEffort": (unknown); "maxTokens": (unknown); "thinkingBudget": (unknown); })[] = [], stream = session.agent.streamFunction;
-  session.settingsManager.setRetryEnabled(false); session.setAutoCompactionEnabled(false);
-  session.agent.streamFunction = (model, context, options) => stream(model, context, { ...options!, onPayload: (payload) => {
-    payloads.push({ model: objectFields(payload).model, thinking: objectFields(payload).thinking, reasoningEffort: objectFields(payload).reasoning_effort,
-      maxTokens: objectFields(payload).max_tokens ?? objectFields(payload).max_completion_tokens, thinkingBudget: objectFields(payload).thinking_token_budget });
-    throw new Error("OFFLINE_PAYLOAD_CAPTURE");
-  } });
-  await session.prompt("固定的离线参数检查");
-  assert.equal(payloads.length, 1);
-  return payloads[0];
+async function offlineSession(options: ExecutionOptions) {
+  const requests: Record<string, unknown>[] = [];
+  const session = await createExecutionSession({ ...options, config: { ...options.config,
+    modelFetch: async (_, init) => {
+      requests.push(objectFields(JSON.parse(String(init?.body))));
+      return new Response('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } });
+    } } });
+  session.setAutoRetryEnabled(false);
+  return { ...session, async capture() {
+    await session.prompt("固定的离线参数检查");
+    assert.equal(requests.length, 1);
+    const payload = requests[0]!;
+    return { model: payload.model, thinking: payload.thinking, reasoningEffort: payload.reasoning_effort,
+      maxTokens: payload.max_tokens ?? payload.max_completion_tokens, thinkingBudget: payload.thinking_token_budget };
+  } };
 }
 
-test("研发各角色的模型最高输出额度实际进入SDK请求，不再发送旧角色上限", async t => {
+test("研发各角色的模型最高输出额度实际进入模型请求，不再发送旧角色上限", async t => {
   const root = await mkdtemp(join(tmpdir(), "neuma-development-output-limit-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const config of [mimoConfig, flashConfig]) for (const role of ["planner", "developer", "reviewer"]) {
-    const session = await createPiSession({ config, cwd: root, dataDir: root, customTools: [],
+    const session = await offlineSession({ config, cwd: root, dataDir: root, customTools: [],
       maxOutputTokens: developmentModelOutputBudget(config, role) });
-    try { assert.equal((await capturePiPayload(session))!.maxTokens, 131072); }
+    try { assert.equal((await session.capture())!.maxTokens, 131072); }
     finally { await session.dispose(); }
   }
 });
@@ -77,41 +86,14 @@ test("模型错误分类区分连接、流协议、上下文和输出上限且�
 
 test("运行时拒绝无效输出预算，避免把预算错误发送到模型接口", async () => {
   for (const maxOutputTokens of [0, 255, 16_385, 4096.5, "8192"]) {
-    await assert.rejects(callFixture(createPiSession, undefined, [{ customTools: [], maxOutputTokens }]), /输出预算应为/);
+    await assert.rejects(callFixture(createExecutionSession, undefined, [{ customTools: [], maxOutputTokens }]), /输出预算应为/);
   }
   for (const config of [mimoConfig, flashConfig]) for (const maxOutputTokens of [131_073, 131_072.5, "131072"])
-    await assert.rejects(callFixture(createPiSession, undefined, [{ config, customTools: [], maxOutputTokens }]), /输出预算应为 256 到 131072/);
-});
-
-test("已核实模型的共享输出预算使用能力上限，未知模型仍受调用方保守额度约束", () => {
-  for (const config of [mimoConfig, flashConfig]) {
-    assert.equal(modelOutputBudget(config), 131_072);
-    assert.equal(modelOutputBudget(config, 1024), 131_072);
-    assert.equal(modelOutputBudget(config, 8192), 131_072);
-    assert.equal(modelOutputBudget(config, 999_999), 131_072);
-    assert.equal(architectureModelOutputBudget(config, "designer"), 131072);
-    assert.equal(architectureModelOutputBudget(config, "reviewer"), 131072);
-    assert.equal(knownModelLimits!(config)!.contextWindow, 1_048_576);
-    assert.equal(knownModelLimits!(config)!.reasoning, true);
-  }
-  assert.notEqual(modelProfileHash(knownModelLimits(flashConfig)), modelProfileHash(knownModelLimits(mimoConfig)));
-  for (const config of [{ ...mimoConfig, model: "mimo-v2.6" },
-    { ...flashConfig, model: "mimo-v2.6-flash-extra" },
-    { ...flashConfig, model: "MIMO-V2.6-FLASH" },
-    { ...flashConfig, model: "mimo-v2.6-pro-nonexistent" },
-    { ...flashConfig, chatUrl: "https://other.xiaomimimo.com/v1/chat/completions" },
-    { ...flashConfig, chatUrl: "https://api.xiaomimimo.com.other.test/v1/chat/completions" },
-    { ...mimoConfig, chatUrl: "https://api.xiaomimimo.com.other.test/v1/chat/completions" },
-    { ...mimoConfig, chatUrl: "https://proxy.example.test/v1/chat/completions" },
-    { ...mimoConfig, chatUrl: "invalid" }, {}, undefined]) {
-    assert.equal(modelOutputBudget(config!), 4096);
-    assert.equal(modelOutputBudget(config!, 8192), 8192);
-    assert.equal(knownModelLimits(config), null);
-  }
+    await assert.rejects(callFixture(createExecutionSession, undefined, [{ config, customTools: [], maxOutputTokens }]), /输出预算应为 256 到 131072/);
 });
 
 test("MiMo 未指定输出时请求模型最高额度，显式短探针仍发送 512且能力上限独立保存", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-max-output-"));
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-max-output-"));
   const requests: FixtureModelRequest[] = [];
   const model = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
@@ -123,17 +105,16 @@ test("MiMo 未指定输出时请求模型最高额度，显式短探针仍发送
   await new Promise<void>((done) => model.listen(0, "127.0.0.1", done));
   t.after(async () => { await new Promise<void>((done, reject) => model.close(error => error ? reject(error) : done())); await rm(root, { recursive: true, force: true }); });
   for (const config of [mimoConfig, flashConfig]) for (const maxOutputTokens of [undefined, 512]) {
-    const session = await createPiSession({ config, cwd: root, dataDir: join(root, "data"),
+    const session = await createExecutionSession({ config: { ...config, modelFetch: localFetch(model) }, cwd: root, dataDir: join(root, "data"),
       customTools: [], systemPrompt: "fixture", ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }) });
     try {
       const expected = maxOutputTokens ?? 131_072;
       assert.equal(session.model!.maxTokens, expected);
       assert.equal(session.modelProfile.maxOutputTokens, 131_072);
       assert.equal(session.modelProfileHash, modelProfileHash(resolvedModelProfile(config)));
-      assert.equal(session.settingsManager.getCompactionSettings(session.model).reserveTokens,
+      assert.equal(session.compaction.reserveTokens,
         maxOutputTokens === undefined ? 135_168 : 16_384);
-      // Exercise the real SDK request with the registered MiMo profile against this local fixture.
-      await session.setModel({ ...session.model!, baseUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1` });
+      // Exercise the actual model request with the registered MiMo profile against this local fixture.
       await session.prompt("生成方案");
       const body = requests.at(-1);
       assert.equal(objectFields(body).model, config.model);
@@ -146,8 +127,8 @@ test("MiMo 未指定输出时请求模型最高额度，显式短探针仍发送
   assert.equal(requests.length, 4);
 });
 
-for (const reasoningConfig of [mimoConfig, flashConfig]) test(`${reasoningConfig.model}思考模式复用Pi原生工具循环及私有持久会话，未知模型不猜测协议`, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-reasoning-")), requests: FixtureModelRequest[] = [], diagnostics: ({  })[] = [];
+for (const reasoningConfig of [mimoConfig, flashConfig]) test(`${reasoningConfig.model}思考模式复用内置工具循环及私有持久会话，未知模型不猜测协议`, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-reasoning-")), requests: FixtureModelRequest[] = [], diagnostics: ({  })[] = [];
   const model = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(String(Buffer.concat(chunks))); requests.push(body);
@@ -160,14 +141,13 @@ for (const reasoningConfig of [mimoConfig, flashConfig]) test(`${reasoningConfig
   await new Promise<void>((done) => model.listen(0, "127.0.0.1", done));
   t.after(async () => { model.closeAllConnections(); await new Promise<void>((done, reject) => model.close(error => error ? reject(error) : done())); await rm(root, { recursive: true, force: true }); });
   const storage = { directory: join(root, "sessions"), binding: { task: "fixed-reasoning-recovery", version: 1 } };
-  const session = await createPiSession({ config: reasoningConfig, cwd: root, dataDir: root, systemPrompt: "fixture", reasoningMode: "auto", maxOutputTokens: 512,
+  const session = await createExecutionSession({ config: { ...reasoningConfig, modelFetch: localFetch(model) }, cwd: root, dataDir: root, systemPrompt: "fixture", reasoningMode: "auto", maxOutputTokens: 512,
     sessionStorage: storage,
     onToolDiagnostic: (entry) => diagnostics.push(entry), customTools: [{ name: "inspect_fixture", label: "读取固定数据", description: "读取固定数据",
       parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
       execute: async (): Promise<import("../../src/contracts/tools.mjs").ToolResult> => ({ content: [{ type: "text", text: '{"ok":true}' }], details: {} }) }] });
   try {
     assert.equal(session.model!.reasoning, true);
-    await session.setModel({ ...session.model!, baseUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1` });
     await session.prompt("读取固定数据");
     assert.equal(requests.length, 2);
     for (const body of requests) {
@@ -182,11 +162,10 @@ for (const reasoningConfig of [mimoConfig, flashConfig]) test(`${reasoningConfig
   assert.equal((await stat(savedFile)).mode & 0o777, 0o600);
   for (const reasoningMode of ["auto", "off"] as const) {
     const before: number = requests.length;
-    const resumed = await createPiSession({ config: reasoningConfig, cwd: root, dataDir: root, systemPrompt: "fixture", reasoningMode, maxOutputTokens: 512,
+    const resumed = await createExecutionSession({ config: { ...reasoningConfig, modelFetch: localFetch(model) }, cwd: root, dataDir: root, systemPrompt: "fixture", reasoningMode, maxOutputTokens: 512,
       sessionStorage: { ...storage, file: savedFile }, customTools: [] });
     try {
       assert.equal(resumed.sessionFile, savedFile);
-      await resumed.setModel({ ...resumed.model!, baseUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1` });
       await resumed.prompt("继续原任务");
       assert.equal(requests.length, before + 1);
       assert.equal(requests.at(-1)!.model, reasoningConfig.model);
@@ -195,69 +174,61 @@ for (const reasoningConfig of [mimoConfig, flashConfig]) test(`${reasoningConfig
       assert.equal(resumed.getLastAssistantText(), "完成");
     } finally { resumed.dispose(); }
   }
-  const unknown = await createPiSession({ config: { ...reasoningConfig, model: "unknown-fixture" }, cwd: root, dataDir: root,
+  const unknown = await createExecutionSession({ config: { ...reasoningConfig, model: "unknown-fixture" }, cwd: root, dataDir: root,
     customTools: [], systemPrompt: "fixture", reasoningMode: "auto", maxOutputTokens: 512 });
   try { assert.equal(unknown.model!.reasoning, false); } finally { unknown.dispose(); }
-  await assert.rejects(callFixture(createPiSession, undefined, [{ config: reasoningConfig, reasoningMode: "unsupported" }]), /思考配置/u);
+  await assert.rejects(callFixture(createExecutionSession, undefined, [{ config: reasoningConfig, reasoningMode: "unsupported" }]), /思考配置/u);
 });
 
-test("auto采用锁定Pi默认档位，官方与显式网关的原生payload不强制high且输出额度不变", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-default-effort-"));
+test("auto采用默认思考档位，官方与显式网关的原生payload不强制high且输出额度不变", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-default-effort-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const target = { chatUrl: "https://gateway.example.test/v1/chat/completions", model: "reasoning-alias" };
   const gateway = { ...target, apiKey: "fixture-only", modelProfile: { schemaVersion: 1, target, api: "openai-completions",
     contextWindow: 1_048_576, maxOutputTokens: 131_072, reasoning: true, input: ["text"],
     compat: { thinkingFormat: "deepseek", supportsReasoningEffort: true, maxTokensField: "max_completion_tokens" } } };
-  let networkCalls = 0;
   for (const config of [mimoConfig, gateway]) for (const reasoningMode of ["auto", "off"] as const) {
-    const session = await createPiSession({ config, cwd: root, dataDir: root, customTools: [], systemPrompt: "fixture",
-      reasoningMode, maxOutputTokens: 16384, beforeModelRequest: () => { networkCalls++; throw new Error("NETWORK_FORBIDDEN"); } });
+    const session = await offlineSession({ config, cwd: root, dataDir: root, customTools: [], systemPrompt: "fixture",
+      reasoningMode, maxOutputTokens: 16384 });
     try {
       assert.equal(session.thinkingLevel, reasoningMode === "auto" ? DEFAULT_THINKING_LEVEL : "off");
-      const payload = await capturePiPayload(session);
+      const payload = await session.capture();
       assert.equal(payload!.model, config.model); assert.equal(payload!.maxTokens, 16384);
       assert.deepEqual(payload!.thinking, { type: reasoningMode === "auto" ? "enabled" : "disabled" });
       assert.equal(payload!.reasoningEffort, reasoningMode === "auto" ? DEFAULT_THINKING_LEVEL : undefined);
       assert.equal(payload!.thinkingBudget, undefined, "未声明独立思考额度时不能假造正文预留");
     } finally { session.dispose(); }
   }
-  assert.equal(networkCalls, 0);
 });
 
-test("架构最高输出额度传入真实SDK请求，保留原思考开关且不伪造独立思考额度", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-architecture-output-"));
+test("架构最高输出额度传入运行时请求，保留原思考开关且不伪造独立思考额度", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-architecture-output-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  let networkCalls = 0;
   for (const role of ["designer", "module", "reviewer"]) {
-    const session = await createPiSession({ config: mimoConfig, cwd: root, dataDir: root, customTools: [], systemPrompt: "fixture",
-      reasoningMode: role === "reviewer" ? "off" : "auto", maxOutputTokens: architectureModelOutputBudget(mimoConfig, role),
-      beforeModelRequest: () => { networkCalls++; throw new Error("NETWORK_FORBIDDEN"); } });
+    const session = await offlineSession({ config: mimoConfig, cwd: root, dataDir: root, customTools: [], systemPrompt: "fixture",
+      reasoningMode: role === "reviewer" ? "off" : "auto", maxOutputTokens: architectureModelOutputBudget(mimoConfig, role) });
     try {
-      const payload = await capturePiPayload(session);
+      const payload = await session.capture();
       assert.equal(payload!.maxTokens, 131072);
       assert.deepEqual(payload!.thinking, { type: role === "reviewer" ? "disabled" : "enabled" });
       assert.equal(payload!.reasoningEffort, role === "reviewer" ? undefined : DEFAULT_THINKING_LEVEL);
       assert.equal(payload!.thinkingBudget, undefined);
     } finally { session.dispose(); }
   }
-  assert.equal(networkCalls, 0);
 });
 
 test("旧持久会话提高输出至模型上限仍按auto或off设置思考，历史和已用预算不重置", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-old-effort-")), directory = join(root, "sessions"), binding = { task: "same-task", version: 1 };
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-old-effort-")), directory = join(root, "sessions"), binding = { task: "same-task", version: 1 };
   t.after(() => rm(root, { recursive: true, force: true }));
-  let networkCalls = 0;
-  const options = { config: mimoConfig, cwd: root, dataDir: root, customTools: [], systemPrompt: "fixture", maxOutputTokens: 16384,
-    beforeModelRequest: () => { networkCalls++; throw new Error("NETWORK_FORBIDDEN"); } };
-  const original = await createPiSession({ ...options, reasoningMode: "auto", sessionStorage: { directory, binding } });
+  const options = { config: mimoConfig, cwd: root, dataDir: root, customTools: [], systemPrompt: "fixture", maxOutputTokens: 16384 };
+  const original = await openExecutionHistory({ cwd: root, storage: { directory, binding } });
   original.setThinkingLevel("high");
-  original.sessionManager.appendCustomEntry("fixture-existing-budget", { used: 7, limit: 12 });
-  original.sessionManager.appendMessage({ role: "user", content: "已有任务材料", timestamp: 1 });
-  const file = original.sessionFile!, bindingHash = original.sessionBindingHash;
-  original.dispose();
+  original.appendCustom("fixture-existing-budget", { used: 7, limit: 12 });
+  original.appendMessage({ role: "user", content: "已有任务材料", timestamp: 1 });
+  const file = original.file!, bindingHash = original.bindingHash;
   for (const reasoningMode of ["auto", "off", "auto"] as const) {
     const before = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(String(line)));
-    const restored = await createPiSession({ ...options, maxOutputTokens: architectureModelOutputBudget(mimoConfig, "module"),
+    const restored = await offlineSession({ ...options, maxOutputTokens: architectureModelOutputBudget(mimoConfig, "module"),
       reasoningMode, sessionStorage: { directory, binding, file } });
     try {
       const expected = reasoningMode === "auto" ? DEFAULT_THINKING_LEVEL : "off";
@@ -268,22 +239,23 @@ test("旧持久会话提高输出至模型上限仍按auto或off设置思考，�
       assert.equal(after.findLast((entry) => entry.type === "thinking_level_change").thinkingLevel, expected);
       assert.deepEqual(after.find((entry) => entry.customType === "fixture-existing-budget").data, { used: 7, limit: 12 });
       assert.ok(restored.messages.some((message) => message.role === "user" && message.content === "已有任务材料"));
-      const payload = await capturePiPayload(restored);
+      const payload = await restored.capture();
       assert.equal(payload!.reasoningEffort, reasoningMode === "auto" ? DEFAULT_THINKING_LEVEL : undefined);
       assert.equal(payload!.maxTokens, 131072); assert.equal((await stat(file)).mode & 0o777, 0o600);
     } finally { restored.dispose(); }
   }
-  assert.equal(networkCalls, 0);
 });
 
-test("真实 SDK 将直接图片和工具页图传给当前模型，不被 text-only 登记省略", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-images-")), requests: FixtureModelRequest[] = [];
+test("运行时将直接图片和工具页图传给当前模型，不被 text-only 登记省略", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-images-")), requests: FixtureModelRequest[] = [];
+  let requestedPage = false;
   const image: Extract<import("../../src/contracts/tools.mjs").ToolResult["content"][number], { type: "image" }> = { type: "image", mimeType: "image/png", data: (await readFile(new URL("../../public/assets/brand/neuma-mark.png", import.meta.url))).toString("base64") };
   const model = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(String(Buffer.concat(chunks))); requests.push(body);
     response.writeHead(200, { "content-type": "text/event-stream" });
-    const toolCall = body.tools?.length && !body.messages.some((message: { role: string; }) => message.role === "tool");
+    const toolCall = body.tools?.length && !requestedPage;
+    if (toolCall) requestedPage = true;
     const delta = toolCall ? { role: "assistant", tool_calls: [{ index: 0, id: "page-image", type: "function",
       function: { name: "read_material_image", arguments: JSON.stringify({ page: 3 }) } }] } : { role: "assistant", content: "图像已收到" };
     response.end(`data: ${JSON.stringify({ id: "image-fixture", object: "chat.completion.chunk", created: 1, model: "fixture-model",
@@ -296,7 +268,7 @@ test("真实 SDK 将直接图片和工具页图传给当前模型，不被 text-
     schemaVersion: 1, target: { chatUrl, model: "fixture-model" }, api: "openai-completions", contextWindow: 32768,
     maxOutputTokens: 16384, reasoning: false, input: ["text", "image"], compat: { maxTokensField: "max_tokens" },
   } };
-  const direct = await createPiSession({ config, cwd: root, dataDir: join(root, "direct"), customTools: [], systemPrompt: "fixture" });
+  const direct = await createExecutionSession({ config, cwd: root, dataDir: join(root, "direct"), customTools: [], systemPrompt: "fixture" });
   try {
     assert.deepEqual(direct.model!.input, ["text", "image"]);
     await direct.prompt("查看当前图片", { images: [image] });
@@ -304,12 +276,15 @@ test("真实 SDK 将直接图片和工具页图传给当前模型，不被 text-
     const content = requests[0]!.messages.findLast((message) => message.role === "user")!.content;
     assert.ok(Array.isArray(content) && content.some((value) => value.type === "image_url" && value.image_url!.url.startsWith("data:image/png;base64,")));
   } finally { direct.dispose(); }
-  const page = await createPiSession({ config, cwd: root, dataDir: join(root, "page"), systemPrompt: "fixture", customTools: [{
+  const pages: unknown[] = [];
+  const page = await createExecutionSession({ config, cwd: root, dataDir: join(root, "page"), systemPrompt: "fixture", customTools: [{
     name: "read_material_image", label: "读取页图", description: "读取本地材料页图", parameters: { type: "object", properties: { page: { type: "integer" } }, required: ["page"] },
-    execute: async (_id: string, params: unknown): Promise<import("../../src/contracts/tools.mjs").ToolResult> => { assert.equal(objectFields(params).page, 3); return { content: [{ type: "text", text: "附件 file-1，第 3 页" }, image], details: {} }; },
+    async execute(_id, params) { pages.push(params); return { content: [{ type: "text", text: "附件 file-1，第 3 页" }, image], details: {} }; },
   }] });
   try {
     await page.prompt("读取第3页图表");
+    assert.deepEqual(pages, [{ page: 3 }]);
+    assert.equal(page.messages.find(m => m.role === "toolResult")?.isError, false);
     assert.equal(page.getLastAssistantText(), "图像已收到");
     const body = requests.at(-1);
     assert.ok(body!.messages.some((message) => message.role === "tool" && String(message.content).includes("第 3 页")));
@@ -320,7 +295,7 @@ test("真实 SDK 将直接图片和工具页图传给当前模型，不被 text-
 });
 
 test("运行层只对已核实的 MiMo 型号使用真实上下文和接口参数，未知型号保留保守容量", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-limits-"));
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-limits-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const [chatUrl, model, known] of [
     ["https://api.xiaomimimo.com/v1/chat/completions", "mimo-v2.6-pro", true],
@@ -330,7 +305,7 @@ test("运行层只对已核实的 MiMo 型号使用真实上下文和接口参�
     ["https://api.xiaomimimo.com/v1/chat/completions", "unknown-fixture", false],
     ["http://127.0.0.1:1/v1/chat/completions", "mimo-v2.6-pro", false],
   ] as const) {
-    const session = await createPiSession({ config: { chatUrl, model, apiKey: "fixture-only" },
+    const session = await createExecutionSession({ config: { chatUrl, model, apiKey: "fixture-only" },
       cwd: root, dataDir: join(root, "data"), customTools: [], systemPrompt: "fixture", maxOutputTokens: 8192 });
     try {
       assert.equal(session.model!.contextWindow, known ? 1_048_576 : 32_768);
@@ -338,11 +313,10 @@ test("运行层只对已核实的 MiMo 型号使用真实上下文和接口参�
       assert.equal(objectFields(session.model!.compat).maxTokensField, known ? undefined : "max_tokens");
       assert.equal(objectFields(session.model!.compat).requiresReasoningContentOnAssistantMessages, known ? true : undefined);
       assert.equal(objectFields(session.model!.compat).thinkingFormat, known ? "deepseek" : undefined);
-      const compaction = session.settingsManager.getCompactionSettings(session.model);
+      const compaction = session.compaction;
       assert.equal(compaction.reserveTokens, known ? 16_384 : 12_288);
       assert.equal(compaction.keepRecentTokens, known ? 20_000 : 10_240);
       assert.ok(compaction.keepRecentTokens + session.model!.maxTokens < session.model!.contextWindow - compaction.reserveTokens);
-      assert.equal(session.settingsManager.getHttpIdleTimeoutMs(), 0);
       if (!known) {
         assert.deepEqual(session.model!.input, ["text"]);
         await assert.rejects(session.prompt("图片", { images: [{ type: "image", data: "", mimeType: "image/png" }] }), /未声明支持图片/);
@@ -352,7 +326,7 @@ test("运行层只对已核实的 MiMo 型号使用真实上下文和接口参�
 });
 
 test("32k 未知模型的 18k 输入不会被旧压缩阈值提前摘要或挤占 8192 输出预算", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-input-budget-"));
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-input-budget-"));
   const message = "x".repeat(72_000);
   const requests: FixtureModelRequest[] = [];
   const model = createServer(async (request, response) => {
@@ -364,7 +338,7 @@ test("32k 未知模型的 18k 输入不会被旧压缩阈值提前摘要或挤�
       usage: { prompt_tokens: 18_000, completion_tokens: 1, total_tokens: 18_001 } })}\n\ndata: [DONE]\n\n`);
   });
   await new Promise<void>((done) => model.listen(0, "127.0.0.1", done));
-  const session = await createPiSession({ config: { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" },
+  const session = await createExecutionSession({ config: { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" },
     cwd: root, dataDir: join(root, "data"), customTools: [], systemPrompt: "fixture", maxOutputTokens: 8192 });
   t.after(async () => { session.dispose(); await new Promise<void>((done, reject) => model.close(error => error ? reject(error) : done())); await rm(root, { recursive: true, force: true }); });
   await session.prompt(message);
@@ -376,7 +350,7 @@ test("32k 未知模型的 18k 输入不会被旧压缩阈值提前摘要或挤�
 });
 
 test("DeepSeek、GLM 和网关别名共用原生能力参数，保留不支持关闭思考的声明", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-generic-profile-")), requests: FixtureModelRequest[] = [];
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-generic-profile-")), requests: FixtureModelRequest[] = [];
   const model = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(String(Buffer.concat(chunks))); requests.push(body);
@@ -393,11 +367,10 @@ test("DeepSeek、GLM 和网关别名共用原生能力参数，保留不支持�
     { ...aliasTarget, modelProfile: { schemaVersion: 1, target: aliasTarget, api: "openai-completions", contextWindow: 65536,
       maxOutputTokens: 9000, reasoning: true, input: ["text"], compat: { maxTokensField: "max_tokens", thinkingFormat: "zai", supportsReasoningEffort: false } } },
   ]) for (const reasoningMode of ["auto", "off"] as const) {
-    const session = await createPiSession({ config: { ...config, apiKey: "fixture-only" }, cwd: root, dataDir: root,
+    const session = await createExecutionSession({ config: { ...config, apiKey: "fixture-only", modelFetch: localFetch(model) }, cwd: root, dataDir: root,
       customTools: [], systemPrompt: "fixture", maxOutputTokens: 512, reasoningMode });
     try {
       assert.equal(session.model!.reasoning, true); assert.deepEqual(session.model!.input, ["text"]);
-      await session.setModel({ ...session.model!, baseUrl: local });
       await session.prompt("固定本地请求");
       const body = requests.at(-1);
       assert.equal(objectFields(body).max_tokens, 512); assert.equal(objectFields(body).max_completion_tokens, undefined);
@@ -433,51 +406,54 @@ test("能力配置不能绕过完整结束标志，完整JSON正文缺finish_rea
   execute: async () => { submissions++; return { content: [], details: {}, terminate: true }; } };
   const config = { ...target, apiKey: "fixture-only", modelProfile: { schemaVersion: 1, target, api: "openai-completions",
     contextWindow: 32768, maxOutputTokens: 8192, reasoning: false, input: ["text"], compat: { supportsFinishReason: true } } };
-  const session = await createPiSession({ config, cwd: root, dataDir: root, customTools: [tool], systemPrompt: "fixture" });
+  const session = await createExecutionSession({ config, cwd: root, dataDir: root, customTools: [tool], systemPrompt: "fixture" });
   try {
-    session.settingsManager.setRetryEnabled(false);
+    session.setAutoRetryEnabled(false);
     assert.equal(objectFields(session.model!.compat).supportsFinishReason, true);
     assert.equal(session.modelProfile.platformRequirements.completeResponseFinishReason, true);
     await session.prompt("固定提交");
     const last = session.messages.findLast((message) => message.role === "assistant");
     assert.equal(last!.stopReason!, "error");
-    assert.equal(readPiStructuredSubmission(last, { tools: [tool] }), null);
+    assert.equal(readStructuredSubmission(last, { tools: [tool] }), null);
     assert.equal(calls, 1); assert.equal(submissions, 0);
   } finally { session.dispose(); }
 });
 
-test("真实 SDK 遇到半截响应会重试当前模型轮，完整提交只执行一次并直接结束", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-stream-retry-"));
+test("运行时遇到半截响应会重试当前模型轮，完整提交只执行一次并直接结束", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-stream-retry-"));
   const requests: FixtureModelRequest[] = [];
-  let submissions = 0;
+  const submissions: unknown[] = [];
   const model = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
     requests.push(JSON.parse(String(Buffer.concat(chunks))));
     response.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = (delta: { role?: string; tool_calls?: { index: number; id: string; type: string; function: { name: string; arguments: string; }; }[]; }, finish_reason: string | null = null) => response.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1,
       model: "fixture-model", choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+    if (requests.length > 2) { chunk({}, "stop"); return response.end("data: [DONE]\n\n"); }
     chunk({ role: "assistant", tool_calls: [{ index: 0, id: `submit-${requests.length}`, type: "function",
       function: { name: "submit_result", arguments: JSON.stringify({ result: requests.length === 1 ? "partial-fixture" : "complete" }) } }] });
     if (requests.length > 1) chunk({}, "tool_calls");
     response.end("data: [DONE]\n\n");
   });
   await new Promise<void>((done) => model.listen(0, "127.0.0.1", done));
-  const session = await createPiSession({ config: { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" },
+  const session = await createExecutionSession({ config: { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" },
     cwd: root, dataDir: join(root, "data"), systemPrompt: "fixture", customTools: [{ name: "submit_result", label: "提交", description: "提交",
       parameters: { type: "object", properties: { result: { type: "string" } }, required: ["result"] },
-      async execute(_id: unknown, args: unknown) : Promise<import("../../src/contracts/tools.mjs").ToolResult> { submissions++; assert.equal(objectFields(args).result, "complete"); return { content: [{ type: "text", text: "saved" }], details: {}, terminate: true }; } }] });
+      async execute(_id, args) { submissions.push(args); return { content: [{ type: "text", text: "saved" }], details: {}, terminate: true }; } }] });
   t.after(async () => { session.dispose(); await new Promise<void>((done, reject) => model.close(error => error ? reject(error) : done())); await rm(root, { recursive: true, force: true }); });
-  const events: ((import("@earendil-works/pi-coding-agent").AgentSessionEvent))[] = []; session.subscribe((event) => events.push(event));
+  const events: SessionEvent[] = []; session.subscribe((event) => events.push(event));
   await session.prompt("生成方案");
-  assert.equal(requests.length, 2); assert.equal(submissions, 1);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(submissions, [{ result: "complete" }]);
   assert.equal(JSON.stringify(requests[1]!.messages).includes("partial-fixture"), false);
   assert.equal(events.filter((event) => event.type === "auto_retry_start").length, 1);
   assert.ok(events.some((event) => event.type === "auto_retry_end" && event.success));
-  assert.equal(session.messages!.at(-1)!.role, "toolResult");
+  assert.equal(session.messages.at(-1)?.role, "toolResult");
+  assert.equal(session.messages.at(-1)?.isError, false);
 });
 
-test("真实 SDK 对 429 暂时限流重试，对认证错误直接结束，均不叠加底层重试", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-http-retry-"));
+test("运行时对 429 暂时限流重试，对认证错误直接结束，均不叠加底层重试", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-http-retry-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const status of [429, 401]) {
     let requests = 0;
@@ -492,10 +468,10 @@ test("真实 SDK 对 429 暂时限流重试，对认证错误直接结束，均�
         choices: [{ index: 0, delta: { role: "assistant", content: "完成" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
     });
     await new Promise<void>((done) => model.listen(0, "127.0.0.1", done));
-    const session = await createPiSession({ config: { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" },
+    const session = await createExecutionSession({ config: { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`, model: "fixture-model", apiKey: "fixture-only" },
       cwd: root, dataDir: join(root, "data"), customTools: [], systemPrompt: "fixture" });
     try {
-      const events: ((import("@earendil-works/pi-coding-agent").AgentSessionEvent))[] = []; session.subscribe((event) => events.push(event));
+      const events: SessionEvent[] = []; session.subscribe((event) => events.push(event));
       await session.prompt("生成方案");
       assert.equal(requests, status === 429 ? 2 : 1);
       assert.equal(events.filter((event) => event.type === "auto_retry_start").length, status === 429 ? 1 : 0);
@@ -504,8 +480,8 @@ test("真实 SDK 对 429 暂时限流重试，对认证错误直接结束，均�
   }
 });
 
-test("真实SDK读取停滞的错误正文时按无响应停止，不重复付费请求", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-idle-error-"));
+test("运行时读取停滞的错误正文时按无响应停止，不重复付费请求", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-idle-error-"));
   let requests = 0;
   const model = createServer(async (request, response) => {
     for await (const _chunk of request) {} requests++;
@@ -513,7 +489,7 @@ test("真实SDK读取停滞的错误正文时按无响应停止，不重复付�
   });
   await new Promise<void>(done => model.listen(0, "127.0.0.1", done));
   t.after(async () => { model.closeAllConnections(); await new Promise<void>((done, reject) => model.close(error => error ? reject(error) : done())); await rm(root, { recursive: true, force: true }); });
-  const session = await createPiSession({ config: { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`,
+  const session = await createExecutionSession({ config: { chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`,
     model: "fixture-model", apiKey: "fixture-only", llmIdleTimeoutMs: 100 },
     cwd: root, dataDir: root, customTools: [], systemPrompt: "fixture" });
   const events: (("agent_end" | "agent_start" | "turn_start" | "turn_end" | "message_start" | "message_update" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_execution_end" | "agent_settled" | "queue_update" | "compaction_start" | "entry_appended" | "session_info_changed" | "thinking_level_changed" | "compaction_end" | "auto_retry_start" | "auto_retry_end" | "summarization_retry_scheduled" | "summarization_retry_attempt_start" | "summarization_retry_finished" | "bash_execution_update"))[] = []; session.subscribe(event => events.push(event.type));
@@ -523,8 +499,8 @@ test("真实SDK读取停滞的错误正文时按无响应停止，不重复付�
   } finally { session.dispose(); }
 });
 
-test("真实 Pi SDK 接通兼容模型流、调用登记工具并连续查询", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-test-"));
+test("NEUMA 运行时接通兼容模型流、调用登记工具并连续查询", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-test-"));
   const app = join(root, "app"); await mkdir(app); await writeFile(join(app, "index.html"), "<p>fixture</p>");
   const requests: FixtureModelRequest[] = [];
   const model = createServer(async (request, response) => {
@@ -553,12 +529,10 @@ test("真实 Pi SDK 接通兼容模型流、调用登记工具并连续查询", 
   t.after(async () => { await agent.dispose(); await manager.dispose(); await new Promise<void>((done, reject) => model.close(error => error ? reject(error) : done())); await rm(root, { recursive: true, force: true }); });
   const progress: Record<string, unknown>[] = [];
   const first = await agent.prompt({ message: `添加 ${app}`, sessionId: "fixture-session-12345" }, (event) => progress.push(event));
-  const actualSession = agent.sessions!.get("fixture-session-12345")!.session!; assert.ok(actualSession instanceof AgentSession);
-  const settings = actualSession.settingsManager;
-  assert.equal(settings.getRetrySettings().enabled, true);
-  assert.equal(settings.getRetrySettings().maxRetries, 5);
-  assert.equal(settings.getHttpIdleTimeoutMs(), 0);
-  assert.equal(first.engine, "pi"); assert.equal(first.projects.length, 1);
+  const actualSession = agent.sessions!.get("fixture-session-12345")!.session!;
+  assert.equal(actualSession.capabilities?.version, 1);
+  assert.equal("settingsManager" in actualSession, false);
+  assert.equal(first.engine, "neuma"); assert.equal(first.projects.length, 1);
   assert.equal(first.actions![0]!.tool, "add_project"); assert.match(fixtureText(first.reply), /已添加/);
   const second = await agent.prompt({ message: "看看刚才的项目", sessionId: "fixture-session-12345" });
   assert.equal(second.projects.length, 1); assert.match(fixtureText(second.reply), /仍然/);
@@ -569,10 +543,10 @@ test("真实 Pi SDK 接通兼容模型流、调用登记工具并连续查询", 
 });
 
 test("项目进度只发送显示文本与操作状态，不转发思考原文或工具参数", async () => {
-  let listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0];
+  let listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0];
   const progress: Record<string, unknown>[] = [];
   const session = {
-    subscribe(fn: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { listener = fn; return () => {}; },
+    subscribe(fn: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]) { listener = fn; return () => {}; },
     async prompt() {
       dispatchModelEvent(listener, { type: "message_start", message: { role: "assistant" } });
       dispatchModelEvent(listener, { type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "private-thought" } });
@@ -599,7 +573,7 @@ test("模型不能借项目文字登记用户本轮没有提供的路径", async
 });
 
 test("新项目添加失败不会报告已登记或生成成功操作，也不会自行再试", async () => {
-  let listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0], calls = 0;
+  let listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0], calls = 0;
   const manager = { list: async () => [], add: async () => {
     calls++;
     throw Object.assign(new Error("private-api-payload"), { code: "PROJECT_ADD_FAILED", reason: "api_error" });
@@ -607,7 +581,7 @@ test("新项目添加失败不会报告已登记或生成成功操作，也不�
   const agent = fixtureProjectAgent({ config: { llmConfigured: true }, manager,
     sessionFactory: async ({ turn }) => {
       const add = createProjectTools(manager, turn!).find((tool) => tool.name === "add_project");
-      return { messages: [{ role: "assistant", stopReason: "aborted" }], subscribe(fn: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { listener = fn; return () => {}; },
+      return { messages: [{ role: "assistant", stopReason: "aborted" }], subscribe(fn: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]) { listener = fn; return () => {}; },
         dispose() {}, async abort() {},
         async prompt() {
           const result = JSON.parse(String(toolText((await add!.execute!("add", { path: "/new/project" })))));
@@ -686,7 +660,7 @@ test("端口查询可组合端口和名称条件，空结果保留范围与警�
   assert.equal(reads, 2); assert.deepEqual(turn.actions, []);
 });
 
-test("Pi 不输出 SDK 原始错误或凭据，未配置时返回明确缺口", async () => {
+test("项目助手不输出原始错误或凭据，未配置时返回明确缺口", async () => {
   const options = { manager: {}, cwd: tmpdir(), dataDir: tmpdir() };
   const unconfigured = fixtureProjectAgent({ ...options, config: { llmConfigured: false } });
   await assert.rejects(unconfigured.prompt({ message: "查看项目", sessionId: "fixture-session-12345" }), /先配置/);
@@ -723,8 +697,8 @@ test("预览地址中的查询凭据不进入模型工具结果", async () => {
   assert.equal(JSON.parse(String(toolText(result)))[0].previewReady, true);
 });
 
-test("真实 Pi SDK 检查项目文件、提交方案并自动启用，文件内容回填模型", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-setup-"));
+test("NEUMA 运行时检查项目文件、提交方案并自动启用，文件内容回填模型", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-setup-"));
   const app = join(root, "app"); await mkdir(app);
   await writeFile(join(app, "package.json"), JSON.stringify({ scripts: { dev: "vite" }, packageManager: "pnpm@10.0.0" }));
   let count = 0;
@@ -755,12 +729,12 @@ test("真实 Pi SDK 检查项目文件、提交方案并自动启用，文件内
 });
 
 test("外层项目对话不再受聊天超时、模型轮数或工具次数上限打断", async () => {
-  let listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0], calls = 0, aborted = false;
+  let listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0], calls = 0, aborted = false;
   const manager = { list: async () => { calls++; return []; } };
   const agent = fixtureProjectAgent({ config: { llmConfigured: true, llmTimeoutMs: 1 }, manager,
     sessionFactory: async ({ turn }) => {
       const list = createProjectTools(manager, turn!).find((tool) => tool.name === "list_projects");
-      return { messages: [] as SessionMessage[], getLastAssistantText: () => "检查完成", subscribe(fn: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { listener = fn; return () => {}; },
+      return { messages: [] as SessionMessage[], getLastAssistantText: () => "检查完成", subscribe(fn: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]) { listener = fn; return () => {}; },
         dispose() {}, async abort() { aborted = true; },
         async prompt() {
           await new Promise((done) => setTimeout(done, 20));
@@ -778,13 +752,13 @@ test("外层项目对话不再受聊天超时、模型轮数或工具次数上�
 });
 
 test("内部检查连接失败后结束本轮对话，不能自动重复检查绕过重试次数", async () => {
-  let listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0], aborts = 0;
+  let listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0], aborts = 0;
   const project = { id: "large", name: "大项目", setup: { status: "failed", reason: "api_error", summary: "模型接口已重连 5 次仍未恢复。" } };
   const manager = { add: async () => project, list: async () => [project] };
   const agent = fixtureProjectAgent({ config: { llmConfigured: true }, manager,
     sessionFactory: async ({ turn }) => {
       const add = createProjectTools(manager, turn!).find((tool) => tool.name === "add_project");
-      return { messages: [{ role: "assistant", stopReason: "aborted" }], subscribe(fn: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { listener = fn; return () => {}; },
+      return { messages: [{ role: "assistant", stopReason: "aborted" }], subscribe(fn: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]) { listener = fn; return () => {}; },
         dispose() {}, async abort() { aborts++; },
         async prompt() {
           await add!.execute!("add", { path: "/large/project" });
@@ -852,6 +826,6 @@ for (const operation of ["dispose", "cancel"]) for (const failedOperation of [fa
   });
 }
 
-function fixtureProjectAgent(options: Omit<ConstructorParameters<typeof PiProjectAgent>[0], "cwd" | "dataDir"> & Partial<Pick<ConstructorParameters<typeof PiProjectAgent>[0], "cwd" | "dataDir">>): PiProjectAgent {
-  const agent: unknown = Reflect.construct(PiProjectAgent, [options]); assert.ok(agent instanceof PiProjectAgent); return agent;
+function fixtureProjectAgent(options: Omit<ConstructorParameters<typeof ProjectAgent>[0], "cwd" | "dataDir"> & Partial<Pick<ConstructorParameters<typeof ProjectAgent>[0], "cwd" | "dataDir">>): ProjectAgent {
+  const agent: unknown = Reflect.construct(ProjectAgent, [options]); assert.ok(agent instanceof ProjectAgent); return agent;
 }

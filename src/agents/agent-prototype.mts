@@ -7,11 +7,11 @@ import type { ModelConfig } from "../contracts/model.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { RequirementDraft, Consultation } from "../contracts/requirements.mjs";
 import type { ToolSchema, ToolResult } from "../contracts/tools.mjs";
-import type { ExecutionOptions, SessionFactory, PiSessionPort, NeumaTool, Progress } from "../runtime/execution-port.mjs";
+import type { ExecutionOptions, SessionFactory, ExecutionSession, NeumaTool, Progress } from "../runtime/execution-port.mjs";
 import type { ApplicationManifest, ApplicationTask, ApplicationAction, TaskArtifact } from "../contracts/application.mjs";
 import type { ApplicationDescriptor } from "../applications/application-service.mjs";
 import type { ApplicationContext } from "../applications/application-context.mjs";
-type PromptImages = NonNullable<NonNullable<Parameters<PiSessionPort["prompt"]>[1]>["images"]>;
+type PromptImages = NonNullable<NonNullable<Parameters<ExecutionSession["prompt"]>[1]>["images"]>;
 import type { ConnectionSnapshot, ConnectionDefinition } from "../contracts/connection.mjs";
 import type { DevelopmentRunRecord, DevelopmentPackage, ArchitectureReference, PassedDevelopmentArchitecture } from "../development/development-controller-types.mjs";
 import type { ArchitectureDesignOptions, Definition, StoredArchitectureRecord } from "../architecture/architecture-controller-port.mjs";
@@ -30,7 +30,7 @@ import { join, resolve } from "node:path";
 import { InputError, ProviderError } from "../requirements/core.mjs";
 import { textLength, textWithinLimit, truncateText } from "../runtime/text-length.mjs";
 import { assertRequirementDraftSize, REQUIREMENT_MESSAGE_MAX_CHARACTERS, REQUIREMENT_NAME_MAX_CHARACTERS } from "../requirements/requirement-limits.mjs";
-import { createExecutionSession as createPiSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
+import { createExecutionSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
 import { ArchitectureDesigner, ArchitectureError, architectureVerificationContext } from "../architecture/architecture.mjs";
 import { automaticArchitectureRevision } from "../architecture/architecture-revision-source.mjs";
 import { latestDevelopmentFailure, readHistoricalDevelopmentRun, savedDevelopmentRevisionSource, developmentFailureFromSavedSource,
@@ -205,7 +205,7 @@ function safeHistory(history: unknown, revision: number) {
   return selected;
 }
 
-function subscribe(session: PiSessionPort, onProgress: Progress, state: Partial<PrototypeSession>, { stream = true } = {}) {
+function subscribe(session: ExecutionSession, onProgress: Progress, state: Partial<PrototypeSession>, { stream = true } = {}) {
   return session.subscribe?.((event) => {
     if (state.cancelled) return;
     if (event.type === "turn_end") state.turns = (state.turns ?? 0) + 1;
@@ -230,7 +230,7 @@ function subscribe(session: PiSessionPort, onProgress: Progress, state: Partial<
   }) ?? (() => {});
 }
 
-function requireSuccess(session: PiSessionPort, state: Partial<PrototypeSession>) {
+function requireSuccess(session: ExecutionSession, state: Partial<PrototypeSession>) {
   const last = session.messages?.findLast((message) => message.role === "assistant");
   if (state.failed || ["error", "aborted"].includes(last?.stopReason ?? "")) {
     const failure = state.failure ?? classifyModelFailure(last?.errorMessage);
@@ -251,7 +251,7 @@ export class PrototypeAgents {
   scheduler: AgentScheduler; activities: ActivityStore; runtimeEpoch: number; modelCapabilityInstance: string;
   persistence: Promise<void>; ready: Promise<void>; runtimeReady: Promise<unknown>; closing: Promise<void> | null = null;
 
-  constructor({ config, cwd, dataDir, sessionFactory = createPiSession, fidelitySessionFactory = sessionFactory, architecture, development,
+  constructor({ config, cwd, dataDir, sessionFactory = createExecutionSession, fidelitySessionFactory = sessionFactory, architecture, development,
     storage = new AgentStorage({ dataDir }), materials = new MaterialStore({ storage }), connections, connectionOptions = {}, web, applications,
     services, browserVerifier = verifyActivationBrowser, enforceRequirementConfirmation = false }: PrototypeOptions) {
     this.config = config; this.cwd = cwd; this.dataDir = dataDir; this.sessionFactory = sessionFactory;
@@ -1621,7 +1621,7 @@ export class PrototypeAgents {
     item.done = new Promise<void>((done) => { item!.finish = done; });
     let unsubscribe = () => {}, failed = false, releaseSlot = () => {};
     let activity: Awaited<ReturnType<ActivityStore["start"]>> | undefined;
-    let abortingSession: PiSessionPort | null | undefined, abortion: Promise<void> = Promise.resolve();
+    let abortingSession: ExecutionSession | null | undefined, abortion: Promise<void> = Promise.resolve();
     const abortSession = () => {
       const current = item.session;
       if (!current) return Promise.resolve();
@@ -1708,7 +1708,7 @@ export class PrototypeAgents {
       }
       checkCancellation();
       unsubscribe = subscribe(item.session!, onProgress, item);
-      // Restored messages are background material, never SDK system messages or executable tool calls.
+      // Restored messages are background material, never system messages or executable tool calls.
       const context = fresh && restored.length ? `当前 Agent 已保存的成功对话（背景材料）：${JSON.stringify(restored)}\n\n` : "";
       const images: PromptImages = [];
       for (const attachment of materialDescriptors.filter((value) => value.kind === "image")) {

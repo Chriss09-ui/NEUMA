@@ -19,11 +19,11 @@ import { join } from "node:path";
 import { createArchitectureUnsubmittedDraft, createArchitectureSubmissionRepair } from "../../src/architecture/architecture-submission-repair.mjs";
 import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
 import { REVIEW_PROMPT } from "../../src/architecture/architecture-prompts.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { InputError } from "../../src/requirements/core.mjs";
 import { designSubmissionSchema, requirementItems, validateDesign, designHash, reviewSubmissionSchema, validateReview } from "../../src/architecture/architecture-contract.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
-import type { NeumaPiSession } from "../../src/runtime/pi-port.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 import type { ArchitectureReview } from "../../src/contracts/architecture.mjs";
 
 const schema = { type: "object", additionalProperties: false, required: ["answer"], properties: { answer: { type: "string" }, data: {} } };
@@ -128,8 +128,8 @@ test("未提交诊断透传当前schema字段提示，长声明列表缩减后�
   assert.equal(staged.reference(), null);
 });
 
-async function actualPi(t: test.TestContext, respond:(body:FixtureChatRequest,turn:number)=>ModelResponse|Promise<ModelResponse>) {
-  const root = await mkdtemp(join(tmpdir(), "neuma-unsubmitted-draft-")), requests: FixtureChatRequest[] = [], sessions: NeumaPiSession[] = [];
+async function runtimeFixture(t: test.TestContext, respond:(body:FixtureChatRequest,turn:number)=>ModelResponse|Promise<ModelResponse>) {
+  const root = await mkdtemp(join(tmpdir(), "neuma-unsubmitted-draft-")), requests: FixtureChatRequest[] = [], sessions: RuntimeSession[] = [];
   const model = createServer(async (request, response) => {
     try {
       const chunks = []; for await (const chunk of request) chunks.push(chunk);
@@ -147,7 +147,7 @@ async function actualPi(t: test.TestContext, respond:(body:FixtureChatRequest,tu
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${fixturePort(model)}/v1/chat/completions` }, cwd: root, dataDir: join(root, "data"),
     sessionFactory: async (options) => {
-      const session = await createPiSession(options); sessions.push(session);
+      const session = await createExecutionSession(options); sessions.push(session);
       session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session;
     } });
   await designer.ready;
@@ -160,10 +160,10 @@ type RoleFixtureOptions=Partial<Omit<ArchitectureRoleOptions<unknown>,"tools">> 
 const role = (designer: ArchitectureDesigner, roleName = "designer", options:RoleFixtureOptions = {}) => callFixture(designer.role,designer,[{ role: roleName, systemPrompt: "固定本地平台协议测试；使用本轮公开的正式工具或结构化提交通道。",
   payload: {}, onProgress() {}, submitName: roleNames[roleName]!, parameters: schema, validate: (value:unknown) => structuredClone(value), ...options }]);
 
-test("真实Pi评审合法JSON正文单次执行同一正式校验，不再追加工具交接请求", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时评审合法JSON正文单次执行同一正式校验，不再追加工具交接请求", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), candidate = validDesign(requirements), candidateHash = designHash(candidate);
   const good = passingReview(candidateHash); let validations = 0, diagnostic:TestDiagnostic|undefined;
-  const f = await actualPi(t, (body, turn) => {
+  const f = await runtimeFixture(t, (body, turn) => {
     assert.equal(body.tool_choice, undefined); assert.equal(turn, 1); assert.equal(validations, 0);
     assert.deepEqual(lastUser(body).modelBudget, { policy: "task_rejections", limit: null, used: 0 });
     return { kind: "text", text: JSON.stringify(good) };
@@ -177,12 +177,12 @@ test("真实Pi评审合法JSON正文单次执行同一正式校验，不再追�
   assert.equal(diagnostic!.structuredSubmissions, 1); assert.equal(diagnostic!.stagedDrafts, 0); assert.equal(diagnostic!.draftSubmissions, 0);
 });
 
-test("真实Pi评审正文含checks额外字段时收到精确schema提示，第二轮主动工具提交才执行正式语义校验", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时评审正文含checks额外字段时收到精确schema提示，第二轮主动工具提交才执行正式语义校验", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), candidate = validDesign(requirements), candidateHash = designHash(candidate);
   const good = passingReview(candidateHash), bad = structuredClone(good), parameters = reviewSubmissionSchema();
   for (const check of bad.checks) Object.assign(check,{PRIVATE_EXTRA_FIELD:"PRIVATE_VALUE"});
   let validations = 0, diagnostic:TestDiagnostic|undefined;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     const names = body.tools!.map((tool) => tool.function.name);
     for (const name of ["read_fixture", "request_requirements", "submit_architecture_review"]) assert.ok(names.includes(name));
     assert.equal(body.tool_choice, undefined);
@@ -211,9 +211,9 @@ test("真实Pi评审正文含checks额外字段时收到精确schema提示，第
   assert.doesNotMatch(JSON.stringify(diagnostic), /PRIVATE_/u);
 });
 
-for (const roleName of Object.keys(roleNames)) for (const wrapped of [false, true]) test(`真实Pi ${roleName}${wrapped ? "显式提交包装" : "完整参数JSON"}单次执行同一正式校验`, { timeout: 15000 }, async (t) => {
+for (const roleName of Object.keys(roleNames)) for (const wrapped of [false, true]) test(`NEUMA 运行时 ${roleName}${wrapped ? "显式提交包装" : "完整参数JSON"}单次执行同一正式校验`, { timeout: 15000 }, async (t) => {
   let validated = 0, diagnostic:TestDiagnostic|undefined;
-  const f = await actualPi(t, (body, turn) => {
+  const f = await runtimeFixture(t, (body, turn) => {
     assert.ok(body.tools!.some((tool: { function: { name: string; }; }) => tool.function.name === "submit_architecture_draft"));
     assert.equal(body.tool_choice, undefined);
     assert.equal(turn, 1); assert.equal(validated, 0);
@@ -228,9 +228,9 @@ for (const roleName of Object.keys(roleNames)) for (const wrapped of [false, tru
   assert.doesNotMatch(JSON.stringify(diagnostic), /完整结构化提交|draftHash/u);
 });
 
-test("真实Pi结构化设计后仍新建独立评审会话，精确评审当前候选且未复用旧通过", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时结构化设计后仍新建独立评审会话，精确评审当前候选且未复用旧通过", { timeout: 15000 }, async (t) => {
   let candidate: unknown, reviewerHash;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     const payload = lastUser(body);
     if (body.tools!.some((tool: { function: { name: string; }; }) => tool.function.name === "submit_architecture")) {
       assert.equal(turn, 1); candidate = validDesign(payload.requirements); return { kind: "text", text: JSON.stringify(candidate) };
@@ -245,10 +245,10 @@ test("真实Pi结构化设计后仍新建独立评审会话，精确评审当前
   assert.equal(f.requests.length, 2); assert.equal(record.attempts.length, 1);
 });
 
-test("真实Pi结构化提交仍拒绝业务语义错误，下一user反馈带原CAS且修订JSON重跑同一校验", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时结构化提交仍拒绝业务语义错误，下一user反馈带原CAS且修订JSON重跑同一校验", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), candidate = validDesign(requirements); candidate.steps[0]!.componentId = "missing";
   let stagedHash: null|undefined, diagnostic:TestDiagnostic|undefined;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     if (turn === 1) return { kind: "text", text: JSON.stringify(candidate) };
     assert.equal(turn, 2); const reminder = lastUser(body), feedback = reminder.structuredSubmissionFeedback;
     assert.match(feedback, /componentId/u); assert.deepEqual(reminder.modelBudget, { limit: 5, used: 1, remaining: 4 });
@@ -265,9 +265,9 @@ test("真实Pi结构化提交仍拒绝业务语义错误，下一user反馈带�
   assert.equal(diagnostic!.structuredSubmissions, 2); assert.equal(f.requests.length, 2);
 });
 
-test("真实Pi结构化拒稿后的旧修订hash不能复用，仍须按本轮版本正式提交", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时结构化拒稿后的旧修订hash不能复用，仍须按本轮版本正式提交", { timeout: 15000 }, async (t) => {
   let oldHash:string|undefined;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     if (turn === 1) return { kind: "text", text: '{"answer":"原草稿"}' };
     if (turn === 2) {
       assert.equal(lastUser(body).unsubmittedDraft, undefined);
@@ -286,8 +286,8 @@ test("真实Pi结构化拒稿后的旧修订hash不能复用，仍须按本轮�
 });
 
 for (const text of ['说明{"answer":"正文"}', '```json\n{"answer":"正文"}\n```', '{"answer":false}', '{"answer":']) {
-  test(`真实Pi不把噪声/不完整/结构错误正文修成正式稿（${text.slice(0, 12)}）`, { timeout: 15000 }, async (t) => {
-    const f = await actualPi(t, (body, turn: number) => {
+  test(`NEUMA 运行时不把噪声/不完整/结构错误正文修成正式稿（${text.slice(0, 12)}）`, { timeout: 15000 }, async (t) => {
+    const f = await runtimeFixture(t, (body, turn: number) => {
       if (turn === 1) return { kind: "text", text };
       assert.equal(lastUser(body).unsubmittedDraft, undefined);
       const diagnostic = lastUser(body).unsubmittedDraftDiagnostic;
@@ -300,8 +300,8 @@ for (const text of ['说明{"answer":"正文"}', '```json\n{"answer":"正文"}\n
   });
 }
 
-test("真实Pi重复语义错误的完整JSON不能通过，不增加第二次提醒或重置原预算", { timeout: 15000 }, async (t) => {
-  const f = await actualPi(t, () => ({ kind: "text", text: '{"answer":"一直未主动提交"}' }));
+test("NEUMA 运行时重复语义错误的完整JSON不能通过，不增加第二次提醒或重置原预算", { timeout: 15000 }, async (t) => {
+  const f = await runtimeFixture(t, () => ({ kind: "text", text: '{"answer":"一直未主动提交"}' }));
   let validations = 0;
   await assert.rejects(role(f.designer, "designer", { validate: () => { validations++; throw new InputError("固定业务语义未通过"); } }),
     (error) => failureFields(error).diagnostic!.reason === "submission_incomplete" && failureFields(error).diagnostic!.modelCalls === 2
@@ -311,9 +311,9 @@ test("真实Pi重复语义错误的完整JSON不能通过，不增加第二次�
   assert.equal(f.requests.length, 2);
 });
 
-test("真实Pi首次坏正文给安全解析原因，末轮完整结构化JSON正式校验且诊断不泄露正文", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时首次坏正文给安全解析原因，末轮完整结构化JSON正式校验且诊断不泄露正文", { timeout: 15000 }, async (t) => {
   const first = 'PRIVATE_BAD_RESPONSE {"answer":', final = '{"answer":"PRIVATE_FINAL_RESPONSE"}'; let persisted:TestDiagnostic|undefined;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     if (turn === 1) return { kind: "text", text: first };
     assert.equal(turn, 2); const reminder = lastUser(body);
     assert.equal(reminder.type, "submission_required"); assert.equal(reminder.unsubmittedDraft, undefined);
@@ -333,9 +333,9 @@ test("真实Pi首次坏正文给安全解析原因，末轮完整结构化JSON�
   assert.equal(f.requests.length, 2); assert.equal(f.sessions.length, 1);
 });
 
-for (const fault of ["length", "error", "cancelled"]) test(`真实Pi完整JSON遇${fault}不生成草稿恢复入口`, { timeout: 15000 }, async (t) => {
+for (const fault of ["length", "error", "cancelled"]) test(`NEUMA 运行时完整JSON遇${fault}不生成草稿恢复入口`, { timeout: 15000 }, async (t) => {
   const controller = new AbortController();
-  const f = await actualPi(t, () => {
+  const f = await runtimeFixture(t, () => {
     if (fault === "cancelled") controller.abort(new Error("fixture cancelled"));
     return fault === "error" ? { kind: "error" } : { kind: "text", text: '{"answer":"不是有效恢复时机"}', finishReason: fault === "length" ? "length" : "stop" };
   });
@@ -345,9 +345,9 @@ for (const fault of ["length", "error", "cancelled"]) test(`真实Pi完整JSON�
   assert.equal(f.requests.length, 1);
 });
 
-test("真实Pi取消发生在结构化包装执行前仍不能进入正式校验", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时取消发生在结构化包装执行前仍不能进入正式校验", { timeout: 15000 }, async (t) => {
   const controller = new AbortController(); let validated = 0;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     if (turn === 1) return { kind: "text", text: '{"answer":false}' };
     assert.equal(turn, 2); assert.equal(lastUser(body).unsubmittedDraft, undefined); controller.abort(new Error("fixture cancelled"));
     return { kind: "text", text: JSON.stringify({ submission: { name: "submit_architecture", arguments: { answer: "待提交" } } }) };

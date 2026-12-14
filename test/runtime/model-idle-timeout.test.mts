@@ -107,7 +107,7 @@ test("HTTP错误不读取响应正文，保留调用者原来的安全错误处�
   t.mock.timers.tick(1000); await settle();
 });
 
-test("错误响应正文被SDK读取时仍检测无响应，不自动读取或改写错误内容", async (t) => {
+test("错误响应保留状态码与重试头，读取正文超时会取消流并记录诊断", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let cancelled = false;
   const diagnostics: IdleTimeoutDiagnostic[] = [];

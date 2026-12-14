@@ -1,8 +1,8 @@
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { fixtureString } from "../helpers/http-model.mjs";
 import { callFixture, fixtureTools, fixtureToolAt } from "../helpers/m7-test-boundaries.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -30,7 +30,7 @@ interface ResponseMessage {content: unknown[];stopReason?:string}
 function fixture<C extends Controller>(controller:C, respond:(input:{payload:Record<string,unknown>;turn:number;value:ReturnType<C["value"]>})=>ResponseMessage|null|Promise<ResponseMessage|null>, { signal, stale = false }: {signal?:AbortSignal;stale?:boolean} = {}) {
   const payloads: Record<string,unknown>[] = [], state: {charges:number;executions:number;disposed:boolean;tool?:ReturnType<typeof fixtureToolAt>;value?:ReturnType<C["value"]>} = { charges: 0, executions: 0, disposed: false };
   const run = () => controller.run({ context, issues, config: {}, cwd: "/tmp", dataDir: "/tmp", signal,
-    charge() { state.charges++; }, sessionFactory: async (options: PiSessionOptions) => {
+    charge() { state.charges++; }, sessionFactory: async (options: ExecutionOptions) => {
       assert.equal(options.reasoningMode, controller === controllers.fidelity ? "off" : "auto");
       assert.deepEqual(options.customTools!.map((tool) => tool.name), [controller.name, "read_model_context", ...(controller === controllers.fidelity ? ["read_architecture_file"] : [])]);
       assert.match(options.systemPrompt!, /结构化结果也是本阶段正式提交通道/u);

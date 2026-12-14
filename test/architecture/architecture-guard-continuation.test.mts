@@ -1,9 +1,9 @@
 import {fixtureToolAt,callFixture} from "../helpers/m7-test-boundaries.mjs";
 import {fixturePort,fixtureText} from "../helpers/http-model.mjs";
-import type {VerificationSessionFactory,SessionMessage} from "../../src/runtime/pi-port.mjs";
+import type {VerificationSessionFactory,SessionMessage} from "../../src/runtime/execution-port.mjs";
 import { fixtureChatRequest } from "../helpers/http-model.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +28,7 @@ for (const guard of guards) {
   test(`${guard.name}正常stop后仅同会话提醒一次，共享原两次额度`, async () => {
     for (const accounting of [true, false]) {
       let sessions = 0, prompts = 0, charges = 0, initial: unknown;
-      const result = await guard.invoke({ charge() { charges++; }, sessionFactory: async (options: PiSessionOptions) => {
+      const result = await guard.invoke({ charge() { charges++; }, sessionFactory: async (options: ExecutionOptions) => {
         sessions++; const messages:SessionMessage[] = [];
         return { modelCallAccounting: accounting, messages, dispose() {}, async prompt(text: string) {
           if (accounting) await options.onModelCall!();
@@ -73,7 +73,7 @@ for (const guard of guards) {
     assert.equal(charges, 2); assert.equal(prompts, 1);
   });
 
-  test(`${guard.name}真实Pi正常stop由同一历史续接正式提交`, { timeout: 15000 }, async (t) => {
+  test(`${guard.name}NEUMA 运行时正常stop由同一历史续接正式提交`, { timeout: 15000 }, async (t) => {
     let requests = 0, initial: unknown;
     const server = createServer(async (request, response) => {
       const chunks = []; for await (const chunk of request) chunks.push(chunk);

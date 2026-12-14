@@ -11,7 +11,7 @@ interface ToolArguments extends Record<string, unknown> { cases?: WireCase[] }
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -22,13 +22,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ARCHITECTURE_VERSION, designHash } from "../../src/architecture/architecture-contract.mjs";
 import { DevelopmentController } from "../../src/development/development.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
 import { DEVELOPMENT_REJECTION_EXAMPLE } from "../../src/development/development-prompts.mjs";
 import { VALUE_SCHEMA_DESCRIPTION } from "../../src/applications/application-contract.mjs";
 import { validDesign, passingReview } from "../helpers/architecture.mjs";
 import type { PathLike } from "fs";
-import type { NeumaPiSession } from "../../src/runtime/pi-port.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 
 const SOURCE = 'const input = process.argv[2] ?? "";\nconsole.log(JSON.stringify(input ? { input } : { error: "missing_input" }));\n';
 const requirements = [{ id: "echo_input", text: "原样返回输入文字" }, { id: "missing_input", text: "空输入返回明确错误码" }];
@@ -87,7 +87,7 @@ async function sdkFixture(t: test.TestContext, { invalidPlan = false, sdkInvalid
   }
   const root = await mkdtemp(join(tmpdir(), "neuma-development-sdk-"));
   const requests: { key: string; names: string[]; body: FixtureChatRequest; payload: Record<string, unknown> }[] = [];
-  const sessions: { session: NeumaPiSession; tools: string[]; disposed: boolean; messages: NeumaPiSession["messages"] | null }[] = [];
+  const sessions: { session: RuntimeSession; tools: string[]; disposed: boolean; messages: RuntimeSession["messages"] | null }[] = [];
   const toolCalls: { key: string; name: string | undefined; args: unknown }[] = [], errors: unknown[] = [];
   const checks: { snapshot: unknown; entrypoint: string; cases: unknown }[] = [], progress: Record<string, unknown>[] = [], rejectedWriteChecks: unknown[] = [];
   const planSchemaPages: SchemaPage[] = [];
@@ -227,7 +227,7 @@ async function sdkFixture(t: test.TestContext, { invalidPlan = false, sdkInvalid
   await new Promise<void>((resolve, reject) => { model.once("error", reject); model.listen(0, "127.0.0.1", resolve); });
   const config = { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions` };
-  // This suite exercises the actual Pi protocol and file tools. OS execution has its own tests.
+  // This suite exercises the actual model protocol and file tools. OS execution has its own tests.
   const executor: DevelopmentExecutorPort = rejectionPair || dedicatedCases ? new DevelopmentExecutor() : { probe: async () => ({ available: true, reason: "协议测试执行替身" }),
     verify: async ({ snapshot, entrypoint, cases, signal }) => {
       signal?.throwIfAborted(); assert.equal(entrypoint, "main.mjs");
@@ -238,10 +238,10 @@ async function sdkFixture(t: test.TestContext, { invalidPlan = false, sdkInvalid
     } };
   controller = new DevelopmentController({ config, cwd: root, dataDir: join(root, "data"), executor,
     ...(limits ? { limits } : {}),
-    getArchitecture: async () => structuredClone(architecture), sessionFactory: async (options: PiSessionOptions) => {
-      const session = await createPiSession(options);
+    getArchitecture: async () => structuredClone(architecture), sessionFactory: async (options: ExecutionOptions) => {
+      const session = await createExecutionSession(options);
       assert.equal(session.messages.length, 0);
-      const record = { session, tools: options.customTools!.map((tool) => tool.name), disposed: false, messages: null as NeumaPiSession["messages"] | null };
+      const record = { session, tools: options.customTools!.map((tool) => tool.name), disposed: false, messages: null as RuntimeSession["messages"] | null };
       const dispose = session.dispose.bind(session);
       session.dispose = () => { record.messages = structuredClone(session.messages); record.disposed = true; dispose(); };
       sessions.push(record); return session;
@@ -250,7 +250,7 @@ async function sdkFixture(t: test.TestContext, { invalidPlan = false, sdkInvalid
     run: () => controller.run(structuredClone(architecture), { onProgress: (event) => progress.push(event) }) };
 }
 
-test("真实Pi研发链执行规划、独立评审、文件写入与结构化交接，角色不继承聊天", { timeout: 20_000 }, async (t) => {
+test("NEUMA 运行时研发链执行规划、独立评审、文件写入与结构化交接，角色不继承聊天", { timeout: 20_000 }, async (t) => {
   const fixture = await sdkFixture(t);
   const result = await fixture.run();
   assert.deepEqual(fixture.errors, []);
@@ -292,7 +292,7 @@ test("真实Pi研发链执行规划、独立评审、文件写入与结构化交
   assert.equal(fixture.controller.has(architecture.agentId), false);
 });
 
-test("真实Pi结构化计划被程序拒绝时不能继续开发或用自然语言冒充提交", { timeout: 20_000 }, async (t) => {
+test("NEUMA 运行时结构化计划被程序拒绝时不能继续开发或用自然语言冒充提交", { timeout: 20_000 }, async (t) => {
   const fixture = await sdkFixture(t, { invalidPlan: true });
   const result = await fixture.run();
   assert.deepEqual(fixture.errors, []);
@@ -312,7 +312,7 @@ test("真实Pi结构化计划被程序拒绝时不能继续开发或用自然语
   assert.equal(recordArray(result.diagnostic!.issues)[0]!.reason, "submission_incomplete", "停止原因应指向最新纠正仍未提交，而不是附带旧入口诊断");
 });
 
-test("真实SDK在执行前拒绝的计划也保存安全诊断，修复后继续独立验收", { timeout: 20_000 }, async (t) => {
+test("NEUMA 运行时在执行前拒绝计划时保留安全诊断，修正后继续独立验收", { timeout: 20_000 }, async (t) => {
   const fixture = await sdkFixture(t, { sdkInvalidPlan: true, repairSubmission: true });
   const result = await fixture.run();
   assert.deepEqual(fixture.errors, []);
@@ -322,7 +322,7 @@ test("真实SDK在执行前拒绝的计划也保存安全诊断，修复后继�
   assert.equal(rejected!.stage!, "sdk");
   assert.deepEqual(rejected!.issues!.map(({ path, reason }) => ({ path, reason })), [{ path: "plan.summary", reason: "maxLength" }]);
   assert.ok(recordArray(objectFields(fixture.requests[1]!.body).messages).some((message) => message.role === "tool"
-    && textOf(message.content).includes("maxLength")), "真实 SDK 在 execute 前拒绝并返回安全诊断");
+    && textOf(message.content).includes("maxLength")), "计划提交工具执行前应拒绝无效参数并返回安全诊断");
   assert.doesNotMatch(JSON.stringify(recordArray(objectFields(fixture.requests[1]!.body).messages).filter((message) => message.role === "tool")), /PRIVATE_SUBMISSION_VALUE|Received arguments/);
   assert.deepEqual(result.reviews.map(({ mode }) => mode), ["plan", "task", "integration"]);
   const stored = await readFile(join(fixture.root, "data", "agents", architecture.agentId, "development", "records", `${result.id}.json`), "utf8");
@@ -330,7 +330,7 @@ test("真实SDK在执行前拒绝的计划也保存安全诊断，修复后继�
   assert.doesNotMatch(JSON.stringify(fixture.progress), /PRIVATE_SUBMISSION_VALUE|Received arguments/);
 });
 
-test("真实SDK反馈后实际纠正三次仍失败时保留最新字段原因，不把原始参数输出界面", { timeout: 20_000 }, async (t) => {
+test("计划按工具反馈纠正三次仍失败时保留字段原因，诊断隐藏原始参数", { timeout: 20_000 }, async (t) => {
   const fixture = await sdkFixture(t, { sdkInvalidPlan: true, limits: { reviewerTurns: 2 } });
   const result = await fixture.run();
   assert.deepEqual(fixture.errors, []);
@@ -374,7 +374,7 @@ test("结构化文件计划在动作缺少mocks时先拒绝，精确替换后沿
   assert.equal(result.budgets.planRevisions, 1); assert.equal(result.budgets.corrections, 3);
 });
 
-test("真实Pi精确拒绝基本值工具参数及夹具根类型，原会话纠正为对象后继续正式验收", { timeout: 20_000 }, async (t) => {
+test("NEUMA 运行时精确拒绝基本值工具参数及夹具根类型，原会话纠正为对象后继续正式验收", { timeout: 20_000 }, async (t) => {
   const fixture = await sdkFixture(t, { structuredPlan: true, structuredValuePrimitive: true, actionRootString: true });
   const result = await fixture.run();
   assert.deepEqual(fixture.errors, []); assert.equal(result.status, "completed", result.summary);
@@ -404,7 +404,7 @@ test("真实Pi精确拒绝基本值工具参数及夹具根类型，原会话纠
   assert.deepEqual(result.reviews.map((item) => item.mode), ["plan", "task", "integration"]);
 });
 
-test("真实Pi拒绝基本值根且无文件写入，连续JSON文本保存后沿原预算正式验收", { timeout: 20_000 }, async (t) => {
+test("NEUMA 运行时拒绝基本值根且无文件写入，连续JSON文本保存后沿原预算正式验收", { timeout: 20_000 }, async (t) => {
   const values = [7, null, true, "7", "null", "false", JSON.stringify("PRIVATE_JSON_VALUE"), JSON.stringify(JSON.stringify({ id: "PRIVATE_JSON_VALUE" }))];
   for (const [index, value] of values.entries()) await t.test(`value_${index}`, async child => {
   const rejectedValues = [value];
@@ -415,7 +415,7 @@ test("真实Pi拒绝基本值根且无文件写入，连续JSON文本保存后�
   assert.equal(saves.length, rejectedValues.length + 2); assert.ok(saves.slice(-2).every((entry) => typeof objectFields(entry.args).value === "string"));
   assert.deepEqual(fixture.rejectedWriteChecks, rejectedValues.map((_, index) => index + 1));
   const planner = fixture.sessions[0];
-  const replies = planner!.messages!.filter((message): message is Extract<NeumaPiSession["messages"][number], { role: "toolResult" }> => message.role === "toolResult" && message.toolName === "save_plan_json");
+  const replies = planner!.messages!.filter(message => message.role === "toolResult" && message.toolName === "save_plan_json");
   assert.equal(replies.length, rejectedValues.length + 2); assert.ok(replies.slice(0, -2).every((message) => message.isError));
   assert.doesNotMatch(replies.slice(0, -2).map((message) => textOf(message.content)).join("\n"), /PRIVATE_JSON_VALUE|Received arguments/);
   assert.ok(replies.slice(-2).every((message) => textOf(message.content).includes('"inputEncoding":"json-text"')));
@@ -425,7 +425,7 @@ test("真实Pi拒绝基本值根且无文件写入，连续JSON文本保存后�
   });
 });
 
-test("真实Pi保存自定义索引时对象与JSON文本均由宿主识别并完成同一写后预检", { timeout: 20_000 }, async (t) => {
+test("NEUMA 运行时保存自定义索引时对象与JSON文本均由宿主识别并完成同一写后预检", { timeout: 20_000 }, async (t) => {
   for (const structuredValueString of [false, true]) await t.test(structuredValueString ? "json-text" : "structured", async (t) => {
     const indexPath = "plans/custom.json";
     const fixture = await sdkFixture(t, { structuredPlan: true, structuredValueString, indexPath });
@@ -435,14 +435,14 @@ test("真实Pi保存自定义索引时对象与JSON文本均由宿主识别并�
     assert.deepEqual(result.planDraftChecks!.map((entry) => entry.status), ["incomplete", "valid"]);
     assert.equal(result.planningArtifact!.indexPath, indexPath);
     assert.deepEqual(result.reviews.map((entry) => entry.mode), ["plan", "task", "integration"]);
-    const reply = fixture.sessions[0]!.messages!.find((message): message is Extract<NeumaPiSession["messages"][number], { role: "toolResult" }> => message.role === "toolResult" && message.toolName === "save_plan_json");
+    const reply = fixture.sessions[0]!.messages!.find(message => message.role === "toolResult" && message.toolName === "save_plan_json");
     const saved = JSON.parse(String(toolText(reply)));
     assert.equal(saved.planningIndex, true); assert.equal(saved.path, indexPath);
     assert.equal(saved.inputEncoding, structuredValueString ? "json-text" : "structured");
   });
 });
 
-test("真实SDK与隔离动作区分平台结构拒绝和带位置的业务拒绝，所有角色读取同源规则", { timeout: 20_000 }, async (t) => {
+test("NEUMA 运行时与隔离动作区分平台结构拒绝和带位置的业务拒绝，各角色读取同源规则", { timeout: 20_000 }, async (t) => {
   const availability = await new DevelopmentExecutor().probe();
   if (!availability.available) { if (process.env.NEUMA_REQUIRE_ISOLATION === "1") assert.fail(availability.reason); return t.skip(availability.reason); }
   const fixture = await sdkFixture(t, { rejectionPair: true, readPlanSchema: true }), result = await fixture.run();
@@ -471,14 +471,14 @@ test("真实SDK与隔离动作区分平台结构拒绝和带位置的业务拒�
   assert.deepEqual(result.submissionCounts!.planner, { attempts: 1, accepted: 1, rejected: 0 });
 });
 
-test("真实Pi专用用例接受完整数组文本，保留夹具并实际执行隔离验收", { timeout: 20_000 }, async (t) => {
+test("NEUMA 运行时专用用例接受完整数组文本，保留夹具并实际执行隔离验收", { timeout: 20_000 }, async (t) => {
   const availability = await new DevelopmentExecutor().probe();
   if (!availability.available) { if (process.env.NEUMA_REQUIRE_ISOLATION === "1") assert.fail(availability.reason); return t.skip(availability.reason); }
   const fixture = await sdkFixture(t, { structuredPlan: true, dedicatedCases: true, dedicatedStringCases: true, readPlanSchema: true });
   const result = await fixture.run();
   assert.deepEqual(fixture.errors, []); assert.equal(result.status, "completed", result.summary);
   assert.deepEqual(fixture.rejectedWriteChecks, []);
-  const planner = fixture.sessions[0], replies = planner!.messages!.filter((message): message is Extract<NeumaPiSession["messages"][number], { role: "toolResult" }> => message.role === "toolResult" && message.toolName === "save_plan_cases");
+  const planner = fixture.sessions[0], replies = planner!.messages!.filter(message => message.role === "toolResult" && message.toolName === "save_plan_cases");
   assert.equal(replies.length, 1); assert.equal(replies[0]!.isError, false);
   const first = fixture.requests.find((entry) => entry.key === "planner");
   const schema = objectFields(objectFields(objectFields(recordArray(objectFields(first!.body).tools).find((item) => objectFields(item.function).name === "save_plan_cases")!.function).parameters).properties).cases;
@@ -498,7 +498,7 @@ test("真实Pi专用用例接受完整数组文本，保留夹具并实际执行
   assert.deepEqual(result.submissionCounts!.planner, { attempts: 1, accepted: 1, rejected: 0 });
 });
 
-test("真实Pi用例原参数禁止SDK把内层数值转字符串，写前拒绝且原会话继续合法夹具", { timeout: 20_000 }, async (t) => {
+test("写入用例前拒绝将嵌套数值隐式转成字符串，原会话可继续提交合法用例", { timeout: 20_000 }, async (t) => {
   const availability = await new DevelopmentExecutor().probe();
   if (!availability.available) { if (process.env.NEUMA_REQUIRE_ISOLATION === "1") assert.fail(availability.reason); return t.skip(availability.reason); }
   const fixture = await sdkFixture(t, { structuredPlan: true, dedicatedCases: true, dedicatedCoercedCases: true });
@@ -507,7 +507,7 @@ test("真实Pi用例原参数禁止SDK把内层数值转字符串，写前拒绝
   assert.deepEqual(fixture.rejectedWriteChecks, ["nested-coercion"]);
   const calls = fixture.toolCalls.filter((entry) => entry.name === "save_plan_cases");
   assert.equal(calls.length, 3); assert.equal(recordArray(objectFields(calls[1]!.args).cases)[0]!.input, 7); assert.equal(recordArray(recordArray(objectFields(calls[1]!.args).cases)[0]!.assertions)[0]!.expectedJson, 7);
-  const replies = fixture.sessions[0]!.messages!.filter((message): message is Extract<NeumaPiSession["messages"][number], { role: "toolResult" }> => message.role === "toolResult" && message.toolName === "save_plan_cases");
+  const replies = fixture.sessions[0]!.messages!.filter(message => message.role === "toolResult" && message.toolName === "save_plan_cases");
   assert.equal(replies[1]!.isError, true);
   const feedback = textOf(replies[1]!.content);
   assert.match(feedback, /save_plan_cases\.cases\[0\]\.input/);

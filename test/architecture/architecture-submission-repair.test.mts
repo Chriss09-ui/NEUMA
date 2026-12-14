@@ -9,7 +9,7 @@ interface TestDraft {name:string;checks:{id:string;target:string}[];meta:Record<
 function draftFields(value:unknown):TestDraft {assert.ok(value&&typeof value==="object"&&typeof Reflect.get(value,"name")==="string"&&Array.isArray(Reflect.get(value,"checks")));return value as TestDraft;}
 import { fixtureChatRequest } from "../helpers/http-model.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -25,7 +25,7 @@ import { architectureToolValidation } from "../../src/architecture/architecture-
 import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
 import { designSubmissionSchema, requirementItems, validateDesign, reviewSubmissionSchema, validateReview, designHash } from "../../src/architecture/architecture-contract.mjs";
 import { architectureReviewEvidenceContext } from "../../src/architecture/architecture-review-evidence.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { createArchitectureStageSchemas, validateArchitectureModule } from "../../src/architecture/architecture-design-stages.mjs";
 import type { ArchitectureBlueprint, ArchitectureModule } from "../../src/contracts/architecture-stages.mjs";
 import { createPlatformContractTool } from "../../src/architecture/architecture-platform-claims.mjs";
@@ -34,7 +34,7 @@ import { ACCEPTANCE_ADAPTER_GUIDE } from "../../src/verification/acceptance-cont
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import type { RequirementItem } from "../../src/contracts/architecture.mjs";
 import type { ArchitectureBase } from "../../src/contracts/architecture.mjs";
-import type { RegisteredTool } from "../../src/runtime/pi-port.mjs";
+import type { RegisteredTool } from "../../src/runtime/execution-port.mjs";
 import type { ArchitectureReview } from "../../src/contracts/architecture.mjs";
 
 const schema = { type: "object", additionalProperties: false, required: ["name", "checks", "meta", "opaque"], properties: {
@@ -167,7 +167,7 @@ test("公开工具仅接收现版本CAS与局部替换，取消不创建或改�
 });
 
 type NativeReply = { name: string; args: unknown } | { name: string; args: unknown }[] | null;
-async function actualPi(t:test.TestContext,respond:(body:FixtureChatRequest,turn:number)=>NativeReply|Promise<NativeReply>) {
+async function runtimeFixture(t:test.TestContext,respond:(body:FixtureChatRequest,turn:number)=>NativeReply|Promise<NativeReply>) {
   const root = await mkdtemp(join(tmpdir(), "neuma-submission-repair-sdk-")), requests:FixtureChatRequest[] = [], tools: (RegisteredTool[]|undefined)[] = [];
   const model = createServer(async (request, response) => {
     try {
@@ -186,9 +186,9 @@ async function actualPi(t:test.TestContext,respond:(body:FixtureChatRequest,turn
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${fixturePort(model)}/v1/chat/completions` }, cwd: root, dataDir: join(root, "data"),
-    sessionFactory: async (options: PiSessionOptions) => {
+    sessionFactory: async (options: ExecutionOptions) => {
       tools.push(options.customTools);
-      const session = await createPiSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session;
+      const session = await createExecutionSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session;
     } });
   t.after(async () => { await designer.ready; await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve,reject)=>model.close(error=>error?reject(error):resolve())); await rm(root, { recursive: true, force: true }); });
   await designer.ready;
@@ -234,7 +234,7 @@ test("动态修复实际请求内联本组原文，批读使用同源游标且�
   const base = { instructions: "保留原始记录" }, binding = { task: "prepared-repair" };
   let checkpoint = createRepairCheckpoint(binding, base, [{ id: "boundary", owner: "instructions", paths: ["/instructions"],
     description: "补充缺失边界", remedy: "保留原文并明确缺失项" }], 3);
-  const f = await actualPi(t, (body, turn) => {
+  const f = await runtimeFixture(t, (body, turn) => {
     const payload = requestPayload(body), assignment = objectFields(payload.repairAssignment);
     assert.equal(objectFields(objectFields(payload.preparedContext).baseFields)["/instructions"], base.instructions);
     if (turn === 2) {
@@ -260,7 +260,7 @@ test("动态修复实际请求内联本组原文，批读使用同源游标且�
 test("研发修复重试只带最近补丁及同批回执，有效提交后结束原生批次", async t => {
   const binding = "repair-terminal-batch", base = { instructions: "原要求" };
   let checkpoint = createDevelopmentTaskCheckpoint(binding, base, [{ id: "boundary", owner: "instructions", paths: ["/instructions"], description: "补齐说明", remedy: "保留要求" }]);
-  const f = await actualPi(t, (body, turn) => {
+  const f = await runtimeFixture(t, (body, turn) => {
     if (turn === 1) return { name: "read_repair_context", args: { section: "base" } };
     if (turn === 2) return [{ name: "read_repair_context", args: { section: "base", pointer: "/instructions" } },
       { name: "submit_repair_patch", args: { summary: "缺少基底" } }];
@@ -283,7 +283,7 @@ test("研发修复重试只带最近补丁及同批回执，有效提交后结�
 for (const remaining of [1, 2]) test(`真实修复剩${remaining}轮时预置事实与可编辑基底，末轮请求不再声明读取工具`, { timeout: 15000 }, async t => {
   const { previous, context, parameters } = stageRepairFixture(), before = structuredClone(previous);
   let charges = 0;
-  const f = await actualPi(t, (body, turn) => {
+  const f = await runtimeFixture(t, (body, turn) => {
     const payload = requestPayload(body), preparation = objectFields(payload.repairPreparation);
     assert.equal(preparation.ready, true);
     assert.deepEqual(objectFields(preparation.material).runtimeCapabilities, context.runtimeCapabilities);
@@ -310,7 +310,7 @@ for (const remaining of [1, 2]) test(`真实修复剩${remaining}轮时预置事
 
 test("最后一轮所需事实过大时在请求前阻断，不隐瞒分页缺口或消耗额度", async t => {
   const { previous, context, parameters } = stageRepairFixture();
-  const f = await actualPi(t, () => { assert.fail("资料缺口不得消耗最后一次模型调用"); });
+  const f = await runtimeFixture(t, () => { assert.fail("资料缺口不得消耗最后一次模型调用"); });
   let charges = 0;
   await assert.rejects(f.designer.role({ role: "specialist", systemPrompt: "固定修复规程", submitName: "submit_architecture_module", parameters,
     initialModelCalls: 4, modelCallLimit: 5, onStageModelCall: async () => { charges++; },
@@ -319,12 +319,12 @@ test("最后一轮所需事实过大时在请求前阻断，不隐瞒分页缺�
   assert.equal(charges, 0); assert.equal(f.requests.length, 0);
 });
 
-test("真实Pi宿主合法基底首轮只发局部正式提交，原文逐字保留且不冒充旧稿已通过", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时宿主合法基底首轮只发局部正式提交，原文逐字保留且不冒充旧稿已通过", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), original = validDesign(requirements);
   original.instructions = "保留这段完整工作指令。".repeat(1000);
   const before = structuredClone(original), expected = { ...before, rationale: "本轮只修改必要的选型说明" };
   let reference:Record<string,unknown>|undefined,diagnostic:ArchitectureRoleDiagnostic|undefined;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     assert.equal(turn, 1);
     const payload = requestPayload(body); reference = payload.editableSubmission;
     assert.deepEqual(payload.previousDesign, before);
@@ -346,10 +346,10 @@ test("真实Pi宿主合法基底首轮只发局部正式提交，原文逐字保
     updates: [{ path: "/rationale", value: "迟到改动" }] }), /已经提交/u);
 });
 
-test("真实Pi可编辑基底拒绝坏hash、越界与错误类型，原基底和编号保持不变", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时可编辑基底拒绝坏hash、越界与错误类型，原基底和编号保持不变", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), original = validDesign(requirements), before = structuredClone(original);
   let reference:Record<string,unknown>|undefined,diagnostic:ArchitectureRoleDiagnostic|undefined;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     reference ??= requestPayload(body).editableSubmission;
     if (turn === 1) return { name: "revise_architecture_submission", args: { submissionHash: "0".repeat(64), updates: [{ path: "/rationale", value: "错误编号" }] } };
     if (turn === 2) {
@@ -377,7 +377,7 @@ test("真实Pi可编辑基底拒绝坏hash、越界与错误类型，原基底�
 
 test("非法宿主基底在请求前拒绝，payload.previousDesign不会自行授予局部修订能力", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), original = validDesign(requirements);
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     assert.equal(requestPayload(body).editableSubmission, undefined);
     if (turn === 1) return { name: "revise_architecture_submission", args: { submissionHash: "0".repeat(64),
       updates: [{ path: "/rationale", value: "未获宿主基底" }] } };
@@ -410,7 +410,7 @@ test("合法完整候选超过既有局部修订额度时沿原完整提交，�
   assert.ok(Buffer.byteLength(JSON.stringify(original)) > 256 * 1024);
   let prompts = 0;
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd: root, dataDir: join(root, "data"),
-    sessionFactory: async (options: PiSessionOptions) => ({ messages: [], subscribe: () => () => {}, abort(){},dispose() {}, async prompt(text) {
+    sessionFactory: async (options: ExecutionOptions) => ({ messages: [], subscribe: () => () => {}, abort(){},dispose() {}, async prompt(text) {
       prompts++; const payload:ModelPayload = JSON.parse(text);
       assert.equal(payload.editableSubmission, undefined); assert.deepEqual(payload.previousDesign, original);
       return fixtureTools(options.customTools!).submit_architecture!.execute("full",original);
@@ -424,7 +424,7 @@ test("合法完整候选超过既有局部修订额度时沿原完整提交，�
 test("同一合法历史基底的新角色使用不同nonce，旧会话编号不能替代本轮编号", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), original = validDesign(requirements);
   let previous:Record<string,unknown>, current: { submissionHash: unknown; baseCandidateHash: unknown; };
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     const reference = requestPayload(body).editableSubmission;
     if (turn === 1) {
       previous = reference;
@@ -449,7 +449,7 @@ test("同一合法历史基底的新角色使用不同nonce，旧会话编号不
 test("宿主基底取消或耗尽原5轮后不能继续，不自动接受基底或重置原预算", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), original = validDesign(requirements), before = structuredClone(original);
   const controller = new AbortController(); let reference:Record<string,unknown>|undefined;
-  const cancelled = await actualPi(t, (body) => {
+  const cancelled = await runtimeFixture(t, (body) => {
     reference = requestPayload(body).editableSubmission; controller.abort(new Error("fixture cancelled")); return null;
   });
   await assert.rejects(designerRole(cancelled.designer, draft, requirements, { ...editableOptions(draft, requirements, original),
@@ -458,7 +458,7 @@ test("宿主基底取消或耗尽原5轮后不能继续，不自动接受基底�
   const revise = cancelled.tools[0]!.find((tool) => tool.name === "revise_architecture_submission");
   await assert.rejects(fixtureTools([revise!])[revise!.name]!.execute("late", { submissionHash: reference!.submissionHash,
     updates: [{ path: "/rationale", value: "取消后改动" }] }), /fixture cancelled/u);
-  const exhausted = await actualPi(t, (body, turn: number) => ({ name: "revise_architecture_submission", args: {
+  const exhausted = await runtimeFixture(t, (body, turn: number) => ({ name: "revise_architecture_submission", args: {
     submissionHash: turn === 1 ? requestPayload(body).editableSubmission.submissionHash : rejectedHash(feedbackText(body)),
     updates: [{ path: "/steps/0/componentId", value: `missing_${turn}` }],
   } }));
@@ -468,9 +468,9 @@ test("宿主基底取消或耗尽原5轮后不能继续，不自动接受基底�
   assert.equal(exhausted.requests.length, 5); assert.deepEqual(original, before);
 });
 
-test("真实Pi正常架构修订循环可只传局部字段，仍独立评审确切新候选并保留原两轮上限", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时正常架构修订循环可只传局部字段，仍独立评审确切新候选并保留原两轮上限", { timeout: 15000 }, async (t) => {
   let original:ReturnType<typeof validDesign>|undefined,firstHash:unknown,patchedHash:string|undefined;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     const payload = requestPayload(body);
     if (turn === 1) {
       assert.equal(payload.previousDesign, null); assert.equal(payload.editableSubmission, undefined);
@@ -504,13 +504,13 @@ test("真实Pi正常架构修订循环可只传局部字段，仍独立评审确
   assert.equal(f.requests.length, 4); assert.equal(f.tools.length, 4);
 });
 
-test("真实Pi完整多处错误被拒后只发微小修订，错误类型和旧CAS不改草稿，原校验通过才接收", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时完整多处错误被拒后只发微小修订，错误类型和旧CAS不改草稿，原校验通过才接收", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), original = validDesign(requirements);
   original.instructions = "完整背景说明。".repeat(1400); original.rationale = "完整选型依据。".repeat(400);
   original.steps[0]!.componentId = "missing_one"; original.coverage[0]!.componentIds = ["missing_two"];
   assert.ok(Buffer.byteLength(JSON.stringify(original)) > 37_000);
   const before = structuredClone(original); let hash: string|undefined;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     assert.equal(body.tools!.at(-1)!.function.name, "submit_architecture");
     assert.ok(body.tools!.some((item) => item.function.name === "revise_architecture_submission"));
     if (turn === 1) return { name: "submit_architecture", args: original };
@@ -535,10 +535,10 @@ test("真实Pi完整多处错误被拒后只发微小修订，错误类型和旧
   assert.doesNotMatch(JSON.stringify(diagnostic), /完整背景说明|完整选型依据|missing_one|missing_two/u);
 });
 
-test("真实Pi结构拒绝不留下可修稿，未有语义拒稿不能用修订工具代替首次完整提交", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时结构拒绝不留下可修稿，未有语义拒稿不能用修订工具代替首次完整提交", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), good = validDesign(requirements), invalid = structuredClone(good);
   Reflect.deleteProperty(invalid,"instructions");
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     if (turn === 1) return { name: "submit_architecture", args: invalid };
     if (turn === 2) {
       assert.doesNotMatch(feedbackText(body), /rejectedSubmission/u);
@@ -552,13 +552,13 @@ test("真实Pi结构拒绝不留下可修稿，未有语义拒稿不能用修订
   assert.equal(diagnostic!.modelCalls, 3); assert.equal(diagnostic!.localRevisions, 0); assert.equal(diagnostic!.rejectedSubmission, undefined);
 });
 
-test("真实Pi独立评审局部修订仍通过原完整review语义和逐字依据校验，不能将阻断包装成pass", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时独立评审局部修订仍通过原完整review语义和逐字依据校验，不能将阻断包装成pass", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), candidate = validDesign(requirements, { schemaVersion: 3 });
   const candidateHash = designHash(candidate), context = architectureReviewEvidenceContext({ design: candidate, requirements,
     runtimeCapabilities: { hash: "fixed" } }), initial = passingReview(candidateHash, candidate);
   initial.issues = [{ id: "quality", blocking: true, description: "本地测试需要完善处理说明", remedy: "保留原范围完善说明", checkId: "verification", kind: "design",
     candidatePaths: ["/instructions"], references: [{ source: "candidate", path: "/instructions", quote: candidate.instructions }], factClaims: [] }];
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     if (turn === 1) return { name: "submit_architecture_review", args: initial };
     assert.equal(turn, 2); assert.match(feedbackText(body), /contradictory_review/u);
     return { name: "revise_architecture_submission", args: { submissionHash: rejectedHash(feedbackText(body)),
@@ -572,19 +572,19 @@ test("真实Pi独立评审局部修订仍通过原完整review语义和逐字依
   assert.deepEqual(result.issues[0]!.references, initial.issues[0]!.references); assert.equal(initial.verdict, "pass");
 });
 
-test("真实Pi回执提交被语义拒绝后可局部修订原receiptId，仍核对当前原文且旧CAS失效", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时回执提交被语义拒绝后可局部修订原receiptId，仍核对当前原文且旧CAS失效", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), candidate = validDesign(requirements, { schemaVersion: 3 });
   const candidateHash = designHash(candidate), context = architectureReviewEvidenceContext({ design: candidate, requirements,
     runtimeCapabilities: { hash: "fixed" } });
   let candidateReceipt:{receiptId:string;reference:unknown},requirementReceipt:{receiptId:string;reference:unknown},initial:ReturnType<typeof passingReview>, firstHash: unknown, nextHash: unknown, diagnostics;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     if (turn === 1) return { name: "read_architecture_evidence", args: { requests: [
       { source: "candidate", pointer: "/instructions" }, { source: "requirements", pointer: "/0/text" },
     ] } };
     const feedback = feedbackText(body);
     if (turn === 2) {
       const [page] = feedback.split("\n").filter((line) => line.startsWith('{"results":')).map((line) => JSON.parse(line));
-      assert.ok(page, "真实Pi必须收到批量读取的回执");
+      assert.ok(page, "NEUMA 运行时必须收到批量读取的回执");
       [candidateReceipt, requirementReceipt] = page.results;
       initial = passingReview(candidateHash, candidate); initial.verdict = "revise"; initial.checks[5]!.passed = false;
       initial.issues = [{ id: "quality", blocking: true, description: "本地测试需要完善处理说明", remedy: "保留原范围完善说明",
@@ -622,10 +622,10 @@ test("真实Pi回执提交被语义拒绝后可局部修订原receiptId，仍核
   assert.doesNotMatch(JSON.stringify(diagnostics), /不存在的测试摘录|本地测试需要完善处理说明|ref_[a-f0-9]{64}/u);
 });
 
-test("真实Pi取消后同一修订工具不能继续，已捕获稿不成为接受结果", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时取消后同一修订工具不能继续，已捕获稿不成为接受结果", { timeout: 15000 }, async (t) => {
   const controller = new AbortController(), draft = validDraft(), requirements = requirementItems(draft), bad = validDesign(requirements);
   bad.steps[0]!.componentId = "missing"; let hash;
-  const f = await actualPi(t, (body, turn: unknown) => {
+  const f = await runtimeFixture(t, (body, turn: unknown) => {
     if (turn === 1) return { name: "submit_architecture", args: bad };
     assert.equal(turn, 2); hash = rejectedHash(feedbackText(body)); controller.abort(new Error("fixture cancelled")); return null;
   });
@@ -635,10 +635,10 @@ test("真实Pi取消后同一修订工具不能继续，已捕获稿不成为接
   assert.equal(f.requests.length, 2);
 });
 
-test("真实Pi连续局部修订仍共用原5轮模型预算，不以草稿或CAS重置次数", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时连续局部修订仍共用原5轮模型预算，不以草稿或CAS重置次数", { timeout: 15000 }, async (t) => {
   const draft = validDraft(), requirements = requirementItems(draft), bad = validDesign(requirements);
   bad.steps[0]!.componentId = "missing";
-  const f = await actualPi(t, (body, turn: number) => turn === 1 ? { name: "submit_architecture", args: bad }
+  const f = await runtimeFixture(t, (body, turn: number) => turn === 1 ? { name: "submit_architecture", args: bad }
     : { name: "revise_architecture_submission", args: { submissionHash: rejectedHash(feedbackText(body)),
       updates: [{ path: "/rationale", value: `修订${turn}仍未修复引用` }] } });
   await assert.rejects(designerRole(f.designer, draft, requirements), (error) => failureFields(error).diagnostic!.reason === "turn_limit"

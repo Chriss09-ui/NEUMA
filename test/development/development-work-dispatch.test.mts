@@ -5,7 +5,6 @@ import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
-import * as sdk from "@earendil-works/pi-coding-agent";
 import type { ValueSchema } from "../../src/contracts/application.mjs";
 import type { DevelopmentCase, FixtureNode } from "../../src/contracts/development.mjs";
 import type { NeumaTool, SessionFactory, SessionMessage } from "../../src/runtime/execution-port.mjs";
@@ -17,9 +16,9 @@ import { noteDevelopmentRejection } from "../../src/development/development-poli
 import { validDesign, passingReview } from "../helpers/architecture.mjs";
 import { fixtureTools, toolText, listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureChatRequest, type FixtureChatRequest } from "../helpers/http-model.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import { piSessionManager } from "../../src/runtime/pi-session-state.mjs";
+import { openExecutionHistory } from "../../src/runtime/execution-history.mjs";
 import { createDevelopmentTaskCheckpoint, repairHash, runDevelopmentTaskSchedule } from "../../src/runtime/repair-scheduler.mjs";
 import { runDevelopmentParts, type DevelopmentPart } from "../../src/development/development-dispatch.mjs";
 import { planningCaseDispatch, validatePlanningOutline } from "../../src/development/development-planning-dispatch.mjs";
@@ -75,7 +74,7 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
     const scoped = Boolean(tools.submit_development_plan_part || tools.submit_development_review_part);
     if (legacyEnabled && objectFields(objectFields(options.sessionStorage?.binding).scope).partId === legacy!.part) {
       // Reproduce the old adapter boundary: malformed container text reaches SDK validation unchanged.
-      const native = await createPiSession({ ...options, config: { ...options.config, chatUrl: legacy!.url, model: "local-model", apiKey: "local-only" },
+      const native = await createExecutionSession({ ...options, config: { ...options.config, chatUrl: legacy!.url, model: "local-model", apiKey: "local-only" },
         customTools: legacy?.current ? options.customTools ?? [] : (options.customTools ?? []).map(tool => ({ ...tool, prepareArguments: (value: unknown) => value })) });
       native.setAutoRetryEnabled(false); return native;
     }
@@ -311,7 +310,7 @@ async function rejectedNativeFixture(t: test.TestContext, { part = "outline", in
   return { ...f, stopped, requests };
 }
 
-test("真实Pi接收省略或旧稿错填的固定运行字段，程序带入架构配置后完成分组研发", async t => {
+test("NEUMA 运行时接收省略或旧稿错填的固定运行字段，程序带入架构配置后完成分组研发", async t => {
   for (const mode of ["omitted", "legacy-values"]) await t.test(mode, async t => {
     let f: Awaited<ReturnType<typeof fixture>>, serverError: unknown, requests = 0;
     const server = createServer(async (request, response) => {
@@ -345,7 +344,7 @@ test("真实Pi接收省略或旧稿错填的固定运行字段，程序带入架
   });
 });
 
-test("真实Pi同轮交稿与问题报告保留草稿并按报告结束，不受工具顺序影响", async t => {
+test("NEUMA 运行时同轮交稿与问题报告保留草稿并按报告结束，不受工具顺序影响", async t => {
   for (const mode of ["plan-first", "blocker-first", "invalid-then-corrected", "invalid-exhausted", "plan-and-read"]) await t.test(mode, async t => {
     let f: Awaited<ReturnType<typeof fixture>>, serverError: unknown, requests = 0;
     const server = createServer(async (request, response) => {
@@ -641,11 +640,11 @@ test("旧分组从绑定原生开场核验历史计数，保留旧绑定；真�
       const sessionBinding = developmentSessionBinding(record, part.role, { work: key, bindingHash, partId: part.id, baseHash: worker.baseHash });
       const sessionKey = repairHash(sessionBinding), directory = await f.controller.storage.directory(record.agentId, `development/sessions/${record.id}/${sessionKey}`, { create: true });
       const cwd = await f.controller.workspace.workspacePath(record.agentId, record.id);
-      const native = await piSessionManager(sdk, { cwd, storage: { directory, binding: sessionBinding } });
-      native.manager.appendMessage({ role: "user", content: JSON.stringify({ ...part.payload, workAssignment: { id: part.id } }), timestamp: 0 });
-      native.manager.appendMessage({ role: "assistant", api: "openai-completions", provider: "openai", model: "fixture", content: [{ type: "text", text: "合成历史开场" }],
+      const native = await openExecutionHistory({ cwd, storage: { directory, binding: sessionBinding } });
+      native.appendMessage({ role: "user", content: JSON.stringify({ ...part.payload, workAssignment: { id: part.id } }), timestamp: 0 });
+      native.appendMessage({ role: "assistant", api: "openai-completions", provider: "openai", model: "fixture", content: [{ type: "text", text: "合成历史开场" }],
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: 1 });
-      nativeFile = native.manager.getSessionFile()!;
+      nativeFile = native.file!;
       record.sessions![sessionKey] = { bindingHash: sessionKey, role: part.role, file: basename(nativeFile), turns: 1 };
       await worker.onSession(basename(nativeFile)); await worker.onCall();
       throw new Error("controlled legacy interruption");

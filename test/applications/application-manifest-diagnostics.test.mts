@@ -13,10 +13,10 @@ import { diagnoseApplicationManifest } from "../../src/development/application-m
 import { PLAN_V3_SCHEMA, validatePlan } from "../../src/development/development-contract.mjs";
 import { DevelopmentArtifacts } from "../../src/development/development-artifacts.mjs";
 import { validateApplicationManifest } from "../../src/applications/application-contract.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { developmentArchitecture, developmentPlan } from "../helpers/development.mjs";
 import type { DevelopmentCase, DevelopmentPlan } from "../../src/contracts/development.mjs";
-import type { NeumaPiSession } from "../../src/runtime/pi-port.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 
 const valueSchema = () => ({ type: "object", properties: {}, required: [], additionalProperties: false });
 function fixture(language = "python", host = "managed") {
@@ -125,11 +125,11 @@ test("局部合法用例可保存并同步报告索引应用错误，正式计�
   }
 });
 
-test("真实Pi收到应用骨架入口诊断后原会话读索引修正，原用例不变即可保存", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时收到应用骨架入口诊断后原会话读索引修正，原用例不变即可保存", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-app-diagnostics-sdk-")), { plan, architecture } = fixture();
   const artifacts = new DevelopmentArtifacts({ dataDir: root }), tools = await artifacts.tools("agent", "run", { planSchema: PLAN_V3_SCHEMA,
     casesSchema: PLAN_V3_SCHEMA.properties.cases, architecture });
-  const { cases, ...index } = structuredClone(plan), requests: ((number))[] = []; let session: NeumaPiSession, calls = 0, serverFailure;
+  const { cases, ...index } = structuredClone(plan), requests: ((number))[] = []; let session: RuntimeSession, calls = 0, serverFailure;
   index.entrypoint = index.application!.entrypoint = index.application!.service!.entrypoint = "main.mjs";
   for (const task of index.tasks) task.files = ["main.mjs"];
   await fixtureTools(tools).save_plan_json!.execute("index", { path: "index.json", value: { ...index, caseFiles: ["cases.json"] } });
@@ -163,7 +163,7 @@ test("真实Pi收到应用骨架入口诊断后原会话读索引修正，原用
   });
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   t.after(async () => { session?.dispose(); model.closeAllConnections(); await new Promise<void>((resolve, reject) => model.close(error => error ? reject(error) : resolve())); await rm(root, { recursive: true, force: true }); });
-  session = await createPiSession({ config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
+  session = await createExecutionSession({ config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions` }, cwd: root, dataDir: root,
     systemPrompt: "仅在原索引修正应用骨架，不改变用例。", customTools: tools, onModelCall() { assert.ok(++calls <= 12); } });
   session.setAutoRetryEnabled(false); session.setAutoCompactionEnabled(false);

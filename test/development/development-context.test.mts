@@ -13,7 +13,7 @@ import { developmentContextMessage } from "../../src/development/development-con
 import { developmentNodePrompt, developmentPartGuide, CODE_PROMPT, DEVELOPMENT_SCOPE_RULE, PLAN_PROMPT, REVIEW_PROMPT } from "../../src/development/development-prompts.mjs";
 import { FIXTURE_LIMITS, TEST_FIXTURE_SCHEMA } from "../../src/development/development-fixtures.mjs";
 import { JSON_VALUE_SCHEMA_DESCRIPTION } from "../../src/applications/value-schema-rules.mjs";
-import type { NeumaTool } from "../../src/runtime/pi-port.mjs";
+import type { NeumaTool } from "../../src/runtime/execution-port.mjs";
 
 test("规划、开发和评审的开场与详细规程共用确认需求的支持范围", () => {
   assert.match(DEVELOPMENT_SCOPE_RULE, /代表性样例用于验证.*确认需求.*降级响应不能替代核心能力.*禁止针对验收样例特判/);

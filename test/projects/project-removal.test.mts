@@ -1,4 +1,4 @@
-import type {ProjectTurn} from "../../src/runtime/pi-port.mjs";
+import type {ProjectTurn} from "../../src/runtime/execution-port.mjs";
 import {callFixture} from "../helpers/m7-test-boundaries.mjs";
 import type {ProjectChild,ProjectRun,ProjectProcessSpawner} from "../../src/projects/project-port.mjs";
 import type {SpawnOptions} from "node:child_process";
@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { EventEmitter } from "node:events";
 class FixtureChild extends EventEmitter {declare pid:number;declare exitCode:number|null;declare signalCode:NodeJS.Signals|number|null;declare neumaClosed:boolean;declare kill:((signal?:NodeJS.Signals|number)=>boolean)|undefined;declare stdout:EventEmitter & {resume?:()=>unknown;write?:(chunk:string)=>unknown};declare stderr:{resume():unknown};declare stdin:import("node:stream").PassThrough;declare then?:undefined}
 import { ProjectManager } from "../../src/projects/projects.mjs";
-import { createProjectTools } from "../../src/runtime/pi-runtime.mjs";
+import { createProjectTools } from "../../src/projects/project-agent.mjs";
 
 async function lifecycleFixture(t: test.TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "neuma-project-lifecycle-")));

@@ -1,6 +1,6 @@
-import type {SessionFactory} from "../../src/runtime/pi-port.mjs";
+import type {SessionFactory} from "../../src/runtime/execution-port.mjs";
 import {callFixture} from "../helpers/m7-test-boundaries.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureDeferred } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
-import { PiProjectAgent } from "../../src/runtime/pi-runtime.mjs";
+import { ProjectAgent } from "../../src/projects/project-agent.mjs";
 import { ProviderError } from "../../src/requirements/core.mjs";
 import { AgentScheduler } from "../../src/runtime/agent-scheduler.mjs";
 
@@ -144,4 +144,4 @@ test("项目助手已结束请求的信号不会影响会话复用，预取消�
   await agent.dispose();
 });
 
-function projectAgent(options:unknown){return callFixture((options:ConstructorParameters<typeof PiProjectAgent>[0])=>new PiProjectAgent(options),undefined,[options]);}
+function projectAgent(options:unknown){return callFixture((options:ConstructorParameters<typeof ProjectAgent>[0])=>new ProjectAgent(options),undefined,[options]);}

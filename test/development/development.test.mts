@@ -1,7 +1,7 @@
 import { disclosureChecks, disclosurePage } from "../helpers/activation-browser.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions, PiSessionPort, RegisteredTool, SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions, ExecutionSession, RegisteredTool, SessionMessage } from "../../src/runtime/execution-port.mjs";
 import type { ToolResult } from "../../src/contracts/tools.mjs";
 import type { DevelopmentExecutorPort } from "../../src/development/development.mjs";
 import type { DevelopmentTask, DevelopmentArchitecture, DevelopmentReport, DevelopmentReview, DevelopmentWork } from "../../src/contracts/development.mjs";
@@ -45,20 +45,20 @@ interface ModelPayload extends Omit<DevelopmentContextPayload, "task" | "require
   subjectHash?: string; mode?: string; issues?: { review: DevelopmentReview; rejectedPlan: DevelopmentPlan }; feedback?: Omit<DevelopmentFeedback, "report"> & { report?: import("../../src/development/development-controller-types.mjs").DevelopmentEvidence }; remaining?: { corrections?: number; [key: string]: unknown };
   handoffs?: { taskId: string; codeHash?: string; continue?: boolean }[]; contextSections?: { section: string }[]; contextTruncated?: boolean;
 }
-interface ModelRecord { role: FixtureRole; options: PiSessionOptions; tools: Record<string, FixtureTool>; prompts: ModelPayload[];
+interface ModelRecord { role: FixtureRole; options: ExecutionOptions; tools: Record<string, FixtureTool>; prompts: ModelPayload[];
   disposed: boolean; aborted: boolean; usagePercent: number; payload?: ModelPayload; lastSubmission?: ToolResult;
   stopReason?: string; errorMessage?: string; release?: () => void; autoCompactionEnabled?: boolean; session?: ModelSession }
-interface ModelSession extends PiSessionPort { messages: SessionMessage[]; getContextUsage(): { percent: number } }
+interface ModelSession extends ExecutionSession { messages: SessionMessage[]; getContextUsage(): { percent: number } }
 interface PromptContext { record: ModelRecord; session: ModelSession; payload: ModelPayload; submit(value: unknown): Promise<ToolResult>;
   respond(): Promise<ToolResult>; write(): Promise<void>; emit(event: { type: string; [key: string]: unknown }): void }
 type PromptHandler = (context: PromptContext) => unknown | Promise<unknown>;
 function modelFactory(records: ModelRecord[], onPrompt?: PromptHandler) {
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools);
     const role = tools.submit_case_arbitration ? "planner" : (Object.keys(submissionNames) as FixtureRole[]).find((key) => tools[submissionNames[key]]);
     assert.ok(role, "模拟模型会话必须有当前职责的结构化提交工具");
     const record: ModelRecord = { role, options, tools, prompts: [], disposed: false, aborted: false, usagePercent: 10 };
-    let listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0] | null = null;
+    let listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0] | null = null;
     const submit = async (value: unknown) => {
       if (tools.submit_case_arbitration) return tools.submit_case_arbitration.execute("fixture-arbitration", value);
       if (role === "planner" && objectFields(objectFields(tools[submissionNames[role]]!.parameters).properties).indexPath) {
@@ -73,7 +73,7 @@ function modelFactory(records: ModelRecord[], onPrompt?: PromptHandler) {
     };
     const session: ModelSession = {
       messages: [] as SessionMessage[],
-      subscribe(fn: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { listener = fn; return () => { listener = null; }; },
+      subscribe(fn: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]) { listener = fn; return () => { listener = null; }; },
       async prompt(message: string) {
         const payload: ModelPayload = JSON.parse(String(message)); record.payload = payload; record.prompts.push(payload);
         session.messages.push({ role: "user", content: message });
@@ -535,7 +535,7 @@ test("旧研发模型失败记录缺少传输统计时原样读回，损坏的�
   assert.throws(() => readDevelopmentRunRecord({ ...legacy, diagnostic: { ...diagnostic, modelTransport: { elapsedMs: -1 } } }), InputError);
 });
 
-test("规划、开发与评审均记录执行前拒绝，并且不保存SDK回执中的原始内容", async (t) => {
+test("规划、开发与评审均记录执行前拒绝，且不保存旧版工具回执中的原始参数", async (t) => {
   for (const role of ["planner", "developer", "reviewer"]) await t.test(role, async (child) => {
     const { controller, architecture } = await fixture(child, { onPrompt: async ({ record, emit, respond }) => {
       if (record.role === role) {

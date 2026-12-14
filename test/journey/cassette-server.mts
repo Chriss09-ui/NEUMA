@@ -4,7 +4,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import type { ProviderConfig } from "../../src/requirements/requirement-provider-port.mjs";
 import { vertexRequestAuthorization } from "../../src/runtime/vertex.mjs";
-import { modelBaseUrl } from "../../src/runtime/pi-runtime.mjs";
+import { modelBaseUrl } from "../../src/runtime/model-failure.mjs";
 import { getProviderConfig, JEV_DECISION_URL } from "../../src/requirements/providers.mjs";
 import { cleanValue, RequestBindings, SamplePrivacy } from "./cassette-privacy.mjs";
 import { mapEvents, parseEvents, renderEvent } from "./cassette-events.mjs";

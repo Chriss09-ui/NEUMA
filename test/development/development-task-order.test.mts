@@ -1,7 +1,7 @@
 import type { DevelopmentTask, DevelopmentCase, DevelopmentPlan } from "../../src/contracts/development.mjs";
 import type { ValueSchema } from "../../src/contracts/application.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { callFixture, fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
@@ -127,7 +127,7 @@ test("正常controller重规划按真实非空代码快照保留verified任务�
   plan.tasks[1]!.dependsOn = [];
   const oldPlan = { ...structuredClone(plan), tasks: [structuredClone(plan.tasks[1]!), structuredClone(plan.tasks[0]!)] };
   const controller = Reflect.construct(DevelopmentController, [{ cwd: root, dataDir: join(root, "data"), config: { llmConfigured: true },
-    store: { save: async (value: object) => ({ ...value, revision: Number(objectFields(value).revision) + 1 }) }, sessionFactory: async (options: PiSessionOptions) => {
+    store: { save: async (value: object) => ({ ...value, revision: Number(objectFields(value).revision) + 1 }) }, sessionFactory: async (options: ExecutionOptions) => {
       const tools = fixtureTools(options.customTools!), planner = Boolean(tools.submit_development_plan);
       return { messages: [], subscribe: () => () => {}, async abort() {}, dispose() {}, async prompt(text: string) {
         const payload = JSON.parse(text);

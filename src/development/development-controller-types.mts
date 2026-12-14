@@ -10,7 +10,7 @@ import type { SubmissionRecord, SubmissionIssue } from "./development-diagnostic
 import type { DevelopmentSessionReference } from "./development-sessions.mjs";
 import type { PlanningBlockerReport } from "./development-planning-blocker.mjs";
 import type { DevelopmentContextPayload, PreparedDevelopmentContext } from "./development-context.mjs";
-import type { PiSessionPort, NeumaTool } from "../runtime/execution-port.mjs";
+import type { ExecutionSession, NeumaTool } from "../runtime/execution-port.mjs";
 import type { ContextEvent } from "../runtime/execution-port.mjs";
 import type { ApplicationManifest } from "../contracts/application.mjs";
 
@@ -65,7 +65,7 @@ export interface DevelopmentRunRecord extends SubmissionRecord {
   planDraftChecks?: ({ turn?: number; status?: string; hash: string | null } & UnknownRecord)[]; execution?: unknown; runtimeCheck?: unknown;
 }
 export type DevelopmentRole = "planner" | "developer" | "reviewer";
-export interface DevelopmentSession extends PiSessionPort { sessionFile?: string | undefined; modelCallAccounting?: boolean; model?: { contextWindow?: number } | undefined }
+export interface DevelopmentSession extends ExecutionSession { sessionFile?: string | undefined; modelCallAccounting?: boolean; model?: { contextWindow?: number } | undefined }
 export interface DevelopmentHandle<Result = unknown> {
   compactionAllowed?: boolean;
   hostedPage: boolean;

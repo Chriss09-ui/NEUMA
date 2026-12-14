@@ -17,7 +17,7 @@ import { REQUIREMENT_DRAFT_MAX_BYTES, REQUIREMENT_CONVERSATION_MAX_BYTES } from 
 import type { UnknownRecord } from "../../src/contracts/json.mjs";
 
 
-import type { PiSessionOptions, PiSessionPort, SessionMessage, NeumaTool } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions, ExecutionSession, SessionMessage, NeumaTool } from "../../src/runtime/execution-port.mjs";
 import type { MainAgentAgents, MainAgentCollaboration, MainAgentMaterials } from "../../src/main/main-agent.mjs";
 import type { Providers } from "../../src/requirements/requirement-provider-port.mjs";
 import type { PromptOptions } from "../../src/agents/prototype-port.mjs";
@@ -33,16 +33,16 @@ function savedConversationMessages(input: unknown) {
   return messages as {role:string;content:string;status?:unknown}[];
 }
 interface MainFixturePayload { currentUserMessage: string; savedHistory: { content: string }[]; activeRequirement?: unknown; activeContext?: unknown; currentMaterials?: { id: string; name: string }[]; requirementPaused?: boolean }
-interface MainModelRecord { options: PiSessionOptions; tools: Record<string, FixtureTool>; disposed: boolean; aborted: boolean; payload?: MainFixturePayload;
-  stopReason?: string; errorMessage?: string; reply?: string; release?: (value?: void) => void; session?: PiSessionPort }
-type MainModelPrompt = (record: MainModelRecord & { payload: MainFixturePayload }, session: PiSessionPort & { messages: SessionMessage[] }, emit: (event: unknown) => void) => unknown | Promise<unknown>;
+interface MainModelRecord { options: ExecutionOptions; tools: Record<string, FixtureTool>; disposed: boolean; aborted: boolean; payload?: MainFixturePayload;
+  stopReason?: string; errorMessage?: string; reply?: string; release?: (value?: void) => void; session?: ExecutionSession }
+type MainModelPrompt = (record: MainModelRecord & { payload: MainFixturePayload }, session: ExecutionSession & { messages: SessionMessage[] }, emit: (event: unknown) => void) => unknown | Promise<unknown>;
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>((done) => { resolve = done; }); return { promise, resolve }; };
 function model(records: MainModelRecord[], onPrompt: MainModelPrompt = async () => {}) {
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const record: MainModelRecord = { options, tools: Object.fromEntries(options.customTools!.map(tool => [tool.name, fixtureTool(options, tool.name)])), disposed: false, aborted: false };
-    let listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0] | null | undefined;
+    let listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0] | null | undefined;
     const emit = (event: unknown) => { if (listener) Reflect.apply(listener, undefined, [event]); };
-    const session: PiSessionPort & { messages: SessionMessage[] } = { messages: [],
+    const session: ExecutionSession & { messages: SessionMessage[] } = { messages: [],
       subscribe(fn) { listener = fn; return () => { listener = null; }; },
       async prompt(value: string) {
         const payload: unknown = JSON.parse(value);

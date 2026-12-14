@@ -1,6 +1,6 @@
 import type { UnknownRecord } from "./contracts/json.mjs";
 import type { ModelConfig } from "./contracts/model.mjs";
-import type { PiSessionPort, SessionFactory, NeumaTool } from "./runtime/execution-port.mjs";
+import type { ExecutionSession, SessionFactory, NeumaTool } from "./runtime/execution-port.mjs";
 import type { FetchPort } from "./runtime/model-idle-timeout.mjs";
 import { objectFields, isArray, errorField } from "./runtime/type-boundary.mjs";
 import { InputError, ProviderError } from "./requirements/core.mjs";
@@ -10,7 +10,7 @@ import { OPENAI_TERRA, resolvedModelProfile } from "./runtime/model-profile.mjs"
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createExecutionSession as createPiSession, classifyModelFailure } from "./runtime/execution-runtime.mjs";
+import { createExecutionSession, classifyModelFailure } from "./runtime/execution-runtime.mjs";
 import { isModelTransportPhase, modelIdleTimeoutMessage, withModelIdleTimeout } from "./runtime/model-idle-timeout.mjs";
 import { VertexLoginError, vertexProjectAt, vertexRequestAuthorization } from "./runtime/vertex.mjs";
 interface ProbeOptions { fetchImpl?: FetchPort; signal?: AbortSignal | undefined; timeoutMs?: number }
@@ -212,19 +212,19 @@ function agentProbeFailure(value: unknown) {
 }
 
 export async function testAgentModelConnection(config: ModelConfig = {}, body: unknown = {},
-  { sessionFactory = createPiSession, signal: externalSignal, timeoutMs = 30_000 }: { sessionFactory?: SessionFactory; signal?: AbortSignal; timeoutMs?: number } = {}) {
+  { sessionFactory = createExecutionSession, signal: externalSignal, timeoutMs = 30_000 }: { sessionFactory?: SessionFactory; signal?: AbortSignal; timeoutMs?: number } = {}) {
   const effective = { ...probeConfig(config, body), llmIdleTimeoutMs: timeoutMs };
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000)
     throw new InputError("构建能力测试无响应等待时间应为 1 到 30000 毫秒之间的整数");
   externalSignal?.throwIfAborted();
   const controller = new AbortController(), { signal } = controller;
   const receipt = randomUUID(), started = performance.now();
-  let session: PiSessionPort | undefined, finished = false, unsubscribe = () => {}, turns = 0, toolsCalled = 0, retryWithdrawn = false;
+  let session: ExecutionSession | undefined, finished = false, unsubscribe = () => {}, turns = 0, toolsCalled = 0, retryWithdrawn = false;
   let turnLimit = false, invalidTool = false, streaming = false, finalError = "";
-  const stopSession = (value: PiSessionPort | undefined) => {
+  const stopSession = (value: ExecutionSession | undefined) => {
     try { void Promise.resolve(value?.abort()).catch(() => {}); } catch {}
   };
-  const disposeSession = (value: PiSessionPort | undefined) => {
+  const disposeSession = (value: ExecutionSession | undefined) => {
     try { void Promise.resolve(value?.dispose()).catch(() => {}); } catch {}
   };
   const cancel = () => controller.abort();

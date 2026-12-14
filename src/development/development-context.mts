@@ -312,7 +312,7 @@ function deliveredUserMessages(messages: SessionMessage[] | undefined) {
   return completed;
 }
 
-/** A receipt refers to exact host messages still present in Pi's active context, never its lossy summary. */
+/** A receipt refers to exact host messages still present in the active model context, never its lossy summary. */
 export function developmentContextMessage(payload: DevelopmentContextPayload, maxChars: number, { reference, messages, kind, latestOnly = false }: { reference?: ContextReference | undefined; messages?: SessionMessage[] | undefined; kind?: string; latestOnly?: boolean } = {}): PreparedDevelopmentContext {
   const initial = initialDevelopmentContext(payload, maxChars, kind), sections = initial.contextSections
     ?? Object.keys(payload).filter((section) => encoded(payload[section]) !== undefined)
@@ -343,7 +343,7 @@ export function developmentContextMessage(payload: DevelopmentContextPayload, ma
     for (const section of reused) delete candidate[section];
     candidate.contextSections = sections.map((item) => reuseSet.has(item.section) ? { ...item, delivery: "session" } : { ...item });
     candidate.contextReuse = { version: 1, bindingHash, sections: reused,
-      instruction: "delivery=session的字段已由宿主核实完整原消息仍在当前Pi会话，并已收到成功回复；继续使用这些原文，不必重复读取。新值和新反馈以本轮为准；完整当前事实始终可用read_development_context按section精确读取。压缩摘要不能替代原文证明。" };
+      instruction: "delivery=session的字段已由宿主核实完整原消息仍在当前会话，并已收到成功回复；继续使用这些原文，不必重复读取。新值和新反馈以本轮为准；完整当前事实始终可用read_development_context按section精确读取。压缩摘要不能替代原文证明。" };
     if (encoded(candidate).length < encoded(initial).length && encoded(candidate).length <= maxChars) prepared = candidate;
   }
   const message = encoded(prepared), messageHash = contextDigest(message), full = new Map(sections.map((item) => [item.section, item.delivery]));

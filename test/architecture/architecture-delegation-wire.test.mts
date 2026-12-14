@@ -9,13 +9,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 
 const text = (content: unknown) => typeof content === "string" ? content : recordArray(content).filter((item) => item.type === "text").map((item) => fixtureText(item.text)).join("\n");
 
 test("真实委派链的请求正文：新设计及顾问auto，技术修订及顾问均off且正式提交", { timeout: 20000 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-delegation-wire-")), requests: {body: FixtureModelRequest; role: string}[] = [], sessions: ((import("../../src/runtime/pi-port.mjs").NeumaPiSession))[] = [];
+  const root = await mkdtemp(join(tmpdir(), "neuma-delegation-wire-")), requests: {body: FixtureModelRequest; role: string}[] = [], sessions: ((import("../../src/runtime/execution-runtime.mjs").RuntimeSession))[] = [];
   let designs = 0, reviews = 0;
   const model = createServer(async (request, response) => {
     try {
@@ -54,7 +54,7 @@ test("真实委派链的请求正文：新设计及顾问auto，技术修订及�
     modelProfile: { schemaVersion: 1, target, api: "openai-completions", contextWindow: 262144, maxOutputTokens: 32768,
       reasoning: true, input: ["text"], compat: { maxTokensField: "max_completion_tokens", thinkingFormat: "zai", supportsReasoningEffort: true } } },
     cwd: root, dataDir: join(root, "data"), sessionFactory: async options => {
-      const session = await createPiSession(options); sessions.push(session);
+      const session = await createExecutionSession(options); sessions.push(session);
       session.setAutoRetryEnabled(false); session.setAutoCompactionEnabled(false); return session;
     } });
   await designer.ready;

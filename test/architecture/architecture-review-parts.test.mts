@@ -30,7 +30,7 @@ import { validDraft, validDesign, passingReview } from "../helpers/architecture.
 import { fidelityResult } from "../helpers/fidelity.mjs";
 import { createArchitectureStageSessionFactory } from "../helpers/architecture-stages.mjs";
 import type { RequirementItem } from "../../src/contracts/architecture.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 
 function material() {
   const requirements = [{ id: "R1", text: "逐项检查完整记录" }];
@@ -424,7 +424,7 @@ async function recoveryFixture(t: test.TestContext, { rejectDraft = false } = {}
     execution: { language: "none", hosting: "builtin", reason: "已有文本能力" },
     selectionBasis: { capacity: "已确认边界", process: "完整处理", quality: "逐项核对", requirementIds: payload.requirements.map((row) => row.id), assumptions: [] },
   }), { onPrompt: ({ stage, payload }) => calls.push({ role: stage, resumed: state.resumed, payload }) });
-  const sessionFactory = async (options: PiSessionOptions) => {
+  const sessionFactory = async (options: ExecutionOptions) => {
     const staged = await stages(options); if (staged) return staged;
     const tools = fixtureTools(options.customTools!), role = tools.submit_architecture ? "designer" : "reviewer";
     return { messages: [], modelCallAccounting: true, subscribe: () => () => {}, async abort() {}, dispose() {}, async prompt(text: string) {
@@ -482,7 +482,7 @@ async function recoveryFixture(t: test.TestContext, { rejectDraft = false } = {}
         progressHash: saved.progressHash, verdict: "pass", summary: "已完整核对当前方案" });
     } };
   };
-  const fidelitySessionFactory = async (options: PiSessionOptions) => ({ messages: [], modelCallAccounting: true, subscribe: () => () => {},
+  const fidelitySessionFactory = async (options: ExecutionOptions) => ({ messages: [], modelCallAccounting: true, subscribe: () => () => {},
     async abort() {}, dispose() {}, setAutoCompactionEnabled() {}, async prompt(text: string) {
       await options.onModelCall!(); state.fidelity++; return fixtureToolAt(options.customTools!,0).execute("scope", fidelityResult(JSON.parse(text)));
     } });

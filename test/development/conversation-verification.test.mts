@@ -13,8 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyConversationTurn } from "../../src/verification/conversation-verification.mjs";
 import { acceptanceEvidenceHash } from "../../src/verification/acceptance-contract.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
-import type { PiSessionOptions, SessionMessage } from "../../src/runtime/pi-port.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
+import type { ExecutionOptions, SessionMessage } from "../../src/runtime/execution-port.mjs";
 
 const acceptance = (id = "missing_material") => ({ id, requirementIds: ["input"], input: "用户未提供材料时", expected: "先追问材料，不虚构已经处理", verification: { stage: "runtime", owner: "conversation", adapterId: "conversation" } });
 const observed = () => ({ acceptance: [acceptance()], message: "帮我分析一下", reply: "请先提供需要分析的材料。", toolEvidence: [] as unknown[] });
@@ -22,11 +22,11 @@ const item = (overrides = {}) => ({ acceptanceId: "missing_material", status: "p
   quotes: [{ source: "message", quote: "帮我分析一下" }, { source: "reply", quote: "请先提供需要分析的材料。" }], ...overrides });
 
 interface ObservationPrompt { structuredSubmissionFeedback?: string; observationHash: string; remainingModelCalls: number }
-interface ModelRecord { options: PiSessionOptions; prompts: ObservationPrompt[]; disposed: boolean; aborted: boolean; compaction?: unknown; release?: () => void }
+interface ModelRecord { options: ExecutionOptions; prompts: ObservationPrompt[]; disposed: boolean; aborted: boolean; compaction?: unknown; release?: () => void }
 interface ModelSession { messages?: SessionMessage[]; modelCallAccounting: boolean; setAutoCompactionEnabled(value: unknown): void; prompt(text: string): Promise<void>; abort(): Promise<void>; dispose(): void }
-function model(run: (input: { record: ModelRecord; session: ModelSession; tool: ReturnType<typeof fixtureToolAt>; options: PiSessionOptions }) => unknown | Promise<unknown>) {
+function model(run: (input: { record: ModelRecord; session: ModelSession; tool: ReturnType<typeof fixtureToolAt>; options: ExecutionOptions }) => unknown | Promise<unknown>) {
   const records: ModelRecord[] = [];
-  const factory = async (options: PiSessionOptions) => {
+  const factory = async (options: ExecutionOptions) => {
     const record: ModelRecord = { options, prompts: [], disposed: false, aborted: false }; records.push(record);
     const tool = fixtureToolAt(options.customTools, 0);
     const session: ModelSession = { modelCallAccounting: true, setAutoCompactionEnabled(value: unknown) { record.compaction = value; },
@@ -203,7 +203,7 @@ test("相同独立会话内可纠正一次错误引用，不读取开发或运�
   assert.equal(fake.records.length, 1); assert.equal(fake.records[0]!.prompts.length, 2); assert.equal(output.results![0]!.status, "passed");
 });
 
-test("调用预算覆盖SDK自动续轮与重试，模型故障降级not_run且不暴露异常正文", async () => {
+test("独立验收限制同一会话内的模型调用次数，模型故障时返回 not_run 并隐藏异常正文", async () => {
   let actualCalls = 0;
   const fake = model(async ({ options }) => {
     for (let index = 0; index < 5; index++) { await options.onModelCall!({}); actualCalls++; }
@@ -236,7 +236,7 @@ test("过大观察不截断或发送，错误验收负责方不冒充实际通�
   assert.equal(calls, 0); assert.equal(result.results![0]!.status, "not_run"); assert.equal(result.evidence.stopReason, "invalid_acceptance_scope");
 });
 
-test("真实Pi独立观察的原生工具和结构化结果共用正式校验及原三次请求预算", async (t) => {
+test("NEUMA 运行时独立观察的原生工具和结构化结果共用正式校验及原三次请求预算", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-conversation-check-")), requests: FixtureModelRequest[] = [];
   let alwaysInvalid = false, responseMode = "tool", structuredRequests = 0;
   const server = createServer(async (request, response) => {
@@ -266,7 +266,7 @@ test("真实Pi独立观察的原生工具和结构化结果共用正式校验及
   assert.equal(incomplete.results![0]!.status, "not_run"); assert.equal(incomplete.evidence.stopReason, "model_budget_exhausted");
   assert.equal(recordArray(objectFields(requests[2]).messages).filter((message) => message.role === "tool").length, 0, "新评审不继承前次工具或模型历史");
   alwaysInvalid = false; responseMode = "direct";
-  const sessionFactory = async (options: PiSessionOptions) => { assert.equal(options.reasoningMode, "off"); return createPiSession(options); };
+  const sessionFactory = async (options: ExecutionOptions) => { assert.equal(options.reasoningMode, "off"); return createExecutionSession(options); };
   const direct = await verifyConversationTurn({ ...observed(), config, cwd: root, dataDir: root, sessionFactory });
   assert.equal(direct.results![0]!.status, "passed"); assert.equal(structuredRequests, 1); assert.equal(requests.length, 6);
   responseMode = "repair"; structuredRequests = 0;
@@ -282,8 +282,8 @@ test("真实Pi独立观察的原生工具和结构化结果共用正式校验及
   assert.equal(structuredRequests, 3); assert.equal(requests.length, 11, "完整JSON语义拒绝仍不能发送本轮第4次请求");
 });
 
-test("强制思考模型的off由Pi降至最低支持档，无正文仍在原三轮内保留待验收", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "neuma-conversation-forced-thinking-")), requests: FixtureModelRequest[] = [], sessions: ((import("../../src/runtime/pi-port.mjs").NeumaPiSession))[] = [];
+test("强制思考模型的 off 降至最低支持档，无正文仍在原三轮内保留待验收", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-conversation-forced-thinking-")), requests: FixtureModelRequest[] = [], sessions: ((import("../../src/runtime/execution-runtime.mjs").RuntimeSession))[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
     requests.push(JSON.parse(String(Buffer.concat(chunks))));
@@ -300,7 +300,7 @@ test("强制思考模型的off由Pi降至最低支持档，无正文仍在原三
     thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: null } } };
   const result = await verifyConversationTurn({ ...observed(), config, cwd: root, dataDir: root, sessionFactory: async (options) => {
     assert.equal(options.reasoningMode, "off"); assert.equal(options.maxOutputTokens, 16384);
-    const session = await createPiSession(options); sessions.push(session);
+    const session = await createExecutionSession(options); sessions.push(session);
     assert.equal(session.thinkingLevel, "low"); return session;
   } });
   assert.equal(sessions.length, 1); assert.equal(requests.length, 3);

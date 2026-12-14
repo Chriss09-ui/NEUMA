@@ -11,7 +11,7 @@ function matchesArguments(value: unknown, schema: object) {
 }
 
 /** Explicit submit-only controllers describe their registered terminal tools without changing execution. */
-export function renderPiSubmissionContract({ role, submitName, tools, alternativeTools = [], structuredResponse = false }: { role: string; submitName: string; tools: Pick<SubmissionTool, "name">[]; alternativeTools?: string[]; structuredResponse?: boolean }) {
+export function renderSubmissionContract({ role, submitName, tools, alternativeTools = [], structuredResponse = false }: { role: string; submitName: string; tools: Pick<SubmissionTool, "name">[]; alternativeTools?: string[]; structuredResponse?: boolean }) {
   const names = isArray(tools) ? tools.map((tool) => tool?.name) : [];
   if (typeof role !== "string" || !identifier.test(role) || typeof submitName !== "string" || !identifier.test(submitName)
     || !isArray(alternativeTools) || names.filter((name) => name === submitName).length !== 1
@@ -25,7 +25,7 @@ export function renderPiSubmissionContract({ role, submitName, tools, alternativ
 }
 
 /** Decode data from a complete controller response; never infer or execute general tool calls. */
-export function readPiStructuredSubmission<T extends SubmissionTool>(raw: unknown, { tools, validate = matchesArguments }: { tools: T[]; validate?: (value: unknown, schema: object) => boolean }) {
+export function readStructuredSubmission<T extends SubmissionTool>(raw: unknown, { tools, validate = matchesArguments }: { tools: T[]; validate?: (value: unknown, schema: object) => boolean }) {
   const message = objectFields(raw);
   if (message?.role !== "assistant" || message.stopReason !== "stop" || !isArray(message.content)
     || message.content.some((part) => !new Set<unknown>(["text", "thinking"]).has(objectFields(part).type))) return null;

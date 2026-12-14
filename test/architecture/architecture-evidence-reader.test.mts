@@ -22,7 +22,7 @@ import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
 import { reviewSubmissionSchema, validateReview, requirementItems, designHash, designSubmissionSchema } from "../../src/architecture/architecture-contract.mjs";
 import { architectureReviewEvidenceContext } from "../../src/architecture/architecture-review-evidence.mjs";
 import { fixtureMaterialSources } from "../helpers/model-context.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { ACCEPTANCE_ADAPTERS } from "../../src/verification/acceptance-contract.mjs";
 import { validDesign, validDraft, passingReview } from "../helpers/architecture.mjs";
 import type { ArchitectureReview,ArchitectureBase } from "../../src/contracts/architecture.mjs";
@@ -273,7 +273,7 @@ test("九种验证器只能选择自身或通用人类规则路径，签发后�
   }
 });
 
-test("真实Pi零范围读取直接选择当前规则，不足判断缺对应阻断仍被拒绝后在原预算修正", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时零范围读取直接选择当前规则，不足判断缺对应阻断仍被拒绝后在原预算修正", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-architecture-selector-sdk-"));
   const { draft, requirements, candidate, candidateHash, context } = scopeFixture();
   let modelCalls = 0, validations = 0;
@@ -304,7 +304,7 @@ test("真实Pi零范围读取直接选择当前规则，不足判断缺对应阻
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${fixturePort(model)}/v1/chat/completions` }, cwd: root, dataDir: join(root, "data"),
-    sessionFactory: async (options) => { const session = await createPiSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
+    sessionFactory: async (options) => { const session = await createExecutionSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
   t.after(async () => { await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve,reject)=>model.close(error=>error?reject(error):resolve())); await rm(root, { recursive: true, force: true }); });
   await designer.ready;
   let diagnostic;
@@ -319,7 +319,7 @@ test("真实Pi零范围读取直接选择当前规则，不足判断缺对应阻
   assert.equal(diagnostic!.evidenceReads.calls, 0); assert.equal(diagnostic!.evidenceReads.requests, 0);
 });
 
-test("真实Pi批量取得范围回执后提交短行，独立不足结论保持原语义且不增加模型预算", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时批量取得范围回执后提交短行，独立不足结论保持原语义且不增加模型预算", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-architecture-scope-sdk-"));
   const { draft, requirements, candidate, candidateHash, context } = scopeFixture();
   let modelCalls = 0, normalized;
@@ -361,7 +361,7 @@ test("真实Pi批量取得范围回执后提交短行，独立不足结论保持
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${fixturePort(model)}/v1/chat/completions` }, cwd: root, dataDir: join(root, "data"),
-    sessionFactory: async (options) => { const session = await createPiSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
+    sessionFactory: async (options) => { const session = await createExecutionSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
   t.after(async () => { await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve,reject)=>model.close(error=>error?reject(error):resolve())); await rm(root, { recursive: true, force: true }); });
   await designer.ready;
   let diagnostic;
@@ -640,7 +640,7 @@ test("摘录提示有12条与500单元分页边界，不增加回执额度或掩
   assert.equal(current.referenceHints(submission, [issues[0]])[0]!.reference.receiptId, hints[0]!.reference.receiptId);
 });
 
-test("真实Pi从摘录拒绝的宿主提示选择回执后纠正，其他来源路径错误仍被正式校验拒绝", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时从摘录拒绝的宿主提示选择回执后纠正，其他来源路径错误仍被正式校验拒绝", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-architecture-hint-sdk-"));
   const draft = validDraft(), requirements = requirementItems(draft), candidate = validDesign(requirements, { schemaVersion: 3 });
   const candidateHash = designHash(candidate), context = architectureReviewEvidenceContext({ design: candidate, requirements,
@@ -681,7 +681,7 @@ test("真实Pi从摘录拒绝的宿主提示选择回执后纠正，其他来源
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${fixturePort(model)}/v1/chat/completions` }, cwd: root, dataDir: join(root, "data"),
-    sessionFactory: async (options) => { const session = await createPiSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
+    sessionFactory: async (options) => { const session = await createExecutionSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
   t.after(async () => { await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve,reject)=>model.close(error=>error?reject(error):resolve())); await rm(root, { recursive: true, force: true }); });
   await designer.ready;
   let diagnostic;
@@ -695,7 +695,7 @@ test("真实Pi从摘录拒绝的宿主提示选择回执后纠正，其他来源
   assert.doesNotMatch(JSON.stringify(diagnostic), /PRIVATE_BAD_MODEL_QUOTE|referenceHints|根据用户提供的材料/u);
 });
 
-test("真实Pi批读取候选需求和指南并以回执定位修订，非候选和旧候选路径回执在原会话被拒绝", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时批读取候选需求和指南并以回执定位修订，非候选和旧候选路径回执在原会话被拒绝", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-architecture-receipt-sdk-")),calls:string[]=[],receipts:string[]=[];
   let designs = 0, reviewerCalls = 0;
   const model = createServer(async (request, response) => {
@@ -781,7 +781,7 @@ test("真实Pi批读取候选需求和指南并以回执定位修订，非候选
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true, chatUrl: `http://127.0.0.1:${fixturePort(model)}/v1/chat/completions`,
     model: "fixture-model", apiKey: "fixture-only" }, cwd: root, dataDir: join(root, "data"), sessionFactory: async (options) => {
-    const session = await createPiSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
+    const session = await createExecutionSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; } });
   t.after(async () => { await designer.ready; await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve,reject)=>model.close(error=>error?reject(error):resolve())); await rm(root, { recursive: true, force: true }); });
   const value = await designer.design({ id: "receipt", name: "汇总助手", draft: validDraft(), fingerprint: "receipt-test" });
   assert.equal(value.status, "passed"); assert.equal(value.attempts.length, 2);

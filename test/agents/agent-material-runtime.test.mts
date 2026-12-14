@@ -1,10 +1,10 @@
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionPort } from "../../src/runtime/pi-port.mjs";
-interface MaterialRecord { options: PiSessionOptions; prompts: { text: string; promptOptions?: Parameters<PiSessionPort["prompt"]>[1] }[] }
-type MaterialWork = (record: MaterialRecord, session: PiSessionPort) => unknown | Promise<unknown>;
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionSession } from "../../src/runtime/execution-port.mjs";
+interface MaterialRecord { options: ExecutionOptions; prompts: { text: string; promptOptions?: Parameters<ExecutionSession["prompt"]>[1] }[] }
+type MaterialWork = (record: MaterialRecord, session: ExecutionSession) => unknown | Promise<unknown>;
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -18,12 +18,12 @@ import { ProviderError } from "../../src/requirements/core.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 
 function sessions(records: MaterialRecord[], work: MaterialWork = async () => {}, designOverrides = {}) {
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const designer = fixtureTools(options.customTools).submit_architecture;
     const reviewer = fixtureTools(options.customTools).submit_architecture_review;
     const record: MaterialRecord = { options, prompts: [] };
     const session = { messages: [] as SessionMessage[], subscribe: () => () => {},
-      async prompt(text: string, promptOptions?: Parameters<PiSessionPort["prompt"]>[1]) {
+      async prompt(text: string, promptOptions?: Parameters<ExecutionSession["prompt"]>[1]) {
         if (designer) await designer.execute("design", validDesign(JSON.parse(String(text)).requirements, designOverrides));
         else if (reviewer) await reviewer.execute("review", passingReview(JSON.parse(String(text)).candidateHash));
         else { record.prompts.push({ text, promptOptions }); await work(record, session); }

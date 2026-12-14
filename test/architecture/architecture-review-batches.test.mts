@@ -12,8 +12,8 @@ interface BatchOptions { count?: number; initialModelCalls?: number; onPrompt?: 
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
@@ -28,7 +28,7 @@ import { designHash, reviewSubmissionSchema, validateReview } from "../../src/ar
 import { architectureReviewEvidenceContext } from "../../src/architecture/architecture-review-evidence.mjs";
 import { createPlatformSnapshot, platformEvidence } from "../../src/architecture/platform-contract.mjs";
 import { renderArchitectureReviewPrompt } from "../../src/architecture/architecture-prompts.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { validDesign, passingReview } from "../helpers/architecture.mjs";
 import { fidelityResult } from "../helpers/fidelity.mjs";
 import type { Server,IncomingMessage,ServerResponse } from "http";
@@ -111,11 +111,11 @@ async function fixture(t: test.TestContext, { count = 22, initialModelCalls = 0,
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     config.chatUrl = `http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions`;
   }
-  const sessionFactory = async (options: PiSessionOptions) => {
+  const sessionFactory = async (options: ExecutionOptions) => {
     state.sessions++;
     assert.equal(options.reasoningMode, "off");
     if (native) {
-      const session = await createPiSession(options); session.setAutoRetryEnabled(false); session.setAutoCompactionEnabled(false); return session;
+      const session = await createExecutionSession(options); session.setAutoRetryEnabled(false); session.setAutoCompactionEnabled(false); return session;
     }
     const tools = fixtureTools(options.customTools);
     const session = { messages: [] as SessionMessage[], modelCallAccounting: true, subscribe: () => () => {}, async abort() {}, dispose() {},
@@ -160,7 +160,7 @@ function negativeReview(f: BatchMaterial) {
   return review;
 }
 
-test("真实Pi本地循环：多批工具及严格正文保存复用同会话，末批直接正式提交并独立复核", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时本地循环：多批工具及严格正文保存复用同会话，末批直接正式提交并独立复核", { timeout: 15000 }, async (t) => {
   const f = await fixture(t, { native: true });
   const result = await f.run();
   assert.equal(f.state.serverError, undefined); assert.equal(objectFields(result).verdict, "pass");
@@ -257,7 +257,7 @@ test("正文保存落盘失败或保存中取消，不派发下一批也不产�
   });
 });
 
-test("真实Pi截断或错误响应即使含完整tool参数也不能新增分项，已保存旧批保留", { timeout: 10000 }, async (t) => {
+test("NEUMA 运行时截断或错误响应即使含完整tool参数也不能新增分项，已保存旧批保留", { timeout: 10000 }, async (t) => {
   for (const nativeStop of ["length", "content_filter"]) await t.test(nativeStop, async (t) => {
     const f = await fixture(t, { native: true, nativeStop });
     await assert.rejects(f.run());

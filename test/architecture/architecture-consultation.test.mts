@@ -3,7 +3,7 @@ import type { RequirementDraft } from "../../src/contracts/requirements.mjs";
 import type { FixtureTool } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureJsonObject, fixtureRequirements } from "../helpers/http-model.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ import { sufficientPreflight } from "../helpers/consultation.mjs";
 import { handoffChecker, requirementReference } from "../helpers/handoff.mjs";
 import { fidelityChecker } from "../helpers/fidelity.mjs";
 import { architectureStageSubmission } from "../helpers/architecture-stages.mjs";
-import type { RegisteredTool } from "../../src/runtime/pi-port.mjs";
+import type { RegisteredTool } from "../../src/runtime/execution-port.mjs";
 import type { RequirementItem } from "../../src/contracts/architecture.mjs";
 
 function sourceDraft(): RequirementDraft {
@@ -70,7 +70,7 @@ async function fixture(t: test.TestContext, action: (input: ConsultationAction) 
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd: root, dataDir: root,
     handoffSessionFactory: handoffChecker(),
     fidelitySessionFactory: fidelityChecker(),
-    sessionFactory: async (options: PiSessionOptions) => {
+    sessionFactory: async (options: ExecutionOptions) => {
       const tools = fixtureTools(options.customTools!), storage = options.sessionStorage;
       const role = objectFields(storage?.binding).stage ?? (tools.submit_architecture ? "designer" : "reviewer");
       return { subscribe: () => () => {}, messages: [], modelCallAccounting: true, dispose() {}, async abort() {},

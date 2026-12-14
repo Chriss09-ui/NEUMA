@@ -1,10 +1,10 @@
-import type {SessionFactory,PiSessionOptions,SessionEvent} from "../../src/runtime/pi-port.mjs";
+import type {SessionFactory,ExecutionOptions,SessionEvent} from "../../src/runtime/execution-port.mjs";
 import { callFixture, fixtureDeferred } from "../helpers/m7-test-boundaries.mjs";
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { fixtureToolAt } from "../helpers/m7-test-boundaries.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
@@ -16,7 +16,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { InputError, ProviderError } from "../../src/requirements/core.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { createRequire } from "node:module";
 import { GoogleAuth } from "google-auth-library";
 
@@ -172,10 +172,10 @@ test("普通模型探针持续收到正文时可超过原总时限，仍只发�
 });
 
 interface ProbeSession {messages:SessionMessage[];text:string;setAutoCompactionEnabled(enabled:unknown):unknown;subscribe(listener:(event:SessionEvent)=>void):()=>void;abort():Promise<void>;dispose():void;getLastAssistantText():string;prompt():Promise<unknown>}
-interface ProbeState {aborted:number;disposed:number;compaction:unknown[];options:PiSessionOptions|null;emit:(event:SessionEvent)=>void;release?:()=>void;factory:SessionFactory;session?:ProbeSession}
-function agentProbeSession(script?: (context:{options:PiSessionOptions;session:ProbeSession;emit:(event:SessionEvent)=>void;state:ProbeState})=>unknown|Promise<unknown>) {
+interface ProbeState {aborted:number;disposed:number;compaction:unknown[];options:ExecutionOptions|null;emit:(event:SessionEvent)=>void;release?:()=>void;factory:SessionFactory;session?:ProbeSession}
+function agentProbeSession(script?: (context:{options:ExecutionOptions;session:ProbeSession;emit:(event:SessionEvent)=>void;state:ProbeState})=>unknown|Promise<unknown>) {
   const state:Omit<ProbeState,"factory"> & {factory?:SessionFactory}={aborted:0,disposed:0,compaction:[],options:null,emit:()=>{}};
-  state.factory = async (options:PiSessionOptions) => {
+  state.factory = async (options:ExecutionOptions) => {
     state.options = options;
     const session = { messages: [] as SessionMessage[], text: "",
       setAutoCompactionEnabled: (enabled: unknown) => state.compaction.push(enabled),
@@ -345,7 +345,7 @@ test("构建能力探针沿用输入配置校验，无效或已取消输入不�
   assert.equal(calls, 0);
 });
 
-test("真实 Pi SDK 构建能力探针持续收到数据时超过旧总时限仍完成两轮工具往返", async (t) => {
+test("NEUMA 运行时 构建能力探针持续收到数据时超过旧总时限仍完成两轮工具往返", async (t) => {
   const requests: FixtureModelRequest[] = [], model = createServer(async (request, response) => {
     try {
       const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
@@ -397,7 +397,7 @@ test("OpenAI 短测固定使用 Responses 地址和独立凭据，只接受已�
 });
 
 test("Terra 通过 Responses 声明工具、接收流式调用并按 call_id 回传结果", async (t) => {
-  const transport = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("undici") as { fetch: typeof fetch };
+  const transport = createRequire(import.meta.url)("undici") as { fetch: typeof fetch };
   const requests: Record<string, unknown>[] = [];
   t.mock.method(transport, "fetch", async (url: Parameters<typeof fetch>[0], init: RequestInit) => {
     assert.equal(String(url), "https://api.openai.com/v1/responses");
@@ -431,13 +431,13 @@ test("Terra 通过 Responses 声明工具、接收流式调用并按 call_id 回
   assert.ok(requests.every(request => request.max_output_tokens === 512 && request.store === false));
 });
 
-test("Vertex 在每轮请求取得有效凭据，真实 Pi 工具回执带回所属调用的 Google 签名", async (t) => {
+test("Vertex 在每轮请求取得有效凭据，NEUMA 运行时 工具回执带回所属调用的 Google 签名", async (t) => {
   const project = "office-demo-123", model = "google/gemini-4-hydrogen";
   const draft = { vertexProject: project, model };
   const requests: Record<string, unknown>[] = [], authorization: (string | null)[] = [];
   let tokens = 0;
   t.mock.method(GoogleAuth.prototype, "getAccessToken", async () => "synthetic-access-" + ++tokens);
-  const transport = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("undici") as { fetch: typeof fetch };
+  const transport = createRequire(import.meta.url)("undici") as { fetch: typeof fetch };
   t.mock.method(transport, "fetch", async (url: Parameters<typeof fetch>[0], init: RequestInit) => {
     assert.equal(String(url), "https://aiplatform.googleapis.com/v1/projects/office-demo-123/locations/global/endpoints/openapi/chat/completions");
     const headers = new Headers(init.headers);
@@ -520,9 +520,9 @@ test("Vertex 短测分别计时 ADC 和 HTTP 响应头，超时或取消后丢�
   assert.equal(sendSignal?.aborted, true);
 });
 
-test("Vertex 构建能力探针保留真实 Pi 会话的 ADC 超时原因", async (t) => {
+test("Vertex 构建能力探针保留NEUMA 运行时 会话的 ADC 超时原因", async (t) => {
   const adc = t.mock.method(GoogleAuth.prototype, "getAccessToken", () => new Promise<string>(() => {}));
-  const transport = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("undici") as { fetch: typeof fetch };
+  const transport = createRequire(import.meta.url)("undici") as { fetch: typeof fetch };
   const send = t.mock.method(transport, "fetch", async () => assert.fail("凭据尚未就绪"));
   await assert.rejects(testAgentModelConnection({}, { vertexProject: "office-demo-123" }, { timeoutMs: 30 }),
     (error: TestFailure) => assertSafe(error, "timeout") && error.diagnostic!.phase === "auth" && /凭据/.test(error.message));
@@ -530,7 +530,7 @@ test("Vertex 构建能力探针保留真实 Pi 会话的 ADC 超时原因", asyn
   assert.equal(send.mock.callCount(), 0);
 });
 
-test("真实 Pi SDK 构建能力探针连续无响应会停止，且不泄漏正文", async (t) => {
+test("NEUMA 运行时 构建能力探针连续无响应会停止，且不泄漏正文", async (t) => {
   let requests = 0;
   const model = createServer(async (request, response) => {
     for await (const _chunk of request) { /* Consume the local mock request. */ }
@@ -542,7 +542,7 @@ test("真实 Pi SDK 构建能力探针连续无响应会停止，且不泄漏正
   t.after(async () => { model.closeAllConnections(); await new Promise<void>((done, reject) => model.close(error => error ? reject(error) : done())); });
   await assert.rejects(testAgentModelConnection({ ...config, chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions` }, {}, {
     timeoutMs: 30, sessionFactory: async (options) => {
-      const session = await createPiSession(options); session.setAutoRetryEnabled(false); return session;
+      const session = await createExecutionSession(options); session.setAutoRetryEnabled(false); return session;
     },
   }), (error: TestFailure) => assertSafe(error, "timeout") && /连续未返回响应数据/.test(error.message));
   assert.equal(requests, 1);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { designHash } from "../../src/architecture/architecture-contract.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { fixtureTool, fixtureMaterialSources, completeVerificationContext } from "./model-context.mjs";
 
 interface FidelityPayload { contextHash: string; requirements: { id: string; text: string }[]; candidate: object; fidelityContextVersion?: string }
@@ -31,8 +31,8 @@ export function fidelityResult(input: unknown, classification = "preserved", opt
 }
 
 // This is an explicit model fixture: production still validates its bound checks and exact references.
-export function fidelityChecker(classification = "preserved", { inspect, ...resultOptions }: ResultOptions & { inspect?: (payload: FidelityPayload & Record<string, unknown>, options: PiSessionOptions) => unknown | Promise<unknown> } = {}) {
-  return async (options: PiSessionOptions) => ({ modelCallAccounting: true, setAutoCompactionEnabled() {}, dispose() {}, async abort() {},
+export function fidelityChecker(classification = "preserved", { inspect, ...resultOptions }: ResultOptions & { inspect?: (payload: FidelityPayload & Record<string, unknown>, options: ExecutionOptions) => unknown | Promise<unknown> } = {}) {
+  return async (options: ExecutionOptions) => ({ modelCallAccounting: true, setAutoCompactionEnabled() {}, dispose() {}, async abort() {},
     async prompt(text: string) {
       await options.onModelCall?.({});
       assert.deepEqual(options.customTools!.map((tool) => tool.name), ["submit_requirement_fidelity", "read_model_context", "read_architecture_file"], "独立复核只有提交及本节点冻结材料读取，不继承文件、网络或主角色工具");

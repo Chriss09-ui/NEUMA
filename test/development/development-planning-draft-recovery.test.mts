@@ -1,5 +1,5 @@
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { callFixture, recordArray, fixtureTools } from "../helpers/m7-test-boundaries.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -38,7 +38,7 @@ test("规划中断保留原请求用量；展示信息变化仍可接手原草�
   const payloads: Record<string,unknown>[] = [], bindings: unknown[] = [];
   let expectHistoricalDraft = true;
   const controller = new DevelopmentController({ dataDir: join(root, "data"), cwd: root, config: {}, limits: { reviewerTurns: 2 },
-    executor: { probe: async () => ({ available: true }) }, sessionFactory: async (options: PiSessionOptions) => {
+    executor: { probe: async () => ({ available: true }) }, sessionFactory: async (options: ExecutionOptions) => {
       assert.equal(options.reasoningMode, "auto");
       bindings.push(options.sessionStorage!.binding);
       const tools = fixtureTools(options.customTools!);
@@ -63,7 +63,7 @@ test("规划中断保留原请求用量；展示信息变化仍可接手原草�
             const validateRestore = options.rawInputValidators!.restore_plan_file;
             assert.equal((await callFixture(validateRestore!, undefined, [{ args: { path: "index.json", expectedSourceHash: sourceFile.fileHash, expectedHash: null } }])).valid, true);
             assert.equal((await callFixture(validateRestore!, undefined, [{ args: { path: "index.json", expectedSourceHash: sourceFile.fileHash, expectedHash: 0 } }])).valid, false,
-              "原始CAS控制字段不能由SDK将0隐式转成null");
+              "恢复草稿时必须拒绝数值 0，不能将 expectedHash 隐式转为 null");
             const restored = await tools.restore_plan_file!.execute("restore-bound-source", { path: "index.json", expectedSourceHash: sourceFile.fileHash, expectedHash: current.fileHash });
             assert.equal(JSON.parse(toolText(restored)).trust, "unverified");
             const checked = JSON.parse(toolText({content:[restored.content.at(-1)]}));
@@ -171,7 +171,7 @@ test("正式候选被独立评审退回后，新批次保留精确版本评语�
   plan.cases = plan.cases.map((entry) => ({ ...entry, kind: "action", actionId: "echo", mocks: [], input: JSON.stringify(entry.input) }));
   let initialRun: unknown, continued;
   const controller = new DevelopmentController({ dataDir: join(root, "data"), cwd: root, config: {}, limits: { reviewerTurns: 2 },
-    executor: { probe: async () => ({ available: true }) }, sessionFactory: async (options: PiSessionOptions) => {
+    executor: { probe: async () => ({ available: true }) }, sessionFactory: async (options: ExecutionOptions) => {
       const tools = fixtureTools(options.customTools!);
       initialRun ??= objectFields(options.sessionStorage!.binding).runId;
       return { modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {}, async prompt(text) {

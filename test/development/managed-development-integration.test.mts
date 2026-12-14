@@ -96,7 +96,7 @@ function plan(requirements:RequirementItem[],design:ArchitectureDesign, edition:
   return result;
 }
 
-test("真实Pi与OS隔离完成schema3服务研发、HTTP任务、失败保留与版本回退", { skip: !supported, timeout: 60000 }, async (t) => {
+test("NEUMA 运行时与OS隔离完成schema3服务研发、HTTP任务、失败保留与版本回退", { skip: !supported, timeout: 60000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-managed-development-")), requests: { name: string|undefined; edition: number; }[] = [], errors:string[] = [];
   const stageCandidates = new Map();
   let edition = 1, invalid = false, dataVersion = 1, agents: PrototypeAgents, handler:ReturnType<typeof createRequestHandler>|undefined, server: Server;

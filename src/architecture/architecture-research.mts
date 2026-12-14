@@ -28,7 +28,7 @@ const CATALOG = [
     versionScope: "Node.js 官方滚动 API 文档；需另行核对目标 Node.js 版本。" },
   { id: "pi-sdk", topic: "sdk", title: "Pi SDK",
     url: "https://pi.dev/docs/latest/sdk",
-    versionScope: "Pi latest 文档；未核实与项目锁定的 SDK 版本兼容。" },
+    versionScope: "Pi latest 文档仅作外部资料。NEUMA 使用自研运行时，采用前需另行核对目标版本。" },
   { id: "langchain-js-overview", topic: "langchain", title: "LangChain JavaScript overview",
     url: "https://docs.langchain.com/oss/javascript/langchain/overview",
     versionScope: "LangChain JavaScript 官方滚动文档；未核实项目依赖版本。" },

@@ -1,16 +1,16 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { fixtureTools, type FixtureTool } from "./m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 
 /** Expose only the selected tool's tested execution port and validate its actual result. */
-export function fixtureTool(options: PiSessionOptions, name: string): FixtureTool {
+export function fixtureTool(options: ExecutionOptions, name: string): FixtureTool {
   const tool = options.customTools?.find(item => item.name === name);
   assert.ok(tool, `测试需要当前实际注册的工具：${name}`);
   return fixtureTools([tool])[name]!;
 }
 
-export async function readModelContextSection(options: PiSessionOptions, section: string, pointer = ""): Promise<unknown> {
+export async function readModelContextSection(options: ExecutionOptions, section: string, pointer = ""): Promise<unknown> {
   const tool = fixtureTool(options, "read_model_context");
   let text = "", offset: number | null = 0, expectedHash: string | undefined;
   do {
@@ -30,7 +30,7 @@ export async function readModelContextSection(options: PiSessionOptions, section
   return JSON.parse(text) as unknown;
 }
 
-export async function completeVerificationContext(packet: Record<string, unknown>, options: PiSessionOptions) {
+export async function completeVerificationContext(packet: Record<string, unknown>, options: ExecutionOptions) {
   const result = { ...packet };
   const index = packet.contextIndex ?? []; assert.ok(Array.isArray(index));
   for (const section of index) {

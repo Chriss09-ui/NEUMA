@@ -22,6 +22,14 @@
 
 托管页面通过浏览器交互检查后，支持图片输入的候选工作模型会收到一至两张候选页面截图、冻结目标和本次操作的预期结果。截图复核使用独立的无工具会话，最多请求一次。纯文本模型跳过复核，截图和判定状态可在该次浏览器验收报告的 `visualReview` 中查看。[候选页面浏览器验收](node-flow-and-fields.md#候选页面浏览器验收)
 
+## 工作台模型连接
+
+在「设置 → 模型服务」点击「测试连接」会通过 `POST /api/settings/test-model` 检查基础响应。排查能对话却无法执行工具的问题时，`POST /api/settings/test-agent-model` 会创建独立的 NEUMA 会话，只开放无副作用的 `check_agent_connection`。成功需要收到流式增量、恰好一次工具调用和携带对应回执的最终答复。两种测试均会请求所选模型，费用按服务商规则计算。[连接检查](../src/model-connection.mts) · [接口测试](../test/runtime/model-connection-api.test.mts)
+
+NEUMA 按接口地址和模型名在本机匹配能力。内置 OpenAI Terra 会话使用 Responses，兼容接口及 Vertex 使用 Chat Completions。Vertex 沿用本机应用默认凭据，工具调用签名按原项目核对。模型能力目录随源码提供，启动时不联网更新。[模型画像](../src/runtime/model-profile.mts) · [协议适配](../src/runtime/model-adapter.mts) · [流式响应与签名测试](../test/runtime/model-adapter.test.mts)
+
+遇到流式工具调用格式不兼容时，检查网关返回的事件流是否为有效 UTF-8。Responses 在同一轮中用 `call_id` 匹配回执，两个调用即使有不同的输出项 `id`，也不能共用一个 `call_id`。NEUMA 用竖线分隔这两个编号，编号本身不能含竖线。上述协议错误会阻止该轮工具执行。
+
 ## HTTP 与 MCP 支持范围
 
 HTTP 操作绑定已评审的请求方法、相对路径模板和输入输出格式。查询参数、请求头、JSON、表单和文件上传可以按定义映射。文件上传仅通过宿主提供的当前任务材料或产物引用读取，不接受任意本地路径。服务地址与认证目标不能被运行参数覆盖，带凭据请求不跟随重定向。
@@ -49,6 +57,8 @@ macOS 钥匙串保存主密钥，具体凭据保存在每个智能体的私有�
 - `AgentConnectionStore` 提供 `call`、`test`、`discover`、`authorize`、授权状态/取消、`readResult` 和 `close`，实现位于 [agent-connections.mts](../src/agents/agent-connections.mts)。
 - HTTP、MCP、OAuth、凭据仓库与设计契约位于 `src/connections/`。
 - [连接协议测试](../test/services/connections-protocols.test.mts)通过显式的 `credentialKeySource` 提供固定测试密钥，不访问真实钥匙串；OAuth 与 MCP 使用本机模拟服务。它们覆盖只读 POST、授权、凭据、发现与配置版本等协议行为，不证明正式业务账户的权限或数据检索质量。
+
+健康检查 `GET /api/health` 通过 `runtime.engine="neuma"` 标识当前执行器，`runtime.configured` 表示是否配置模型。保留旧键 `pi` 指向同一组信息。新项目检查结果的 `source` 与项目对话的 `engine` 使用 `neuma`，历史记录中的旧标记保持原样。
 
 ## 从 Codex 调用智能体
 

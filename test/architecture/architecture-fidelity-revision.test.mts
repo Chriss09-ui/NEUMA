@@ -1,6 +1,6 @@
 import { callFixture, fixtureToolAt, fixtureSchema } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { designHash, requirementItems } from "../../src/architecture/architecture-contract.mjs";
@@ -170,7 +170,7 @@ test("旧40条契约的有效负评按原摘要兼容读取，不改写41项需�
   for (const contextVersion of [undefined, "full-v2"]) {
     const { record, context, decision } = fixture("narrowed", contextVersion, 33), current = architectureRecordFidelityContext(record, context, { contextVersion });
     let schemaHash;
-    await verifyRequirementFidelity({ context: current, config: {}, cwd: "/tmp", dataDir: "/tmp", sessionFactory: async (options: PiSessionOptions) => {
+    await verifyRequirementFidelity({ context: current, config: {}, cwd: "/tmp", dataDir: "/tmp", sessionFactory: async (options: ExecutionOptions) => {
       const schema = fixtureSchema(structuredClone(options.customTools![0]!.parameters)); schema.properties!.restrictions!.maxItems = 40; schemaHash = designHash(schema);
       return { modelCallAccounting: true, dispose() {}, async prompt(text) { await options.onModelCall!();
         await fixtureToolAt(options.customTools).execute("capture", fidelityResult(JSON.parse(text), "narrowed")); } };

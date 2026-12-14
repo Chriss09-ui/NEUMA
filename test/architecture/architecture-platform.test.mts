@@ -1,10 +1,10 @@
 import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import type { RequirementDraft } from "../../src/contracts/requirements.mjs";
 import { fixtureTools, recordArray, type FixtureTool } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -31,7 +31,7 @@ interface PlatformPayload { requirements: RequirementItem[]; candidateHash: stri
   platformSnapshot: PlatformSnapshot & Record<string, unknown>; platformContractVersion: number; platformHash: string;
   capabilities: { id: string; status: string; [key: string]: unknown }[]; runtimeCapabilities: unknown;
   deterministicIssues: ArchitectureIssue[]; remaining: { specialists?: number; [key: string]: unknown }; requirement: { draft: RequirementDraft }; reviewContext?: { candidateHash: string; platformHash: string }; issues?: ArchitectureIssue[] }
-interface PlatformRecord { options: PiSessionOptions; tools: Record<string, FixtureTool>; role: keyof typeof submissionNames;
+interface PlatformRecord { options: ExecutionOptions; tools: Record<string, FixtureTool>; role: keyof typeof submissionNames;
   payload?: PlatformPayload; originalPayload?: PlatformPayload | undefined; disposed?: boolean }
 async function fixture(t: test.TestContext, onPrompt: (context: { record: PlatformRecord; submit(value: unknown): Promise<ToolResult> }) => unknown,
   overrides: Partial<ConstructorParameters<typeof ArchitectureDesigner>[0]> = {}) {
@@ -39,7 +39,7 @@ async function fixture(t: test.TestContext, onPrompt: (context: { record: Platfo
   const sessions: PlatformRecord[] = [];
   const config = { config: { llmConfigured: true }, cwd: root, dataDir: join(root, "data"),
     research: { async search() { throw new Error("测试未授权外部检索"); } },
-    sessionFactory: async (options: PiSessionOptions) => {
+    sessionFactory: async (options: ExecutionOptions) => {
       const tools = fixtureTools(options.customTools);
       const role = (Object.keys(submissionNames) as (keyof typeof submissionNames)[]).find((name) => tools[submissionNames[name]]);
       assert.ok(role, "模型角色须有唯一结构化提交工具");

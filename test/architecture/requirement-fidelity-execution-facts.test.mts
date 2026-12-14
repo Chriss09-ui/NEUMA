@@ -1,8 +1,8 @@
-import type { VerificationSessionFactory } from "../../src/runtime/pi-port.mjs";
+import type { VerificationSessionFactory } from "../../src/runtime/execution-port.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { fixtureToolAt } from "../helpers/m7-test-boundaries.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -19,7 +19,7 @@ import { TEST_FIXTURE_SCHEMA } from "../../src/development/development-fixtures.
 import { fidelityChecker, fidelityResult } from "../helpers/fidelity.mjs";
 import { passingReview } from "../helpers/architecture.mjs";
 import { createPlatformSnapshot, PLATFORM_CONTRACT_VERSION } from "../../src/architecture/platform-contract.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 
 const base = () => ({ requirements: [{ id: "input", text: "保留全部原合法输入和完整交付，不增加交付前提。" }], draft: {},
   confirmedRequirementContext: null, runtimeCapabilities: {}, candidate: { instructions: "保持全部用户约束。",
@@ -53,7 +53,7 @@ test("同候选指南事实改变会改变contextHash，旧范围决定不能绑
   const first = await invoke(original, fidelityChecker());
   const changed = structuredClone(original); Reflect.set(changed.acceptanceAdapterGuide!.adapters.action!.executionFacts, "evidence", "different-frozen-contract");
   let charges = 0;
-  const second = await invoke(changed, async (options: PiSessionOptions) => ({ modelCallAccounting: true, dispose() {}, async prompt(text: string) {
+  const second = await invoke(changed, async (options: ExecutionOptions) => ({ modelCallAccounting: true, dispose() {}, async prompt(text: string) {
     await options.onModelCall!({}); charges++;
     const payload = JSON.parse(String(text)), current = fidelityResult(payload, "unproven");
     assert.notEqual(payload.contextHash, first.contextHash);
@@ -69,7 +69,7 @@ test("显式缺少平台事实时preserved提交被拒，原回合可用unproven
   for (const acceptanceAdapterGuide of [null, {}, { version: 1, adapters: { action: null } }, { version: 1, adapters: { unexpected: true } },
     { version: 1, adapters: { conversation: ACCEPTANCE_ADAPTER_GUIDE.adapters.conversation } }]) {
     let calls = 0;
-    const result = await invoke({ ...base(), acceptanceAdapterGuide }, async (options: PiSessionOptions) => ({ modelCallAccounting: true, dispose() {}, async prompt(text: string) {
+    const result = await invoke({ ...base(), acceptanceAdapterGuide }, async (options: ExecutionOptions) => ({ modelCallAccounting: true, dispose() {}, async prompt(text: string) {
       await options.onModelCall!({}); calls++;
       const payload = JSON.parse(String(text));
       assert.match(options.systemPrompt!, /只有平台事实缺口或与指南的矛盾实际影响原业务范围能否保持时才用unproven/u);
@@ -95,7 +95,7 @@ async function reviewRole(t: test.TestContext, { unproven = false } = {}) {
   const original = structuredClone(evidenceContext); let children = 0, childCalls = 0, mainCalls = 0, captured: unknown;
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd: root, dataDir: root,
     fidelitySessionFactory: async (options) => {
-      children++; return fidelityChecker(unproven ? "unproven" : "preserved", { inspect(payload, options: PiSessionOptions) {
+      children++; return fidelityChecker(unproven ? "unproven" : "preserved", { inspect(payload, options: ExecutionOptions) {
         childCalls++; captured = payload;
         assert.deepEqual(payload.acceptanceAdapterGuide, frozen); assert.equal(payload.acceptanceAdapterGuideSource, "review-evidence-context");
         assert.deepEqual(objectFields(payload.candidate).decisions, current.candidate.decisions);

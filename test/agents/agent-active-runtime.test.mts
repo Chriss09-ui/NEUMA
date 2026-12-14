@@ -1,6 +1,6 @@
 import {fixtureTools,callFixture} from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -12,7 +12,7 @@ import { validDraft, validDesign, passingReview } from "../helpers/architecture.
 
 async function fixture(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), "neuma-active-version-"));
-  const factory = async (options: PiSessionOptions) => ({ messages: [], subscribe: () => () => {}, dispose() {}, abort() {}, getLastAssistantText: () => "旧版仍可运行。",
+  const factory = async (options: ExecutionOptions) => ({ messages: [], subscribe: () => () => {}, dispose() {}, abort() {}, getLastAssistantText: () => "旧版仍可运行。",
     async prompt(message: string) {
       const tools=fixtureTools(options.customTools!),designer = tools.submit_architecture, reviewer = tools.submit_architecture_review;
       if (designer) { const payload = JSON.parse(message); await designer.execute("design", validDesign(payload.requirements, { capabilities: CAPABILITIES.map(({ id, scope }) => ({ id, status: "available", reason: scope })) })); }

@@ -1,6 +1,6 @@
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { fixtureJsonObject } from "../helpers/http-model.mjs";
-import type { RegisteredTool } from "../../src/runtime/pi-port.mjs";
+import type { RegisteredTool } from "../../src/runtime/execution-port.mjs";
 import type { ToolSchema } from "../../src/contracts/tools.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import { fixtureTools, recordArray, toolText } from "../helpers/m7-test-boundaries.mjs";

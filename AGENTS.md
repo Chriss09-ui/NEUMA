@@ -58,8 +58,8 @@
 
 - 自有后端、前端、测试、安装和维护代码使用严格 TypeScript，关闭 `allowJs`，不用 `noCheck`。唯一自有 JS 源码是薄引导器 `scripts/build.mjs`。编译输出路径见[构建、测试与打包](docs/npm-installation.md#5-构建测试与打包)。
 - 开发用 `npm start`。不要手改 `dist/ts-build/package/`。分层测试和全量测试均先构建再运行产物。打包用 `npm run package:pack`，禁止直接打包源码根。
-- `src/contracts/*.d.mts` 的共享声明不能代替运行校验。`skipLibCheck` 仅限锁定 Pi 依赖的上游声明错误，不适用于自有声明。历史 JSON 在读取边界校验消费字段，版本化检查点、授权、额度和业务状态仍由原验证器裁定，不补默认版本或清零。
-- 技术选型依据实际需求和验证结果，现有 Pi SDK 与原型命名不构成永久要求。
+- 保持 `skipLibCheck: false`，自有与依赖声明均参与类型检查。`src/contracts/*.d.mts` 的共享声明不能代替运行校验。历史 JSON 在读取边界校验消费字段，版本化检查点、授权、额度和业务状态仍由原验证器裁定，不补默认版本或清零。
+- 技术选型依据实际需求和验证结果。业务节点通过 [NEUMA 执行接口](src/runtime/execution-port.mts) 使用会话和工具。修改运行时要核对请求前记账、工具授权、取消和旧会话恢复。模型目录的历史来源标记与旧会话格式按兼容数据处理。
 
 ## 日常规则
 

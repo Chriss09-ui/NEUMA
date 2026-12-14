@@ -7,7 +7,7 @@ import {readDevelopmentRunRecord} from "../../src/development/development-record
 import type {DevelopmentRunRecord} from "../../src/development/development-controller-types.mjs";
 import type {ArchitectureDesign} from "../../src/contracts/architecture.mjs";
 import type {AcceptanceAdapterId} from "../../src/contracts/verification.mjs";
-import type {SessionEvent,SessionMessage} from "../../src/runtime/pi-port.mjs";
+import type {SessionEvent,SessionMessage} from "../../src/runtime/execution-port.mjs";
 import type {DevelopmentTask} from "../../src/contracts/development.mjs";
 interface ModelFixtureState {managed:boolean;largeRequirements:boolean;reviewFails:boolean;planSummary?:string;sourceForTask?:(task:DevelopmentTask)=>string|Promise<string>;prompts:{submit:string;message:string}[];stageCalls:{stage:string;requirementIds:string[]}[]}
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
@@ -36,7 +36,7 @@ import type { DevelopmentRecord } from "../../src/contracts/storage.mjs";
 
 import type { PathLike } from "fs";
 import type { RequirementItem } from "../../src/contracts/architecture.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 
 function legacyAgents(options:PrototypeOptions & {fidelityChecker?:unknown}) {return new PrototypeAgents({ ...options, browserVerifier: async () => assert.fail("无页面交付不应启动浏览器") });}
 function activeGrant(record:GatewayRecord):GatewayGrant {assert.equal(record.enabled,true);if(!record.enabled) throw new Error("Expected active grant");return record;}
@@ -104,7 +104,7 @@ function modelFactory(state:ModelFixtureState) {
   }, { onPrompt: ({ stage, payload }) => {
     state.stageCalls.push({ stage, requirementIds: payload.requirements.map((item) => item.id) });
   } });
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     if (state.largeRequirements && objectFields(options.sessionStorage?.binding).role === "architecture-design-stage") {
       const storage = options.sessionStorage!, stage = String(objectFields(storage.binding).stage), key = String(objectFields(storage.binding).key);
       const tools = fixtureTools(options.customTools!);

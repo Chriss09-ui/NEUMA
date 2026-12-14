@@ -1,9 +1,10 @@
 import { fixtureMaterialSources } from "../helpers/model-context.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 interface FixtureNativeEntry { id: string; parentId?: string; type: string; message: { role: string; toolName?: string; toolCallId?: string; isError?: boolean; content: { type: string; id?: string; text?: string }[]; stopReason?: string } }
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import type { FidelityOptions, FidelitySnapshot } from "../../src/architecture/requirement-fidelity.mjs";
-import type { NeumaPiSession, SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import type { FixtureModelRequest, FixtureModelSchema } from "../helpers/m7-test-boundaries.mjs";
 import { recordArray, fixtureToolAt } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
@@ -16,15 +17,15 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { diagnoseRequirementFidelitySubmission, verifyRequirementFidelity } from "../../src/architecture/requirement-fidelity.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
-import { piSessionManager } from "../../src/runtime/pi-session-state.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
+import { openExecutionHistory } from "../../src/runtime/execution-history.mjs";
 import { designHash } from "../../src/architecture/architecture-contract.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE } from "../../src/verification/acceptance-contract.mjs";
 import { fidelityResult } from "../helpers/fidelity.mjs";
 import type { PathLike } from "fs";
 import type { FileHandle } from "fs/promises";
 
-import type { SessionStorage } from "../../src/runtime/pi-port.mjs";
+import type { SessionStorage } from "../../src/runtime/execution-port.mjs";
 
 function context() {
   return { requirements: [{ id: "input", text: "允许任意字符，沿用已确认长度限制。" },
@@ -71,9 +72,9 @@ async function fixture(t: test.TestContext, respond: (body: FixtureModelRequest,
   });
   const config = { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only",
     chatUrl: `http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions` };
-  const run = ({ afterPrompt, ...options }: { [K in keyof Omit<FidelityOptions, "config" | "cwd" | "dataDir">]?: FidelityOptions[K] | undefined } & { afterPrompt?: (session: NeumaPiSession) => unknown | Promise<unknown> } = {}) => verifyRequirementFidelity({ context: currentContext, config, cwd: root, dataDir: root,
+  const run = ({ afterPrompt, ...options }: { [K in keyof Omit<FidelityOptions, "config" | "cwd" | "dataDir">]?: FidelityOptions[K] | undefined } & { afterPrompt?: (session: RuntimeSession) => unknown | Promise<unknown> } = {}) => verifyRequirementFidelity({ context: currentContext, config, cwd: root, dataDir: root,
     sessionStorage: storage, ...options, sessionFactory: async (settings) => {
-      const session = await createPiSession(settings);
+      const session = await createExecutionSession(settings);
       session.setAutoRetryEnabled(false); session.setAutoCompactionEnabled(false);
       factories.push({ file: session.sessionFile, bindingHash: session.sessionBindingHash,
         messages: structuredClone(session.messages), storage: structuredClone(settings.sessionStorage) });
@@ -172,15 +173,15 @@ test("旧大需求原生会话保留精确40条契约、原文件及剩余一次
     assert.match(textOf(body.messages.find((message) => message.role === "tool")!.content), /candidate_path_missing/);
     return { value: valid };
   }, current);
-  const sdk = await import("@earendil-works/pi-coding-agent"), native = await piSessionManager(sdk, { cwd: f.root,
+  const native = await openExecutionHistory({ cwd: f.root,
     storage: { ...f.storage, binding: { ...f.storage.binding, contextHash, schemaHash, contextVersion: "full-v2" } } });
-  native.manager.appendMessage({ role: "user", content: [{ type: "text", text: JSON.stringify(original) }], timestamp: 1 });
-  native.manager.appendMessage({ role: "assistant", api: "openai-completions", provider: "neuma", model: "fixture-model", stopReason: "toolUse",
+  native.appendMessage({ role: "user", content: [{ type: "text", text: JSON.stringify(original) }], timestamp: 1 });
+  native.appendMessage({ role: "assistant", api: "openai-completions", provider: "neuma", model: "fixture-model", stopReason: "toolUse",
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
     content: [{ type: "toolCall", id: "legacy_scope", name: "submit_requirement_fidelity", arguments: invalid }], timestamp: 2 });
-  native.manager.appendMessage({ role: "toolResult", toolCallId: "legacy_scope", toolName: "submit_requirement_fidelity", isError: true,
+  native.appendMessage({ role: "toolResult", toolCallId: "legacy_scope", toolName: "submit_requirement_fidelity", isError: true,
     content: [{ type: "text", text: JSON.stringify({ submitted: false, ...feedback }) }], timestamp: 3 });
-  const sessionFile = native.manager!.getSessionFile()!.split("/").at(-1), progress = { contextVersion: "full-v2" as const, contextHash, schemaHash,
+  const sessionFile = native.file!.split("/").at(-1), progress = { contextVersion: "full-v2" as const, contextHash, schemaHash,
     sessionFile: sessionFile!, sessionBindingHash: native.bindingHash!, calls: 1, diagnostic: { schemaVersion: 1, contextVersion: "full-v2", contextHash,
       modelCalls: 1, submissionAttempts: 1, schemaRejections: 0, semanticRejections: 1, stopReason: "submission_rejected", resultAvailable: false, lastSubmission: feedback } };
   const states: FidelitySnapshot[] = []; let charges = 0;

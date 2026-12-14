@@ -136,6 +136,8 @@ Jev 可在设置中单独启用，用于需求问答和评审。
 
 `npm start` 先严格编译 TypeScript，再从 `dist/ts-build/package/` 启动。服务端在 `src/`，桌面网页在 `public/`，测试按领域放在 `test/`。
 
+当前源码由 NEUMA 自行管理模型请求、工具调用、会话历史和上下文压缩，运行时无需安装 Pi SDK。旧版已绑定的会话仍按原任务核验，Skill 管理保留 `.pi` 目录支持。[运行时与模型调用](ARCHITECTURE.md#架构设计与模型调用)
+
 ```sh
 npm run check:hygiene        # 检查模块边界、测试登记和文档引用
 npm run typecheck            # 严格类型检查
@@ -146,6 +148,7 @@ npm run e2e:journey          # 在空白临时工作台，从主聊澄清一直�
 npm test                     # 全量回归，外部浏览器测试需显式启用
 npm run release:preview:check
 npm run package:pack         # 准备好随包浏览器后，生成试用安装包到 dist/npm/
+npm run test:package:install # 在临时目录安装刚打出的包，检查生产依赖、工具往返、Skill 解析与工作台
 ```
 
 桌面旅程默认使用本机模拟模型和真实浏览器，免费运行。只读观察已有任务、回放验收通过或被拦的样本、查看报告和截图，见 [neuma-e2e 自测技能](.agents/skills/neuma-e2e/SKILL.md)。录制自己的场景前请看[模型费用、脱敏和场景示例](docs/npm-installation.md#完整桌面用户旅程)。

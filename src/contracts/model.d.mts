@@ -17,6 +17,8 @@ export interface ModelCompat {
   thinkingFormat?: "openai" | "openrouter" | "deepseek" | "together" | "baseten" | "zai" | "qwen" | "chat-template" | "qwen-chat-template" | "string-thinking" | "ant-ling";
   thinkingTokenBudgetField?: "thinking_token_budget" | "thinking_budget" | "thinking_budget_tokens";
   cacheControlFormat?: "anthropic"; sessionAffinityFormat?: "openai" | "openai-nosession" | "openrouter";
+  /** Catalog-only template used by Baseten. User profiles have a separate allowlist. */
+  chatTemplateArgs?: { enable_thinking: { $var: "thinking.enabled" } };
 }
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export interface ModelCapabilities {
@@ -27,6 +29,6 @@ export interface ModelCapabilities {
 export interface ExplicitModelProfile extends ModelCapabilities, UnknownRecord { target: { chatUrl: string; model: string } }
 export interface ResolvedModelProfile extends Omit<ModelCapabilities, "api"> {
   api: "openai-completions" | "openai-responses";
-  source: { kind: "explicit" } | { kind: "neuma-builtin" } | { kind: "fallback"; reason: string } | { kind: "pi-local-catalog"; provider: string; packageVersion: string; generatedAt: string | null };
+  source: { kind: "explicit" } | { kind: "neuma-builtin" } | { kind: "fallback"; reason: string } | { kind: "pi-local-catalog"; provider: string; packageVersion: string; generatedAt: number | string | null };
   platformRequirements: { completeResponseFinishReason: true }; target: { baseUrl: string | null; model: string | null };
 }

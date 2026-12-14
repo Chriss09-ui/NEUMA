@@ -61,6 +61,20 @@ test("bounded main files remain visible and parser paths never expose staging lo
   assert.equal(detail.content, ""); assert.equal(detail.revision, null);
 });
 
+test("目录解析保留 BOM、折叠 YAML 和名称警告，解析失败时不回显正文", async t => {
+  const { home, manager } = await fixture(t);
+  const base = join(home, ".pi/agent/skills");
+  await skill(join(base, "mixed"), "mixed", "\uFEFF---\r\nname: Mixed--Case\r\ndescription: >-\r\n  one\r\n  two\r\n---\r\nBody");
+  await skill(join(base, "broken"), "broken", "---\ndescription: [bad-private-value\n---\nBody");
+  const { skills } = await manager.scan();
+  const valid = skills.find(item => item.name === "Mixed--Case")!;
+  assert.equal(valid.description, "one two");
+  assert.equal(valid.status, "warning");
+  const broken = skills.find(item => item.name === "broken")!;
+  assert.equal(broken.status, "invalid");
+  assert.doesNotMatch(JSON.stringify(broken.diagnostics), /bad-private-value|Body/);
+});
+
 test("save updates only the original main file and refuses stale or oversized content", async (t) => {
   const { home, manager } = await fixture(t);
   const root = await skill(join(home, ".agents/skills/example"));

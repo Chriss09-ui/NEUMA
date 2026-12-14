@@ -1,7 +1,7 @@
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { renderPiSubmissionContract, readPiStructuredSubmission } from "../../src/runtime/pi-submission-contract.mjs";
+import { renderSubmissionContract, readStructuredSubmission } from "../../src/runtime/submission-contract.mjs";
 import { modelSubmissionArguments, modelSubmissionSchemaAtPath, modelSubmissionFormatRecovery, modelReadInputIssues, modelReadRecoveryResult } from "../../src/runtime/model-submission-arguments.mjs";
 
 test("格式重交反馈只接受程序识别的格式诊断，三轮停止且内容错误不能混入", () => {
@@ -30,7 +30,7 @@ test("格式重交反馈只接受程序识别的格式诊断，三轮停止且�
 
 test("显式提交契约只广告真实注册的主工具和调用方允许的终止出口，不按前缀猜测", () => {
   const tools = [{ name: "finish_plan" }, { name: "report_blocker" }, { name: "submit_unrelated" }, { name: "read_context" }];
-  const before = structuredClone(tools), text = renderPiSubmissionContract({ role: "planner", submitName: "finish_plan", tools,
+  const before = structuredClone(tools), text = renderSubmissionContract({ role: "planner", submitName: "finish_plan", tools,
     alternativeTools: ["report_blocker"] });
   assert.match(text, /role=planner，submitName=finish_plan/u);
   assert.match(text, /实际发起finish_plan的正式tool_call/u); assert.match(text, /report_blocker作为正式终止出口/u);
@@ -44,7 +44,7 @@ test("结构化终止提交与模型品牌无关，只解码唯一匹配的完�
   const tool = { name: "finish", parameters: { type: "object", additionalProperties: false,
     required: ["answer"], properties: { answer: { type: "integer" } } } };
   const message = (value: string) => ({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: value }] });
-  const read = (value: string) => readPiStructuredSubmission(message(value), { tools: [tool] });
+  const read = (value: string) => readStructuredSubmission(message(value), { tools: [tool] });
   for (const value of [{ answer: 2 }, { submission: { name: "finish", arguments: { answer: 2 } } },
     { name: "finish", arguments: { answer: 2 } }, { tool: "finish", arguments: { answer: 2 } }]) {
     assert.deepEqual(read(JSON.stringify(value)), { tool, args: { answer: 2 } });
@@ -53,19 +53,19 @@ test("结构化终止提交与模型品牌无关，只解码唯一匹配的完�
     '{"submission":{"name":"write","arguments":{"answer":2}}}',
     '{"submission":{"name":"finish","arguments":{"answer":2},"extra":0}}',
     '{"answer":2,"__proto__":{}}', '```json\n{"answer":2}\n```', '说明 {"answer":2}']) assert.equal(read(value), null);
-  for (const stopReason of ["length", "error", "aborted"]) assert.equal(readPiStructuredSubmission({ ...message('{"answer":2}'), stopReason }, { tools: [tool] }), null);
-  assert.equal(readPiStructuredSubmission(message('{"answer":2}'), { tools: [tool, { ...tool, name: "other" }] }), null);
+  for (const stopReason of ["length", "error", "aborted"]) assert.equal(readStructuredSubmission({ ...message('{"answer":2}'), stopReason }, { tools: [tool] }), null);
+  assert.equal(readStructuredSubmission(message('{"answer":2}'), { tools: [tool, { ...tool, name: "other" }] }), null);
   const thought = { type: "thinking" };
   Object.defineProperty(thought, "thinking", { get() { throw new Error("private thinking must not be read"); } });
-  assert.deepEqual(readPiStructuredSubmission({ ...message('{"answer":2}'), content: [thought, ...message('{"answer":2}').content] }, { tools: [tool] }), { tool, args: { answer: 2 } });
-  assert.match(renderPiSubmissionContract({ role: "reviewer", submitName: "finish", tools: [tool], structuredResponse: true }), /同一结构校验、版本检查和独立验收/u);
+  assert.deepEqual(readStructuredSubmission({ ...message('{"answer":2}'), content: [thought, ...message('{"answer":2}').content] }, { tools: [tool] }), { tool, args: { answer: 2 } });
+  assert.match(renderSubmissionContract({ role: "reviewer", submitName: "finish", tools: [tool], structuredResponse: true }), /同一结构校验、版本检查和独立验收/u);
 });
 
 test("编码容器在正式回复中还原，模糊类型、业务文本、坏JSON与原型字段不被猜测", () => {
   const tool = { name: "finish", parameters: { type: "object", required: ["rows"], additionalProperties: false, properties: {
     rows: { type: "array", items: { type: "object", required: ["ids", "text", "sample"], additionalProperties: false,
       properties: { ids: { type: "array", items: { type: "string" } }, text: { type: "string" }, sample: { anyOf: [{ type: "string" }, { type: "object" }] } } } } } } };
-  const send = (rows: unknown) => readPiStructuredSubmission({ role: "assistant", stopReason: "stop",
+  const send = (rows: unknown) => readStructuredSubmission({ role: "assistant", stopReason: "stop",
     content: [{ type: "text", text: JSON.stringify({ submission: { name: "finish", arguments: { rows } } }) }] }, { tools: [tool] });
   const row = { ids: '["req"]', text: "[1]", sample: '{"id":2}' };
   assert.deepEqual(send(JSON.stringify([row]))?.args, { rows: [{ ...row, ids: ["req"] }] });
@@ -78,7 +78,7 @@ test("明确的多余闭合符和外层套错可还原，冲突或坏内容仍�
       properties: { n: { type: "integer" }, text: { type: "string" } } }, owners: { type: "array", items: { type: "string" } }, scopes: { type: "array", items: { type: "string" } } } } };
   const plan = { n: 3, text: '业务原文 {"n":4}} 不得重写' }, expected = { plan, owners: ["task"], scopes: [] };
   const fragment = JSON.stringify(expected).slice('{"plan":'.length);
-  const send = (args: unknown) => readPiStructuredSubmission({ role: "assistant", stopReason: "stop", content: [{ type: "text",
+  const send = (args: unknown) => readStructuredSubmission({ role: "assistant", stopReason: "stop", content: [{ type: "text",
     text: JSON.stringify({ submission: { name: "finish", arguments: args } }) }] }, { tools: [tool] });
   for (const args of [{ plan: fragment }, { ...expected, plan: fragment }, { ...expected, plan: JSON.stringify(plan) + "}" },
     { ...expected, owners: '["task"]]' }]) {
@@ -99,8 +99,8 @@ test("缺失、重复或未注册的正式出口不生成误导提示", () => {
   for (const override of [{ tools: [] }, { tools: [{ name: "finish" }, { name: "finish" }] }, { alternativeTools: ["absent"] },
     { alternativeTools: ["finish"] }, { tools: [...base.tools, { name: "other" }], alternativeTools: ["other", "other"] },
     { role: "PRIVATE invalid role" }, { submitName: {} }])
-    assert.throws(() => callFixture(renderPiSubmissionContract, undefined, [{ ...base, ...override }]), (error) => error instanceof TypeError && !error.message.includes("PRIVATE"));
-  assert.doesNotMatch(renderPiSubmissionContract(base), /正式终止出口/u);
+    assert.throws(() => callFixture(renderSubmissionContract, undefined, [{ ...base, ...override }]), (error) => error instanceof TypeError && !error.message.includes("PRIVATE"));
+  assert.doesNotMatch(renderSubmissionContract(base), /正式终止出口/u);
 });
 
 test("补丁按声明路径恢复容器，保留业务文本和数字，不猜测联合类型或未声明字段", () => {

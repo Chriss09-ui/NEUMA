@@ -8,7 +8,7 @@ export const MODEL_STREAM_LINE_BYTE_LIMIT = 2 * 1024 * 1024;
 /** Bytes forwarded to the model client after cumulative fragments are reduced to their new suffix. */
 export const MODEL_STREAM_FORWARDED_BYTE_LIMIT = 8 * 1024 * 1024;
 
-const textDecoder = new TextDecoder();
+const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const textEncoder = new TextEncoder();
 
 export function modelStreamLimitError() {
@@ -88,6 +88,13 @@ class ByteQueue {
   takeRest() { return this.bytes ? this.take(this.bytes) : null; }
 }
 
+/** Without an explicit index, a gateway may emit one distinct tool ID per frame. */
+export function toolFragmentKey(call: Record<string, unknown>, position: number) {
+  if (isInteger(call.index) && call.index >= 0 && call.index <= 255) return String(call.index);
+  if (typeof call.id === "string" && call.id && call.id.length <= 512) return "id:" + call.id;
+  return String(position);
+}
+
 /** Reduce a repeated full fragment to the unseen suffix. Ordinary deltas do not start with the text already forwarded. */
 export function createModelStreamRewriter(options: StreamBoundOptions = {}) {
   const assembledCharLimit = limit(options.assembledCharLimit, MODEL_STREAM_ASSEMBLED_CHAR_LIMIT);
@@ -132,8 +139,8 @@ export function createModelStreamRewriter(options: StreamBoundOptions = {}) {
       if (typeof delta.content === "string") delta.content = take(`content:${choiceIndex}`, delta.content);
       for (const field of ["reasoning_content", "reasoning", "reasoning_text"] as const)
         if (typeof delta[field] === "string") delta[field] = take(`${field}:${choiceIndex}`, delta[field]);
-      if (isArray(delta.tool_calls)) for (const call of delta.tool_calls) {
-        const item = objectFields(call), index = isInteger(item.index) && item.index >= 0 && item.index <= 255 ? item.index : 0;
+      if (isArray(delta.tool_calls)) for (const [position, call] of delta.tool_calls.entries()) {
+        const item = objectFields(call), index = toolFragmentKey(item, position);
         const fn = objectFields(item.function), custom = objectFields(item.custom);
         if (typeof fn.arguments === "string") fn.arguments = take(`arguments:${choiceIndex}:${index}`, fn.arguments);
         if (typeof custom.input === "string") custom.input = take(`custom:${choiceIndex}:${index}`, custom.input);
@@ -172,7 +179,10 @@ export function boundEventStream(source: ReadableStream<Uint8Array>, options: St
   const reader = source.getReader(), queue = new ByteQueue(), rewriter = createModelStreamRewriter(options);
   const emit = (controller: ReadableStreamDefaultController<Uint8Array>, line: Uint8Array) => {
     if (line.byteLength > lineByteLimit) throw modelStreamLimitError();
-    controller.enqueue(rewriter.rewriteLine(textDecoder.decode(line)));
+    let text: string;
+    try { text = textDecoder.decode(line); }
+    catch { throw new Error("Invalid model stream"); }
+    controller.enqueue(rewriter.rewriteLine(text));
   };
   return new ReadableStream<Uint8Array>({
     async pull(controller) {

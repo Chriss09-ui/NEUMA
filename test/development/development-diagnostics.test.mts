@@ -1,5 +1,5 @@
 import { callFixture, fixtureTools, recordArray } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import type { DevelopmentPlan, DevelopmentCase, FixtureNode } from "../../src/contracts/development.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
@@ -330,7 +330,7 @@ test("规划JSON诊断只传解析器行列数字，不回显文件内容且拒�
   }
 });
 
-test("结构化规划工具的SDK拒绝反馈具体字段与收到类型，不输出参数正文", () => {
+test("结构化规划工具拒绝参数时反馈具体字段与收到的类型，隐藏参数正文", () => {
   const schema = { type: "object", properties: { path: { type: "string" }, value: { anyOf: [{ type: "object" }, { type: "array" }, { type: "string" }] } }, required: ["path", "value"], additionalProperties: false };
   const save = planningToolIssues({ path: "index.json", value: 7 }, schema, "save_plan_json");
   assert.equal(save.length, 1); assert.equal(save[0]!.path, "save_plan_json.value"); assert.equal(save[0]!.receivedType, "number");
@@ -378,13 +378,13 @@ test("研发结构诊断提供当前字段类型、枚举和上限，联合结�
 });
 
 test("提交工具向模型反馈同份安全诊断，同时保存拒绝且不泄露原始异常或放宽预算", async () => {
-  let options: PiSessionOptions | undefined;
+  let options: ExecutionOptions | undefined;
   const architecture = developmentArchitecture(), record = { id: "dev_diagnostics", agentId: "diagnostics", architecture,
     architectureRef: { version: architecture.version, candidateHash: architecture.candidateHash }, phase: "planning", revision: 0 };
   const controller = Reflect.construct(DevelopmentController, [{ config: {}, cwd: "/tmp", dataDir: "/tmp",
     workspace: { workspacePath: async () => "/tmp" }, storage: { directory: async () => "/tmp" },
     store: { save: async (value: object) => ({ ...value, revision: Number(objectFields(value).revision) + 1, updatedAt: "fixture" }) },
-    sessionFactory: async (input: PiSessionOptions) => { options = input; return { subscribe: () => () => {}, dispose() {} }; } }]);
+    sessionFactory: async (input: ExecutionOptions) => { options = input; return { subscribe: () => () => {}, dispose() {} }; } }]);
   assert.ok(controller instanceof DevelopmentController);
   const ctx = { record, signal: new AbortController().signal, writes: Promise.resolve(), handles: new Set() };
   callFixture(controller.active.set, controller.active, [record.agentId, ctx]);
@@ -420,11 +420,11 @@ test("分组规划的应用字段错误保留原反馈，结构修好后内容�
     architectureRef: { version: architecture.version, candidateHash: architecture.candidateHash }, phase: "planning", revision: 0,
     budgets: { corrections: 0, planRevisions: 0, integrationRepairs: 0 }, tasks: [], planAttempts: [] };
   const policy = callFixture(ensureDevelopmentPolicy, undefined, [record]);
-  let options: PiSessionOptions | undefined;
+  let options: ExecutionOptions | undefined;
   const controller = Reflect.construct(DevelopmentController, [{ config: {}, cwd: "/tmp", dataDir: "/tmp",
     workspace: { workspacePath: async () => "/tmp" }, storage: { directory: async () => "/tmp" },
     store: { save: async (value: object) => ({ ...value, revision: Number(objectFields(value).revision) + 1 }) },
-    sessionFactory: async (input: PiSessionOptions) => { options = input; return { subscribe: () => () => {}, dispose() {} }; } }]);
+    sessionFactory: async (input: ExecutionOptions) => { options = input; return { subscribe: () => () => {}, dispose() {} }; } }]);
   assert.ok(controller instanceof DevelopmentController);
   const ctx = { record, signal: new AbortController().signal, writes: Promise.resolve(), handles: new Set() };
   callFixture(controller.active.set, controller.active, [record.agentId, ctx]);

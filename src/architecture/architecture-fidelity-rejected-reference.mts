@@ -1,4 +1,4 @@
-import type { PiSessionPort, SessionMessage } from "../runtime/execution-port.mjs";
+import type { ExecutionSession, SessionMessage } from "../runtime/execution-port.mjs";
 import { objectFields, isInteger, isArray } from "../runtime/type-boundary.mjs";
 import { architectureTurnBudgetSpent, designHash, validateReview } from "./architecture-contract.mjs";
 import { copyArchitectureReviewJson as jsonCopy, architectureReviewRecordBinding as recordBinding,

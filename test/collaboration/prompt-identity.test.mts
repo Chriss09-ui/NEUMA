@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MAIN_PROMPT } from "../../src/main/main-prompts.mjs";
-import { SYSTEM_PROMPT, INSPECTION_PROMPT } from "../../src/runtime/pi-runtime.mjs";
+import { SYSTEM_PROMPT, INSPECTION_PROMPT } from "../../src/projects/project-agent.mjs";
 import { DESIGN_PROMPT, REVIEW_PROMPT, SPECIALIST_PROMPT, renderArchitectureReviewPrompt } from "../../src/architecture/architecture-prompts.mjs";
 import { PLAN_PROMPT, CODE_PROMPT, REVIEW_PROMPT as DEVELOPMENT_REVIEW_PROMPT } from "../../src/development/development-prompts.mjs";
 import { GROUP_ROUTING_SYSTEM } from "../../src/collaboration/group-routing.mjs";

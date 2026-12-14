@@ -39,7 +39,7 @@ test("v2 and v3 tool schemas and controller require the same action, node-check 
       ...(version === 3 ? [(item: { workflowInputs: { stepId: string; inputJson: string; }[]; }) => { Object.assign(item, rejectionCase()); item.workflowInputs = [{ stepId: "wait", inputJson: "true" }]; }] : []),
     ]) {
       const { architecture, plan } = setup(version); callFixture(mutate, undefined, [plan.cases[0]!]);
-      assert.equal(validate(plan), false, "SDK结构必须提前拒绝，不能仅靠控制器发现");
+      assert.equal(validate(plan), false, "计划的 JSON Schema 必须在控制器校验前拒绝无效用例");
       assert.throws(() => validatePlan(plan, { architecture }));
     }
   }

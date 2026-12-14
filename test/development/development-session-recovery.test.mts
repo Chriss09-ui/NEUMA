@@ -9,15 +9,15 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DevelopmentController, type DevelopmentExecutorPort } from "../../src/development/development.mjs";
 import { createDevelopmentHistoryTool } from "../../src/development/development-history.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { compactDevelopmentContext, createContextReadTool, developmentContextMessage, restoreDevelopmentContext } from "../../src/development/development-context.mjs";
 import { developmentArchitecture, developmentPlan, developmentReview, developmentWork } from "../helpers/development.mjs";
 import type { DevelopmentRunRecord } from "../../src/development/development-controller-types.mjs";
 import type { DevelopmentTask } from "../../src/contracts/development.mjs";
 import type { ContextDelivery } from "../../src/development/development-context.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { NeumaPiSession } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 
 const submitNames: Record<string, string> = { planner: "submit_development_plan", developer: "submit_development_work", reviewer: "submit_development_review" };
 const textOf = (value: unknown) => typeof value === "string" ? value : Array.isArray(value)
@@ -36,7 +36,7 @@ async function fixture(t: test.TestContext, { interruptDeveloper = false, interr
   rejectDeveloperFiles = false, developerTurns = 40, materialPadding = false, compactBeforeResume = false, compactDuringResume = false, readHistory = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-development-persistent-")), architecture = developmentArchitecture();
   if (materialPadding) architecture.requirements[0]!.text += "完整冻结要求仍按原文保留。".repeat(800);
-  const requests: { body: FixtureChatRequest; role: string|undefined; payload: RecoveryPayload; }[] = [], sessions: { options: PiSessionOptions; session: NeumaPiSession; }[] = [], controllers: DevelopmentController[] = [], executionCalls: {codeHash: string;caseIds: string[]}[] = [];
+  const requests: { body: FixtureChatRequest; role: string|undefined; payload: RecoveryPayload; }[] = [], sessions: { options: ExecutionOptions; session: RuntimeSession; }[] = [], controllers: DevelopmentController[] = [], executionCalls: {codeHash: string;caseIds: string[]}[] = [];
   let interrupted = false, compacted = false, crashed = false, invalidWorkSubmitted = false, codeSource = 'console.log(JSON.stringify({ok:true}));\n';
   const server = createServer(async (request, response) => {
     const chunks = []; for await (const chunk of request) chunks.push(chunk);
@@ -93,11 +93,11 @@ async function fixture(t: test.TestContext, { interruptDeveloper = false, interr
     },
     async run() { return { status: "passed", exitCode: 0, stdout: "{}", stderr: "", output: {} }; },
   };
-  const sessionFactory = async (options: PiSessionOptions) => {
-    const session = await createPiSession(options); sessions.push({ options, session });
+  const sessionFactory = async (options: ExecutionOptions) => {
+    const session = await createExecutionSession(options); sessions.push({ options, session });
     if ((compactBeforeResume || compactDuringResume) && interrupted && objectFields(options.sessionStorage!.binding).role === "developer" && !compacted) {
       const prompt = session.prompt.bind(session);
-      session.settingsManager.applyOverrides({ compaction: { enabled: true, reserveTokens: 8192, keepRecentTokens: 20 } });
+      session.configureCompaction({ reserveTokens: 8192, keepRecentTokens: 20 });
       if (compactBeforeResume) session.prompt = async (...args) => { compacted = true; await session.compact(); return prompt(...args); };
       else {
         let armed = false;
@@ -105,11 +105,11 @@ async function fixture(t: test.TestContext, { interruptDeveloper = false, interr
         const unsubscribe = session.subscribe((event) => {
           if (!armed && event.type === "tool_execution_end") {
             armed = true;
-            session.settingsManager.applyOverrides({ compaction: { enabled: true, reserveTokens: 32760, keepRecentTokens: 20 } });
+            session.configureCompaction({ reserveTokens: 32760, keepRecentTokens: 20 });
             compacted = true;
           }
           if (armed && event.type === "compaction_end") {
-            session.settingsManager.applyOverrides({ compaction: { enabled: true, reserveTokens: 8192, keepRecentTokens: 20 } });
+            session.configureCompaction({ reserveTokens: 8192, keepRecentTokens: 20 });
             unsubscribe();
           }
         });
@@ -125,7 +125,7 @@ async function fixture(t: test.TestContext, { interruptDeveloper = false, interr
         await prompt(...args);
         await prompt("继续整理既定任务，尚未提交。" + "补充上下文。".repeat(500));
         compacted = true;
-        session.settingsManager.applyOverrides({ compaction: { enabled: true, reserveTokens: 8192, keepRecentTokens: 20 } });
+        session.configureCompaction({ reserveTokens: 8192, keepRecentTokens: 20 });
         await session.compact();
         throw new Error("模拟压缩保存后进程中断，恢复时沿用原历史与用量");
       };
@@ -159,7 +159,7 @@ async function fixture(t: test.TestContext, { interruptDeveloper = false, interr
   return { root, architecture, requests, sessions, executionCalls, controller, setSource: (source: string) => { codeSource = source; } };
 }
 
-test("真实Pi保留原会话但不自动发送旧轮次，模型按需读取历史后继续", async (t) => {
+test("NEUMA 运行时保留原会话但不自动发送旧轮次，模型按需读取历史后继续", async (t) => {
   const f = await fixture(t, { interruptDeveloper: true, readHistory: true });
   const firstController = f.controller(), first = await firstController.run(f.architecture);
   assert.equal(first.status, "failed"); assert.equal(first.currentTaskId, "core");
@@ -188,7 +188,7 @@ test("真实Pi保留原会话但不自动发送旧轮次，模型按需读取历
   assert.ok(selected.message.content.some((block: { type: string; name?: string }) => block.type === "toolCall" && block.name === "submit_development_plan"));
 });
 
-test("真实Pi同绑定恢复重投当前材料，不依赖已从请求中移除的旧消息", async (t) => {
+test("NEUMA 运行时同绑定恢复重投当前材料，不依赖已从请求中移除的旧消息", async (t) => {
   const f = await fixture(t, { interruptDeveloper: true, materialPadding: true });
   const initial = await f.controller().run(f.architecture);
   assert.equal(initial.status, "failed");
@@ -207,7 +207,7 @@ test("真实Pi同绑定恢复重投当前材料，不依赖已从请求中移除
   assert.ok(Object.values(resumed.sessions!).find((entry) => entry.file === original!.file)!.turns > original!.turns);
 });
 
-for (const boundary of ["compactBeforeResume", "compactDuringResume"]) test(`真实 Pi ${boundary}移除已复用原文时，同一次请求恢复完整事实`, async (t) => {
+for (const boundary of ["compactBeforeResume", "compactDuringResume"]) test(`NEUMA 运行时 ${boundary}移除已复用原文时，同一次请求恢复完整事实`, async (t) => {
   const f = await fixture(t, { interruptDeveloper: true, materialPadding: true, [boundary]: true });
   const initial = await f.controller().run(f.architecture);
   assert.equal(initial.status, "failed");
@@ -283,7 +283,7 @@ test("首轮剩余空间可容纳规划结构时直接提供，当前需求及�
   assert.ok(JSON.stringify(compact).length <= 16000);
 });
 
-test("真实 Pi 独立评审中断后沿用同一对象和报告，恢复不重跑已保存的验收", async (t) => {
+test("NEUMA 运行时 独立评审中断后沿用同一对象和报告，恢复不重跑已保存的验收", async (t) => {
   const f = await fixture(t, { interruptReviewer: true }), initial = await f.controller().run(f.architecture);
   assert.equal(initial.status, "failed"); assert.equal(initial.pendingReview!.mode, "task");
   assert.equal(initial.reports.length, 1); const report = initial.reports[0], pending = initial.pendingReview;
@@ -365,7 +365,7 @@ test("最后一轮的有效提交已持久化时，崩溃后直接消费结果�
   assert.equal(resumed.tasks[0]!.turns, 2);
 });
 
-test("未授权的改动声明在保存阶段结果前拒绝，真实 Pi 原会话可以立即纠正", async (t) => {
+test("未授权的改动声明在保存阶段结果前拒绝，NEUMA 运行时 原会话可以立即纠正", async (t) => {
   const f = await fixture(t, { rejectDeveloperFiles: true }), result = await f.controller().run(f.architecture);
   assert.equal(result.status, "completed", result.summary);
   const core = f.requests.filter((entry) => entry.role === "developer" && entry.payload.task!.id === "core");

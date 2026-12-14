@@ -1,12 +1,12 @@
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionPort, SessionEvent } from "../../src/runtime/pi-port.mjs";
-interface DeliveryModelRecord { role: string; tools: ReturnType<typeof fixtureTools>; options: PiSessionOptions; prompts: unknown[]; disposed: boolean; aborted: boolean; toolResults: unknown[]; session?: PiSessionPort }
+import type { ExecutionSession, SessionEvent } from "../../src/runtime/execution-port.mjs";
+interface DeliveryModelRecord { role: string; tools: ReturnType<typeof fixtureTools>; options: ExecutionOptions; prompts: unknown[]; disposed: boolean; aborted: boolean; toolResults: unknown[]; session?: ExecutionSession }
 import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureDeferred } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -81,7 +81,7 @@ console.log(JSON.stringify(result));
 // snapshots, subprocess verification and runtime execution use real code.
 function modelFixture(records: DeliveryModelRecord[], { needsConnection = false } = {}) {
   let buildNumber = 0;
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools);
     const submit = ["submit_architecture", "submit_architecture_review", "submit_development_plan", "submit_development_review", "submit_development_work"]
       .find((name) => tools[name]);

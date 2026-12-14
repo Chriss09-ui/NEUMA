@@ -237,7 +237,7 @@ export async function readDevelopmentPlanningToolFailures(storage: Pick<AgentSto
   }
 }
 
-/** Business identity stays outside Pi's lossy conversation context. */
+/** Business identity stays outside the summarized conversation context. */
 export function developmentSessionBinding(record: DevelopmentSessionIdentity, role: string, scope: unknown) {
   if (!["planner", "developer", "reviewer"].includes(role)) throw new InputError("研发会话角色无效");
   return { version: 1, agentId: record.agentId, runId: record.id, architectureRef: record.architectureRef,

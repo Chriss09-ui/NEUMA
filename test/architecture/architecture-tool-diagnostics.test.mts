@@ -177,7 +177,7 @@ test("引用聚合保留总数与截断，并将重复、依赖环、未用组�
   assert.throws(() => diagnoseArchitectureReferences(good, { requirements, limit: 0 }));
 });
 
-test("真实Pi收到程序首错时同时获得全部独立问题，下一次同会话提交才通过正式校验", async (t) => {
+test("NEUMA 运行时收到程序首错时同时获得全部独立问题，下一次同会话提交才通过正式校验", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-architecture-references-")), { requirements, draft, good, bad } = referenceFixture();
   const requests: FixtureModelRequest[] = [], progress: ({  })[] = [];
   const server = createServer(async (request, response) => {
@@ -203,7 +203,7 @@ test("真实Pi收到程序首错时同时获得全部独立问题，下一次同
   assert.equal(requests.length, 2); assert.equal(validations, 2); assert.deepEqual(result, good); assert.doesNotMatch(JSON.stringify(progress), /PRIVATE_/);
 });
 
-test("真实Pi在原角色会话修复设计、评审、模块与附加工具参数，错误反馈不带原始载荷", async (t) => {
+test("NEUMA 运行时在原角色会话修复设计、评审、模块与附加工具参数，错误反馈不带原始载荷", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-architecture-fields-")), requests: FixtureModelRequest[] = [], progress: ({  })[] = [], counts = new Map();
   const privateValue = "PRIVATE_CANDIDATE_VALUE", checks: ({ "role": (string | { type: string; properties: { candidateHash: { type: string; pattern: string; }; verdict: { type: string; enum: string[]; }; checks: { type: string; items: { type: string; properties: { id: { type: string; enum: string[]; }; passed: { type: string; }; evidence: { type: string; minLength: number; maxLength: number; }; }; required: string[]; additionalProperties: boolean; }; minItems: number; maxItems: number; }; issues: { type: string; items: { type: string; properties: { id: { pattern: string; type: string; minLength: number; maxLength: number; }; blocking: { type: string; }; description: { type: string; minLength: number; maxLength: number; }; remedy: { type: string; minLength: number; maxLength: number; }; }; required: string[]; additionalProperties: boolean; }; minItems: number; maxItems: number; }; summary: { type: string; minLength: number; maxLength: number; }; }; required: string[]; additionalProperties: boolean; } | { type: string; additionalProperties: boolean; required: string[]; properties: { acceptance: { type: string; items: { type: string; properties: { id: { pattern: string; type: string; minLength: number; maxLength: number; }; kind: { type: string; enum: string[]; }; requirementIds: { uniqueItems: boolean; type: string; items: { pattern: string; type: string; minLength: number; maxLength: number; }; minItems: number; maxItems: number; }; input: { type: string; minLength: number; maxLength: number; }; expected: { type: string; minLength: number; maxLength: number; }; }; required: string[]; additionalProperties: boolean; }; minItems: number; maxItems: number; }; }; } | { type: string; additionalProperties: boolean; required: string[]; properties: { proposal: { type: string; minLength: number; }; }; } | undefined); "value": (unknown); })[] = [];
   const moduleSchema = { type: "object", additionalProperties: false, required: ["proposal"], properties: { proposal: { type: "string", minLength: 1 } } };

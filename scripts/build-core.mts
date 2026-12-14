@@ -110,10 +110,10 @@ export async function checkTypes(root = SOURCE_ROOT, inputs?: Inputs) {
     const owned = files.filter((path) => projectFor(path) === project);
     if (!owned.length) continue;
     const config = join(root, `tsconfig.${project}.json`);
-    const shown: { files?: string[]; compilerOptions: { strict?: boolean; noCheck?: boolean; noEmit?: boolean; allowJs?: boolean } } = JSON.parse(await execute(process.execPath, [compiler(), "--showConfig", "-p", config], { capture: true }));
+    const shown: { files?: string[]; compilerOptions: { strict?: boolean; skipLibCheck?: boolean; noCheck?: boolean; noEmit?: boolean; allowJs?: boolean } } = JSON.parse(await execute(process.execPath, [compiler(), "--showConfig", "-p", config], { capture: true }));
     const included = new Set((shown.files ?? []).map((path) => resolve(root, path)));
-    if (shown.compilerOptions.strict !== true || shown.compilerOptions.noCheck === true || shown.compilerOptions.allowJs === true || shown.compilerOptions.noEmit !== true)
-      throw new Error(`类型配置必须严格检查且不发射，禁止 allowJs/noCheck：${project}`);
+    if (shown.compilerOptions.strict !== true || shown.compilerOptions.skipLibCheck || shown.compilerOptions.noCheck === true || shown.compilerOptions.allowJs === true || shown.compilerOptions.noEmit !== true)
+      throw new Error(`类型配置必须严格检查且不发射，禁止 allowJs/noCheck/skipLibCheck：${project}`);
     for (const path of owned) if (!included.has(resolve(root, path))) throw new Error(`TS 文件未进入类型检查：${path}`);
     await execute(process.execPath, [compiler(), "-p", config, "--pretty", "false"], { capture: true });
   }
@@ -127,6 +127,8 @@ export async function checkSourceLocks(root: string, { synchronize = false } = {
   if (lock.name !== manifest.name || lock.version !== manifest.version || lock.packages?.[""]?.version !== manifest.version
     || ["dependencies", "devDependencies", "os", "cpu", "bin"].some((key) => !isDeepStrictEqual(lock.packages?.[""]?.[key], manifest[key])))
     throw new Error("package.json 与锁文件版本或依赖不一致，请先同步锁文件后打包。");
+  if (Object.keys(lock.packages).some(entry => /(?:^|\/)node_modules\/@(?:earendil-works|mariozechner)\/pi-/.test(entry)))
+    throw new Error("安装依赖中不能包含 Pi SDK 或其运行模块");
   if (synchronize) await writeFile(join(root, "npm-shrinkwrap.json"), JSON.stringify(lock, null, 2) + "\n");
   else if (!isDeepStrictEqual(await json(join(root, "npm-shrinkwrap.json")), lock))
     throw new Error("npm-shrinkwrap.json 与 package-lock.json 不一致");

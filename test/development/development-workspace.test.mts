@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { DevelopmentWorkspace, DEVELOPMENT_LIMITS, inspectDevelopmentCode } from "../../src/development/development-workspace.mjs";
 import type { PathLike } from "fs";
-import type { NeumaTool } from "../../src/runtime/pi-port.mjs";
+import type { NeumaTool } from "../../src/runtime/execution-port.mjs";
 
 async function fixture(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), "neuma-workspace-test-"));
@@ -183,7 +183,7 @@ test("相同研发批次和代码摘要分别归属各 Agent，评审不能跨�
   await assert.rejects(workspace.tools("agent_one", "../run"));
 });
 
-test("取消主会话或 Pi 工具调用后均不能写文件", async (t) => {
+test("取消主会话或 运行时工具调用后均不能写文件", async (t) => {
   const { workspace } = await fixture(t);
   const controller = new AbortController(), toolController = new AbortController();
   const tools = await workspace.tools("agent_one", "cancel", { allowedFiles: ["main.mjs"], signal: controller.signal });

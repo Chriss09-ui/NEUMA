@@ -4,7 +4,7 @@ import type { ArchitectureRoleOptions } from "../../src/architecture/architectur
 type RecordedProgress = Parameters<NonNullable<ArchitectureRoleOptions["onReviewProgress"]>>[0];
 function partIssues(value: unknown) { return recordArray(objectFields(value).issues ?? []); }
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -41,7 +41,7 @@ test("恢复历史关闭缺项用规范草稿定位，仅补说明行即可保�
     issues: [explanation, other], progressHash: "a".repeat(64), rejectedPartsHash: "b".repeat(64), verdict: "pass", summary: "旧草稿" } };
   const progress: { review?: unknown; origin?: string; parts?: unknown; rejectedParts?: unknown; rejectedInput?: unknown; modelCalls: number; diagnostic?: import("../../src/contracts/architecture.mjs").ReviewDiagnostic; }[] = []; let verified = false, innerFailure, calls = 19;
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd, dataDir: join(cwd, "data"),
-    sessionFactory: async (options: PiSessionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
+    sessionFactory: async (options: ExecutionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
       async prompt(text) {
         try {
           await options.onModelCall!(); const payload = JSON.parse(text);
@@ -94,7 +94,7 @@ test("引用解析前失败也保存最新原始提交，恢复按文件位置�
   const candidateHash = designHash(design), context = architectureReviewEvidenceContext({ design, requirements, runtimeCapabilities: {} });
   const progress: RecordedProgress[] = []; let initial: unknown, diagnostics, round = 0, calls = 0, verified = 0, innerFailure;
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd, dataDir: join(cwd, "data"),
-    sessionFactory: async (options: PiSessionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
+    sessionFactory: async (options: ExecutionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
       async prompt(text) {
         try {
         await options.onModelCall!(); calls++;
@@ -147,7 +147,7 @@ test("原始提交保存失败锁定后续请求和迟到工具调用", async t 
   const candidateHash = designHash(design), context = architectureReviewEvidenceContext({ design, requirements, runtimeCapabilities: {} });
   let charges = 0, rejectedSaves = 0, locked = false;
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd, dataDir: join(cwd, "data"),
-    sessionFactory: async (options: PiSessionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
+    sessionFactory: async (options: ExecutionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
       async prompt(text) {
         await options.onModelCall!(); const payload = JSON.parse(text), tool = fixtureTools(options.customTools).save_architecture_review_parts;
         const args = { candidateHash, progressHash: payload.reviewParts.progressHash, issues: [{ id: "quote", blocking: false,
@@ -178,7 +178,7 @@ test("分项保存和组装的真实错误先保存位置与原因，再结束�
       ? { path: "reviewParts.progressHash", reason: "invalid_reference" }
       : { path: "reviewParts", reason: "missing_coverage" };
     const designer = new ArchitectureDesigner({ config: { llmConfigured: true, model: "offline-diagnostics" }, cwd, dataDir: join(cwd, "data"),
-      sessionFactory: async (options: PiSessionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
+      sessionFactory: async (options: ExecutionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
         async prompt(text) {
           requests++; await options.onModelCall!(); const payload = JSON.parse(text);
           const tool = fixtureTools(options.customTools)[name];
@@ -211,7 +211,7 @@ test("分项引用错误直接提供当前原文回执，显式选择后保存�
   const candidateHash = designHash(design), context = architectureReviewEvidenceContext({ design, requirements, runtimeCapabilities: {} });
   const progress: { review?: unknown; origin?: string; parts?: unknown; rejectedParts?: unknown; rejectedInput?: unknown; modelCalls: number; diagnostic?: import("../../src/contracts/architecture.mjs").ReviewDiagnostic; }[] = []; let charges = 0;
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd, dataDir: join(cwd, "data"),
-    sessionFactory: async (options: PiSessionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
+    sessionFactory: async (options: ExecutionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
       async prompt(text) {
         await options.onModelCall!(); const payload = JSON.parse(text), tool = fixtureTools(options.customTools).save_architecture_review_parts;
         const args = { candidateHash, progressHash: payload.reviewParts.progressHash,
@@ -247,7 +247,7 @@ test("被拒报告落盘失败后不再发出下一模型请求或接受迟到�
   const candidateHash = designHash(design), context = architectureReviewEvidenceContext({ design, requirements, runtimeCapabilities: {} });
   let diagnostic, charges = 0, rejectedSaves = 0;
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true }, cwd, dataDir: join(cwd, "data"),
-    sessionFactory: async (options: PiSessionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
+    sessionFactory: async (options: ExecutionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {},
       async prompt(text) {
         await options.onModelCall!(); const payload = JSON.parse(text), tool = fixtureTools(options.customTools).save_architecture_review_parts;
         const args = { candidateHash, progressHash: payload.reviewParts.progressHash,

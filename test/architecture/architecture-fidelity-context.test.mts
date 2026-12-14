@@ -2,7 +2,7 @@ import {callFixture,fixtureToolAt} from "../helpers/m7-test-boundaries.mjs";
 import type {ArchitectureRoleDiagnostic} from "../../src/architecture/architecture-controller-port.mjs";
 import type {verifyRequirementFidelity} from "../../src/architecture/requirement-fidelity.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -101,7 +101,7 @@ test("主评审实际发送完整同版事实；旧待复核检查点只续原�
     const root = await mkdtemp(join(tmpdir(), "neuma-fidelity-context-integration-"));
     t.after(() => rm(root, { recursive: true, force: true }));
     let inspected = 0, diagnostic:ArchitectureRoleDiagnostic|undefined, evidence:Awaited<ReturnType<typeof verifyRequirementFidelity>>|undefined, mainCalls = 0;
-    const sessionFactory = async (options: PiSessionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {}, async prompt() {
+    const sessionFactory = async (options: ExecutionOptions) => ({ modelCallAccounting: true, messages: [], subscribe: () => () => {}, dispose() {}, async abort() {}, async prompt() {
       mainCalls++; await options.onModelCall!();
       await fixtureToolAt(options.customTools!,options.customTools!.findIndex(tool=>tool.name==="submit_architecture_review")).execute("main", review);
     } });

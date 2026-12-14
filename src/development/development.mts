@@ -54,12 +54,12 @@ type RoleOptions<T> = { kind: DevelopmentRole; tools?: RegisteredTool[]; validat
   onModelCall?: (event: { purpose?: string; retryAttempt?: number }) => Promise<void> };
 import { randomUUID } from "node:crypto";
 import { InputError, ProviderError } from "../requirements/core.mjs";
-import { createExecutionSession as createPiSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
+import { createExecutionSession, classifyModelFailure } from "../runtime/execution-runtime.mjs";
 import { modelIdleTimeoutFailure } from "../runtime/model-idle-timeout.mjs";
 import { developmentModelOutputBudget } from "../runtime/model-limits.mjs";
 import { toolInputValidation } from "../runtime/tool-input-diagnostics.mjs";
 import { modelSubmissionTool, modelReadInputIssues } from "../runtime/model-submission-arguments.mjs";
-import { renderPiSubmissionContract, readPiStructuredSubmission } from "../runtime/pi-submission-contract.mjs";
+import { renderSubmissionContract, readStructuredSubmission } from "../runtime/submission-contract.mjs";
 import { designHash, supportedArchitectureVersion, requiresDevelopment } from "../architecture/architecture-contract.mjs";
 import { renderPlatformRules, platformCapabilityCatalog, validatePlatformMetadata } from "../architecture/platform-contract.mjs";
 import { PLAN_SCHEMA, PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, REVIEW_SCHEMA, WORK_SCHEMA, validatePlan, validateReview, validateWork, hashValue, nextReadyDevelopmentTask } from "./development-contract.mjs";
@@ -221,7 +221,7 @@ export class DevelopmentController {
   storage: AgentStoragePort; store: DevelopmentStore; workspace: DevelopmentWorkspace; artifacts: DevelopmentArtifacts;
   executor: DevelopmentExecutorPort; services: ManagedServiceManager | undefined; web: WebCapabilityPort;
   limits: DevelopmentLimits; active = new Map<string, DevelopmentContext>();
-  constructor({ config, cwd, dataDir, storage, sessionFactory = createPiSession, store, workspace, executor, services, getArchitecture, web, limits = {} }: ControllerOptions) {
+  constructor({ config, cwd, dataDir, storage, sessionFactory = createExecutionSession, store, workspace, executor, services, getArchitecture, web, limits = {} }: ControllerOptions) {
     Object.assign(this, { config, cwd, dataDir, sessionFactory, getArchitecture });
     this.storage = storage ?? store?.storage ?? workspaceStoragePort(workspace?.storage) ?? new AgentStorage({ dataDir });
     this.store = store ?? new DevelopmentStore({ dataDir, storage: this.storage });
@@ -605,7 +605,7 @@ export class DevelopmentController {
         + "\n" + developmentExecutionGuide(executionConfig)
         + (submission ? "\n本次分派优先规则：" + submission.instruction : "")
         + (webTools.length ? "\n" + WEB_RUNTIME_PROMPT : "")
-        + "\n" + renderPiSubmissionContract({ role: kind, submitName: name, tools: sessionTools, alternativeTools: blockerTool ? [blockerTool.name] : [], structuredResponse: true }),
+        + "\n" + renderSubmissionContract({ role: kind, submitName: name, tools: sessionTools, alternativeTools: blockerTool ? [blockerTool.name] : [], structuredResponse: true }),
       customTools: sessionTools, sessionStorage: persistent.options, onModelCall: charge, stopAfterTurn: () => handle.submitted || Boolean(yieldForSelfTest?.()),
       transformContext: (messages) => {
         const projected = handle.contextMessage && handle.historyProjection ? restoreDevelopmentContext(
@@ -760,7 +760,7 @@ export class DevelopmentController {
         if (handle.failed || ["error", "aborted"].includes(last?.stopReason ?? ""))
           throw modelStop(ctx, handle, last?.errorMessage);
         if (handle.submitted) return handle.result!;
-        const structured = readPiStructuredSubmission(last, { tools: handle.structuredSubmissionTools });
+        const structured = readStructuredSubmission(last, { tools: handle.structuredSubmissionTools });
         let structuredFeedback;
         if (structured) {
           try {

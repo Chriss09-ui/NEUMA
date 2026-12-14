@@ -6,11 +6,10 @@ import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { findPackageJSON } from "node:module";
+import { mkdtemp, rm } from "node:fs/promises";
+import { validateToolArguments } from "../../src/runtime/tool-dispatch.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { AgentStorage } from "../../src/agents/agent-storage.mjs";
 import { AgentScheduler } from "../../src/runtime/agent-scheduler.mjs";
 import { ApplicationTaskStore } from "../../src/applications/task-store.mjs";
@@ -214,11 +213,7 @@ test("嵌套应用动作复用已持有槽位，避免等待同Agent自己释放
   } finally { conversation.release(); }
 });
 
-test("聊天动作经实际SDK校验保留全部JSON输入类型，执行仍严格校验所选动作", async (t) => {
-  const manifestPath = findPackageJSON("@earendil-works/pi-ai", import.meta.resolve("@earendil-works/pi-coding-agent"));
-  const manifest = JSON.parse(await readFile(manifestPath!, "utf8"));
-  const validationPath = manifest.exports["./utils/*"].import.replace("*", "validation");
-  const { validateToolArguments } = await import(new URL(validationPath, pathToFileURL(manifestPath!)).href);
+test("聊天动作经运行时参数校验保留全部JSON输入类型，执行仍严格校验所选动作", async (t) => {
   const cases:{id:string;input:unknown;inputSchema:ValueSchema}[] = [
     { id: "text", input: "0", inputSchema: { type: "string" } },
     { id: "items", input: ["0", ""], inputSchema: { type: "array", items: { type: "string" }, minItems: 2, maxItems: 2 } },
@@ -242,13 +237,13 @@ test("聊天动作经实际SDK校验保留全部JSON输入类型，执行仍严�
   try {
     const [tool] = await service.tools({ id: "one" });
     for (const { id, input } of cases) {
-      const params = validateToolArguments(tool, { name: tool!.name, arguments: { actionId: id, input } });
-      assert.deepEqual(params.input, input);
+      const params = validateToolArguments(tool!, { actionId: id, input });
+      assert.deepEqual(objectFields(params).input, input);
       const reply = JSON.parse(toolText((await tool!.execute(`typed-input-${id}`, params, lease.signal))));
       assert.equal(reply.status, "completed"); assert.deepEqual(reply.result, input);
     }
     for (const input of ["0", -1]) {
-      const params = validateToolArguments(tool, { name: tool!.name, arguments: { actionId: "numeric", input } });
+      const params = validateToolArguments(tool!, { actionId: "numeric", input });
       await assert.rejects(tool!.execute("invalid-numeric-input", params, lease.signal), /应用契约无效/);
     }
   } finally { lease.release(); }

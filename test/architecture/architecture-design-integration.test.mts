@@ -23,7 +23,7 @@ import { networkAllowed } from "../../src/runtime/web-capabilities.mjs";
 import { authorizeConfirmedRequirement, evaluateConsultation, issueConfirmation, newConsultation } from "../../src/requirements/consultation.mjs";
 import { sufficientPreflight } from "../helpers/consultation.mjs";
 import { readReviewTaskCheckpoint } from "../../src/runtime/repair-scheduler.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { designHash, requirementItems } from "../../src/architecture/architecture-contract.mjs";
 import { tryInstructionRevision } from "../../src/architecture/architecture-instruction-revision.mjs";
 import { createReviewProgressCheckpoint } from "../../src/architecture/architecture-review-progress.mjs";
@@ -33,7 +33,8 @@ import { architectureStageSubmission } from "../helpers/architecture-stages.mjs"
 import { fidelityResult } from "../helpers/fidelity.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
 import { fixtureMaterialSources, readModelContextSection } from "../helpers/model-context.mjs";
-import type { NeumaPiSession, PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import type { ArchitectureBase } from "../../src/contracts/architecture.mjs";
 
 interface NativePayload extends Record<string, unknown> {
@@ -65,7 +66,7 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
   readReviewPages = false, rejectSlice = false, reviewSliceJson = false, legacyModuleContext = false, compactHandoffs = false, malformedCoverage = false,
   interruptIntegration = false, truncateBlueprint = false, encodedIntegrationValue = false, mixedScopeReferences = false,
   scopeRejections = 0, scopeVariants = Infinity } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "neuma-design-native-")), requests: { kind: string; body: FixtureChatRequest }[] = [], errors: ((unknown))[] = [], sessions: ({ "session": (NeumaPiSession); "options": (PiSessionOptions); })[] = [], researchCalls: ((unknown))[] = [];
+  const root = await mkdtemp(join(tmpdir(), "neuma-design-native-")), requests: { kind: string; body: FixtureChatRequest }[] = [], errors: ((unknown))[] = [], sessions: ({ "session": (RuntimeSession); "options": (ExecutionOptions); })[] = [], researchCalls: ((unknown))[] = [];
   const state = { sampleDropsEvidence: false, invalidSample: false, scopeReports: 0, failModule, rejectReview, researchBeforeBlueprint, rejectModuleCalls, formatModuleCalls, rejectIntegrationCalls, failRevisionCalls, failRevisedReview,
     programBlocker, researchIssued: false, consultationIssued: false, reviewRejected: false, malformedSliceSubmitted: false, malformedSliceInterrupted: false, formatSliceCalls: 0,
     blueprintDraft: null as Record<string, unknown> | null, blueprintAllocation: null as Record<string, unknown> | null, blueprintPatched: false,
@@ -187,7 +188,7 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
             } else if (!state.blueprintDraft) {
               state.blueprintRawFeedback = body.messages.filter(row => row.role === "tool").map(row => text(row.content))
                 .findLast(value => value.includes('"blueprintAllocation"')) ?? "";
-              assert.ok(state.blueprintRawFeedback, "SDK前置拒绝也必须返回具体分配诊断");
+              assert.ok(state.blueprintRawFeedback, "蓝图工具执行前拒绝参数时也必须返回具体分配诊断");
               Reflect.set(recordArray(objectFields(args).modules)[0]!, "requirementIds", payload.requirements!.slice(0, -1).map(row => row.id));
               state.blueprintDraft = objectFields(structuredClone(args));
             } else if (!state.blueprintPatched) {
@@ -381,10 +382,10 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
   await new Promise<void>(resolve => model.listen(0, "127.0.0.1", resolve));
   const config = { llmConfigured: true, model: "native-stage-model", apiKey: "fixed-local-fixture", chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions`,
     ...(stallModule ? { llmIdleTimeoutMs: 150 } : {}) };
-  const sessionFactory = async (options: PiSessionOptions) => {
-    const session = await createPiSession({ ...options,
+  const sessionFactory = async (options: ExecutionOptions) => {
+    const session = await createExecutionSession({ ...options,
       ...(legacyModuleContext && objectFields(options.sessionStorage?.binding).stage === "module" ? {
-        ...(!options.sessionStorage?.file ? { transformContext: (messages: Parameters<NonNullable<PiSessionOptions["transformContext"]>>[0]) => messages } : {}),
+        ...(!options.sessionStorage?.file ? { transformContext: (messages: Parameters<NonNullable<ExecutionOptions["transformContext"]>>[0]) => messages } : {}),
         preparePrompt: async (raw: string) => {
         const payload = JSON.parse(await options.preparePrompt?.(raw) ?? raw);
         if (payload.type !== "resume_architecture_stage") { delete payload.requirementScope; delete payload.moduleObligations; }
@@ -537,7 +538,7 @@ test("新蓝图独立评审相同候选时按本轮配置分派，旧版已完�
   assert.deepEqual((await f.designer.getVersion(f.definition.id, previous.version))?.reviewDispatchCheckpoint, previous.reviewDispatchCheckpoint);
 });
 
-test("真实Pi把扁平蓝图、模块正文和编码用例装配为正式候选，整合按目标类型还原并持久保存", { timeout: 30000 }, async t => {
+test("NEUMA 运行时把扁平蓝图、模块正文和编码用例装配为正式候选，整合按目标类型还原并持久保存", { timeout: 30000 }, async t => {
   const f = await fixture(t, { compactHandoffs: true, encodedIntegrationValue: true });
   const built = await f.run();
   assert.equal(built.status, "passed", built.summary);
@@ -850,7 +851,7 @@ test("Vertex 蓝图截断后升级能力，原检查点与原生会话续用新�
   const target = { model: "google/gemini-4-hydrogen",
     chatUrl: "https://aiplatform.googleapis.com/v1/projects/office-demo-123/locations/global/endpoints/openapi/chat/completions" };
   t.mock.method(GoogleAuth.prototype, "getAccessToken", async () => "fixture");
-  const transport = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("undici") as { fetch: typeof fetch };
+  const transport = createRequire(import.meta.url)("undici") as { fetch: typeof fetch };
   t.mock.method(transport, "fetch", async (url: Parameters<typeof fetch>[0], init: RequestInit) => {
     assert.equal(String(url), target.chatUrl);
     return fetch(localUrl, { method: "POST", headers: { "content-type": "application/json" }, body: init.body! });

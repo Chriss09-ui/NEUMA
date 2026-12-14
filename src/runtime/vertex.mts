@@ -58,7 +58,7 @@ export function vertexRequestAuthorization(config: ModelConfig): ModelRequestAut
   };
 }
 
-// Pi persists opaque reasoning_details across tools and session restores. Vertex expects
+// Session history preserves opaque reasoning_details across tools and session restores. Vertex expects
 // the same signature on its original tool call (or message) in the next request.
 export function vertexReplayHooks(config: ModelConfig) {
   const format = "vertex:" + vertexProjectAt(config.chatUrl) + "/" + config.model;

@@ -10,7 +10,7 @@ import { createWorkRoundProjection } from "./work-round-context.mjs";
 import { readExecutionHistory } from "./execution-history.mjs";
 import { toolInputValidation } from "./tool-input-diagnostics.mjs";
 import { modelSubmissionTool, modelSubmissionArguments, modelUpdateBatch, singleUpdateSchema } from "./model-submission-arguments.mjs";
-import { readPiStructuredSubmission, renderPiSubmissionContract } from "./pi-submission-contract.mjs";
+import { readStructuredSubmission, renderSubmissionContract } from "./submission-contract.mjs";
 import { repairHash, type RepairWorker } from "./repair-scheduler.mjs";
 import { createModelContextReader, modelContextValue, type ModelContextPointerResolver } from "./model-context.mjs";
 import { createFormatRecovery, readFormatRecovery, noteFormatRejection, resolveFormatRecovery, deliverFormatFeedback,
@@ -166,7 +166,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
     "模型请求只记用量，无请求次数上限。每轮以最新基底、上轮反馈和全部未解决问题为准；旧repairHistory及sessionHistory可用read_repair_context按需读取。内容退回五次另计；格式错误先反馈，再给三次实际纠正机会，首次错误和正常读取不扣机会。每组保留独立原会话") : prompt;
   try {
     session = await options.sessionFactory({ config: options.config, cwd: options.cwd, dataDir: options.dataDir, reasoningMode: "off",
-      maxOutputTokens: options.maxOutputTokens, systemPrompt: (fileDelivery ? activePrompt.replace("preparedContext直接提供本组已有字段和必要材料，未内联材料才用read_repair_context读取", "materialFiles提供本组资料文件目录，先用read_architecture_file读取需要的原文；旧read_repair_context同样可用") : activePrompt) + (options.taskInstructions ? "\n" + options.taskInstructions : "") + "\n" + renderPiSubmissionContract({ role: "repair", submitName: submit.name, tools, structuredResponse: true }),
+      maxOutputTokens: options.maxOutputTokens, systemPrompt: (fileDelivery ? activePrompt.replace("preparedContext直接提供本组已有字段和必要材料，未内联材料才用read_repair_context读取", "materialFiles提供本组资料文件目录，先用read_architecture_file读取需要的原文；旧read_repair_context同样可用") : activePrompt) + (options.taskInstructions ? "\n" + options.taskInstructions : "") + "\n" + renderSubmissionContract({ role: "repair", submitName: submit.name, tools, structuredResponse: true }),
       ...(fileDelivery ? { preparePrompt: projectMessage, transformContext: fileDelivery.transformContext ?? projectHistory } : {}),
       ...(worker.callLimit === null ? { transformContext: (messages: ContextEvent["messages"]) => {
         const projected = projectHistoryRound?.(messages, opening) ?? messages, correction = feedback();
@@ -212,7 +212,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
       if (["error", "aborted"].includes(last?.stopReason ?? "") || worker.callLimit !== null && last?.stopReason === "length")
         throw new ProviderError("修复子Agent未完整结束，已保留进度。", { stage: "repair", reason: last!.stopReason! });
       if (!submitted && last) {
-        const structured = readPiStructuredSubmission(last, { tools: [submit] });
+        const structured = readStructuredSubmission(last, { tools: [submit] });
         if (structured) try { await submit.execute("structured", structured.args); }
         catch (error) { if (worker.callLimit !== null || !(error instanceof InputError)) throw error; }
       }

@@ -19,7 +19,7 @@ import { createArchitectureUnsubmittedDraft } from "../../src/architecture/archi
 import { architectureToolValidation } from "../../src/architecture/architecture-tool-diagnostics.mjs";
 import { designHash, requirementItems, reviewSubmissionSchema, validateReview } from "../../src/architecture/architecture-contract.mjs";
 import { architectureReviewEvidenceContext } from "../../src/architecture/architecture-review-evidence.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE } from "../../src/verification/acceptance-contract.mjs";
 import { resolveCaseValues, inputContractMeasurement, inputContractRejection } from "../../src/development/development-fixtures.mjs";
 import { PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, validatePlan } from "../../src/development/development-contract.mjs";
@@ -67,7 +67,7 @@ test("回放首段结构错误和第二段合法正文，结构合法仍不等�
   assert.equal(replies[1]!.verdict, "revise");
 });
 
-test("真实Pi离线回放第二段合法结构化结果可正式返回修订，仍不自动判通过", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时离线回放第二段合法结构化结果可正式返回修订，仍不自动判通过", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-recorded-failure-replay-")), requests: FixtureModelRequest[] = [], progress: Parameters<NonNullable<ArchitectureRoleOptions["onReviewProgress"]>>[0][] = [];
   const candidateHash = designHash({ recorded: "candidate" }), replies = reviewReplies(candidateHash);
   const replay = new SessionReplay({ version: 1, kind: "deidentified-pattern", complete: false,
@@ -88,7 +88,7 @@ test("真实Pi离线回放第二段合法结构化结果可正式返回修订，
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true, model: "recorded-local-fixture", apiKey: "local-fixture-only",
     chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions` }, cwd: root, dataDir: join(root, "data"),
-    sessionFactory: async (options) => { const session = await createPiSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; },
+    sessionFactory: async (options) => { const session = await createExecutionSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; },
     fidelitySessionFactory: async () => { fidelityCalls++; throw new Error("No recorded formal review permits fidelity evaluation"); } });
   t.after(async () => { await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve, reject) => model.close(error => error ? reject(error) : resolve())); await rm(root, { recursive: true, force: true }); });
   await designer.ready;
@@ -176,7 +176,7 @@ test("模型评审不自洽回放：失败检查无问题且两项范围不足�
   assert.deepEqual(review, before);
 });
 
-test("真实Pi离线回放三次相同评审引用错误，在第四次请求前停止且同对象恢复不追加请求", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时离线回放三次相同评审引用错误，在第四次请求前停止且同对象恢复不追加请求", { timeout: 15000 }, async (t) => {
   // Repetition extends the recorded quote-error pattern to test the guard; it is not an exact three-response transcript.
   const root = await mkdtemp(join(tmpdir(), "neuma-recorded-stalled-review-")), requests: FixtureModelRequest[] = [];
   const requirements = requirementItems(validDraft()), candidate = validDesign(requirements, { schemaVersion: 3 });
@@ -203,7 +203,7 @@ test("真实Pi离线回放三次相同评审引用错误，在第四次请求前
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true, model: "recorded-local-fixture", apiKey: "local-fixture-only",
     chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions` }, cwd: root, dataDir: join(root, "data"),
-    sessionFactory: async (options) => { const session = await createPiSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; },
+    sessionFactory: async (options) => { const session = await createExecutionSession(options); session.setAutoCompactionEnabled(false); session.setAutoRetryEnabled(false); return session; },
     fidelitySessionFactory: async () => { fidelityCalls++; throw new Error("A rejected review cannot start fidelity evaluation"); } });
   t.after(async () => { await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve, reject) => model.close(error => error ? reject(error) : resolve())); await rm(root, { recursive: true, force: true }); });
   await designer.ready;

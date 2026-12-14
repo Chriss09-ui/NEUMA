@@ -46,7 +46,7 @@ export function playbackConfig(model: ModelRecipe) {
 export function matchRequest(path: Route, body: unknown, bindings: RequestBindings): Match {
   const normalized = bindings.normalize(body, true);
   const obj = objectFields(normalized), messages = obj.messages ?? obj.input, tools = obj.tools;
-  // Pi appends its actual working directory to the system prompt. Bind only this host-owned temporary root.
+  // Legacy samples may include a working directory in the system prompt. Bind only this host-owned temporary root.
   const systemCwd = (text: string) => text.replace(/(<cwd>\n)(?:\/private)?<TEMP>[/\\]neuma-activation-page-[a-zA-Z0-9]{6}(?=[/\\]agents[/\\][^\n]+[/\\]workspace\n<\/cwd>)/g, "$1<CANDIDATE_TEMP>");
   const normalizeParts = (parts: unknown) => {
     if (Array.isArray(parts)) for (const part of parts) if (isPlainRecord(part) && typeof part.text === "string") part.text = systemCwd(part.text);

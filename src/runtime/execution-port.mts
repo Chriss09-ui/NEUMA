@@ -12,7 +12,7 @@ export interface SessionStorage { directory: string; binding: unknown; file?: st
 export interface RawToolInput { toolName: string; toolCallId: string; args: unknown }
 export interface RawDecision { valid: boolean; reason?: string }
 export interface ModelRequestRejection { reason: string; requestSent: boolean; source: string; causeReason: unknown; purpose: string; retryAttempt: number; used?: number; limit?: number }
-export interface ModelOutputUsage { output?: number | undefined; reasoning?: number | undefined }
+export interface ModelOutputUsage { output?: number | undefined; reasoning?: number | undefined; input?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number }
 export interface ModelOutputLimitReceipt { modelStopReason: "length"; providerOutputTokens?: number; reasoningTokens?: number }
 export function modelOutputLimitReceipt(usage?: ModelOutputUsage): ModelOutputLimitReceipt {
   const output = usage?.output, reasoning = usage?.reasoning;
@@ -21,15 +21,16 @@ export function modelOutputLimitReceipt(usage?: ModelOutputUsage): ModelOutputLi
     ...(isInteger(reasoning) && reasoning >= 0 ? { reasoningTokens: reasoning } : {}) };
 }
 export type Progress = (event: UnknownRecord) => void;
-export type SessionContentPart = { type: "text"; text: string }
-  | { type: "toolCall"; id: string; name: string; arguments: unknown }
-  | { type: "thinking"; thinking: string }
+export type SessionContentPart = { type: "text"; text: string; textSignature?: string }
+  | { type: "toolCall"; id: string; name: string; arguments: unknown; thoughtSignature?: string }
+  | { type: "thinking"; thinking: string; thinkingSignature?: string }
   | { type: "image"; data: string; mimeType: string };
 /** Only lifecycle/error/text/tool receipt fields consumed by the host cross the injection port. */
 export interface SessionMessage { role: string; content?: string | SessionContentPart[] | undefined; stopReason?: string | undefined; errorMessage?: string | undefined;
+  rawStopReason?: string; api?: string; provider?: string; model?: string; timestamp?: number; responseId?: string; responseModel?: string;
   toolName?: string | undefined; toolCallId?: string | undefined; isError?: boolean | undefined; usage?: ModelOutputUsage | undefined }
 export type AssistantSessionMessage = Omit<SessionMessage, "role" | "content"> & { role: "assistant"; content?: SessionContentPart[] | undefined };
-/** Stable NEUMA event vocabulary. SDK-only events never reach business controllers. */
+/** Stable NEUMA event vocabulary. Only fields used by business controllers cross this boundary. */
 interface SessionEventFields {
   message?: AssistantSessionMessage | (SessionMessage & { role: "user" | "toolResult" | "custom" | "compactionSummary" | "branchSummary" | "bashExecution" | "system" }) | undefined;
   assistantMessageEvent?: { type: string; delta?: string | undefined } | undefined;
@@ -46,7 +47,7 @@ export type SessionEvent = SessionEventFields & (
 );
 export interface ContextEvent { messages: (SessionMessage & { timestamp?: number; summary?: string })[] }
 export interface ExecutionCapabilities { version: 1; accounting: true; rawInputValidation: true; boundSessions: true }
-/** Injection uses the methods consumed by NEUMA, without private SDK fields or constructors. */
+/** Injection uses the methods consumed by NEUMA, without transport or storage internals. */
 export interface ExecutionSession {
   prompt(text: string, options?: { images?: { type: "image"; data: string; mimeType: string }[] }): Promise<unknown>;
   abort(): void | Promise<void>; dispose(): void | Promise<void>;
@@ -100,7 +101,3 @@ export interface ProjectTurn {
   failedOperation?: UnknownRecord | null;
   removalNeedsConfirmation?: Set<unknown>;
 }
-
-/** Compatibility names for existing injected clients; owned by NEUMA. */
-export type PiSessionPort = ExecutionSession;
-export type PiSessionOptions = ExecutionOptions;

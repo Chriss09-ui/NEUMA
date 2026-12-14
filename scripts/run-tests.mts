@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
-// Classify whole files. Files mixing doubles and real SDK/process execution belong in integration.
+// 按文件分层，混用替身与真实模型传输或进程执行的文件归入集成层。
 // test/ 顶层只保留 server 组装测试和 native-check.yml 固定引用的四个入口；其余测试按领域子目录存放，条目使用相对 test 根的路径。
 export const TEST_LAYERS = Object.freeze({
   unit: Object.freeze([
@@ -13,7 +13,7 @@ export const TEST_LAYERS = Object.freeze({
     "journey/cassette-match.test.mjs",
     "runtime/repair-scheduler.test.mjs",
     "runtime/session-replay.test.mjs",
-    "runtime/execution-lifecycle.test.mjs",
+    "runtime/execution-lifecycle.test.mjs", "runtime/execution-history.test.mjs", "runtime/model-adapter.test.mjs",
     "installation/source-launcher.test.mjs", "build/typescript-boundaries.test.mjs", "build/m4-architecture-boundaries.test.mjs", "build/m4-development-boundaries.test.mjs",
     "runtime/model-context.test.mjs", "architecture/architecture-model-context.test.mjs",
     "applications/application-ui.test.mjs", "applications/application-context-ui.test.mjs", "applications/application-assistant-ui.test.mjs", "applications/application-context.test.mjs", "runtime/web-capabilities.test.mjs", "agents/agent-connections.test.mjs",
@@ -92,7 +92,7 @@ export const TEST_LAYERS = Object.freeze({
     "requirements/requirement-consultation-history.test.mjs", "requirements/requirement-consultation.test.mjs", "requirements/requirement-limits.test.mjs",
     "requirements/requirement-sessions.test.mjs", "requirements/unicode-text-contract.test.mjs", "runtime/materials-runner.test.mjs",
     "runtime/model-connection.test.mjs", "runtime/model-context-native.test.mjs", "runtime/model-idle-timeout.test.mjs", "runtime/model-profile.test.mjs", "runtime/model-stream-bounds.test.mjs",
-    "runtime/pi-runtime.test.mjs", "runtime/pi-session-state.test.mjs", "runtime/pi-submission-contract.test.mjs", "runtime/tool-input-diagnostics.test.mjs",
+    "runtime/agent-loop.test.mjs", "runtime/session-state.test.mjs", "runtime/submission-contract.test.mjs", "runtime/tool-input-diagnostics.test.mjs",
     "services/agent-services-ui.test.mjs", "services/connections-protocols.test.mjs", "services/managed-application.test.mjs", "services/managed-services.test.mjs",
     "services/python-gateway-integration.test.mjs", "services/service-data-migrations.test.mjs", "services/service-dependencies.test.mjs",
     "services/service-gateway.test.mjs", "services/service-workflows.test.mjs", "ui/rich-text-assets.test.mjs", "ui/sidebar-motion.test.mjs"
@@ -141,7 +141,7 @@ export function testEnvironment(layer: string, source: NodeJS.ProcessEnv) {
 async function main() {
   const [layer = "all", ...options] = process.argv.slice(2);
   if (options.some((option) => option !== "--list") || options.length > 1)
-    throw new Error("用法：node scripts/run-tests.mjs <unit|integration|browser> [--list]");
+    throw new Error("用法：node dist/ts-build/package/scripts/run-tests.mjs <all|unit|integration|browser> [--list]");
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   if (!options.includes("--list") && !manifest.neumaBuild) {
     const { buildProject, execute } = await import("./build.mjs");
@@ -157,14 +157,14 @@ async function main() {
   const { files, unclassified, missing } = layer === "all"
     ? { files: available.filter((name) => name.endsWith(".test.mjs")).sort(), unclassified: [], missing: [] }
     : selectTestFiles(layer, available);
-  if (unclassified.length) process.stderr.write(`未分类测试默认加入 integration，请更新 scripts/run-tests.mjs：${unclassified.join("、")}\n`);
+  if (unclassified.length) process.stderr.write(`未分类测试默认加入 integration，请更新 scripts/run-tests.mts 的 TEST_LAYERS：${unclassified.join("、")}\n`);
   if (missing.length) process.stderr.write(`测试分类中的文件已不存在，请清理清单：${missing.join("、")}\n`);
   if (!files.length) throw new Error(`测试层 ${layer} 没有可运行的测试文件`);
   process.stdout.write(`测试层 ${layer}：${files.length} 个文件${options.includes("--list") ? "（仅列出）" : ""}\n`);
   if (options.includes("--list")) { for (const file of files) process.stdout.write(`test/${file}\n`); return; }
   const started = performance.now();
   const code = await new Promise<number>((done, reject) => {
-    const child = spawn(process.execPath, ["--test", "--test-concurrency=1", ...files.map((file) => `test/${file}`)], {
+    const child = spawn(process.execPath, ["--expose-gc", "--test", "--test-concurrency=1", ...files.map((file) => `test/${file}`)], {
       cwd: ROOT, env: layer === "all" ? process.env : testEnvironment(layer, process.env), stdio: "inherit", windowsHide: true,
     });
     child.once("error", reject);

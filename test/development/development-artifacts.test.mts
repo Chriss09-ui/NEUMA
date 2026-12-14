@@ -1,7 +1,7 @@
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
-import type { RegisteredTool } from "../../src/runtime/pi-port.mjs";
+import type { RegisteredTool } from "../../src/runtime/execution-port.mjs";
 import type { DevelopmentPlan } from "../../src/contracts/development.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";

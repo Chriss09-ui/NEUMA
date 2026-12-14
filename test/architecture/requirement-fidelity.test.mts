@@ -3,13 +3,13 @@ import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureTools, recordArray, fixtureFailure } from "../helpers/m7-test-boundaries.mjs";
 import type { FidelityOptions, FidelityDiagnostic } from "../../src/architecture/requirement-fidelity.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionPort, VerificationSessionFactory } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionSession, VerificationSessionFactory } from "../../src/runtime/execution-port.mjs";
 import type { ArchitectureReview } from "../../src/contracts/architecture.mjs";
 import type { ArchitectureRoleOptions, ArchitectureRoleDiagnostic } from "../../src/architecture/architecture-controller-port.mjs";
 interface FixtureFeedback { stage: string; total: number; truncated: boolean; issues: { path: string; reason: string; remedy: string }[]; allowedRequirementIds: string[]; allowedRequirementIdsTotal: number; allowedRequirementIdsTruncated: boolean }
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { fixtureToolAt } from "../helpers/m7-test-boundaries.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
@@ -23,13 +23,13 @@ import { verifyRequirementFidelity } from "../../src/architecture/requirement-fi
 import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
 import { designHash, requirementItems, reviewSubmissionSchema, validateReview } from "../../src/architecture/architecture-contract.mjs";
 import { InputError } from "../../src/requirements/core.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { fidelityChecker, fidelityResult } from "../helpers/fidelity.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { DESIGN_PROMPT, REVIEW_PROMPT } from "../../src/architecture/architecture-prompts.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE } from "../../src/verification/acceptance-contract.mjs";
 import { architectureStageSubmission } from "../helpers/architecture-stages.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import type { ArchitectureBase } from "../../src/contracts/architecture.mjs";
 
 function context() {
@@ -41,7 +41,7 @@ const invoke = (options: Partial<FidelityOptions>) => verifyRequirementFidelity(
 
 test("独立只读范围判断绑定完整上下文，每项原要求均核对而不改变输入", async () => {
   const current = context(), before = structuredClone(current), charges: ((unknown))[] = [];
-  const result = await invoke({ context: current, sessionFactory: fidelityChecker("preserved", { inspect(payload, options: PiSessionOptions) {
+  const result = await invoke({ context: current, sessionFactory: fidelityChecker("preserved", { inspect(payload, options: ExecutionOptions) {
     assert.deepEqual(options.customTools!.map((item) => item.name), ["submit_requirement_fidelity", "read_model_context", "read_architecture_file"]);
     assert.match(options.systemPrompt!, /role=requirement-fidelity，submitName=submit_requirement_fidelity/u);
     assert.match(options.systemPrompt!, /结构化结果也是本阶段正式提交通道/u);
@@ -235,7 +235,7 @@ test("原评审与子复核共享5轮，子模型故障不能转成需求缺口�
   await assert.rejects(fault.run(), (error: TestFailure) => error.diagnostic!.reason === "scope_evaluation_incomplete" && !error.message.includes("PRIVATE_"));
 });
 
-test("真实Pi假引文在原复核纠正，有效范围否定直接给设计者修订后才重新完整评审", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时假引文在原复核纠正，有效范围否定直接给设计者修订后才重新完整评审", { timeout: 15000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-fidelity-sdk-")), requests: ((string))[] = [];
   let designs = 0, reviewers = 0, fidelities = 0, serverFailure, fixedCandidate: Omit<ArchitectureBase,"schemaVersion"|"connections"|"execution"|"selectionBasis"|"instructions"|"interaction">&{ schemaVersion: number; connections: never[]; interaction: { defaultEntry: string; page: boolean; operations: boolean; inputs: string; results: string; persistentData: string; }; execution: { language: string; hosting: string; reason: string; }; selectionBasis: { capacity: string; process: string; quality: string; requirementIds: unknown; assumptions: never[]; }; instructions: string; };
   const draft = validDraft();
@@ -296,7 +296,7 @@ test("真实Pi假引文在原复核纠正，有效范围否定直接给设计者
   await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
   const designer = new ArchitectureDesigner({ config: { llmConfigured: true, apiKey: "fixture-only", model: "fixture-model",
     chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions` }, cwd: root, dataDir: root, sessionFactory: async (options) => {
-    const session = await createPiSession(options); session.setAutoRetryEnabled(false); session.setAutoCompactionEnabled(false); return session; } });
+    const session = await createExecutionSession(options); session.setAutoRetryEnabled(false); session.setAutoCompactionEnabled(false); return session; } });
   t.after(async () => { await designer.ready; await designer.persistence; model.closeAllConnections(); await new Promise<void>((resolve, reject) => model.close(error => error ? reject(error) : resolve())); await rm(root, { recursive: true, force: true }); });
   const definition = { id: "characters", name: "材料助手", draft, fingerprint: "fidelity-fixture" };
   await assert.rejects(designer.design(definition), (error: TestFailure) => error.diagnostic!.reason === "scope_not_preserved");
@@ -416,7 +416,7 @@ test("子范围复核两次语义失败的具体受控诊断进入父评审回�
   assert.doesNotMatch(JSON.stringify(reviewDiagnostics), /PRIVATE_|任意字符|ASCII|不抽样/u);
 });
 
-async function localFidelityModel(t: test.TestContext, respond: (body: FixtureModelRequest, turn: number) => { value?: unknown; text?: string; error?: boolean; shortStream?: boolean; finishReason?: string } | Promise<{ value?: unknown; text?: string; error?: boolean; shortStream?: boolean; finishReason?: string }>, { retry = false, onEvent }: { retry?: boolean; onEvent?: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0] } = {}) {
+async function localFidelityModel(t: test.TestContext, respond: (body: FixtureModelRequest, turn: number) => { value?: unknown; text?: string; error?: boolean; shortStream?: boolean; finishReason?: string } | Promise<{ value?: unknown; text?: string; error?: boolean; shortStream?: boolean; finishReason?: string }>, { retry = false, onEvent }: { retry?: boolean; onEvent?: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0] } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-fidelity-feedback-")), requests: FixtureModelRequest[] = []; let failure: unknown;
   const model = createServer(async (request, response) => {
     try {
@@ -438,18 +438,15 @@ async function localFidelityModel(t: test.TestContext, respond: (body: FixtureMo
   t.after(async () => { model.closeAllConnections(); await new Promise<void>((resolve, reject) => model.close(error => error ? reject(error) : resolve())); await rm(root, { recursive: true, force: true }); assert.equal(failure, undefined); });
   const config = { llmConfigured: true, model: "fixture-model", apiKey: "fixture-only", chatUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1/chat/completions` };
   return { requests, run: (options = {}) => invoke({ config, cwd: root, dataDir: root, ...options, sessionFactory: async (settings) => {
-    const session = await createPiSession(settings); session.setAutoRetryEnabled(retry);
-    if (retry) {
-      const retrySettings = session.settingsManager.getRetrySettings.bind(session.settingsManager);
-      t.mock.method(session.settingsManager, "getRetrySettings", () => ({ ...retrySettings(), maxRetries: 1, baseDelayMs: 5, maxAgentDelayMs: 5 }));
-    }
+    const session = await createExecutionSession(settings, { maxRetries: 1, baseDelayMs: 5, maxDelayMs: 5 });
+    session.setAutoRetryEnabled(retry);
     if (onEvent) session.subscribe(onEvent);
     return session;
   } }) };
 }
 const textContent = (content: unknown) => typeof content === "string" ? content : recordArray(content).filter((item) => item.type === "text").map((item) => item.text).join("\n");
 
-for (const wrapped of [false, true]) test(`真实Pi范围复核完整JSON${wrapped ? "终止封装" : "参数正文"}首轮通过同一提交校验`, { timeout: 15000 }, async (t) => {
+for (const wrapped of [false, true]) test(`NEUMA 运行时范围复核完整JSON${wrapped ? "终止封装" : "参数正文"}首轮通过同一提交校验`, { timeout: 15000 }, async (t) => {
   const f = await localFidelityModel(t, (body, turn) => {
     assert.equal(body.tool_choice, undefined);
     assert.deepEqual(body.tools!.map((item) => item.function.name), ["submit_requirement_fidelity", "read_model_context", "read_architecture_file"]);
@@ -462,7 +459,7 @@ for (const wrapped of [false, true]) test(`真实Pi范围复核完整JSON${wrapp
   assert.equal(result.fidelityDiagnostic.submissionAttempts, 1); assert.equal(f.requests.length, 1);
 });
 
-test("真实Pi结构化范围判断语义失败后保留精确反馈，在原第二轮纠正", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时结构化范围判断语义失败后保留精确反馈，在原第二轮纠正", { timeout: 15000 }, async (t) => {
   let valid: { contextHash: string; verdict: string; checks: { requirementId: string; admissionPreserved: boolean; deliveryPreserved: boolean; newUnconfirmedRestriction: boolean; }[]; restrictions: ({ candidatePath: string; claimRef: { source: string; requirementId: string; }; reason: string; requirementId?: never; source?: never; path?: never; quote?: never; }|{ candidatePath: string; requirementId: string; source: string; path: string; quote: string; reason: string; claimRef?: never; })[]; };
   const f = await localFidelityModel(t, (body, turn) => {
     const payload = JSON.parse(String(textContent(objectFields(body.messages.findLast((item) => item.role === "user")).content)));
@@ -482,7 +479,7 @@ test("真实Pi结构化范围判断语义失败后保留精确反馈，在原第
   assert.equal(f.requests.length, 2);
 });
 
-for (const stage of ["schema", "semantic"]) test(`真实Pi首轮${stage}拒绝后按精确字段反馈修正，仍只用原两次调用`, { timeout: 15000 }, async (t) => {
+for (const stage of ["schema", "semantic"]) test(`NEUMA 运行时首轮${stage}拒绝后按精确字段反馈修正，仍只用原两次调用`, { timeout: 15000 }, async (t) => {
   let charges = 0;
   const f = await localFidelityModel(t, (body, turn) => {
     const payload = JSON.parse(String(textContent(objectFields(body.messages.findLast((item) => item.role === "user")).content)));
@@ -508,7 +505,7 @@ for (const stage of ["schema", "semantic"]) test(`真实Pi首轮${stage}拒绝�
   assert.doesNotMatch(JSON.stringify(result.fidelityDiagnostic), /PRIVATE_/u);
 });
 
-test("真实Pi短行摘录收到具体数字类型纠正后直接提交，不切换为冲突的详细引用", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时短行摘录收到具体数字类型纠正后直接提交，不切换为冲突的详细引用", { timeout: 15000 }, async (t) => {
   const current = { ...context(), fidelityContextVersion: "full-v2" }; let charges = 0;
   const f = await localFidelityModel(t, (body, turn) => {
     const payload = JSON.parse(String(textContent(objectFields(body.messages.findLast((item) => item.role === "user")).content)));
@@ -530,7 +527,7 @@ test("真实Pi短行摘录收到具体数字类型纠正后直接提交，不切
   assert.doesNotMatch(JSON.stringify(result.fidelityDiagnostic), /PRIVATE_/u);
 });
 
-for (const fault of ["length", "error", "cancelled"]) test(`真实Pi范围复核${fault}保持失败且不追加复核调用`, { timeout: 15000 }, async (t) => {
+for (const fault of ["length", "error", "cancelled"]) test(`NEUMA 运行时范围复核${fault}保持失败且不追加复核调用`, { timeout: 15000 }, async (t) => {
   const controller = new AbortController();
   const f = await localFidelityModel(t, () => {
     if (fault === "cancelled") controller.abort(new Error("fixture-cancelled"));
@@ -541,7 +538,7 @@ for (const fault of ["length", "error", "cancelled"]) test(`真实Pi范围复核
   assert.equal(f.requests.length, 1);
 });
 
-for (const fault of ["http503", "shortStream"]) test(`真实Pi ${fault}原生网络重试成功后立即接受当前有效提交，不重复扣业务预算`, { timeout: 15000 }, async (t) => {
+for (const fault of ["http503", "shortStream"]) test(`NEUMA 运行时 ${fault}原生网络重试成功后立即接受当前有效提交，不重复扣业务预算`, { timeout: 15000 }, async (t) => {
   const events: ((unknown) | ("retry_start") | ("retry_succeeded" | "retry_failed") | ("tool_failed" | "tool_submitted"))[] = []; let charges = 0;
   const f = await localFidelityModel(t, (body, turn) => {
     if (turn === 1) return fault === "http503" ? { error: true } : { shortStream: true };
@@ -560,7 +557,7 @@ for (const fault of ["http503", "shortStream"]) test(`真实Pi ${fault}原生网
   assert.equal(result.fidelityDiagnostic.stopReason, "submitted"); assert.equal(result.fidelityDiagnostic.submissionAttempts, 1);
 });
 
-test("真实Pi原生重试成功但当前响应截断时仍拒绝，不把网络恢复当完整结果", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时原生重试成功但当前响应截断时仍拒绝，不把网络恢复当完整结果", { timeout: 15000 }, async (t) => {
   const events: ((unknown))[] = [];
   const f = await localFidelityModel(t, (_body, turn) => turn === 1 ? { error: true } : { finishReason: "length" }, {
     retry: true, onEvent: (event) => { if (event.type === "auto_retry_end") events.push(event.success); },
@@ -570,7 +567,7 @@ test("真实Pi原生重试成功但当前响应截断时仍拒绝，不把网络
   assert.deepEqual(events, [true]); assert.equal(f.requests.length, 2);
 });
 
-test("真实Pi原生重试最终失败时保留终端错误，不人工追加业务轮次", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时原生重试最终失败时保留终端错误，不人工追加业务轮次", { timeout: 15000 }, async (t) => {
   const events: ((unknown))[] = []; let charges = 0;
   const f = await localFidelityModel(t, () => ({ error: true }), { retry: true,
     onEvent: (event) => { if (event.type === "auto_retry_end") events.push(event.success); } });
@@ -579,7 +576,7 @@ test("真实Pi原生重试最终失败时保留终端错误，不人工追加业
   assert.deepEqual(events, [false]); assert.equal(charges, 1); assert.equal(f.requests.length, 2);
 });
 
-test("真实Pi原生网络重试等待中取消不发重试请求、不接受迟到结果", { timeout: 15000 }, async (t) => {
+test("NEUMA 运行时原生网络重试等待中取消不发重试请求、不接受迟到结果", { timeout: 15000 }, async (t) => {
   const controller = new AbortController(); let charges = 0;
   const f = await localFidelityModel(t, () => ({ error: true }), { retry: true, onEvent: (event) => {
     if (event.type === "auto_retry_start") queueMicrotask(() => controller.abort(new Error("fixture-retry-cancelled")));

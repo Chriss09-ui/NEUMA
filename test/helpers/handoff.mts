@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { fixtureTool } from "./model-context.mjs";
 export function handoffChecker(classification = "user_choice") {
-  return async (options: PiSessionOptions) => ({ modelCallAccounting: true, setAutoCompactionEnabled() {}, dispose() {}, async abort() {},
+  return async (options: ExecutionOptions) => ({ modelCallAccounting: true, setAutoCompactionEnabled() {}, dispose() {}, async abort() {},
     async prompt(text: string) {
       await options.onModelCall?.({}); const payload: { contextHash: string; proposal: { id: string; references: unknown }[] } = JSON.parse(text);
       await fixtureTool(options, "submit_handoff_necessity").execute("necessity", { contextHash: payload.contextHash, decisions: payload.proposal.map((item) => ({

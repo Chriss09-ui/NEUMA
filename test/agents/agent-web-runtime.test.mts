@@ -1,6 +1,6 @@
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { PiSessionPort, SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
+import type { ExecutionSession, SessionMessage } from "../../src/runtime/execution-port.mjs";
 import type { FixtureTool } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureDeferred, listeningAddress, callFixture, recordArray } from "../helpers/m7-test-boundaries.mjs";
 import type { WebCapabilityPort, WebRunOptions } from "../../src/runtime/web-capabilities.mjs";
@@ -17,7 +17,7 @@ import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { AgentConnectionStore } from "../../src/agents/agent-connections.mjs";
 import { LEGACY_CAPABILITIES, designHash } from "../../src/architecture/architecture-contract.mjs";
 import { WebCapabilities } from "../../src/runtime/web-capabilities.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import type { IncomingHttpHeaders } from "http";
 import type { UnknownRecord } from "../../src/contracts/json.mjs";
@@ -27,12 +27,12 @@ const deferred = () => fixtureDeferred<void>();
 const turn = (agentId = "alpha", message = "处理资料") => ({ agentId, sessionId: `runtime-${agentId}-conversation`, message });
 const textResult = { status: "ok", results: [{ url: "https://example.com", title: "Example", content: "真实摘录" }] };
 
-interface AgentWebRecord { options: PiSessionOptions; tools: Record<string, FixtureTool>; role: string; disposed: boolean; prompts: string[]; session?: PiSessionPort }
-interface AgentWebOptions { work?: (record: AgentWebRecord, message: string, session: PiSessionPort) => unknown | Promise<unknown>;
+interface AgentWebRecord { options: ExecutionOptions; tools: Record<string, FixtureTool>; role: string; disposed: boolean; prompts: string[]; session?: ExecutionSession }
+interface AgentWebOptions { work?: (record: AgentWebRecord, message: string, session: ExecutionSession) => unknown | Promise<unknown>;
   web?: WebCapabilityPort; draft?: ReturnType<typeof validDraft>; design?: (requirements: readonly RequirementItem[]) => unknown }
 async function fixture(t: test.TestContext, { work = async () => {}, web, draft = validDraft(), design = validDesign }: AgentWebOptions = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-agent-web-")), records: AgentWebRecord[] = [], roles: AgentWebRecord[] = [];
-  const sessionFactory = async (options: PiSessionOptions) => {
+  const sessionFactory = async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools);
     const role = tools.submit_architecture ? "designer" : tools.submit_architecture_review ? "reviewer" : "worker";
     const record: AgentWebRecord = { options, tools, role, disposed: false, prompts: [] };
@@ -231,7 +231,7 @@ test("专属模型原始错误不会暴露凭据，专属失败不自动调用�
   const view = await agents.connections.list("alpha"); assert.doesNotMatch(JSON.stringify(view), /fixture-sensitive-credential/);
 });
 
-test("真实 Pi SDK 的工具续轮在模型连接撤销后不会再发 HTTP", async (t) => {
+test("NEUMA 运行时 的工具续轮在模型连接撤销后不会再发 HTTP", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-model-revocation-"));
   const store = new AgentConnectionStore({ dataDir: join(root, "data"), credentialKeySource: async () => Buffer.alloc(32, 9) }); let requests = 0, checks = 0;
   const model = createServer(async (request, response) => {
@@ -245,19 +245,19 @@ test("真实 Pi SDK 的工具续轮在模型连接撤销后不会再发 HTTP", a
   t.after(async () => { model.closeAllConnections(); await new Promise<void>((done) => model.close(() => done())); await rm(root, { recursive: true, force: true }); });
   await store.save("alpha", { id: "model", kind: "model", model: "fixture-model", baseUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1`, secret: "fixture-sdk-key" });
   const snapshot = await store.snapshot("alpha"), config = await store.modelConfig(snapshot, {});
-  const session = await createPiSession({ config, cwd: root, dataDir: join(root, "pi"), maxOutputTokens: 512, systemPrompt: "test",
+  const session = await createExecutionSession({ config, cwd: root, dataDir: join(root, "pi"), maxOutputTokens: 512, systemPrompt: "test",
     beforeModelRequest: async () => { checks++; await store.resolveKind(snapshot, "model"); },
     customTools: [{ name: "revoke_for_test", label: "test", description: "test", parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
       execute: async () => { await store.remove("alpha", "model"); return { content: [{ type: "text" as const, text: "revoked" }], details: {} }; } }] });
   try {
-    session.settingsManager.setRetryEnabled(false);
+    session.setAutoRetryEnabled(false);
     await session.prompt("call revoke_for_test");
     assert.equal(requests, 1); assert.equal(checks, 2);
     assert.equal(session.messages.findLast((message) => message.role === "assistant")?.stopReason, "error");
   } finally { session.dispose(); }
 });
 
-test("匿名专属模型通过真实 Pi 请求且没有认证头，平台与Bearer不继承匿名标记", async (t) => {
+test("匿名专属模型通过NEUMA 运行时 请求且没有认证头，平台与Bearer不继承匿名标记", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-model-anonymous-")), requests: IncomingHttpHeaders[] = [];
   const store = new AgentConnectionStore({ dataDir: join(root, "data"), credentialKeySource: async () => Buffer.alloc(32, 9) });
   const model = createServer(async (request, response) => {
@@ -270,9 +270,9 @@ test("匿名专属模型通过真实 Pi 请求且没有认证头，平台与Bear
   t.after(async () => { model.closeAllConnections(); await new Promise<void>((done) => model.close(() => done())); await rm(root, { recursive: true, force: true }); });
   await store.save("alpha", { id: "model", kind: "model", model: "fixture-model", baseUrl: `http://127.0.0.1:${listeningAddress(model).port}/v1`, authType: "none" });
   const config = await store.modelConfig(await store.snapshot("alpha"), { modelAuthType: "bearer" });
-  const session = await createPiSession({ config, cwd: root, dataDir: join(root, "pi"), maxOutputTokens: 512, systemPrompt: "test", customTools: [] });
+  const session = await createExecutionSession({ config, cwd: root, dataDir: join(root, "pi"), maxOutputTokens: 512, systemPrompt: "test", customTools: [] });
   try {
-    session.settingsManager.setRetryEnabled(false); await session.prompt("测试匿名模型");
+    session.setAutoRetryEnabled(false); await session.prompt("测试匿名模型");
     assert.equal(session.getLastAssistantText(), "匿名请求成功"); assert.equal(requests.length, 1);
     assert.equal(requests[0]!.authorization, undefined);
   } finally { session.dispose(); }

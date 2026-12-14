@@ -151,10 +151,10 @@ export async function validateProjectPlan(project: Pick<ProjectRecord, "root" | 
   const plan = objectFields(input);
   const summary = typeof plan.summary === "string" ? plan.summary.trim().slice(0, 240) : "";
   if (!summary) throw new InputError("请说明实际识别到的启动方式或缺口");
-  if (plan.status === "needs_input") return { setup: { status: "needs_input", source: "pi", summary } };
+  if (plan.status === "needs_input") return { setup: { status: "needs_input", source: "neuma", summary } };
   if (plan.status !== "ready") throw new InputError("项目检查结果状态无效");
   const root = await projectPath(project.root, plan.directory || ".", { directory: true });
-  const setup = { status: "ready", source: "pi", summary };
+  const setup = { status: "ready", source: "neuma", summary };
   if (plan.kind === "web") {
     const file = await projectPath(root, plan.entry || "index.html");
     if (!/\.html?$/i.test(file)) throw new InputError("静态网页入口必须是 HTML 文件");

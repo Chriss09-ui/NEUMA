@@ -4,11 +4,11 @@ import { fixtureString } from "../helpers/http-model.mjs";
 import type { Definition } from "../../src/architecture/architecture-controller-port.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { dispatchModelEvent } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionPort } from "../../src/runtime/pi-port.mjs";
-import type { SessionFactory } from "../../src/runtime/pi-port.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionSession } from "../../src/runtime/execution-port.mjs";
+import type { SessionFactory } from "../../src/runtime/execution-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools, type FixtureTool } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
@@ -36,18 +36,18 @@ const input = (id = "weekly", goal?: string) => ({ id, name: "周报助手", dra
 const turn = (agentId = "weekly", sessionId = "prototype-session-12345", message = "整理本周进展") => ({ agentId, sessionId, message });
 const fileCapabilities = () => CAPABILITIES.map(({ id, scope }) => ({ id, status: "available", reason: scope }));
 
-interface FactoryRecord { options: PiSessionOptions; builder: FixtureTool | undefined; reviewer: FixtureTool | undefined;
-  prompts: string[]; disposed: boolean; aborted: boolean; release?: () => void; session?: PiSessionPort }
+interface FactoryRecord { options: ExecutionOptions; builder: FixtureTool | undefined; reviewer: FixtureTool | undefined;
+  prompts: string[]; disposed: boolean; aborted: boolean; release?: () => void; session?: ExecutionSession }
 type FactoryRecords = FactoryRecord[] & { reviews?: FactoryRecord[] };
 type FixtureModelEvent = { type: string; message?: { role: string }; assistantMessageEvent?: { type: string; delta: string }; toolName?: string; args?: { secret: string }; [key: string]: unknown };
-function factory(records: FactoryRecords, onPrompt: (record: FactoryRecord, session: PiSessionPort, context: { emit(event: FixtureModelEvent): unknown }) => unknown = async () => {}) {
+function factory(records: FactoryRecords, onPrompt: (record: FactoryRecord, session: ExecutionSession, context: { emit(event: FixtureModelEvent): unknown }) => unknown = async () => {}) {
   records.reviews = [];
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools);
     const builder = tools.submit_architecture, reviewer = tools.submit_architecture_review;
     const record: FactoryRecord = { options, builder, reviewer, prompts: [], disposed: false, aborted: false };
-    let listener: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0] | null = null;
-    const session = { messages: [] as SessionMessage[], subscribe(fn: Parameters<NonNullable<PiSessionPort["subscribe"]>>[0]) { listener = fn; return () => { listener = null; }; },
+    let listener: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0] | null = null;
+    const session = { messages: [] as SessionMessage[], subscribe(fn: Parameters<NonNullable<ExecutionSession["subscribe"]>>[0]) { listener = fn; return () => { listener = null; }; },
       async prompt(message: string) {
         record.prompts.push(message);
         if (builder) {
@@ -458,7 +458,7 @@ test("按Agent身份终止架构生成等待持久化，保留旧定义和正在
 test("统一终止生成可中止自动研发，保留通过的架构与可恢复研发记录", async (t) => {
   let planningStarted!: () => void, release!: () => void;
   const planning = new Promise<void>((resolve) => { planningStarted = resolve; }), sessions: ({ "aborted": (boolean); "disposed": (boolean); })[] = [];
-  const { agents, options } = await fixture(t, async (options: PiSessionOptions) => {
+  const { agents, options } = await fixture(t, async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools);
     const record = { aborted: false, disposed: false }; sessions.push(record);
     return { messages: [] as SessionMessage[], subscribe: () => () => {}, setAutoCompactionEnabled() {}, getContextUsage: () => ({ percent: 0 }),
@@ -689,7 +689,7 @@ test("工作Agent按实际模型失败分类，截断和重试耗尽不伪装完
     });
 });
 
-test("真实 Pi SDK 独立设计与评估后调用专属文件工具，回复可以连续运行", async (t) => {
+test("NEUMA 运行时 独立设计与评估后调用专属文件工具，回复可以连续运行", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-agent-sdk-")), requests: FixtureModelRequest[] = [];
   const model = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);

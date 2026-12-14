@@ -1,7 +1,7 @@
 import type { JsonValue } from "../../src/contracts/json.mjs";
 import type { ApplicationTaskInput } from "../../src/contracts/application.mjs";
 import type { ArchitectureDesignCheckpointVersion, DevelopmentPlanEnvelope, TaskSpecV1 } from "../../src/contracts/versions.mjs";
-import type { PiSessionPort } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionSession } from "../../src/runtime/execution-port.mjs";
 import type { JsonStoragePort } from "../../src/runtime/storage-port.mjs";
 import { validateActionInput } from "../../src/applications/application-contract.mjs";
 
@@ -28,4 +28,4 @@ export async function requireStoredValidation(storage: JsonStoragePort) {
 export const sessionDouble = {
   async prompt() {}, async abort() {}, dispose() {}, subscribe() { return () => {}; },
   setAutoCompactionEnabled() {}, getLastAssistantText() { return undefined; }, messages: [],
-} satisfies PiSessionPort;
+} satisfies ExecutionSession;

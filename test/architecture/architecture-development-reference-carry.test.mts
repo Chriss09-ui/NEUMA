@@ -2,16 +2,16 @@ import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
+import { EXECUTION_HISTORY_VERSION } from "../../src/runtime/execution-history.mjs";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { ArchitectureDesigner } from "../../src/architecture/architecture.mjs";
 import { ARCHITECTURE_VERSION } from "../../src/architecture/architecture-contract.mjs";
@@ -39,7 +39,7 @@ async function nativeFailure(agents: PrototypeAgents, architecture: StoredArchit
   const issues = cases.map((item, index) => ({ path: `planningFiles.cases[${index}].kind`, reason: "input_rejection_not_rejected",
     source: { path: "cases/input.json", localIndex: index, caseId: item.id }, remedy: index === 3 ? envelopeRemedy : `其他公开诊断${index}` }));
   const timestamp = new Date().toISOString(), entries = [
-    { type: "session", version: CURRENT_SESSION_VERSION, id: "native", timestamp, cwd },
+    { type: "session", version: EXECUTION_HISTORY_VERSION, id: "native", timestamp, cwd },
     { type: "custom", id: "binding", parentId: null, timestamp, customType: "neuma.session-binding.v1", data: { version: 1, bindingHash } },
     { type: "message", id: "call", parentId: "binding", timestamp, message: { role: "assistant", content: [
       { type: "toolCall", id: "save-cases", name: "save_plan_cases", arguments: { path: "cases/input.json", cases } }] } },
@@ -56,7 +56,7 @@ async function fixture(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), "neuma-reference-carry-")), prompts: ({ "designer": (boolean); "payload": (unknown); "systemPrompt": (string | undefined); })[] = [], state = { reject: false, interrupt: false,
     interruptReview: false, draftSuffix: "" };
   const config = { llmConfigured: true }, dataDir = join(root, "data"), fidelitySessionFactory = fidelityChecker();
-  const sessionFactory = async (options: PiSessionOptions) => {
+  const sessionFactory = async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools), designer = Boolean(tools.submit_architecture);
     return { messages: [] as SessionMessage[], subscribe: () => () => {}, dispose() {}, async abort() {}, async prompt(text: string) {
       const payload = JSON.parse(String(text)); prompts.push({ designer, payload, systemPrompt: options.systemPrompt });

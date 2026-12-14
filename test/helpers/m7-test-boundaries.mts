@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { RegisteredTool } from "../../src/runtime/pi-port.mjs";
+import type { RegisteredTool } from "../../src/runtime/execution-port.mjs";
 import type { ToolSchema } from "../../src/contracts/tools.mjs";
 /** Metadata consumed by existing assertion predicates; each test still checks its expected values. */
 export interface TestFailure extends Error {
@@ -35,7 +35,7 @@ export interface FixtureTool {
   description: string;
   execute(id: string, input: unknown, signal?: AbortSignal): Promise<import("../../src/contracts/tools.mjs").ToolResult>;
 }
-export function fixtureTools(tools: import("../../src/runtime/pi-port.mjs").RegisteredTool[] = []): Record<string, FixtureTool> {
+export function fixtureTools(tools: import("../../src/runtime/execution-port.mjs").RegisteredTool[] = []): Record<string, FixtureTool> {
   return Object.fromEntries(tools.map(tool => [tool.name, {
     name: tool.name, description: tool.description, parameters: fixtureSchema(tool.parameters),
     async execute(id: string, input: unknown, signal?: AbortSignal) {
@@ -63,7 +63,7 @@ export function recordArray(value: unknown): Record<string, unknown>[] {
 }
 
 /** Model fixtures intentionally emit the host-facing event subset through an unknown wire boundary. */
-export function dispatchModelEvent(listener: Parameters<NonNullable<import("../../src/runtime/pi-port.mjs").PiSessionPort["subscribe"]>>[0] | null | undefined, event: unknown): unknown {
+export function dispatchModelEvent(listener: Parameters<NonNullable<import("../../src/runtime/execution-port.mjs").ExecutionSession["subscribe"]>>[0] | null | undefined, event: unknown): unknown {
   return listener ? Reflect.apply(listener, undefined, [event]) : undefined;
 }
 

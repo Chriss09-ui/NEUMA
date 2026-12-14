@@ -83,7 +83,7 @@ async function fixture(t: test.TestContext, { businessArchive = false, inputReje
     blockNext: () => { const gate = { entered: deferred(), release: deferred(), aborted: false }; blocked = gate; return gate; } };
 }
 
-// Models and web providers are controlled substitutes. Pi sessions, the five-stage
+// Models and web providers are controlled substitutes. NEUMA sessions, the five-stage
 // controller, OS isolation, task/state persistence, HTTP routes and files are real.
 test("已交付应用可从自然语言网关调用动作，调用方取得该轮写入的 CSV 快照", { timeout: 30000 }, async (t) => {
   const f = await fixture(t); if (!f) return;
@@ -122,7 +122,7 @@ test("已交付应用可从自然语言网关调用动作，调用方取得该�
   assert.deepEqual((await f.api(`${route}/tasks`)).tasks, []);
 });
 
-test("input rejection evidence remains serializable through real SDK, packaging and activation without running the rejected action", { timeout: 30000 }, async (t) => {
+test("input rejection evidence stays serializable through the NEUMA runtime, packaging and activation without running the rejected action", { timeout: 30000 }, async (t) => {
   const f = await fixture(t, { inputRejection: true }); if (!f) return;
   const record = readDevelopmentRunRecord(await f.agents.development.store.get(id));
   assert.equal(record!.delivery, "ready"); assert.equal(record!.deliveries.at(-1)!.status, "activated");
@@ -147,7 +147,7 @@ test("input rejection evidence remains serializable through real SDK, packaging 
   assert.equal(f.actionInvocations.length, before + 1, "合法容器中的业务负例真实运行");
 });
 
-test("real Pi v2 application delivers and executes through HTTP with progress, idempotency, cancellation, group isolation and restart recovery", { timeout: 30000 }, async (t) => {
+test("real NEUMA v2 application delivers and executes through HTTP with progress, idempotency, cancellation, group isolation and restart recovery", { timeout: 30000 }, async (t) => {
   const f = await fixture(t); if (!f) return;
   const { agents, model, api } = f;
   const record = readDevelopmentRunRecord(await agents.development.store.get(id));

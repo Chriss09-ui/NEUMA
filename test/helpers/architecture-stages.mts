@@ -1,5 +1,5 @@
 import type { FixtureTool } from "./m7-test-boundaries.mjs";
-import type { PiSessionOptions, NeumaTool } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions, NeumaTool } from "../../src/runtime/execution-port.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { fixtureTool } from "./model-context.mjs";
 interface StageCandidate {
@@ -70,9 +70,9 @@ export async function submitArchitectureStage(input: StageInput<Pick<NeumaTool, 
 }
 
 export function createArchitectureStageSessionFactory(makeCandidate: (payload: StagePayload, context: { pipelineId: string; stage: string; generation: number }) => StageCandidate | Promise<StageCandidate>,
-  { onPrompt }: { onPrompt?: (event: { stage: string; payload: StagePayload; options: PiSessionOptions; tools: Record<string, FixtureTool> }) => unknown | Promise<unknown> } = {}) {
+  { onPrompt }: { onPrompt?: (event: { stage: string; payload: StagePayload; options: ExecutionOptions; tools: Record<string, FixtureTool> }) => unknown | Promise<unknown> } = {}) {
   const candidates = new Map<string, StageCandidate>(), contexts = new Map<string, StagePayload>();
-  return async (options: PiSessionOptions) => {
+  return async (options: ExecutionOptions) => {
     const storage = options.sessionStorage;
     if (objectFields(storage?.binding).role !== "architecture-design-stage") return null;
     assert.ok(storage);

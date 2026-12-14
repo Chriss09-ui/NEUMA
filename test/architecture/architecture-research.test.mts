@@ -32,9 +32,12 @@ test("按查询实时读取官方文档，提取正文且保留稳定来源和�
   assert.equal(calls[0]!.init!.credentials, "omit");
   assert.equal(calls[0]!.init!.cache, "no-store");
   assert.equal(calls[0]!.init!.signal!.aborted, false);
-  assert.deepEqual(result.sources, [{ id: "pi-sdk", url: calls[0]!.url,
-    title: "Fetched documentation", retrievedAt: NOW,
-    versionScope: "Pi latest 文档；未核实与项目锁定的 SDK 版本兼容。", excerpt: "session & tools 中文" }]);
+  assert.equal(result.sources.length, 1);
+  const { versionScope, ...source } = result.sources[0]!;
+  assert.deepEqual(source, { id: "pi-sdk", url: calls[0]!.url, title: "Fetched documentation",
+    retrievedAt: NOW, excerpt: "session & tools 中文" });
+  assert.match(versionScope, /Pi latest/);
+  assert.match(versionScope, /外部资料/);
   assert.match(result.gaps.join(" "), /仅覆盖 Pi/);
   assert.equal(JSON.stringify(calls).includes("Pi SDK 会话和工具"), false);
 });

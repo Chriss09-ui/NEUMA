@@ -11,10 +11,10 @@ import { tmpdir } from "node:os";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { CollaborationService } from "../../src/collaboration/groups.mjs";
 import { MainAgent } from "../../src/main/main-agent.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
-import type { NeumaPiSession } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 
 const PRIVATE_MEMORY = "FIXTURE_PRIVATE_MEMORY_DO_NOT_SHARE";
 const PRIVATE_MATERIAL = "FIXTURE_PRIVATE_MATERIAL_DO_NOT_SHARE";
@@ -25,7 +25,7 @@ const FILE_CAPABILITIES = ["conversation", "list_workspace_files", "read_workspa
   .map((id) => ({ id, status: "available", reason: "仅处理用户文本并读写自己的授权工作目录" }));
 
 function buildSessions() {
-  return async ({ customTools }: PiSessionOptions) => {
+  return async ({ customTools }: ExecutionOptions) => {
     const tools = fixtureTools(customTools);
     return { messages: [], subscribe() { return () => {}; },
       async prompt(value: string) {
@@ -76,9 +76,9 @@ function toolReply(body: FixtureChatRequest, name: string, occurrence = 0) {
   return JSON.parse(textOf(reply.content));
 }
 
-test("真实 Pi 与本机模拟模型跑通主 Agent 派群、认领、文件分享和整合，私人资料保持隔离", { timeout: 30_000 }, async (t) => {
+test("NEUMA 运行时 与本机模拟模型跑通主 Agent 派群、认领、文件分享和整合，私人资料保持隔离", { timeout: 30_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-groups-sdk-"));
-  const dataDir = join(root, "data"), requests: GroupRequest[] = [], toolCalls: {role:string;memberId:string|undefined;name:string;args:unknown}[] = [], errors: unknown[] = [], sessions: { session: NeumaPiSession; cwd: string; tools: string[]; disposed: boolean; }[] = [];
+  const dataDir = join(root, "data"), requests: GroupRequest[] = [], toolCalls: {role:string;memberId:string|undefined;name:string;args:unknown}[] = [], errors: unknown[] = [], sessions: { session: RuntimeSession; cwd: string; tools: string[]; disposed: boolean; }[] = [];
   let agents: PrototypeAgents, collaboration: CollaborationService, main: MainAgent, groupId: string;
   const model = createServer(async (request, response) => {
     try {
@@ -231,8 +231,8 @@ test("真实 Pi 与本机模拟模型跑通主 Agent 派群、认领、文件分
   await agents.setMemory("a", PRIVATE_MEMORY);
   await writeFile(join(await agents.workspace("a"), "private-user.txt"), PRIVATE_FILE);
   await agents.uploadAttachment("a", { name: "private-material.txt", mimeType: "text/plain", source: Readable.from([Buffer.from(PRIVATE_MATERIAL)]) });
-  const realSessions = async (options: PiSessionOptions) => {
-    const session = await createPiSession(options), record = { session, cwd: options.cwd, tools: options.customTools!.map((tool) => tool.name), disposed: false };
+  const realSessions = async (options: ExecutionOptions) => {
+    const session = await createExecutionSession(options), record = { session, cwd: options.cwd, tools: options.customTools!.map((tool) => tool.name), disposed: false };
     const dispose = session.dispose.bind(session);
     session.dispose = () => { record.disposed = true; dispose(); }; sessions.push(record); return session;
   };
@@ -295,7 +295,7 @@ test("真实 Pi 与本机模拟模型跑通主 Agent 派群、认领、文件分
   const continuous = (await collaboration.getGroup(groupId)).tasks.filter((task) => task.conversationId === greeting.task!.id);
   assert.equal(continuous.length, 3); assert.equal(new Set(continuous.map((task) => task.id)).size, 3);
   assert.deepEqual(continuous.map((task) => task.status), ["completed", "completed", "completed"]);
-  assert.deepEqual(continuous[0], originalGreeting, "真实 SDK 连续执行不能重新打开或改写前一轮终态");
+  assert.deepEqual(continuous[0], originalGreeting, "群组连续对话不能重新打开或改写前一轮终态");
   assert.equal(continuous[1]!.id, second.task!.id); assert.equal(continuous[2]!.id, third.task!.id);
   assert.equal(continuous[2]!.result, "我接着说：你分享具体资料后，我会依据那些资料给你可核对的答复。");
   const conversationRequests = requests.filter((request) => request.payload.conversationId === greeting.task!.id);
@@ -366,7 +366,7 @@ test("真实 Pi 与本机模拟模型跑通主 Agent 派群、认领、文件分
   assert.deepEqual<typeof errors>(errors, []);
 });
 
-test("真实 Pi 协议将公开接话交给被请求成员，只读回应并限制接力，普通提及和后台分工不唤起", { timeout: 30_000 }, async (t) => {
+test("NEUMA 运行时 协议将公开接话交给被请求成员，只读回应并限制接力，普通提及和后台分工不唤起", { timeout: 30_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-group-public-reply-sdk-"));
   const dataDir = join(root, "data"), requests: GroupRequest[] = [], errors: unknown[] = [], sessions: { tools: string[]; disposed: boolean; }[] = [];
   const scenarios: { reference:string;confirmation:string;chain:string;failure:string;declined:string;delivery:string;waiting:string;[key:string]:string } = {
@@ -469,8 +469,8 @@ test("真实 Pi 协议将公开接话交给被请求成员，只读回应并限�
   await agents.setMemory("b", PRIVATE_MEMORY);
   await writeFile(join(await agents.workspace("b"), "private-user.txt"), PRIVATE_FILE);
   await agents.uploadAttachment("b", { name: "private-material.txt", mimeType: "text/plain", source: Readable.from([Buffer.from(PRIVATE_MATERIAL)]) });
-  agents.sessionFactory = async (options: PiSessionOptions) => {
-    const session = await createPiSession(options), record = { tools: options.customTools!.map((tool) => tool.name), disposed: false };
+  agents.sessionFactory = async (options: ExecutionOptions) => {
+    const session = await createExecutionSession(options), record = { tools: options.customTools!.map((tool) => tool.name), disposed: false };
     const dispose = session.dispose.bind(session); session.dispose = () => { record.disposed = true; dispose(); }; sessions.push(record); return session;
   };
   collaboration = new CollaborationService({ dataDir, agents }); await collaboration.ready;

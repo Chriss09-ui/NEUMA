@@ -5,12 +5,10 @@ const wireResult:(...args:Parameters<typeof fidelityResult>)=>WireFidelityValue=
 import { failureFields } from "../helpers/failure-fields.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findPackageJSON } from "node:module";
-import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { validateToolArguments } from "../../src/runtime/tool-dispatch.mjs";
 import { diagnoseRequirementFidelitySubmission, verifyRequirementFidelity } from "../../src/architecture/requirement-fidelity.mjs";
 import { fidelityResult } from "../helpers/fidelity.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 
 function context() {
   return { fidelityContextVersion: "full-v2", requirements: [{ id: "input", text: "输入允许原业务范围内的全部字符。" }],
@@ -20,18 +18,14 @@ function context() {
 }
 const payload = (current: unknown) => ({ ...objectFields(current), contextHash: diagnoseRequirementFidelitySubmission(current, {}).contextHash });
 const formal = ({ modelCalls: _calls, fidelityDiagnostic: _diagnostic, contextVersion: _version, ...value }:Awaited<ReturnType<typeof verifyRequirementFidelity>>) => value;
-const invoke = (current: { fidelityContextVersion: string; requirements: { id: string; text: string; }[]; draft: { accepted: string; }; confirmedRequirementContext: null; candidate: { instructions: string; }; runtimeCapabilities: { version: number; }; deferredVerifications: { issues: { stage: string; stageDecision: { status: string; reason: string; }; }[]; }; }, inspect:(payload:unknown,options:PiSessionOptions)=>unknown|Promise<unknown>) => verifyRequirementFidelity({ context: current, config: {}, cwd: "/tmp", dataDir: "/tmp",
+const invoke = (current: { fidelityContextVersion: string; requirements: { id: string; text: string; }[]; draft: { accepted: string; }; confirmedRequirementContext: null; candidate: { instructions: string; }; runtimeCapabilities: { version: number; }; deferredVerifications: { issues: { stage: string; stageDecision: { status: string; reason: string; }; }[]; }; }, inspect:(payload:unknown,options:ExecutionOptions)=>unknown|Promise<unknown>) => verifyRequirementFidelity({ context: current, config: {}, cwd: "/tmp", dataDir: "/tmp",
   sessionFactory: async (options) => ({ modelCallAccounting: true, dispose() {}, async prompt(text) {
     await options.onModelCall!(); await inspect(JSON.parse(text), options);
   } }) });
 
-test("full-v2的ID短行通过实际SDK校验，只保存明确选择的位置为canonical证据", async () => {
-  const manifestPath = findPackageJSON("@earendil-works/pi-ai", import.meta.resolve("@earendil-works/pi-coding-agent"));
-  const manifest = JSON.parse(await readFile(manifestPath!, "utf8"));
-  const validationPath = manifest.exports["./utils/*"].import.replace("*", "validation");
-  const { validateToolArguments } = await import(new URL(validationPath, pathToFileURL(manifestPath!)).href);
+test("full-v2的ID短行通过运行时参数校验，只保存明确选择的位置为canonical证据", async () => {
   const current = context(), before = structuredClone(current);
-  const result = await invoke(current, async (message: unknown, options: PiSessionOptions) => {
+  const result = await invoke(current, async (message: unknown, options: ExecutionOptions) => {
     const tool = fixtureToolAt(options.customTools!,0), value = wireResult(message, "narrowed"), untouched = structuredClone(value);
     assert.equal(options.reasoningMode, "off"); assert.equal(options.maxOutputTokens, 8192);
     assert.deepEqual(options.customTools!.map(({ name }) => name), ["submit_requirement_fidelity", "read_model_context", "read_architecture_file"]);
@@ -41,7 +35,7 @@ test("full-v2的ID短行通过实际SDK校验，只保存明确选择的位置�
     assert.match(options.systemPrompt!, /不继承主设计者或主评审者的pass/u);
     assert.doesNotMatch(options.systemPrompt!, /已知不成立的验收约束判narrowed/u);
     assert.deepEqual(await callFixture(options.rawInputValidators![tool!.name]!,undefined,[{ args: value, toolCallId: "wire" }]), { valid: true });
-    const actual = validateToolArguments(tool, { name: tool!.name, arguments: value });
+    const actual = validateToolArguments(tool, value);
     await tool!.execute("wire", actual); assert.deepEqual(value, untouched);
   });
   assert.equal(result.contextVersion, "full-v2"); assert.equal(result.fidelityDiagnostic.contextVersion, "full-v2");
@@ -54,7 +48,7 @@ test("full-v2的ID短行通过实际SDK校验，只保存明确选择的位置�
 
 test("长原需求可按整条位置提交，显式摘录的数值类型与边界仍核对", async () => {
   const current = context(); current.requirements[0]!.text = "甲".repeat(1100) + "原业务全部内容必须完整交付。";
-  const result = await invoke(current, async (message: unknown, options: PiSessionOptions) => {
+  const result = await invoke(current, async (message: unknown, options: ExecutionOptions) => {
     const tool = fixtureToolAt(options.customTools!,0), value = wireResult(message, "narrowed");
     assert.equal(diagnoseRequirementFidelitySubmission(current, value).valid, true);
     value.restrictions[0]!.claimRef = { ...value.restrictions[0]!.claimRef!, offset: 1100, length: 8 };

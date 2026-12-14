@@ -1,5 +1,5 @@
 import { fixtureTools, callFixture, listeningAddress, recordArray } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions, NeumaTool } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions, NeumaTool } from "../../src/runtime/execution-port.mjs";
 import { fixtureChatRequest, type FixtureChatRequest } from "../helpers/http-model.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { failureFields } from "../helpers/failure-fields.mjs";
@@ -10,7 +10,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DevelopmentController } from "../../src/development/development.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { developmentArchitecture, developmentPlan } from "../helpers/development.mjs";
 import { LEGACY_PLAN_SCHEMA, validatePlan } from "../../src/development/development-contract.mjs";
 import { ensureDevelopmentPolicy, noteDevelopmentRejection, sealDevelopmentPolicy, readDevelopmentPolicy } from "../../src/development/development-policy.mjs";
@@ -21,7 +21,7 @@ const textOf = (value: unknown) => typeof value === "string" ? value : recordArr
 
 async function fixture(t: test.TestContext, reply: (body: FixtureChatRequest, count: number) => unknown, { extraTools = [], repeatedCallId = false, turns = 12, boundedWorkload = false, failAt, planning = false }: {extraTools?: NeumaTool[];repeatedCallId?:boolean;turns?:number;boundedWorkload?:boolean;failAt?:number;planning?:boolean} = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-development-tool-inputs-")), requests: FixtureChatRequest[] = [], executed: unknown[] = [];
-  let serverError: unknown; const capture: {current?: PiSessionOptions} = {};
+  let serverError: unknown; const capture: {current?: ExecutionOptions} = {};
   const server = createServer(async (request, response) => {
     try {
       const chunks = []; for await (const chunk of request) chunks.push(chunk);
@@ -45,7 +45,7 @@ async function fixture(t: test.TestContext, reply: (body: FixtureChatRequest, co
   const controller = Reflect.construct(DevelopmentController, [{ cwd: root, dataDir: join(root, "data"),
     config: { llmConfigured: true, chatUrl: `http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions`, model: "local-model", apiKey: "local-only" },
     store: { save: async (value: object) => ({ ...value, revision: Number(objectFields(value).revision) + 1 }) },
-    sessionFactory: async (options: PiSessionOptions) => { capture.current = options; const session = await createPiSession(options); session.setAutoRetryEnabled(false); return session; } }]);
+    sessionFactory: async (options: ExecutionOptions) => { capture.current = options; const session = await createExecutionSession(options); session.setAutoRetryEnabled(false); return session; } }]);
   assert.ok(controller instanceof DevelopmentController);
   const ctx = { record, signal: new AbortController().signal, writes: Promise.resolve(), handles: new Set() };
   callFixture(controller.active.set, controller.active, [record.agentId, ctx]); await controller.workspace.create(record.agentId, record.id);
@@ -129,7 +129,7 @@ test("明确授权的续测保留五次内容回执，下一次内容退回仍�
   assert.equal(f.requests.length, 1);
 });
 
-test("研发真实Pi原始参数不被强转，下一请求包含具体字段诊断，修正后正常提交", async (t) => {
+test("研发NEUMA 运行时原始参数不被强转，下一请求包含具体字段诊断，修正后正常提交", async (t) => {
   const f = await fixture(t, (body, count: unknown) => {
     if (count === 1) return [{ name: "change_input", args: { value: 7 } }];
     if (count === 2) {

@@ -1,14 +1,13 @@
 interface NativeEntry { id?: string; parentId?: string; message?: { role?: string; content?: { type?: string; text?: string; arguments?: unknown }[]; stopReason?: string; toolCallId?: string; isError?: boolean; [key: string]: unknown }; [key: string]: unknown }
 import { callFixture, fixtureToolAt } from "../helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
-import * as sdk from "@earendil-works/pi-coding-agent";
 import { designHash, requirementItems } from "../../src/architecture/architecture-contract.mjs";
 import { createPlatformSnapshot, platformEvidence } from "../../src/architecture/platform-contract.mjs";
 import { runtimeCapabilityContract } from "../../src/runtime/runtime-capability-contract.mjs";
@@ -18,7 +17,7 @@ import { createArchitectureFidelityProgress } from "../../src/architecture/archi
 import { diagnoseRequirementFidelitySubmission, verifyRequirementFidelity } from "../../src/architecture/requirement-fidelity.mjs";
 import { readArchitectureRejectedFidelityReference } from "../../src/architecture/architecture-fidelity-rejected-reference.mjs";
 import { ACCEPTANCE_ADAPTER_GUIDE } from "../../src/verification/acceptance-contract.mjs";
-import { piSessionManager } from "../../src/runtime/pi-session-state.mjs";
+import { openExecutionHistory } from "../../src/runtime/execution-history.mjs";
 import { architectureRecordFidelityContext } from "../../src/architecture/architecture-fidelity-context.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { fidelityResult } from "../helpers/fidelity.mjs";
@@ -54,22 +53,23 @@ async function fixture(t: test.TestContext, contextVersion: string | undefined =
   } });
   const feedback = diagnoseRequirementFidelitySubmission(context, invalid, legacySchemaHash ? { schemaHash: legacySchemaHash } : {}), { contextHash, schemaHash, ...receipt } = feedback;
   Reflect.deleteProperty(receipt, "referenceHints"); // Older genuine diagnostics need no new explanatory hints.
-  const native = await piSessionManager(sdk, { cwd, storage: { directory, binding: { version: 1, role: "requirement-fidelity", agentId: record.agentId,
+  const binding = { version: 1, role: "requirement-fidelity", agentId: record.agentId,
     candidateHash, parentBindingHash: record.mainReviewCheckpoint!.bindingHash, reviewHash: record.mainReviewCheckpoint!.reviewHash, contextHash, schemaHash,
-    ...(contextVersion ? { contextVersion } : {}) } } });
-  callFixture(native.manager.appendMessage, native.manager, [{ role: "system", content: "Synthetic SDK system context", timestamp: 0 }]);
-  callFixture(native.manager.appendMessage, native.manager, [{ role: "user", content: [{ type: "text", text: JSON.stringify(user) }], timestamp: 1 }]);
-  callFixture(native.manager.appendMessage, native.manager, [{ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "rejected_call", name: toolName, arguments: invalid }], timestamp: 2 }]);
-  callFixture(native.manager.appendMessage, native.manager, [{ role: "toolResult", toolName, toolCallId: "rejected_call", isError: true,
+    ...(contextVersion ? { contextVersion } : {}) };
+  const native = await openExecutionHistory({ cwd, storage: { directory, binding } });
+  callFixture(native.appendMessage, native, [{ role: "system", content: "Synthetic SDK system context", timestamp: 0 }]);
+  callFixture(native.appendMessage, native, [{ role: "user", content: [{ type: "text", text: JSON.stringify(user) }], timestamp: 1 }]);
+  callFixture(native.appendMessage, native, [{ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "rejected_call", name: toolName, arguments: invalid }], timestamp: 2 }]);
+  callFixture(native.appendMessage, native, [{ role: "toolResult", toolName, toolCallId: "rejected_call", isError: true,
     content: [{ type: "text", text: "范围复核提交未通过当前校验：" + JSON.stringify(receipt) }], timestamp: 3 }]);
-  const state = { ...(contextVersion ? { contextVersion } : {}), contextHash, schemaHash, sessionFile: basename(native.manager.getSessionFile()!), sessionBindingHash: native.bindingHash, calls: 1,
+  const state = { ...(contextVersion ? { contextVersion } : {}), contextHash, schemaHash, sessionFile: basename(native.file!), sessionBindingHash: native.bindingHash, calls: 1,
     diagnostic: { schemaVersion: 1, ...(contextVersion ? { contextVersion } : {}), contextHash, modelCalls: 1, submissionAttempts: 1, schemaRejections: 0, semanticRejections: 1,
       stopReason: "submission_rejected", resultAvailable: false, lastSubmission: receipt } };
   const withProgress = Object.assign(record, { requirementFidelityProgress: createArchitectureFidelityProgress(record, state, 12) });
-  const file = native.manager.getSessionFile()!;
+  const file = native.file!;
   const entries = async (): Promise<NativeEntry[]> => (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(String(line)));
   const mutate = async (change: (arg0: NativeEntry[]) => void) => { const values = await entries(); change(values); await writeFile(file!, values.map((entry) => JSON.stringify(entry)).join("\n") + "\n"); };
-  return { cwd, directory, file, record: withProgress, evidenceContext, valid, invalid, feedback, native, state, mutate,
+  return { cwd, directory, file, binding, record: withProgress, evidenceContext, valid, invalid, feedback, native, state, mutate,
     read: (r = withProgress, e = evidenceContext, options = {}) => readArchitectureRejectedFidelityReference(r, e, { cwd, directory, ...options }) };
 }
 
@@ -90,12 +90,12 @@ test("预算耗尽的真实被拒参数只读返回为不可信参考，原文�
 });
 
 test("后续唯一的本地零用量预算拒绝不抹掉真实拒稿，任意真实后续结果均不能沿用旧稿", async (t) => {
-  const f = await fixture(t); callFixture(f.native.manager.appendMessage, f.native.manager, [blocked()]);
+  const f = await fixture(t); callFixture(f.native.appendMessage, f.native, [blocked()]);
   assert.ok(await f.read());
   for (const message of [{ ...blocked(), errorMessage: "some-other-failure" }, { ...blocked(), usage: { ...blocked().usage, output: 1 } },
     { role: "assistant", stopReason: "length", content: [], timestamp: 5 },
     { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "another normal output" }], timestamp: 5 }]) {
-    const file = await readFile(f.file); const manager = sdk.SessionManager.open(f.file!, f.directory);
+    const file = await readFile(f.file); const manager = await openExecutionHistory({ cwd: f.cwd, storage: { file: basename(f.file), directory: f.directory, binding: f.binding } });
     callFixture(manager.appendMessage, manager, [message]); assert.equal(await f.read(), null); await writeFile(f.file!, file);
   }
 });

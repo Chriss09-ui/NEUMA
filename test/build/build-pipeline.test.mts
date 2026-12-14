@@ -108,7 +108,7 @@ test("缺少worker使新构建失败且不能继续使用旧代次，历史归�
 });
 
 
-test("自有共享声明仍严格检查，不受SDK声明过渡例外影响", async (t) => {
+test("自有共享声明严格检查并拒绝未知类型", async (t) => {
   const root = await fixture(t);
   await mkdir(join(root, "src/contracts"), { recursive: true });
   await writeFile(join(root, "src/contracts/invalid.d.mts"), "export type Invalid = MissingOwnType;\n");
@@ -121,7 +121,7 @@ test("完成迁移后拒绝自有JS回流及放松编译配置", async (t) => {
   await assert.rejects(checkTypes(root), /自有 JavaScript 源码未迁移/);
   await rm(join(root, "src/untyped.mjs"));
   const path = join(root, "tsconfig.node.json"), config = JSON.parse(await readFile(path, "utf8"));
-  for (const option of ["allowJs", "noCheck"]) {
+  for (const option of ["allowJs", "noCheck", "skipLibCheck"]) {
     const changed = { ...config, compilerOptions: { ...config.compilerOptions, [option]: true } };
     await writeFile(path, JSON.stringify(changed));
     await assert.rejects(checkTypes(root), /禁止 allowJs\/noCheck/);

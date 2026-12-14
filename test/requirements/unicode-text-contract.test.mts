@@ -1,8 +1,8 @@
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 
-import type { SessionMessage } from "../../src/runtime/pi-port.mjs";
+import type { SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { fixtureTools } from "../helpers/m7-test-boundaries.mjs";
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Ajv } from "ajv";
@@ -150,7 +150,7 @@ test("架构委派和模块正式提交按各自公开Unicode边界完成交接"
   const assignment = { question: astral(2000), boundary: astral(2000), benefit: astral(2000) };
   const module = { proposal: astral(8000), interfaces: astral(4000), tradeoffs: astral(4000), evidenceIds: [], unknowns: [astral(2000)] };
   const roles: (("specialist") | ("designer") | ("reviewer"))[] = [];
-  const sessionFactory = async (options: PiSessionOptions) => {
+  const sessionFactory = async (options: ExecutionOptions) => {
     const tools = fixtureTools(options.customTools);
     const execute = async (name: string, value: unknown) => {
       const validate = ajv.compile(tools[name]!.parameters);

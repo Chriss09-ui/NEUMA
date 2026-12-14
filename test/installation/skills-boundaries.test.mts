@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SkillManager } from "../../src/skills/skill-manager.mjs";
-import { createPiSession } from "../../src/runtime/pi-runtime.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import type { PathLike } from "fs";
 
 function document(name: string, body = "Original instructions.") {
@@ -279,19 +279,28 @@ test("外部修改后拒绝旧编辑版本，删除预览后新增的子技能�
   assert.deepEqual(await manager.listTrash(), []);
 });
 
-test("独立技能管理的磁盘资源不会进入真实 Pi 工作会话资源或指令", async (t) => {
+test("独立技能管理的磁盘资源不会进入工作会话的实际模型请求", async (t) => {
   const { root, home, dataDir, manager } = await fixture(t);
   const marker = "MANAGER_ONLY_SKILL_INSTRUCTION";
   await writeSkill(join(home, ".agents/skills/managed"), "managed-skill", marker);
   await writeSkill(join(root, ".agents/skills/project"), "project-skill", marker);
   await writeSkill(join(dataDir, "pi/skills/runtime"), "runtime-skill", marker);
   assert.ok((await manager.list({ refresh: true })).skills.some((item) => item.name === "managed-skill"));
-  const session = await createPiSession({ cwd: root, dataDir, customTools: [], systemPrompt: "Controlled test instructions.",
-    config: { chatUrl: "http://127.0.0.1:65535/v1/chat/completions", model: "fixture-model", apiKey: "fixture-only" } });
+  const requests: string[] = [];
+  const session = await createExecutionSession({ cwd: root, dataDir, customTools: [], systemPrompt: "Controlled test instructions.",
+    config: { chatUrl: "http://127.0.0.1:65535/v1/chat/completions", model: "fixture-model", modelAuthType: "none",
+      async modelFetch(input, init) {
+        requests.push(await new Request(input, init).text());
+        const chunk = { id: "skill-check", object: "chat.completion.chunk", model: "fixture-model", created: 1,
+          choices: [{ index: 0, delta: { role: "assistant", content: "done" }, finish_reason: "stop" }] };
+        return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+      } } });
   t.after(() => session.dispose());
-  assert.deepEqual(session.resourceLoader.getSkills(), { skills: [], diagnostics: [] });
-  assert.equal(session.resourceLoader.getSystemPrompt(), "Controlled test instructions.");
-  assert.equal(session.resourceLoader.getSystemPrompt()!.includes(marker), false);
+  await session.prompt("检查技能边界");
+  assert.equal(session.getLastAssistantText?.(), "done");
+  assert.equal(requests.length, 1);
+  assert.match(requests[0]!, /Controlled test instructions/);
+  assert.doesNotMatch(requests[0]!, /MANAGER_ONLY_SKILL_INSTRUCTION|managed-skill|project-skill|runtime-skill/);
 });
 
 test("损坏的回收记录在读取字段前拒绝，原文件和源目录保持不变", async (t) => {

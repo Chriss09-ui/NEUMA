@@ -1,10 +1,10 @@
 import {fixtureToolAt} from "../helpers/m7-test-boundaries.mjs";
 import {objectFields} from "../../src/runtime/type-boundary.mjs";
-import type {SessionEvent,SessionMessage} from "../../src/runtime/pi-port.mjs";
+import type {SessionEvent,SessionMessage} from "../../src/runtime/execution-port.mjs";
 import type {ToolResult} from "../../src/contracts/tools.mjs";
-interface RoutingRecord {options:PiSessionOptions;disposed:boolean;aborted:boolean;compaction?:boolean;payload?:unknown;stopReason?:string;release?:()=>void}
+interface RoutingRecord {options:ExecutionOptions;disposed:boolean;aborted:boolean;compaction?:boolean;payload?:unknown;stopReason?:string;release?:()=>void}
 interface DriverInput {record:RoutingRecord;session:{messages:SessionMessage[]};submit:(value:unknown)=>Promise<ToolResult>;emit:(event:SessionEvent)=>void}
-import type { PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyRequirementInput } from "../../src/main/requirement-routing.mjs";
@@ -17,7 +17,7 @@ const requirement = { agentId: "draft-one", status: "needs_input", lastQuestion:
 
 function fixture(driver:(input:DriverInput)=>unknown|Promise<unknown>) {
   const records: RoutingRecord[] = [], progress: UnknownRecord[] = [];
-  const sessionFactory = async (options: PiSessionOptions) => {
+  const sessionFactory = async (options: ExecutionOptions) => {
     const record:RoutingRecord = { options, disposed: false, aborted: false };
     let listener:((event:SessionEvent)=>void)|null|undefined;
     const session = { messages: [] as SessionMessage[], subscribe(fn:(event:SessionEvent)=>void) { listener = fn; return () => { listener = null; }; },

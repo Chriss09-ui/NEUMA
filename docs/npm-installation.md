@@ -99,7 +99,9 @@ neuma --data-dir <同一目标目录>
 
 迁移持有两端数据锁，复制到目标同级临时目录，校验成功后整体 rename 发布；原文件保留，不初始化原 Store 或修改其运行状态。保留稳定 Agent ID、需求、记忆、已保存对话、研发代码、快照、预算和外部项目路径，会校验并重定位控制器管理的代码快照、正式规划和历史规划草稿。迁移沿用正式需求的 2 MiB 紧凑 UTF-8 JSON 上限和 Unicode 字符限制。目标启动后按现行控制器规则处理被中断的工作，不自动重放外部动作。
 
-模型配置、凭据文件和 SDK 临时数据不复制，需在新设置页重新配置。未保存的浏览器或内存内容不属于文件迁移。链接文件、坏元数据、快照摘要不一致或超过预算时拒绝迁移；失败清理临时目录，可修正问题后重试。
+模型配置和凭据文件不复制，需在新设置页重新配置。迁移会跳过数据目录中旧版 Pi 的临时目录 `pi/` 和 `agents/<id>/pi/`。已绑定任务的 JSONL 会话保存在各自的业务目录，恢复时仍核验原文件和绑定。Skill 管理继续识别用户目录下的 `.pi/agent/skills` 和项目中的 `.pi/skills`。
+
+未保存的浏览器或内存内容不属于文件迁移。链接文件、坏元数据、快照摘要不一致或超过预算时拒绝迁移。失败时清理临时目录，可修正问题后重试。
 
 默认迁移限制：总量 256 MiB、单文件 16 MiB、控制器 JSON 8 MiB、最多 20000 条目，按 64 KiB 分块复制。扩大限制需要先评估实际数据和迁移预算，不能通过跳过验证取得成功。
 
@@ -111,7 +113,9 @@ neuma --data-dir <同一目标目录>
 
 ## 5. 构建、测试与打包
 
-所有自有后端、前端、测试、安装与维护程序均以 TypeScript 维护并严格编译，关闭 `allowJs`，不使用 `noCheck`。Node `.mts`、浏览器 `.ts`、CLI `.cts` 分别发射成原 `.mjs`、`.js`、`.cjs` 路径；唯一自有 JavaScript 源码例外是薄的 `scripts/build.mjs`。原生辅助程序、Python 工作进程、Shell、HTML/CSS 和第三方资源保留对应格式。
+所有自有后端、前端、测试、安装与维护程序均以 TypeScript 维护并严格编译，关闭 `allowJs` 和 `skipLibCheck`，不使用 `noCheck`。Node `.mts`、浏览器 `.ts`、CLI `.cts` 分别发射成原 `.mjs`、`.js`、`.cjs` 路径。唯一自有 JavaScript 源码例外是薄的 `scripts/build.mjs`。原生辅助程序、Python 工作进程、Shell、HTML/CSS 和第三方资源保留对应格式。
+
+当前源码由 NEUMA 负责会话执行，生产依赖直接声明传输用的 `undici`、生成编辑补丁的 `diff` 和解析 Skill 的 `yaml`。[本机模型能力目录](../src/runtime/model-catalog.mts)保留了旧目录的来源和许可。`pi-local-catalog` 用于识别这批能力数据，加载时无需安装 Pi SDK。调整依赖后先更新 `package-lock.json`，再执行 `npm run package:prepare` 同步 `npm-shrinkwrap.json`。
 
 | 命令 | 验证或产物 |
 | --- | --- |
@@ -124,8 +128,8 @@ neuma --data-dir <同一目标目录>
 | `npm test` | 先构建，再执行全量回归，默认不启动外部浏览器 |
 | `npm run package:prepare` | 同步 shrinkwrap 并生成编译 stage |
 | `npm run package:pack` | 使用已准备的随包浏览器，构建安装包到 `dist/npm/` |
-| `npm run test:package:smoke` | 解包实际 `.tgz`，复用开发依赖，验证包内浏览器打开工作台 |
-| `npm run test:package:install` | 将实际 `.tgz` 安装到独立临时目录，验证包内浏览器打开工作台 |
+| `npm run test:package:smoke` | 解包实际 `.tgz`，复用仓库 `node_modules`，验证包内浏览器打开工作台 |
+| `npm run test:package:install` | 独立安装实际 `.tgz` 的生产依赖，核对发布锁与依赖树均无 Pi 包，用包内模块验证模拟模型的工具往返、Skill 解析及随包浏览器启动 |
 | `npm run release:preview:check` | 验证源码、编译产物、版本、发布标签、系统和处理器，Windows 还检查两份原生程序 |
 
 测试按领域放在 `test/` 子目录，由 [scripts/run-tests.mts](../scripts/run-tests.mts) 显式登记并递归发现。Node 测试文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止使用过期产物。
@@ -140,7 +144,7 @@ neuma --data-dir <同一目标目录>
 
 修改源码后按[开发验证要求](../AGENTS.md#验证)选择测试。试跑、读报告和排查失败见 [neuma-e2e 自测技能](../.agents/skills/neuma-e2e/SKILL.md)。
 
-安装依赖后，在源码目录运行以下命令。默认旅程使用回环 HTTP 模型、真实 Pi、需求预审、架构和研发控制器，在激活前和上线后用真实浏览器检查页面。启动器等待 `/api/health` 就绪。NEUMA 和假模型各自监听系统分配的本机端口，结束时关闭浏览器、服务并删除临时业务目录。
+安装依赖后，在源码目录运行以下命令。默认旅程用回环 HTTP 模型驱动 NEUMA 会话、需求预审、架构和研发控制器，在激活前和上线后用真实浏览器检查页面。启动器等待 `/api/health` 就绪。NEUMA 和假模型各自监听系统分配的本机端口，结束时关闭浏览器、服务并删除临时业务目录。
 
 ```sh
 npm run e2e:journey
@@ -180,15 +184,15 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 
 **脱敏。** v1 样本包含名称、UTC 录制日期、协议配置、用户话术、页面检查、预期停点和有序交互。请求正文转成匹配摘要，响应只保存状态、内容类型以及脱敏的 JSON 或 SSE 事件。凭据字段、已知密钥、上游地址和本机路径经过递归处理。工具参数和文本增量会拼回逻辑内容检查，避免一个值分散在多个事件里。发布文件前再检查完整序列化内容，发现敏感值会终止写入。话术、业务文本、生成的页面源码仍构成样本内容，分享时应选用可公开的业务示例。PNG 和诊断报告属于本次运行的本机证据。
 
-**回放。** `--replay` 直接使用样本内的场景。也可把 `"replaySample": "my-run.sample.json"` 加入有相同话术和页面断言的场景文件，运行 `npm run e2e:journey -- --scenario /tmp/my-journey.json`。相对样本路径以场景文件所在目录为准。回放只使用回环模型服务。Pi、控制器、候选验收和桌面页面在新目录实际运行，重新产生交付编号与画面证据。
+**回放。** `--replay` 直接使用样本内的场景。也可把 `"replaySample": "my-run.sample.json"` 加入有相同话术和页面断言的场景文件，运行 `npm run e2e:journey -- --scenario /tmp/my-journey.json`。相对样本路径以场景文件所在目录为准。回放只使用回环模型服务。NEUMA 会话、控制器、候选验收和桌面页面在新目录实际运行，重新产生交付编号与画面证据。
 
-请求签名覆盖接口、消息、工具定义和参数。运行时引用按本次编号和路径匹配，包括候选助手系统提示中的临时工作目录。用户话术仍逐字核对。请求错序、额外调用或正常停点仍有未消费条目时，报告给出交互序号、期望与实际摘要。意外提前停止时保留实际原因和消费数量。
+请求签名覆盖接口、消息、工具定义和参数。运行时引用按本次编号和路径匹配，兼容旧录制样本的临时工作目录。自研运行时不再将工作目录附加到系统提示。用户话术仍逐字核对。请求错序、额外调用或正常停点仍有未消费条目时，报告给出交互序号、期望与实际摘要。意外提前停止时保留实际原因和消费数量。
 
-仓库中的两份样本由本地模型上游经真实录制器生成。`pass` 核对画面变化和浏览器错误。`blocked` 在填写备注后检查 `#plot` 隐藏，候选仍显示该图形时退出码为 1，报告指向候选失败截图。样本和旅程工具随源码提供。[样本格式](../test/journey/cassette.mts) · [场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
+仓库中的两份样本于 2026-12-14 用临时工作台和本地模拟模型重新录制，保留原场景、模型响应和预期停点。`pass` 核对画面变化和浏览器错误。`blocked` 在填写备注后检查 `#plot` 隐藏，候选仍显示该图形时退出码为 1，报告指向候选失败截图。样本和旅程工具随源码提供。[样本格式](../test/journey/cassette.mts) · [场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
 
 源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发续测](node-flow-and-fields.md#研发续测)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
 
-发布包包含白名单中的编译后程序、前端与运行资源、Chrome Headless Shell 及其许可文件、Windows 对应的隔离与项目管理程序、命令入口、必要发布检查、README 演示图和依赖清单。实际文件检查拒绝 TypeScript 源码、用户数据、凭据、会话、材料、测试、开发日志及捆绑的本机 `node_modules`。依赖通过 npm-shrinkwrap 锁定，保留 SDK 正常 ESM 布局。
+发布包包含白名单中的编译后程序、前端与运行资源、Chrome Headless Shell 及其许可文件、Windows 对应的隔离与项目管理程序、命令入口、必要发布检查、README 演示图和依赖清单。实际文件检查拒绝 TypeScript 源码、用户数据、凭据、会话、材料、测试、开发日志及捆绑的本机 `node_modules`。依赖通过 `npm-shrinkwrap.json` 锁定。
 
 Windows x64 维护者在 VS 2022 的 x64 开发者 PowerShell 内进行以下操作。使用 `Enter-VsDevShell` 时传入 `-Arch amd64`，构建脚本使用 `-Architecture x64`。请在独立源码副本中执行 `npm ci`，它会替换当前依赖目录。
 

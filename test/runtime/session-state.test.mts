@@ -1,6 +1,7 @@
-import { fixtureText } from "../helpers/m7-test-boundaries.mjs";
-import { callFixture } from "../helpers/m7-test-boundaries.mjs";
-import type { SessionMessage, PiSessionOptions } from "../../src/runtime/pi-port.mjs";
+import { fixtureDeferred, fixtureText } from "../helpers/m7-test-boundaries.mjs";
+import { InputError } from "../../src/requirements/core.mjs";
+import type { NeumaTool, AssistantSessionMessage } from "../../src/runtime/execution-port.mjs";
+import type { SessionMessage, ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 interface FixtureReply { content?: string; status?: number; tool?: { name: string; arguments: string }; usage?: unknown }
 import { recordArray } from "../helpers/m7-test-boundaries.mjs";
 import type { FixtureModelRequest } from "../helpers/m7-test-boundaries.mjs";
@@ -12,12 +13,12 @@ import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
-import { createPiSession, classifyModelFailure } from "../../src/runtime/pi-runtime.mjs";
-import { piSessionPolicy } from "../../src/runtime/pi-session-state.mjs";
-import type { NeumaPiSession } from "../../src/runtime/pi-port.mjs";
+import { createExecutionSession, classifyModelFailure } from "../../src/runtime/execution-runtime.mjs";
+import { dispatchTools } from "../../src/runtime/tool-dispatch.mjs";
+import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 
 async function fixture(t: test.TestContext, respond: (body: FixtureModelRequest, turn: number) => FixtureReply | Promise<FixtureReply> = () => ({ content: "完成" })) {
-  const root = await mkdtemp(join(tmpdir(), "neuma-pi-session-state-")), requests: FixtureModelRequest[] = [], sessions: ((NeumaPiSession))[] = [];
+  const root = await mkdtemp(join(tmpdir(), "neuma-session-state-")), requests: FixtureModelRequest[] = [], sessions: ((RuntimeSession))[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(String(Buffer.concat(chunks))); requests.push(body);
@@ -32,8 +33,8 @@ async function fixture(t: test.TestContext, respond: (body: FixtureModelRequest,
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   t.after(async () => { for (const session of sessions) session.dispose(); await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done())); await rm(root, { recursive: true, force: true }); });
   const config = { chatUrl: `http://127.0.0.1:${listeningAddress(server).port}/v1/chat/completions`, model: "fixture-model", apiKey: "private-key-fixture" };
-  const create = async (options: Partial<PiSessionOptions> = {}) => {
-    const session = await createPiSession({ config, cwd: root, dataDir: join(root, "data"), systemPrompt: "受控测试角色", customTools: [], ...options });
+  const create = async (options: Partial<ExecutionOptions> = {}) => {
+    const session = await createExecutionSession({ config, cwd: root, dataDir: join(root, "data"), systemPrompt: "受控测试角色", customTools: [], ...options });
     sessions.push(session); return session;
   };
   return { root, requests, create, config };
@@ -74,7 +75,7 @@ test("同任务恢复记录模型能力摘要的变更，保留原生历史与�
   assert.equal(charged, 2); assert.equal(requests.length, 2);
 });
 
-test("小上下文能力配置使用 SDK 实际余量，过小声明在请求前拒绝", async (t) => {
+test("小上下文能力配置使用运行时实际余量，过小声明在请求前拒绝", async (t) => {
   const { create, config, requests } = await fixture(t);
   const profile = { schemaVersion: 1, target: { chatUrl: config.chatUrl, model: config.model }, api: "openai-completions",
     contextWindow: 8192, maxOutputTokens: 1024, reasoning: false, input: ["text"], compat: { maxTokensField: "max_tokens" } };
@@ -84,14 +85,14 @@ test("小上下文能力配置使用 SDK 实际余量，过小声明在请求前
   for (const contextWindow of [8192, 16384]) {
     const session = await create({ config: { ...config, modelProfile: { ...profile, contextWindow } }, maxOutputTokens: 512 });
     await session.prompt("完成固定的本地测试");
-    const settings = session.settingsManager.getCompactionSettings(session.model);
+    const settings = session.compaction;
     assert.ok(settings.reserveTokens + settings.keepRecentTokens + 512 < contextWindow);
     assert.equal(objectFields(requests.at(-1)).max_tokens, 512);
   }
   assert.equal(requests.length, 2);
 });
 
-test("真实 Pi 会话保存、恢复完整历史，绑定只以摘要保存且文件保持私有", async (t) => {
+test("NEUMA 会话保存、恢复完整历史，绑定只以摘要保存且文件保持私有", async (t) => {
   const { root, requests, create } = await fixture(t);
   const storage = { directory: join(root, "private-sessions"), binding: { run: "run-1", role: "developer", subject: "binding-private-fixture" } };
   const session = await create({ sessionStorage: storage });
@@ -166,7 +167,7 @@ test("创建后尚未开始首轮就取消，已经登记的原生会话引用�
   assert.equal(requests.length, 1);
 });
 
-test("预算在原生模型请求前扣除，工具续轮和压缩均计入，拒绝后不网络重试", async (t) => {
+test("多轮对话和压缩均在模型请求前扣除预算，拒绝后不发起网络重试", async (t) => {
   const charged: ({ "purpose": (string | undefined); "retryAttempt": (unknown); "sent": (number); })[] = [], { requests, create } = await fixture(t);
   let denyCompaction = false;
   const stop = new Error("connection failure must never trigger retry for a denied business budget");
@@ -176,9 +177,9 @@ test("预算在原生模型请求前扣除，工具续轮和压缩均计入，�
   } });
   await session.prompt("首轮任务" + "x".repeat(2000));
   await session.prompt("第二轮任务" + "x".repeat(2000));
-  session.settingsManager.applyOverrides({ compaction: { enabled: true, reserveTokens: 8192, keepRecentTokens: 20 } });
+  session.configureCompaction({ reserveTokens: 8192, keepRecentTokens: 20 });
   const result = await session.compact();
-  assert.match(result.summary, /完成/);
+  assert.ok(result); assert.match(result.summary, /完成/);
   assert.deepEqual(charged.map((item) => item.purpose), ["agent", "agent", "compaction"]);
   assert.deepEqual(charged.map((item) => item.sent), [0, 1, 2]);
   await session.prompt("压缩后继续的工作" + "x".repeat(2000));
@@ -190,7 +191,7 @@ test("预算在原生模型请求前扣除，工具续轮和压缩均计入，�
   const before = requests.length;
   await assert.rejects(denied.prompt("预算已耗尽"), (error) => error === stop);
   assert.equal(requests.length, before);
-  assert.equal(denied.settingsManager.getRetryEnabled(), false);
+  assert.equal(denied.autoRetryEnabled, false);
   await assert.rejects(denied.prompt("不能靠再问重置预算"), (error) => error === stop);
   assert.equal(requests.length, before);
 });
@@ -201,7 +202,7 @@ test("本地拒发保留原异常，事件不归接口故障，公开诊断不�
     privateField: "fixture-private-credential-must-not-leak" });
   let calls = 0;
   const session = await create({ onModelCall: async () => { calls++; throw stop; } });
-  session.subscribe(event => { if (event.type === "message_end" && event.message.role === "assistant") events.push(event.message); });
+  session.subscribe(event => { if (event.type === "message_end" && event.message?.role === "assistant") events.push(event.message); });
   assert.equal(session.modelRequestRejection, undefined);
   await assert.rejects(session.prompt("受控拒发"), error => error === stop);
   assert.equal(requests.length, 0); assert.equal(calls, 1);
@@ -211,7 +212,7 @@ test("本地拒发保留原异常，事件不归接口故障，公开诊断不�
   const copy = objectFields(session.modelRequestRejection); copy.causeReason = "not-real";
   assert.equal(objectFields(session.modelRequestRejection).causeReason, "request_limit");
   assert.doesNotMatch(JSON.stringify({ events, rejection: session.modelRequestRejection }), /fixture-private-credential|privateField/u);
-  assert.equal(session.settingsManager.getRetryEnabled(), false);
+  assert.equal(session.autoRetryEnabled, false);
   await assert.rejects(session.prompt("不能再次发出"), error => error === stop);
   assert.equal(calls, 1); assert.equal(requests.length, 0);
 });
@@ -241,7 +242,7 @@ test("分裂轮压缩的前一摘要重试结束后，后一独立摘要重新�
   const session = await create({ onModelCall: async (event) => { const { purpose, retryAttempt } = event!; return calls.push({ purpose, retryAttempt }); } });
   await session.prompt("旧轮任务" + "x".repeat(2000));
   await session.prompt("当前任务" + "x".repeat(2000));
-  session.settingsManager.applyOverrides({ compaction: { enabled: true, reserveTokens: 8192, keepRecentTokens: 20 } });
+  session.configureCompaction({ reserveTokens: 8192, keepRecentTokens: 20 });
   await session.compact();
   assert.equal(requests.length, 5, "两次普通请求和两次摘要，首个摘要另有一次网络重试");
   assert.deepEqual(calls, [{ purpose: "agent", retryAttempt: 0 }, { purpose: "agent", retryAttempt: 0 },
@@ -259,26 +260,29 @@ test("压缩只剩一个模型回合时，前一摘要的成功重试不能让�
    } });
   await session.prompt("旧轮任务" + "x".repeat(2000));
   await session.prompt("当前任务" + "x".repeat(2000));
-  session.settingsManager.applyOverrides({ compaction: { enabled: true, reserveTokens: 8192, keepRecentTokens: 20 } });
+  session.configureCompaction({ reserveTokens: 8192, keepRecentTokens: 20 });
   await assert.rejects(session.compact(), (error) => error === stop);
   assert.equal(requests.length, 4, "只发送首个摘要及其网络重试，第二摘要在发送前被预算拒绝");
   assert.deepEqual(calls.slice(-3), [{ purpose: "compaction", retryAttempt: 0 }, { purpose: "compaction", retryAttempt: 1 },
     { purpose: "compaction", retryAttempt: 0 }]);
-  assert.equal(session.settingsManager.getRetryEnabled(), false);
+  assert.equal(session.autoRetryEnabled, false);
 });
 
 test("参数解析前后只记录类型，结构拒绝反馈不再重传整份参数", async (t) => {
+  const submitted: unknown[] = [];
   const diagnostics: ((unknown))[] = [], rejected: ({ "toolName": (unknown); "casesType": ("string" | "number" | "bigint" | "boolean" | "symbol" | "undefined" | "object" | "function"); })[] = [], charged: ((unknown))[] = [];
-  const { requests, create } = await fixture(t, (_body: unknown, count: number) => ({ tool: { name: "submit_plan", arguments: count === 1
+  const { requests, create } = await fixture(t, (_body, count) => count > 2 ? { content: "结束" } : ({ tool: { name: "submit_plan", arguments: count === 1
     ? JSON.stringify({ cases: "[1,private-value-fixture", private_dynamic_field: "do-not-echo-fixture" })
     : '{"cases":[1,2]' }, usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 } }));
   const session = await create({ onModelCall: async (event) => { const { purpose } = event!; return charged.push(purpose); }, onToolDiagnostic: (entry: unknown) => diagnostics.push(entry),
     toolErrorResult: ({ toolName, args }) => { rejected.push({ toolName, casesType: typeof objectFields(args).cases });
       return { content: [{ type: "text", text: "plan.cases [type]：请填写数组。" }], details: { reason: "type" } }; },
     customTools: [{ name: "submit_plan", label: "提交", description: "提交计划", parameters: { type: "object", properties: { cases: { type: "array", items: { type: "integer" } } }, required: ["cases"], additionalProperties: false },
-      async execute(_id: unknown, args: unknown) : Promise<import("../../src/contracts/tools.mjs").ToolResult> { assert.deepEqual(args, { cases: [1, 2] }); return { content: [{ type: "text", text: "已保存" }], details: {}, terminate: true }; } }] });
+      async execute(_id, args) { submitted.push(args); return { content: [{ type: "text", text: "已保存" }], details: {}, terminate: true }; } }] });
   await session.prompt("提交测试材料");
   assert.equal(requests.length, 2);
+  assert.deepEqual(submitted, [{ cases: [1, 2] }]);
+  assert.deepEqual(session.messages.filter(m => m.role === "toolResult").map(m => m.isError), [true, false]);
   const feedback = recordArray(objectFields(requests[1]).messages).find((message) => message.role === "tool")!.content;
   assert.match(fixtureText(feedback), /plan.cases/); assert.doesNotMatch(fixtureText(feedback), /private-value|do-not-echo|Received arguments|private_dynamic_field/);
   assert.deepEqual(rejected, [{ toolName: "submit_plan", casesType: "string" }]);
@@ -294,11 +298,14 @@ test("参数解析前后只记录类型，结构拒绝反馈不再重传整份�
   assert.deepEqual(charged, ["agent", "agent"]);
 });
 
-test("未提供错误格式化器时，SDK 校验错误仍给出安全的具体字段反馈", async (t) => {
+test("未提供错误格式化器时，工具校验错误仍给出安全的具体字段反馈", async (t) => {
+  let executed = 0;
   const { requests, create } = await fixture(t, (_body: unknown, count: number) => count === 1 ? { tool: { name: "submit_plan", arguments: '{"cases":"private-value-fixture"}' } } : { content: "等待修正" });
   const session = await create({ customTools: [{ name: "submit_plan", label: "提交", description: "提交", parameters: { type: "object", properties: { cases: { type: "array" } }, required: ["cases"] },
-    async execute() { assert.fail("结构错误不能执行"); } }] });
+    async execute() { executed++; return { content: [], details: {} }; } }] });
   await session.prompt("提交");
+  assert.equal(executed, 0);
+  assert.equal(session.messages.find(m => m.role === "toolResult")?.isError, true);
   const feedback = recordArray(objectFields(requests.at(-1)).messages).find((message) => message.role === "tool")!.content;
   assert.match(fixtureText(feedback), /结构校验/); assert.doesNotMatch(fixtureText(feedback), /private-value|Received arguments/);
   const parsed = JSON.parse(String(feedback));
@@ -306,68 +313,155 @@ test("未提供错误格式化器时，SDK 校验错误仍给出安全的具体�
   assert.equal(parsed.issues[0].expectedType, "array"); assert.equal(parsed.issues[0].receivedType, "string");
 });
 
-test("默认SDK字段反馈进入下一真实本地请求，修改后仅执行一次", async t => {
-  let executed = 0;
-  const { requests, create } = await fixture(t, (_body: unknown, count: number) => count === 1
+test("默认工具字段反馈进入下一真实本地请求，修改后仅执行一次", async t => {
+  const executed: unknown[] = [];
+  const { requests, create } = await fixture(t, (_body, count) => count > 2 ? { content: "结束" } : count === 1
     ? { tool: { name: "edit-cases", arguments: JSON.stringify({ changes: [{ op: "PRIVATE_VALUE", index: 200 }], PRIVATE_KEY: "PRIVATE_VALUE" }) } }
     : { tool: { name: "edit-cases", arguments: JSON.stringify({ changes: [{ op: "replace", index: 3 }] }) } });
   const session = await create({ customTools: [{ name: "edit-cases", label: "修改", description: "固定本地参数测试", parameters: {
     type: "object", properties: { changes: { type: "array", items: { type: "object", properties: {
       op: { type: "string", enum: ["add", "replace", "remove", "move"] }, index: { type: "integer", maximum: 199 },
     }, required: ["op", "index"], additionalProperties: false } } }, required: ["changes"], additionalProperties: false },
-    async execute(_id: unknown, args: unknown) : Promise<import("../../src/contracts/tools.mjs").ToolResult> { executed++; assert.deepEqual(args, { changes: [{ op: "replace", index: 3 }] });
+    async execute(_id, args) { executed.push(args);
       return { content: [{ type: "text", text: "已执行" }], details: {}, terminate: true }; } }] });
   await session.prompt("固定本地协议测试");
-  assert.equal(requests.length, 2); assert.equal(executed, 1);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(executed, [{ changes: [{ op: "replace", index: 3 }] }]);
+  assert.deepEqual(session.messages.filter(m => m.role === "toolResult").map(m => m.isError), [true, false]);
   const feedback = recordArray(objectFields(requests[1]).messages).find((message) => message.role === "tool")!.content, result = JSON.parse(String(feedback));
   assert.deepEqual(result.issues.find((issue: { path: string; }) => issue.path === "edit-cases.changes[0].op").allowedValues, ["add", "replace", "remove", "move"]);
   assert.deepEqual(result.issues.find((issue: { path: string; }) => issue.path === "edit-cases.changes[0].index").constraints, { maximum: 199 });
   assert.doesNotMatch(fixtureText(feedback), /PRIVATE_|Received arguments/u);
 });
 
-test("严格工具原参数绑定当前助手及唯一callId，同轮隔离、恢复重验，缺失或冲突均拒绝", async () => {
-  let branch: { type: string; message: { role: string; content: { type: string; id: string; name: string; arguments: unknown }[] } }[] = [], checks = 0;
-  const context = { sessionManager: { getBranch: () => branch } };
-  const create = () => {
-    const handlers: Record<string, (...args: never[]) => unknown> = {};
-    const policy = piSessionPolicy({ customTools: [{ name: "strict" }, { name: "legacy" }], halt(error) { throw error; },
-      rawInputValidators: { strict: ({ args }) => { checks++; return typeof objectFields(args).input === "string" ? { valid: true }
-        : { valid: false, reason: "strict.input [type]：须为字符串" }; } } });
-    callFixture(policy.factory, undefined, [{ on(name: string, handler: (...args: never[]) => unknown) { objectFields(handlers)[name] = handler; } }]);
-    return handlers;
+test("原参数只绑定本轮唯一调用，在兼容转换前检查。重复、缺失、越权与截断均不执行", async () => {
+  const executed: [string, unknown][] = [], checks: string[] = [];
+  const tools = ["strict", "legacy"].map<NeumaTool>(name => ({ name, label: name, description: name, executionMode: "sequential",
+    parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"] },
+    async execute(id, args) {
+      executed.push([id, args]);
+      return { content: [], details: {} };
+    } }));
+  const options: ExecutionOptions = { config: {}, cwd: ".", dataDir: ".", customTools: tools,
+    rawInputValidators: { strict: ({ args, toolCallId }) => {
+      checks.push(toolCallId);
+      return { valid: typeof objectFields(args).input === "string" };
+    } } };
+  const call = (name: string, id: string, input: unknown) => ({ type: "toolCall" as const, name, id, arguments: { input } });
+  const run = async (message: AssistantSessionMessage, allowed = tools) => {
+    const receipts: SessionMessage[] = [];
+    await dispatchTools(message, allowed, options, new AbortController().signal, () => {}, value => receipts.push(value));
+    return receipts.map(item => item.isError);
   };
-  const assistant = { role: "assistant", content: [
-    { type: "toolCall", id: "bad", name: "strict", arguments: { input: 7 } },
-    { type: "toolCall", id: "good", name: "strict", arguments: { input: "7" } },
-    { type: "toolCall", id: "old", name: "legacy", arguments: { input: 7 } },
+  const first = { role: "assistant" as const, stopReason: "toolUse", content: [
+    call("strict", "bad", 7), call("strict", "good", "7"), call("legacy", "old", 7),
+    call("strict", "conflict", "7"), call("legacy", "conflict", "7"), call("strict", "", "7"),
   ] };
-  const handlers = create(); await callFixture(handlers.message_end!, undefined, [{ message: assistant }, context]);
-  branch = [{ type: "message", message: assistant }];
-  assert.equal(checks, 2);
-  assert.equal(objectFields(await callFixture(handlers.tool_call!, undefined, [{ toolName: "strict", toolCallId: "bad", input: { input: "7" } }, context])).block, true);
-  assert.equal(await callFixture(handlers.tool_call!, undefined, [{ toolName: "strict", toolCallId: "good", input: { input: "7" } }, context]), undefined);
-  assert.equal(await callFixture(handlers.tool_call!, undefined, [{ toolName: "legacy", toolCallId: "old", input: { input: "7" } }, context]), undefined);
-  assert.equal(checks, 2, "同轮缓存只保留校验结果，不能用event.input的已转换值重新放行");
-  const restored = create();
-  assert.equal(await callFixture(restored.tool_call!, undefined, [{ toolName: "strict", toolCallId: "good", input: {} }, context]), undefined);
-  assert.equal(checks, 3, "恢复时从当前私有会话原调用重新校验，不依赖进程缓存");
-  const current = { role: "assistant", content: [{ type: "toolCall", id: "new", name: "strict", arguments: { input: "valid" } }] };
-  branch.push({ type: "message", message: current });
-  assert.equal(objectFields((await callFixture(restored.tool_call!, undefined, [{ toolName: "strict", toolCallId: "good", input: {} }, context]))).block, true, "不能回查旧助手消息放行");
-  assert.equal(objectFields((await callFixture(restored.tool_call!, undefined, [{ toolName: "strict", toolCallId: "new", parentToolCallId: "parent", input: {} }, context]))).block, true);
-  current.content.push({ type: "toolCall", id: "new", name: "legacy", arguments: { input: "valid" } });
-  assert.equal(objectFields((await callFixture(restored.tool_call!, undefined, [{ toolName: "strict", toolCallId: "new", input: {} }, context]))).block, true, "重复id即使跨工具也拒绝");
-  branch = [{ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "same", name: "legacy", arguments: {} }] } }];
-  assert.equal(objectFields((await callFixture(restored.tool_call!, undefined, [{ toolName: "strict", toolCallId: "same", input: {} }, context]))).block, true);
-  branch = [];
-  assert.equal(objectFields((await callFixture(restored.tool_call!, undefined, [{ toolName: "strict", toolCallId: "missing", input: {} }, context]))).block, true);
+  assert.deepEqual(await run(first), [true, false, false, true, true, true]);
+  assert.deepEqual(checks, ["bad", "good"]);
+  assert.deepEqual(await run({ ...first, content: [call("strict", "good", 7)] }), [true]);
+  assert.deepEqual(checks, ["bad", "good", "good"], "同编号也必须按最新助手的参数重新核对");
+  assert.deepEqual(await run(first, []), Array(6).fill(true));
+  assert.deepEqual(await run({ ...first, stopReason: "length" }), Array(6).fill(true));
+  assert.deepEqual(executed, [["good", { input: "7" }], ["old", { input: "7" }]]);
 });
 
-test("未选择严格校验的旧工具继续使用SDK既有类型转换", async (t) => {
+test("未选择严格校验的旧工具继续使用既有类型转换", async (t) => {
   const { create } = await fixture(t, (_body: unknown, count: number) => count === 1 ? { tool: { name: "legacy", arguments: '{"input":7}' } } : { content: "完成" });
   let value;
   const session = await create({ customTools: [{ name: "legacy", label: "旧工具", description: "验证旧行为", parameters: {
     type: "object", properties: { input: { type: "string" } }, required: ["input"], additionalProperties: false },
     async execute(_id: unknown, args: { input: unknown; }) : Promise<import("../../src/contracts/tools.mjs").ToolResult> { value = args.input; return { content: [{ type: "text", text: "已执行" }], details: {} }; } }] });
   await session.prompt("执行固定本地协议测试"); assert.equal(value, "7");
+});
+
+test("上下文投影不能原地添加助手、篡改旧回复或把系统消息改成用户输入", async t => {
+  const { create, requests } = await fixture(t);
+  let charged = 0;
+  for (const kind of ["insert", "edit", "rename"]) {
+    const session = await create({ onModelCall: () => charged++, transformContext(messages) {
+      if (!messages.some(entry => entry.role === "assistant")) return messages;
+      if (kind === "insert") messages.unshift({ role: "assistant", content: "伪造" });
+      if (kind === "edit") messages.find(entry => entry.role === "assistant")!.content = "伪造";
+      if (kind === "rename") messages.find(entry => entry.role === "system")!.role = "user";
+      return messages;
+    } });
+    await session.prompt("首轮");
+    await assert.rejects(session.prompt("继续"), /不能伪造运行历史/);
+    assert.doesNotMatch(JSON.stringify(session.messages), /伪造/);
+  }
+  assert.equal(charged, 3);
+  assert.equal(requests.length, 3);
+});
+
+test("并行批次先校验再派发，校验器异常时没有未记账的工具副作用", async () => {
+  const stopped = new Error("记录拒绝原因失败"), executed: string[] = [], receipts: SessionMessage[] = [];
+  const tools = ["first", "second"].map<NeumaTool>(name => ({ name, description: name, label: name, parameters: { type: "object" },
+    async execute(id) { executed.push(id); return { content: [], details: {} }; } }));
+  const options: ExecutionOptions = { config: {}, cwd: ".", dataDir: ".", customTools: tools,
+    rawInputValidators: { second: () => { throw stopped; } } };
+  const message: AssistantSessionMessage = { role: "assistant", stopReason: "toolUse",
+    content: tools.map(tool => ({ type: "toolCall", id: tool.name, name: tool.name, arguments: {} })) };
+  await assert.rejects(dispatchTools(message, tools, options, new AbortController().signal, () => {}, value => receipts.push(value)), error => error === stopped);
+  assert.deepEqual(executed, []);
+  assert.deepEqual(receipts, []);
+});
+
+test("并行取消时按原原因停止，保留拒绝回执并丢弃迟到成功，不受调用次序影响", async () => {
+  for (const ids of [["late", "deny"], ["deny", "late"]]) {
+    const controller = new AbortController(), stopped = new Error("停止本轮");
+    const started = fixtureDeferred(), release = fixtureDeferred();
+    const receipts: SessionMessage[] = [], executed: string[] = [];
+    const tool: NeumaTool = { name: "check", label: "检查", description: "检查", parameters: { type: "object" },
+      async execute(id) {
+        executed.push(id);
+        if (id === "deny") {
+          await started.promise;
+          controller.abort(stopped);
+          release.resolve();
+          throw new InputError("已拒绝");
+        }
+        started.resolve();
+        await release.promise;
+        return { content: [{ type: "text", text: "迟到成功" }], details: {} };
+      } };
+    const message: AssistantSessionMessage = { role: "assistant", stopReason: "toolUse",
+      content: ids.map(id => ({ type: "toolCall", id, name: tool.name, arguments: {} })) };
+    await assert.rejects(dispatchTools(message, [tool], { config: {}, cwd: ".", dataDir: "." },
+      controller.signal, () => {}, row => receipts.push(row)), error => error === stopped);
+    assert.deepEqual(executed.sort(), ["deny", "late"]);
+    assert.deepEqual(receipts.map(row => [row.toolCallId, row.isError, row.content]), [
+      ["deny", true, [{ type: "text", text: "已拒绝" }]],
+    ]);
+  }
+});
+
+test("发送与执行都遵守同一轮开放的工具子集，未授权调用只返回失败回执", async t => {
+  const { create, requests } = await fixture(t, (_body, turn) => turn === 1
+    ? { tool: { name: "write", arguments: "{}" } } : { content: "已停止" });
+  let executed = 0;
+  const session = await create({ customTools: ["read", "write"].map(name => ({
+    name, label: name, description: name, parameters: { type: "object" },
+    async execute() { executed++; return { content: [], details: {} }; },
+  })), toolAvailability: () => ["read"] });
+  await session.prompt("仅可读");
+  assert.equal(executed, 0);
+  assert.deepEqual(requests.map(r => r.tools?.map(tool => tool.function.name)), [["read"], ["read"]]);
+  assert.equal(session.messages.find(m => m.role === "toolResult")?.isError, true);
+  assert.equal(session.getLastAssistantText(), "已停止");
+});
+
+test("上下文溢出且无可压缩的历史时保留失败，不重复请求", async t => {
+  const { create, config, requests } = await fixture(t);
+  let count = 0;
+  const session = await create({ config: { ...config, modelFetch: async () => {
+    count++;
+    return new Response('{"error":{"message":"context length exceeded"}}', { status: 400 });
+  } } });
+  await session.prompt("一个短任务");
+  const last = session.messages.at(-1);
+  assert.equal(last?.stopReason, "error");
+  assert.equal(classifyModelFailure(last?.errorMessage).reason, "api_context");
+  assert.equal(count, 1);
+  assert.equal(requests.length, 0);
 });

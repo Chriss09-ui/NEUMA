@@ -2,10 +2,10 @@ import type { ToolResult } from "../contracts/tools.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
 import type { MainRecord, MainRequirement } from "../contracts/main.mjs";
 import { isDeepStrictEqual } from "node:util";
-import type { PiSessionPort, SessionFactory, Progress } from "../runtime/execution-port.mjs";
+import type { ExecutionSession, SessionFactory, Progress } from "../runtime/execution-port.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { ProviderError } from "../requirements/core.mjs";
-import { classifyModelFailure } from "../runtime/pi-runtime.mjs";
+import { classifyModelFailure } from "../runtime/execution-runtime.mjs";
 import { modelOutputBudget } from "../runtime/model-limits.mjs";
 
 const outputPreferences = [
@@ -108,7 +108,7 @@ type Route = "continue" | "new" | "outside" | { route: "memory"; quote: string }
 export async function classifyRequirementInput({ config, cwd, dataDir, sessionFactory, message, requirement, allowMemory = false, signal, onProgress = () => {} }: { config: ModelConfig; cwd: string; dataDir: string; sessionFactory: SessionFactory; message: string; requirement: { agentId: unknown; status: unknown; lastQuestion: unknown; draft: unknown }; allowMemory?: boolean; signal?: AbortSignal; onProgress?: Progress }): Promise<Route> {
   signal?.throwIfAborted();
   let decision: Route | undefined;
-  let turns = 0, session: PiSessionPort | undefined, unsubscribe = () => {}, failure: string | undefined;
+  let turns = 0, session: ExecutionSession | undefined, unsubscribe = () => {}, failure: string | undefined;
   const abort = () => { void session?.abort?.(); };
   signal?.addEventListener("abort", abort, { once: true });
   try {
