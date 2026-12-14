@@ -1399,7 +1399,8 @@ test("群 Agent 气泡显示静态头像、名称及首句前的接收者，用�
   assert.equal(rows.length, 2);
   for (const [index, role, sender, recipient] of [[0, "assistant", "写作助手", "检查助手"], [1, "user", "你", "写作助手"]] as const) {
     const row = rows[index], body = row!.children.find(isBubble);
-    assert.equal(row!.className, `message ${role}`); assert.equal(row!.classList.contains("group-agent-message"), index === 0);
+    assert.deepEqual(["assistant", "user"].filter(name => row!.classList.contains(name)), [role]);
+    assert.equal(row!.classList.contains("group-agent-message"), index === 0);
     assert.equal(row!.getAttribute("role"), "group");
     assert.equal(row!.getAttribute("aria-label"), `${sender}发送的消息，${index === 0 ? "提及" : "定向发送给"}${recipient}`);
     assert.equal(row!.getAttribute("title"), `${sender}${index === 0 ? " · @" : " → "}${recipient}`);

@@ -58,6 +58,8 @@ npm run e2e:journey -- --live --observe --agent "$agent_id" \
 
 ## ③ 脱敏录制与零费用离线回放
 
+修改旅程使用的模型协议、消息、工具声明、提示词或样本后，按[仓库验证要求](../../../AGENTS.md#验证)运行下面两份样本。默认旅程检查当前流程，离线回放还会比对留存的请求摘要和预期停点。
+
 **重现仓库样本**可直接运行下列命令。每次都从空白工作台重走控制器与浏览器。
 
 ```sh
@@ -65,7 +67,7 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-pass.sample.jso
 npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.json --out "$e2e_dir/blocked"
 ```
 
-第一份应通过。第二份应返回 1，在上线前验收指出 `#plot` 应隐藏却仍可见。用该节点、失败断言和候选截图核对是否重现。
+第一份应通过。第二份应返回 1，在上线前验收指出 `#plot` 应隐藏却仍可见。用该节点、失败断言和候选截图核对是否重现。其他原因造成的退出码 1 仍算回归失败。
 `--replay` 只可搭配 `--out`。核对 `observed.cassette` 的 `upstreamRequests` 为 0，预期停点的 `consumed` 等于 `total`。
 
 **录制自己的样本**时，准备 `$e2e_dir/live.json`，设 `mode` 为 `live`，写入 2–20 轮话术，页面检查至少含一次交互和一次 `assert-changed`。可复制[场景 JSON 示例](../../../docs/npm-installation.md#完整桌面用户旅程)。
@@ -128,7 +130,7 @@ node -e 'const r=require(process.argv[1]); console.log(r.ok, r.diagnostic ?? r.o
 | 现象 | 核对与处理 |
 | --- | --- |
 | 缺可用浏览器 | 看跳过原因，确认指定的是可执行文件。修正路径或安装 Chromium 缓存后重试。 |
-| 回放报告第 N 条交互漂移 | 比较诊断中的期望与实际摘要、角色和工具。工作区未提交的提示词改动若改变请求，触发保护是正常结果。先在样本对应的干净提交回放，确认有意变更后才另录新样本。 |
+| 回放报告第 N 条交互漂移 | 比较诊断中的期望与实际摘要、角色和工具。提示词、[模型消息转换](../../../src/runtime/model-messages.mts)和[请求参数](../../../src/runtime/model-adapter.mts)的改动都可能改变请求。先在样本对应的干净提交回放，确认有意变更后才另录新样本。 |
 | 候选 SVG 隐藏失败或白屏 | 对照候选截图和失败选择器。`SVGElement.hidden` 赋值可能未改变绘制，核实实际 CSS、可见内容和像素变化，修复候选页面。 |
 | 助手回答了但画面没更新 | 在 `activation.json` 的 `checks` 依次查助手页面快照、助手回复、助手动作、同实例任务通知和结果断言。按 `instanceId`、`taskId`、快照修订号及断言前后的摘要定位，并查看失败截图。 |
 | 候选资源 404 或控制台报错 | 按 `activation.json` 的 `httpErrors`、`pageErrors`、`consoleErrors`、`requestFailures` 定位资源或脚本。候选验收失败会拦住激活，原活动版本继续保留。 |

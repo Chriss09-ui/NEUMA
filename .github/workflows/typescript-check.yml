@@ -16,11 +16,15 @@ concurrency:
 jobs:
   verify:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.extended && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
-        node: [22.22.2, 24.15.0, 26.3.0]
+        include:
+          - node: 22.22.2
+          - node: 24.15.0
+          - node: 26.3.0
+            extended: true
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,12 +40,24 @@ jobs:
       - run: npm run typecheck
       - run: npm run check:hygiene
       - run: npm run build
-      - name: Run all tests from this compiled generation
-        run: node dist/ts-build/package/scripts/run-tests.mjs all
-      - name: Check compiled preview package
-        run: node dist/ts-build/package/scripts/check-preview-release.mjs
       - name: Prepare the pinned headless browser for packaging
         run: PLAYWRIGHT_BROWSERS_PATH="$PWD/dist/playwright" node node_modules/playwright-core/cli.js install --only-shell chromium
+      - name: Run all tests from this compiled generation
+        env:
+          EXTENDED: ${{ matrix.extended || false }}
+        run: |
+          if [[ "$EXTENDED" == "true" ]]; then
+            export PLAYWRIGHT_BROWSERS_PATH="$PWD/dist/playwright"
+            export NEUMA_REQUIRE_BROWSER_TESTS=1
+            export NEUMA_TEST_SERVICE_PYTHON="$RUNNER_TEMP/neuma-runtime"
+            node --input-type=module -e 'import { ServiceRuntimeStore } from "./dist/ts-build/package/src/services/service-runtime.mjs"; await new ServiceRuntimeStore({ rootDir: process.env.NEUMA_TEST_SERVICE_PYTHON }).prepare("python");'
+          fi
+          node dist/ts-build/package/scripts/run-tests.mjs all
+      - name: Verify main chat, group work, artifacts and cancellation
+        if: matrix.extended
+        run: node dist/ts-build/package/test/helpers/unified-workspace-fixture.mjs --self-check
+      - name: Check compiled preview package
+        run: node dist/ts-build/package/scripts/check-preview-release.mjs
       - name: Pack and verify the same generation
         run: |
           node --input-type=module -e 'const {runPackageCommand} = await import("./dist/ts-build/package/scripts/package-artifact.mjs"); for (const command of ["pack", "smoke", "install"]) await runPackageCommand({ root: process.cwd(), command }); if (process.exitCode) throw new Error("Package verification failed");'

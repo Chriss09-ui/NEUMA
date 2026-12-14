@@ -873,54 +873,50 @@ test("空产物库可关闭，刷新失败保留旧列表和预览，文件读�
   assert.equal(ui.get("agent-file-content").children[0]!.textContent, "已生成的成果");
 });
 
-test("产物列表位于独立文件库弹窗，主导航历史不承载文件", async () => {
-  const html = await readFile(new URL("../../public/index.html", import.meta.url), "utf8");
-  const start = html.indexOf('<dialog id="agent-file-dialog"');
-  const library = html.slice(start, html.indexOf("</dialog>", start));
-  assert.match(library, /aria-labelledby="agent-artifacts-title"/);
-  for (const id of ["agent-file-list", "agent-files-refresh", "agent-file-content", "agent-file-download"])
-    assert.ok(library.includes(`id="${id}"`));
-  assert.match(html, /id="sidebar-agent-list"/);
-  assert.doesNotMatch(html, /id="agent-history-sidebar"/);
-  assert.match(html, /id="agent-artifacts-open"[^>]*aria-controls="agent-file-dialog"/);
-  assert.doesNotMatch(html, /id="agent-artifacts-sidebar"|id="agent-save-chat"/);
-});
-
-test("胶囊、顶部加号和侧栏产物入口唯一且保留 ARIA 关联与对话恢复顺序", async () => {
+test("智能体设置、侧栏产物入口和文件库弹窗唯一，保留 ARIA 关联与对话恢复顺序", async () => {
   const html = await readFile(new URL("../../public/index.html", import.meta.url), "utf8");
   const tags = [...html.matchAll(/<([a-z][\w-]*)\b[^>]*>/g)];
-  const attribute = (tag: string[]|undefined, name: string) => [...tag![0]!.matchAll(/([\w-]+)\s*=\s*(["'])(.*?)\2/g)].find((match) => match[1] === name)?.[3];
+  const attribute = (tag: RegExpExecArray, name: string) => [...tag[0].matchAll(/([\w-]+)\s*=\s*(["'])(.*?)\2/g)].find((match) => match[1] === name)?.[3];
   const element = (id: string) => {
     const matches = tags.filter((tag) => attribute(tag, "id") === id);
-    assert.equal(matches.length, 1, `${id} 必须唯一`); return matches[0];
+    assert.equal(matches.length, 1, `${id} 必须唯一`); return matches[0]!;
   };
-  const header = html.slice(element!("page-agent")!.index).match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0];
+  element("sidebar-agent-list");
+  for (const id of ["agent-history-sidebar", "agent-history-heading", "agent-history-resize", "agent-artifacts-sidebar", "agent-save-chat", "agent-identity-edit"])
+    assert.equal(tags.some(tag => attribute(tag, "id") === id), false, `不应再有 ${id}`);
+  const header = html.slice(element("page-agent").index).match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0];
   assert.ok(header);
   const capsule = element("agent-panel-toggle"), panel = element("agent-panel"), artifacts = element("agent-artifacts-open");
-  assert.equal(capsule![1]!, "button"); assert.ok(header.includes(capsule![0]!));
+  assert.equal(capsule[1], "button"); assert.ok(header.includes(capsule[0]));
   assert.equal(attribute(capsule, "type"), "button"); assert.equal(attribute(capsule, "aria-controls"), "agent-panel");
   assert.equal(attribute(capsule, "aria-expanded"), "false"); assert.equal(attribute(capsule, "aria-haspopup"), undefined);
-  const identity = html.slice(capsule!.index!, html.indexOf("</button>", capsule!.index!));
-  assert.ok(identity.includes(element!("agent-icon")![0])); assert.ok(identity.includes(element!("agent-title")![0]));
-  assert.equal(panel![1]!, "aside"); assert.match(panel![0]!, /\bhidden\b/);
+  const identity = html.slice(capsule.index, html.indexOf("</button>", capsule.index));
+  assert.ok(identity.includes(element("agent-icon")[0])); assert.ok(identity.includes(element("agent-title")[0]));
+  assert.equal(panel[1], "aside"); assert.match(panel[0], /\bhidden\b/);
   assert.equal(attribute(panel, "aria-labelledby"), "agent-details-title");
-  const settings = html.slice(panel!.index!, html.indexOf("</aside>", panel!.index!));
-  for (const id of ["agent-details-name", "agent-details-avatar", "agent-details-description", "agent-artifacts-open", "agent-artifacts-count"])
-    assert.ok(settings.includes(element!(id)![0]));
-  assert.equal(artifacts![1]!, "button"); assert.equal(attribute(artifacts, "type"), "button");
+  const settings = html.slice(panel.index, html.indexOf("</aside>", panel.index));
+  for (const id of ["agent-details-title", "agent-details-name", "agent-details-avatar", "agent-details-description", "agent-artifacts-count"])
+    assert.ok(settings.includes(element(id)[0]));
+  assert.ok(settings.includes(artifacts[0])); assert.equal(header.includes(artifacts[0]), false);
+  assert.equal(artifacts[1], "button"); assert.equal(attribute(artifacts, "type"), "button");
   assert.equal(attribute(artifacts, "aria-haspopup"), "dialog"); assert.equal(attribute(artifacts, "aria-controls"), "agent-file-dialog");
-  assert.equal(element!("agent-file-dialog")![1], "dialog"); assert.equal(header.includes(artifacts![0]!), false);
-  assert.doesNotMatch(html, /id="agent-identity-edit"/);
-  const start = element!("agent-conversation")!.index;
+
+  const dialog = element("agent-file-dialog"), end = html.indexOf("</dialog>", dialog.index);
+  assert.equal(dialog[1], "dialog"); assert.equal(attribute(dialog, "aria-labelledby"), "agent-artifacts-title");
+  for (const id of ["agent-artifacts-title", "agent-file-close", "agent-file-list", "agent-files-refresh", "agent-file-content", "agent-file-download"]) {
+    const control = element(id);
+    assert.ok(dialog.index < control.index && control.index < end, `${id} 必须位于产物文件库弹窗内`);
+  }
+
+  const start = element("agent-conversation").index;
   const conversation = html.slice(start, html.indexOf("</section>", start));
-  const error = element("agent-error"), recovery = element("agent-save-actions");
-  assert.doesNotMatch(html, /id="agent-history-(?:sidebar|heading|resize)"/);
-  for (const control of [error, recovery, element("agent-chat-form")]) assert.ok(conversation.includes(control![0]!));
-  assert.equal(conversation.includes(element!("agent-artifacts-open")![0]), false);
-  assert.match(element!("agent-conversation-title")![0], /\bhidden\b/);
+  const error = element("agent-error"), recovery = element("agent-save-actions"), form = element("agent-chat-form");
+  for (const control of [error, recovery, form]) assert.ok(conversation.includes(control[0]));
+  assert.equal(conversation.includes(artifacts[0]), false);
+  assert.match(element("agent-conversation-title")[0], /\bhidden\b/);
   assert.equal(attribute(error, "role"), "alert"); assert.equal(attribute(recovery, "role"), "group");
   assert.ok(attribute(recovery, "aria-label"));
-  assert.ok(error!.index! < recovery!.index!); assert.ok(recovery!.index! < element!("agent-chat-form")!.index);
+  assert.ok(error.index < recovery.index); assert.ok(recovery.index < form.index);
 });
 
 test("进入已生成 Agent 自动读取文件，首次生成和任务结束刷新，资料变化不重复读取", async () => {

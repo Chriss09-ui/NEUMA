@@ -145,13 +145,13 @@ npm run test:unit            # 模块、界面和 API 单元测试
 npm run test:integration     # 本机模拟模型、进程和隔离执行测试
 npm run test:browser         # 自动探活本机浏览器，验桌面布局、页面错误和 SVG 显示
 npm run e2e:journey          # 在空白临时工作台，从主聊澄清一直跑到上线页面的真实交互
-npm test                     # 全量回归，外部浏览器测试需显式启用
+npm test                     # 全量回归，外部浏览器与托管 Python 用例需显式启用
 npm run release:preview:check
 npm run package:pack         # 准备好随包浏览器后，生成试用安装包到 dist/npm/
 npm run test:package:install # 在临时目录安装刚打出的包，检查生产依赖、工具往返、Skill 解析与工作台
 ```
 
-桌面旅程默认使用本机模拟模型和真实浏览器，免费运行。只读观察已有任务、回放验收通过或被拦的样本、查看报告和截图，见 [neuma-e2e 自测技能](.agents/skills/neuma-e2e/SKILL.md)。录制自己的场景前请看[模型费用、脱敏和场景示例](docs/npm-installation.md#完整桌面用户旅程)。
+测试分层、托管 Python 环境和群组工作台自检见[构建与测试](docs/npm-installation.md#5-构建测试与打包)。桌面旅程默认使用本机模拟模型和真实浏览器，免费运行。只读观察已有任务、回放验收通过或被拦的样本、查看报告和截图，见 [neuma-e2e 自测技能](.agents/skills/neuma-e2e/SKILL.md)。录制自己的场景前请看[模型费用、脱敏和场景示例](docs/npm-installation.md#完整桌面用户旅程)。
 
 安装版可用 `neuma --no-open` 手动打开网页、`neuma --port 3010` 指定端口、`neuma doctor` 检查运行和隔离能力。其他启动参数见 `neuma --help`。独立安装、数据迁移和打包验证见 [安装指南](docs/npm-installation.md)。
 

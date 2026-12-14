@@ -207,25 +207,21 @@ for (const role of Object.keys(names)) test(`${role}收到反馈后纠正三次�
   assert.equal(Object.values(result.sessions!).find((entry) => entry.role === role)!.turns, 4);
 });
 
-test("旧请求配置为一轮也允许三次格式纠错，重建后保留格式锁定", { timeout: 15000 }, async (t) => {
+test("旧请求配置为一轮也允许三次格式纠错，调高额度重启后保留原会话、累计次数和格式锁定", { timeout: 15000 }, async (t) => {
   const f = await fixture(t, { alwaysText: true, limits: { reviewerTurns: 1 } });
   const initial = await f.controller().run(f.architecture);
   assert.equal(initial.status, "failed"); assert.equal(initial.diagnostic!.reason, "repeated_tool_error");
-  assert.equal(f.requests.length, 4); assert.equal(f.sessions[0]!.prompts.length, 4);
+  const original = initial.sessions && Object.values(initial.sessions).find(entry => entry.role === "planner");
+  assert.ok(original?.file);
+  assert.equal(original.turns, 4); assert.equal(original.submissionContinuations, 3);
+  assert.equal(f.requests.length, 4); assert.equal(f.sessions.find(entry => entry.role === "planner")?.prompts.length, 4);
   const before = f.requests.length, resumed = await f.controller({ reviewerTurns: 12 }).run(f.architecture, { resume: true });
   assert.equal(resumed.status, "failed"); assert.equal(resumed.diagnostic!.reason, "repeated_tool_error");
   assert.equal(f.requests.length, before);
-  const reference = Object.values(resumed.sessions!).find((entry) => entry.role === "planner");
-  assert.equal(reference!.turns!, 4); assert.equal(reference!.limit!, undefined); assert.equal(reference!.submissionContinuations!, 3);
-});
-
-test("重启保留三次实际纠正、累计请求和同一个原生会话文件", { timeout: 15000 }, async (t) => {
-  const f = await fixture(t, { alwaysText: true, limits: { reviewerTurns: 2 } });
-  const initial = await f.controller().run(f.architecture), original = Object.values(initial.sessions!)[0];
-  assert.equal(initial.diagnostic!.reason, "repeated_tool_error"); assert.equal(original!.turns!, 4);
-  const resumed = await f.controller().run(f.architecture, { resume: true }), current = Object.values(resumed.sessions!)[0];
-  assert.equal(resumed.diagnostic!.reason, "repeated_tool_error"); assert.equal(f.requests.length, 4);
-  assert.equal(current!.turns!, 4); assert.equal(current!.file!, original!.file!); assert.equal(current!.submissionContinuations!, 3);
+  const current = resumed.sessions && Object.values(resumed.sessions).find(entry => entry.role === "planner");
+  assert.ok(current);
+  assert.equal(current.file, original.file); assert.equal(current.limit, undefined);
+  assert.equal(current.turns, 4); assert.equal(current.submissionContinuations, 3);
 });
 
 for (const stopReason of ["error", "aborted"]) test(`${stopReason}停止不触发提交续接`, { timeout: 15000 }, async (t) => {
@@ -258,10 +254,17 @@ test("旧注入会话每次prompt只扣一轮，续接不因turn_end重复扣费
   assert.equal(f.sessions[0]!.prompts.length, 4); assert.equal(Object.values(result.sessions!)[0]!.turns, 4);
 });
 
-for (const role of Object.keys(names)) test(`通用结构化提交通道保留${role}真实工具工作和独立评审，无多余提交回合`, { timeout: 15000 }, async (t) => {
-  const f = await fixture(t, { role, structuredResults: true, alwaysText: false }), result = await f.controller().run(f.architecture);
+test("通用结构化提交通道保留规划、开发写文件和独立评审，各会话只需一次提示", { timeout: 15000 }, async (t) => {
+  const f = await fixture(t, { structuredResults: true }), result = await f.controller().run(f.architecture);
   assert.equal(result.status, "completed", result.summary);
+  for (const role of ["planner", "developer", "reviewer"]) {
+    assert.ok(f.sessions.some(entry => entry.role === role), `缺少 ${role} 会话`);
+    assert.ok((result.submissionCounts?.[role]?.accepted ?? 0) > 0, `${role} 未完成正式提交`);
+  }
   for (const entry of f.sessions) assert.equal(entry.prompts.length, 1);
-  assert.ok(f.requests.some(entry => entry.role === "developer" && recordArray(objectFields(entry.body).messages).some((message) => recordArray(message.tool_calls ?? []).some((call) => objectFields(call.function).name === "write_code_file"))));
+  assert.ok(f.requests.some(entry => entry.role === "developer" && entry.body.messages.some(message =>
+    message.tool_calls?.some(call => call.function.name === "write_code_file"))));
+  assert.ok(result.reviews.some(review => review.mode === "integration" && review.verdict === "pass"));
   assert.ok(result.plan && result.package);
+  assert.equal(await readFile(join(result.package.snapshot.path, result.plan.entrypoint), "utf8"), 'console.log(JSON.stringify({ok:true}));\n');
 });

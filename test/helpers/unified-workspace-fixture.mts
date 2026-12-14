@@ -16,6 +16,8 @@ import { MainAgent } from "../../src/main/main-agent.mjs";
 import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import { emptyDraft } from "../../src/requirements/core.mjs";
 import { validDraft, validDesign, passingReview } from "./architecture.mjs";
+import { architectureStageSubmission } from "./architecture-stages.mjs";
+import { fidelityResult } from "./fidelity.mjs";
 import { sufficientPreflight } from "./consultation.mjs";
 import type { Server,IncomingMessage,ServerResponse } from "http";
 import type { RequestListener } from "http";
@@ -36,7 +38,7 @@ interface ModelPayload {
   raw?: string; latestUserMessage?: string; currentUserMessage?: string; candidateHash?: string; memberId?: string; kind?: string; goal?: string;
   currentDraft?: { name?: { value?: string } }; activeContext?: { type?: string }; activeRequirement?: { confirmed?: boolean };
   currentMaterials?: { id: string }[]; members?: { id: string }[]; tasks?: { artifactIds?: string[] }[];
-  requirements?: { id: string; text: string }[]; design?: { schemaVersion?: number };
+  requirements?: { id: string; text: string }[]; reviewEvidenceIndex?: unknown; contextHash?: unknown;
 }
 function modelPayload(value: Record<string, unknown>): ModelPayload {
   for (const key of ["raw", "latestUserMessage", "currentUserMessage", "candidateHash", "memberId", "kind", "goal"])
@@ -50,7 +52,8 @@ function modelPayload(value: Record<string, unknown>): ModelPayload {
   if (value.currentDraft !== undefined) { const name = objectFields(objectFields(value.currentDraft).name); assert.ok(name.value === undefined || typeof name.value === "string"); }
   if (value.activeContext !== undefined) { const context = objectFields(value.activeContext); assert.ok(context.type === undefined || typeof context.type === "string"); }
   if (value.activeRequirement !== undefined) { const requirement = objectFields(value.activeRequirement); assert.ok(requirement.confirmed === undefined || typeof requirement.confirmed === "boolean"); }
-  if (value.design !== undefined) { const design = objectFields(value.design); assert.ok(design.schemaVersion === undefined || typeof design.schemaVersion === "number"); }
+  if (value.latestUserMessage === undefined && typeof value.latestUserMessageId === "string")
+    value.latestUserMessage = fixtureString(recordArray(value.evidenceMessages).find(row => row.id === value.latestUserMessageId)?.content);
   return value as ModelPayload;
 }
 const userPayload = (body: FixtureChatRequest) => {
@@ -123,19 +126,41 @@ export async function startUnifiedWorkspaceFixture({ port = 4372 } = {}) {
         role = "requirement-routing"; name = "submit_requirement_route";
         args = { route: "continue", quote: "" };
         assert.deepEqual(names, ["submit_requirement_route"], "需求寻址不暴露业务工具");
-      } else if (names.includes("submit_architecture")) {
-        role = "designer"; name = "submit_architecture";
-        args = validDesign(payload.requirements!, { capabilities: fileCapabilities,
-          schemaVersion: 3,
+      } else if (names.some(tool => /^submit_architecture(?:_blueprint|_module|_integration)?$/.test(tool))) {
+        role = "designer";
+        const requirements = fixtureRequirements(payload.requirements);
+        const candidate = validDesign(requirements, { capabilities: fileCapabilities,
+          schemaVersion: 3 as const,
           interaction: { defaultEntry: "conversation", page: false, operations: false, inputs: "用户共享的固定短材料", results: "中文报告", persistentData: "生成的报告文件" },
           connections: [], execution: { language: "none", hosting: "builtin", reason: "固定短材料的模拟任务使用已有文件工具" },
           selectionBasis: { capacity: "本测试只输入一份明确的小型文字材料", process: "读取实际共享材料、核对内容并保存报告",
-            quality: "核对事实风险待办与共享原文及文件内容", requirementIds: payload.requirements!.map((item) => item.id), assumptions: [] },
+            quality: "核对事实风险待办与共享原文及文件内容", requirementIds: requirements.map((item) => item.id), assumptions: [] },
           instructions: "处理本轮用户明确提供的研究材料，核对关键事实、风险与待办，必要时保存文本报告；缺少信息必须标注，不能声称外部发送或联网。" });
+        const stage = architectureStageSubmission({ tools: names.map(name => ({ name })), payload, candidate });
+        name = stage?.name ?? "submit_architecture"; args = stage?.args ?? candidate;
       } else if (names.includes("submit_architecture_review")) {
-        role = "reviewer"; name = "submit_architecture_review"; args = passingReview(payload.candidateHash!);
-        if (payload.design?.schemaVersion === 3) args.checks.push(...["requirement_sufficiency", "acceptance_quality"]
+        role = "reviewer"; name = "submit_architecture_review"; args = passingReview(fixtureString(payload.candidateHash));
+        const index = objectFields(payload.reviewEvidenceIndex), rules = objectFields(index.adapterRules);
+        args.checks.push(...["requirement_sufficiency", "acceptance_quality"]
           .map((id) => ({ id, passed: true, evidence: "本机固定测试材料的规模与验收条件已明确，实际文件结果由后续断言核对" })));
+        args.acceptanceScopeChecks = recordArray(index.acceptanceScope).map(row => {
+          const paths = rules[fixtureString(row.adapterId)];
+          assert.ok(Array.isArray(paths));
+          return { acceptanceId: fixtureString(row.acceptanceId), adapterRulePath: fixtureString(paths[0]),
+            sufficient: true, reason: "本机固定短文本任务由对话执行，核对交付范围与失败说明" };
+        });
+      } else if (names.includes("submit_requirement_fidelity")) {
+        role = "fidelity";
+        if (!called.includes("read_model_context")) {
+          name = "read_model_context"; args = { requests: [{ section: "requirements" }, { section: "candidate" }] };
+        } else {
+          const pages = recordArray(toolReply(body, "read_model_context").results);
+          const source = Object.fromEntries(pages.map(page => {
+            assert.equal(page.nextRequest, null, "固定短材料应在一页内完整返回");
+            return [fixtureString(page.section), JSON.parse(fixtureString(page.text))];
+          }));
+          name = "submit_requirement_fidelity"; args = fidelityResult({ ...source, contextHash: payload.contextHash });
+        }
       } else if (names.includes("assign_group_task")) {
         role = "main"; const message = payload.currentUserMessage!;
         const isRequirement = /(?:创建|做|建|修改|迭代).*(?:Agent|智能体|助手)|补充需求|三列表格/i.test(message)
@@ -241,6 +266,8 @@ export async function startUnifiedWorkspaceFixture({ port = 4372 } = {}) {
   } catch (error) { await close(); throw error; }
 }
 
+const mocked = "本机 HTTP 服务模拟模型响应，NEUMA 运行时、业务控制器和存储使用实际实现。";
+
 async function selfCheck(fixture: Awaited<ReturnType<typeof startUnifiedWorkspaceFixture>>) {
   const json = async (path: string, body?: unknown) => {
     const response = await fetch(fixture.url + path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -277,7 +304,7 @@ async function selfCheck(fixture: Awaited<ReturnType<typeof startUnifiedWorkspac
   assert.equal(fixture.main.active.size, 0);
   assert.deepEqual<NonNullable<typeof fixture>["errors"]>(fixture.errors, []);
   return { mainMessages: restored.messages.length, mainStop: restored.messages.at(-1).status, requirementId: record.id, groupId: group.id, taskStatus: detail.tasks[0].status, artifacts: detail.artifacts.length,
-    models: fixture.records.reduce((counts: Record<string, number>, record) => ({ ...counts, [record.role]: (counts[record.role] ?? 0) + 1 }), {}), mocked: "仅本机模型HTTP响应；SDK、需求/架构/Agent/群控制器及存储均真实" };
+    models: fixture.records.reduce((counts: Record<string, number>, record) => ({ ...counts, [record.role]: (counts[record.role] ?? 0) + 1 }), {}), mocked };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -285,7 +312,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (checking) { try { console.log(JSON.stringify({ result: "PASS", ...await selfCheck(fixture) }, null, 2)); } finally { await fixture.close(); } }
   else {
     console.log(JSON.stringify({ status: "READY", health: 200, url: fixture.url, dataDir: fixture.dataDir, materialPath: fixture.materialPath,
-      mocked: "仅本机模型HTTP响应；SDK与全部业务控制器真实", prompts: ["帮我创建一个研究 Agent", "我会提供文字研究资料，帮我提炼关键事实、风险和待办，输出中文研究报告；只处理我提供的材料，缺失信息要标注。", "确认需求", "帮我创建一个研究组", "把这份材料交给研究组分析", "看看研究组任务进展", "现在日常聊一句", "慢速输出，测试停止"] }, null, 2));
+      mocked, prompts: ["帮我创建一个研究 Agent", "我会提供文字研究资料，帮我提炼关键事实、风险和待办，输出中文研究报告；只处理我提供的材料，缺失信息要标注。", "确认需求", "帮我创建一个研究组", "把这份材料交给研究组分析", "看看研究组任务进展", "现在日常聊一句", "慢速输出，测试停止"] }, null, 2));
     let stopping = false; const stop = async () => { if (stopping) return; stopping = true; await fixture.close(); process.exit(0); };
     process.on("SIGINT", stop); process.on("SIGTERM", stop);
   }

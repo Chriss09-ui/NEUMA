@@ -27,6 +27,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 | 候选托管页面怎样验收、为何拦住激活 | [规划检查契约](src/applications/browser-check-contract.mts) · [候选回环宿主](src/verification/activation-browser-host.mts) · [隔离助手对话](src/verification/activation-assistant-turn.mts) · [浏览器验收与报告](src/verification/activation-browser-verification.mts) · [页面与交互检查](src/verification/browser-page-checks.mts) · [版本切换](src/agents/agent-prototype.mts) | [激活台账与旧版本](test/applications/activation-browser-integration.test.mts) · [真实放行与拦截](test/applications/activation-browser.test.mts) |
 | 助手列表、设置与私聊 | [助手列表](public/agents.ts) · [设置面板](public/agent-details.ts) · [私聊历史](public/agent-conversations.ts) | [助手界面](test/agents/agents-ui.test.mts) · [私聊历史](test/agents/agent-conversations.test.mts) |
 | 群组消息、成员分工与结果汇总 | [群组页面](public/groups.ts) · [协作运行](src/collaboration/group-runtime.mts) | [群协作集成](test/collaboration/groups-integration.test.mts) |
+| 主聊确认制作、群组认领材料、交付文件和中途取消 | [主对话](src/main/main-agent.mts) · [群组服务](src/collaboration/groups.mts) | [工作台自检](test/helpers/unified-workspace-fixture.mts) · [运行命令](docs/npm-installation.md#5-构建测试与打包) |
 | <a id="21-执行查看与资源所有权"></a>后台任务提交、续看与停止 | [HTTP 路由](src/server.mts) · [操作回执](src/agents/agent-operations.mts) · [查看游标](src/runtime/operation-view.mts) | [任务操作](test/agents/agent-operations.test.mts) |
 | 材料上传、解析与产物下载 | [材料存储](src/materials/material-store.mts) · [解析入口](src/materials/material-runner.mts) · [产物快照](src/applications/task-artifacts.mts) | [上传](test/agents/agent-attachments-api.test.mts) · [下载](test/applications/application-artifact-download.test.mts) |
 
@@ -79,6 +80,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 | [节点协作与收发字段](docs/node-flow-and-fields.md) | 节点行为改动后核对职责、字段和恢复说明。 |
 | [连接与接口指南](docs/connections-guide.md) | 查业务连接和本机 API/MCP 的配置、授权与调用。 |
 | [安装与发布维护](docs/npm-installation.md) | 查支持版本、安装、迁移、打包与发布验证。 |
+| [测试维护指南](docs/test-maintenance.md) | [按改动选测试](docs/test-maintenance.md#按改动选测试)，查[审计发现](docs/test-maintenance.md#本轮审计结论)、统计口径和精简前的验证方法。 |
 | [neuma-e2e 自测技能](.agents/skills/neuma-e2e/SKILL.md) | 运行桌面旅程、只读观察、录制回放或浏览器回归，定位失败。 |
 
 追溯以前的方案和验收结果可查[历史档案](docs/history)。

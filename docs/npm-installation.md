@@ -125,14 +125,30 @@ neuma --data-dir <同一目标目录>
 | `npm run test:unit` / `npm run test:integration` | 先构建，再运行对应层的产物测试 |
 | `npm run e2e:journey` | 编译后在全新临时工作台验证主聊、制作、激活和页面交互 |
 | `npm run test:browser` | 运行桌面页面回归及候选应用激活的放行、拦截实测，记录实际浏览器与跳过原因 |
-| `npm test` | 先构建，再执行全量回归，默认不启动外部浏览器 |
+| `npm test` | 先构建，再执行全量回归。外部浏览器和托管 Python 用例按环境开关运行 |
 | `npm run package:prepare` | 同步 shrinkwrap 并生成编译 stage |
 | `npm run package:pack` | 使用已准备的随包浏览器，构建安装包到 `dist/npm/` |
 | `npm run test:package:smoke` | 解包实际 `.tgz`，复用仓库 `node_modules`，验证包内浏览器打开工作台 |
 | `npm run test:package:install` | 独立安装实际 `.tgz` 的生产依赖，核对发布锁与依赖树均无 Pi 包，用包内模块验证模拟模型的工具往返、Skill 解析及随包浏览器启动 |
 | `npm run release:preview:check` | 验证源码、编译产物、版本、发布标签、系统和处理器，Windows 还检查两份原生程序 |
 
-测试按领域放在 `test/` 子目录，由 [scripts/run-tests.mts](../scripts/run-tests.mts) 显式登记并递归发现。Node 测试文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止使用过期产物。
+测试按领域放在 `test/` 子目录，由 [scripts/run-tests.mts](../scripts/run-tests.mts) 显式登记并递归发现。新增或移动测试时更新源码的 `TEST_LAYERS`，条目使用相对 `test/` 的编译后路径。运行器为 Node 测试进程开启 `--expose-gc`，让内存释放用例可执行，文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止运行器使用过期产物。
+
+定向验证先按[测试维护指南](test-maintenance.md#按改动选测试)选择相关文件，再执行 `npm run build`。下列命令分别列出分层清单、验证运行时的协议与恢复边界，以及在临时工作台通过模拟模型检查主聊制作、群组协作、文件交付和取消。直接运行编译产物前如有源码变更，须重新构建。
+
+```sh
+node dist/ts-build/package/scripts/run-tests.mjs integration --list
+node --expose-gc --test --test-concurrency=1 dist/ts-build/package/test/runtime/model-adapter.test.mjs dist/ts-build/package/test/runtime/model-stream-bounds.test.mjs dist/ts-build/package/test/runtime/session-state.test.mjs dist/ts-build/package/test/runtime/execution-history.test.mjs
+node dist/ts-build/package/test/helpers/unified-workspace-fixture.mjs --self-check
+```
+
+Apple 芯片 Mac 上，托管 Python 的研发、验收、服务与网关集成测试需要 `NEUMA_TEST_SERVICE_PYTHON` 指向[运行环境存储](../src/services/service-runtime.mts)的根目录。未设置时这些用例跳过。准备新环境会下载并校验项目锁定的 Python 归档。可在构建后用独立临时目录运行，已准备好的目录可直接复用。
+
+```sh
+export NEUMA_TEST_SERVICE_PYTHON="$(mktemp -d /tmp/neuma-python.XXXXXX)"
+node --input-type=module -e 'import { ServiceRuntimeStore } from "./dist/ts-build/package/src/services/service-runtime.mjs"; await new ServiceRuntimeStore({ rootDir: process.env.NEUMA_TEST_SERVICE_PYTHON }).prepare("python");'
+node --expose-gc --test --test-concurrency=1 dist/ts-build/package/test/services/managed-services.test.mjs dist/ts-build/package/test/services/python-gateway-integration.test.mjs
+```
 
 单元和集成测试会清除外部浏览器开关。`npm run test:browser` 显式启用浏览器测试。全量回归沿用当前环境，设置 `NEUMA_REQUIRE_BROWSER_TESTS=1` 或指定 `NEUMA_TEST_BROWSER` 可启用外部浏览器。托管页面上线前的浏览器验收独立执行，通过后才能切换版本。
 
@@ -257,7 +273,7 @@ TypeScript M8 的本地验收已在 Mac ARM64 上用 Node 22.22.2、24.15.0、26
 
 Linux 和 Windows 的手动原生检查使用 `.github/workflows/native-check.yml`。它在目标架构安装锁定的构建依赖，生成原生辅助程序后运行 `npm run build`，再从同一编译目录执行原生测试、`doctor` 和失败诊断。
 
-Mac CI 定义在 `.github/workflows/typescript-check.yml`：ARM64 使用同三组 Node，执行依赖安装、严格检查、hygiene、构建、同代次全量测试、preview 检查、实际打包、smoke 和独立安装。工作流定义存在不等于每次远端运行成功，需查看对应提交的实际结果。
+[Mac CI](../.github/workflows/typescript-check.yml) 在拉取请求、推送到 main 或手动触发时，使用上述三组 Node 执行依赖安装、严格检查、hygiene、构建、同代次全量测试、preview 检查、实际打包、smoke 和独立安装。Node 26 任务在这次测试中开启外部浏览器和托管 Python，覆盖两份离线回放，并单独执行群组工作台自检。Node 22 和 24 沿用默认测试环境。核对远端结果时逐项查看实际运行、跳过和失败情况，工作流定义本身不能证明验证通过。
 
 ## 7. 发布维护与源码定位
 
