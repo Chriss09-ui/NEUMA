@@ -1,4 +1,4 @@
-import { isArray, isInteger, objectFields } from "./type-boundary.mjs";
+import { isArray, isInteger, isRecord, objectFields } from "./type-boundary.mjs";
 
 export const MODEL_STREAM_LIMIT_CODE = "NEUMA_MODEL_STREAM_LIMIT";
 /** Unique text retained from one model reply, across body, reasoning and tool arguments. */
@@ -88,11 +88,41 @@ class ByteQueue {
   takeRest() { return this.bytes ? this.take(this.bytes) : null; }
 }
 
-/** Without an explicit index, a gateway may emit one distinct tool ID per frame. */
-export function toolFragmentKey(call: Record<string, unknown>, position: number) {
-  if (isInteger(call.index) && call.index >= 0 && call.index <= 255) return String(call.index);
-  if (typeof call.id === "string" && call.id && call.id.length <= 512) return "id:" + call.id;
-  return String(position);
+/** One tracker per response choice. The position in a delta is not a persistent call index. */
+export function toolFragmentSlots() {
+  type Slot = { key: number; id?: string; index?: number };
+  const slots: Slot[] = [], byIndex = new Map<number, Slot>(), byId = new Map<string, Slot>();
+  const invalid = () => new Error("Invalid model stream");
+  return (frame: unknown[]) => {
+    const seen = new Set<Slot>();
+    return frame.map(call => {
+      if (!isRecord(call)) throw invalid();
+      const { index, id } = call;
+      if (index !== undefined && (!isInteger(index) || index < 0)
+        || id != null && (typeof id !== "string" || id.length > 512)) throw invalid();
+      const indexed = index === undefined ? undefined : byIndex.get(index), named = id ? byId.get(id) : undefined;
+      if (indexed && named && indexed !== named) throw invalid();
+      let slot = indexed ?? named;
+      if (!slot && index === undefined && !id) {
+        if (frame.length !== 1 || slots.length !== 1) throw invalid();
+        slot = slots[0];
+      }
+      if (!slot) {
+        // A new bare index cannot identify an earlier ID-only call (or vice versa).
+        // Splitting here could leave a partial first call that looks executable after JSON repair.
+        if (!id && byIndex.size < slots.length || index === undefined && byId.size < slots.length) throw invalid();
+        slot = { key: slots.length };
+        slots.push(slot);
+      }
+      // Only distinct calls can appear side by side. Never coalesce a duplicate into one execution.
+      if (seen.has(slot) || slot.id && id && slot.id !== id
+        || slot.index !== undefined && index !== undefined && slot.index !== index) throw invalid();
+      seen.add(slot);
+      if (index !== undefined) { slot.index = index; byIndex.set(index, slot); }
+      if (id) { slot.id = id; byId.set(id, slot); }
+      return { key: slot.key, call };
+    });
+  };
 }
 
 /** Reduce a repeated full fragment to the unseen suffix. Ordinary deltas do not start with the text already forwarded. */
@@ -100,6 +130,7 @@ export function createModelStreamRewriter(options: StreamBoundOptions = {}) {
   const assembledCharLimit = limit(options.assembledCharLimit, MODEL_STREAM_ASSEMBLED_CHAR_LIMIT);
   const forwardedByteLimit = limit(options.forwardedByteLimit, MODEL_STREAM_FORWARDED_BYTE_LIMIT);
   const assembled = new Map<string, string>();
+  const trackers = new Map<number, ReturnType<typeof toolFragmentSlots>>();
   const responseItemSizes = new Map<number, number>();
   let chars = 0, forwarded = 0;
   const countChars = (growth: number) => {
@@ -139,11 +170,14 @@ export function createModelStreamRewriter(options: StreamBoundOptions = {}) {
       if (typeof delta.content === "string") delta.content = take(`content:${choiceIndex}`, delta.content);
       for (const field of ["reasoning_content", "reasoning", "reasoning_text"] as const)
         if (typeof delta[field] === "string") delta[field] = take(`${field}:${choiceIndex}`, delta[field]);
-      if (isArray(delta.tool_calls)) for (const [position, call] of delta.tool_calls.entries()) {
-        const item = objectFields(call), index = toolFragmentKey(item, position);
-        const fn = objectFields(item.function), custom = objectFields(item.custom);
-        if (typeof fn.arguments === "string") fn.arguments = take(`arguments:${choiceIndex}:${index}`, fn.arguments);
-        if (typeof custom.input === "string") custom.input = take(`custom:${choiceIndex}:${index}`, custom.input);
+      if (isArray(delta.tool_calls)) {
+        const track = trackers.get(choiceIndex) ?? toolFragmentSlots();
+        trackers.set(choiceIndex, track);
+        for (const { call, key } of track(delta.tool_calls)) {
+          const fn = objectFields(call.function), custom = objectFields(call.custom);
+          if (typeof fn.arguments === "string") fn.arguments = take(`arguments:${choiceIndex}:${key}`, fn.arguments);
+          if (typeof custom.input === "string") custom.input = take(`custom:${choiceIndex}:${key}`, custom.input);
+        }
       }
       if (isArray(delta.reasoning_details)) for (const [detailIndex, detail] of delta.reasoning_details.entries()) {
         const row = objectFields(detail), identity = `${row.type}:${isInteger(row.index) ? row.index : detailIndex}`;
@@ -159,12 +193,9 @@ export function createModelStreamRewriter(options: StreamBoundOptions = {}) {
     if (text.startsWith("data:")) {
       const payload = text.startsWith("data: ") ? text.slice(6) : text.slice(5);
       if (payload && payload !== "[DONE]") {
-        try {
-          const value: unknown = JSON.parse(payload);
-          if (rewriteValue(value)) rewritten = `data: ${JSON.stringify(value)}`;
-        } catch (error) {
-          if (objectFields(error).code === MODEL_STREAM_LIMIT_CODE) throw error;
-        }
+        let value: unknown;
+        try { value = JSON.parse(payload); } catch { /* Multi-line SSE is parsed after framing. */ }
+        if (rewriteValue(value)) rewritten = `data: ${JSON.stringify(value)}`;
       }
     }
     const bytes = textEncoder.encode(`${rewritten}\n`);

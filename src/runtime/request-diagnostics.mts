@@ -1,7 +1,7 @@
 import type { AssistantSessionMessage, ExecutionOptions, ModelOutputUsage, NeumaTool } from "./execution-port.mjs";
 import type { ToolSchema } from "../contracts/tools.mjs";
 import { objectFields, isArray, isInteger } from "./type-boundary.mjs";
-import { toolFragmentKey } from "./model-stream-bounds.mjs";
+import { toolFragmentSlots } from "./model-stream-bounds.mjs";
 
 interface RawCall { bytes: number; text: string; complete: boolean; id?: string }
 
@@ -25,7 +25,7 @@ function argumentShape(value: unknown, schema: ToolSchema) {
 // types and bounded sizes, never submitted strings, unknown property names or provider payloads.
 export function requestDiagnostics({ onToolDiagnostic, onOutputLimit }: ExecutionOptions, currentTools: NeumaTool[]) {
   const tools = new Map(currentTools.map(tool => [tool.name, tool]));
-  const rawCalls = new Map<string, RawCall>();
+  const rawCalls = new Map<number, RawCall>(), track = toolFragmentSlots();
   let rawStopReason: string | null = null, usage: Record<string, number> | null = null, retainedRawBytes = 0;
   const reportedOutput: ModelOutputUsage = {};
   function onChunk(chunk: unknown) {
@@ -54,9 +54,8 @@ export function requestDiagnostics({ onToolDiagnostic, onOutputLimit }: Executio
       }
     }
     const calls = objectFields(choice.delta).tool_calls;
-    for (const [position, rawCall] of (isArray(calls) ? calls : []).entries()) {
-      const call = objectFields(rawCall);
-      const key = toolFragmentKey(call, position);
+    if (!isArray(calls)) return;
+    for (const { call, key } of track(calls)) {
       if (!rawCalls.has(key) && rawCalls.size >= 256) continue;
       const saved: RawCall = rawCalls.get(key) ?? { bytes: 0, text: "", complete: true };
       if (typeof call.id === "string" && call.id.length <= 512) saved.id = call.id;

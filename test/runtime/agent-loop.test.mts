@@ -92,6 +92,51 @@ test("运行时拒绝无效输出预算，避免把预算错误发送到模型�
     await assert.rejects(callFixture(createExecutionSession, undefined, [{ config, customTools: [], maxOutputTokens }]), /输出预算应为 256 到 131072/);
 });
 
+test("单个工具只在首帧给 ID 时，重复增量和累计片段都与实参和诊断一致", async () => {
+  const frame = (calls: unknown[], end = false) => "data: " + JSON.stringify({ choices: [
+    { index: 0, delta: { tool_calls: calls }, finish_reason: end ? "tool_calls" : null },
+  ] }) + "\n\n";
+  const start = (args: string) => ({ id: "call1", type: "function", function: { name: "probe", arguments: args } });
+  const tail = (args: string) => ({ function: { arguments: args } });
+  const execute = async (frames: string[]) => {
+    const calls: unknown[] = [], diagnostics: UnknownRecord[] = [];
+    let requests = 0;
+    const session = await createExecutionSession({ cwd: ".", dataDir: ".", stopAfterTurn: () => true,
+      config: { chatUrl: "https://fixture.invalid/v1/chat/completions", model: "fixture", modelFetch: async () => {
+        requests++;
+        return new Response(frames.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+      } },
+      onToolDiagnostic: diagnostic => diagnostics.push(diagnostic),
+      customTools: [{ name: "probe", label: "probe", description: "读取参数",
+        parameters: { type: "object", properties: { amount: { type: "integer" }, path: { type: "string" } }, additionalProperties: false },
+        async execute(_id, args) { calls.push(args); return { content: [], details: {} }; } }],
+    });
+    try {
+      await session.prompt("读取参数");
+      assert.equal(requests, 1);
+      return { calls, diagnostics, last: session.messages.findLast(message => message.role === "assistant") };
+    } finally { session.dispose(); }
+  };
+  for (const [parts, expected] of [
+    [['{"amount":', '1', '1', '0}'], { amount: 110 }],
+    [['{"path":"', 'a', 'a', '.txt"}'], { path: "aa.txt" }],
+    [['{"amount":', '{"amount":7}'], { amount: 7 }],
+  ] as const) {
+    const { calls, diagnostics } = await execute(parts.map((part, index) =>
+      frame([index === 0 ? start(part) : tail(part)], index === parts.length - 1)));
+    assert.deepEqual(calls, [expected]);
+    assert.equal(diagnostics.length, 1);
+    const raw = objectFields(diagnostics[0]!.raw);
+    assert.equal(raw.validJson, true); assert.equal(raw.bytes, Buffer.byteLength(JSON.stringify(expected)));
+    assert.deepEqual(raw.shape, diagnostics[0]!.parsed);
+  }
+  const duplicate = start('{"amount":7}');
+  const conflict = await execute([frame([duplicate, duplicate], true)]);
+  assert.deepEqual(conflict.calls, []);
+  assert.equal(conflict.last?.stopReason, "error");
+  assert.equal(classifyModelFailure(conflict.last?.errorMessage).reason, "api_protocol");
+});
+
 test("MiMo 未指定输出时请求模型最高额度，显式短探针仍发送 512且能力上限独立保存", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "neuma-agent-loop-max-output-"));
   const requests: FixtureModelRequest[] = [];

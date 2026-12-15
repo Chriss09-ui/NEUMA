@@ -236,6 +236,20 @@ test("原生自动重试公开重试序号，宿主可以分别记录交互预�
   assert.deepEqual(calls, [{ purpose: "agent", retryAttempt: 0 }, { purpose: "agent", retryAttempt: 1 }]);
 });
 
+test("最终回复超过压缩阈值时先结束，仅在下次提问前生成摘要", async t => {
+  const purposes: string[] = [];
+  const { requests, create } = await fixture(t, (_body, count) => count === 1
+    ? { content: "已完成第一轮回答", usage: { prompt_tokens: 20995, completion_tokens: 5, total_tokens: 21000 } }
+    : { content: count === 2 ? "首轮摘要" : "第二轮回答" });
+  const session = await create({ onModelCall: event => { assert.ok(event?.purpose); purposes.push(event.purpose); } });
+  session.configureCompaction({ reserveTokens: 12288, keepRecentTokens: 1 });
+  await session.prompt("第一轮问题");
+  assert.equal(requests.length, 1); assert.equal(session.getLastAssistantText(), "已完成第一轮回答");
+  await session.prompt("第二轮问题");
+  assert.deepEqual(purposes, ["agent", "compaction", "agent"]);
+  assert.equal(session.getLastAssistantText(), "第二轮回答");
+});
+
 test("分裂轮压缩的前一摘要重试结束后，后一独立摘要重新扣模型回合", async (t) => {
   const calls: ({ "purpose": (unknown); "retryAttempt": (unknown); })[] = [], { requests, create } = await fixture(t, (_body: unknown, count: number) => count === 3 ? { status: 429 }
     : { content: count === 1 ? "旧轮回复" + "x".repeat(2000) : count === 2 ? "当前回复" + "x".repeat(500) : "已整理当前摘要" });

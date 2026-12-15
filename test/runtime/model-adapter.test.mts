@@ -62,6 +62,22 @@ test("省略 index 时按调用 ID 组合交错参数，无法判断归属的分
   await assert.rejects(send([...frames.slice(0, 2), frame(undefined, "2}"), event({}, "tool_calls")]), /Invalid model stream/);
 });
 
+test("工具帧通过已知 ID 和索引交替续传，冲突或同帧重用编号时拒绝整轮", async () => {
+  const part = (args: string, id?: string, index?: number) => ({ id, index, function: { name: "read", arguments: args } });
+  const first = part('{"x":', "one"), second = part('{"x":', "two", 8);
+  const begin = event({ tool_calls: [first, second] });
+  const { message } = await send([begin, event({ tool_calls: [part('{"x":1', "one", 3), part("2}", "two")] }),
+    event({ tool_calls: [part("}", undefined, 3)] }, "tool_calls")]);
+  assert.deepEqual(message.content?.map(call => call.type === "toolCall" && call.arguments), [{ x: 1 }, { x: 2 }]);
+  const complete = event({ tool_calls: [part("{}", "one"), part("{}", "two", 8)] });
+  for (const calls of [[part("", "one", 8)], [part("", "two", 9)], [part("", "three", 8)], [part("", undefined, 9)],
+    [part("", "one"), part("", "one")], [part("", "two"), part("", undefined, 8)]]) {
+    await assert.rejects(send([complete, event({ tool_calls: calls }, "tool_calls")]), /Invalid model stream/);
+  }
+  await assert.rejects(send([event({ tool_calls: [part("{}", undefined, 3)] }),
+    event({ tool_calls: [part("", "one")] }, "tool_calls")]), /Invalid model stream/);
+});
+
 test("工具参数只修补转义和缺失尾括号，不丢弃错误字段或补全截断的字符串", async () => {
   const call = (args: unknown) => event({ tool_calls: [{ index: 0, id: "t", function: { name: "probe", arguments: args } }] });
   const end = event({}, "tool_calls");

@@ -224,9 +224,8 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
         }
         const more = await dispatchTools(message, tools, options, signal, emit, history.appendMessage);
         emit({ type: "turn_end", message });
-        if (signal.aborted || options.stopAfterTurn?.() || message.stopReason === "length") break;
+        if (signal.aborted || options.stopAfterTurn?.() || message.stopReason === "length" || !more) break;
         if (autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
-        if (!more) break;
       }
     } catch (error) {
       if (fatal) throw fatal.error;

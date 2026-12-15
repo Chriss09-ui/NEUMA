@@ -1,6 +1,7 @@
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { AssistantSessionMessage, ModelOutputUsage, SessionContentPart } from "./execution-port.mjs";
 import { isArray, isInteger, isRecord, objectFields } from "./type-boundary.mjs";
+import { toolFragmentSlots } from "./model-stream-bounds.mjs";
 
 type Delta = (type: string, value: string) => void;
 type Output = AssistantSessionMessage & { content: SessionContentPart[] };
@@ -115,8 +116,7 @@ function appendDetails(details: UnknownRecord[], value: unknown) {
 }
 
 export function chatStream(output: Output, delta: Delta) {
-  type Pending = { part: Call; raw: string; index?: number };
-  const calls: Pending[] = [], byIndex = new Map<number, Pending>(), byId = new Map<string, Pending>();
+  const calls: { part: Call; raw: string }[] = [], track = toolFragmentSlots();
   const details: UnknownRecord[] = [];
   let text: TextPart | undefined, thought: ThinkingPart | undefined;
   const thinking = (key: string) => {
@@ -158,29 +158,16 @@ export function chatStream(output: Output, delta: Delta) {
       appendDetails(details, block.reasoning_details);
       if (details.length) thinking("");
       if (!isArray(block.tool_calls)) return;
-      for (const value of block.tool_calls) {
-        const call = objectFields(value), fn = objectFields(call.function);
+      for (const { call, key } of track(block.tool_calls)) {
+        const fn = objectFields(call.function);
         const id = str(call.id), name = str(fn.name);
-        // Some gateways omit index even for distinct calls in separate events.
-        const index = count(call.index);
-        if (call.index !== undefined && index === undefined) throw invalid();
-        let pending = index === undefined ? undefined : byIndex.get(index);
-        if (!pending && id) {
-          const known = byId.get(id);
-          if (known?.index === undefined || index === undefined) pending = known;
-        }
-        if (!pending && index === undefined && !id) {
-          if (calls.length > 1) throw invalid();
-          pending = calls[0];
-        }
+        let pending = calls[key];
         if (!pending) {
           const part: Call = { type: "toolCall", id, name, arguments: {} };
           pending = { part, raw: "" };
           calls.push(pending); output.content.push(part);
         }
-        if ((id && pending.part.id && pending.part.id !== id) || (name && pending.part.name && name !== pending.part.name)) throw invalid();
-        if (index !== undefined) { pending.index = index; byIndex.set(index, pending); }
-        if (id) byId.set(id, pending);
+        if (name && pending.part.name && name !== pending.part.name) throw invalid();
         pending.part.id ||= id;
         pending.part.name ||= name;
         const fragment = argumentText(fn.arguments);
