@@ -69,7 +69,9 @@ export interface DevelopmentSession extends ExecutionSession { sessionFile?: str
 export interface DevelopmentHandle<Result = unknown> {
   compactionAllowed?: boolean;
   hostedPage: boolean;
-  nodeGuide?: string;
+  nodeGuide: string;
+  roleAccess: { projectNetwork: boolean; publicWeb: boolean; resolveDependencies: boolean; resolveImage: boolean };
+  platformGuide: string;
   kind: DevelopmentRole; submitName: string; accepting: boolean; submitted: boolean; result: Result | undefined; counter: { turns: number }; limit: number | null; failed: boolean;
   turnsInPrompt: number; disposed: boolean; submissionCalls: Map<string, { value: unknown; recorded: boolean }>; planningBlocker?: unknown;
   checkToolInputs?: () => void; charge: (options?: { purpose?: string; retryAttempt?: number }) => Promise<void>;

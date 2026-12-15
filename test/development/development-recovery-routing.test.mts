@@ -43,6 +43,12 @@ async function fixture(t: test.TestContext, mode: "self_test" | "missing_entrypo
         if (tools.submit_repair_patch) {
           calls.repair++;
           const assignment = objectFields(payload.repairAssignment);
+          assert.deepEqual(Object.keys(tools).sort(), ["read_repair_context", "submit_repair_patch"]);
+          assert.match(options.systemPrompt!, /只修改代码基底/);
+          assert.doesNotMatch(options.systemPrompt!, /submit_development_|run_development_checks|save_plan_cases|\/cases\/-|用户给出网址时先读取网页/);
+          const prepared = objectFields(payload.preparedContext);
+          assert.equal(objectFields(prepared.executionConfig).runtime, "node-json");
+          assert.equal(objectFields(prepared.roleAccess).publicWeb, false);
           const paths = assignment.allowedPaths as string[];
           const updates = paths.map(path => ({ path, value: badPatch ? "bad\0text" : sources[path.slice("/files/".length) as keyof typeof sources] + "\n// corrected" }));
           if (badPatch) {

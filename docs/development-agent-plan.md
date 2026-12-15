@@ -1,10 +1,10 @@
 # NEUMA 研发层改造方案
 
-**待审核 · 2026-12-15 · 本文没有改变运行行为**
+**2026-12-15 · 研发协作与交接已在本地实施 · JEV 两题仅离线对照**
 
-建议先统一各节点对平台能力的理解。面对同一份已确认需求，每个节点都应知道平台能交付什么、自己现在能做什么、谁负责验证，以及已经拿到了什么证据。先统一这些事实，再调整交接和 JEV。保留独立评审与程序验收。
+先看[本轮实施与验证](#implementation)。研发节点按同版批准方案核对平台能力、本轮权限、验证责任和现有证据。各角色保留私有会话、独立评审与程序验收。下文保留改造前的观察、设计理由和后续实验条件。
 
-| 待审决定 | 建议 | 主要代价与边界 |
+| 决定 | 方案 | 主要代价与边界 |
 |---|---|---|
 | [平台能力怎样同步](#platform) | 从同版平台契约和已批准方案生成共用事实，按角色叠加本轮权限。在真正发给模型的请求上验证 | 需要同时检查短提示、长指南、工具说明、反馈和 JEV 取材。缺少关键前提时先修投递 |
 | [Agent 之间共享什么](#handoff) | 保留私有会话。直接交付依赖接口、版本、未决问题和证据入口，大段原文按需读 | 首轮占用略增，目标是减少整项任务的重复查找和返工 |
@@ -12,16 +12,16 @@
 | [JEV 能改判什么](#jev) | 一条异议只核对一个事实和一项责任。两道分类题先离线对照，影响分只试排序 | 证据不足时保留有效原审，可能少撤销一些误拦。未校准前不切线上规则 |
 | [是否减少评审或并行](#rollout) | 首轮保持角色数、开发顺序、程序回归和评审频率 | 暂不追求并发提速，以便判断改造本身的收益 |
 
-**建议本次只批准第 6 节的步骤 0 至 3 和后续实验设计。** 是否启用新版自动改判、降低评审频率和并行写代码分别看结果后决定。以下所有新提示词、投递顺序和概率门槛均为提案。
+本轮按第 6 节的步骤 0 至 3 实施，步骤 4 仅完成无网络的合成对照。自动改判策略、评审频率和代码写入顺序维持原状。第 4 节保留逐节点设计理由，实际投递以源码及收发测试为准。
 
 ## 阅读基线
 
-- 研发分支 `codex/development` 与当前 `codex/architecture` 的已提交基线均为 `a3154bd`。文中“基线”以该提交为准。源码链接打开当前工作目录，按函数名定位。
-- 当前架构工作区另有未提交的[平台短说明](../src/runtime/platform-boundaries.mts)、[研发控制器](../src/development/development.mts)及[修复接入](../src/development/development-repair.mts)。[架构层方案](architecture-jev-plan.md#implementation)也在该工作区，尚未随研发分支提交。实施前先核对这些改动的合入状态，复用同一份实现。独立移植本方案时，以上游平台契约为依赖，不复制另一份能力表。
-- 下文用“当前”描述两边相同的行为，差异另注。以[现行节点文档](node-flow-and-fields.md)、源码和测试交叉检查。研发新建评分记录按源码为 v9，旧文中的 v6 取材和旧页面题面不代表新建记录的判定版本。
+- 本轮实施前，研发与架构分支的已提交基线均为 `a3154bd`。本文用该提交描述改造前行为，源码链接指向当前工作目录。
+- 本次基于已有工作区的[平台短说明](../src/runtime/platform-boundaries.mts)、[研发控制器](../src/development/development.mts)和[修复接入](../src/development/development-repair.mts)继续修改，复用[架构层方案](architecture-jev-plan.md#implementation)的同版平台事实。独立移植时需要这些上游依赖。
+- 第 1 节及第 3.1 节的旧数据保留作对照。当前行为见[节点文档](node-flow-and-fields.md#研发会话与上下文)。新建研发评分沿用 v9，v6 取材和旧页面题面属于历史版本。
 
 <a id="baseline"></a>
-## 1. 现行流程和要修的具体问题
+## 1. 改造前流程与问题
 
 [角色类型](../src/development/development-controller-types.mts)只有规划、开发、独立评审三种。另有[按需修复子会话](../src/runtime/repair-agent.mts)。自测用例仲裁由规划角色处理。JEV 做可选的逐条判断。接收、调度、实际执行、保存证据和打包由程序负责。
 
@@ -35,17 +35,17 @@
 
 每个评审对象独立绑定会话。若启用 JEV，在评审组内逐条处理阻断意见，再由控制器汇总。任务验收和整体验收都要求程序报告通过且有效评审通过。研发完成、激活成功和真实业务已执行分别记录。
 
-- **会话数。** 无分组、无返工且一次通过时，N 个开发任务对应 `2N + 3` 个会话。已有[单任务测试](../test/development/development-integration.test.mts#L253)验证 5 个，[双任务测试](../test/development/development.test.mts#L426)验证 7 个。会话内可有多次模型请求。
+- **会话数。** 无分组、无返工且一次通过时，N 个开发任务对应 `2N + 3` 个会话。已有[单任务测试](../test/development/development-integration.test.mts#L253)验证 5 个，[双任务测试](../test/development/development.test.mts#L579)验证 7 个。会话内可有多次模型请求。
 - **工作量分组。** 新 v2/v3 批次的[初始规划](../src/development/development-planning-dispatch.mts)超过 24 条需求或 10 项验收时拆为骨架与用例组。[评审](../src/development/development-review-dispatch.mts)在需求超过 24、任务超过 4、研发及激活用例合计超过 12 或快照文件超过 8 时分组。按相关需求每组 24 条、用例 6 条、文件 8 个，另加接口组。[研发调度器](../src/runtime/repair-scheduler.mts#L366)每批最多排 3 组，同一时间运行一组。此处记录现状，不提议扩大分组。
 - **责任退回。** 单个本任务代码问题通常沿用原会话。多问题、跨任务或回归可派修复组。计划问题交规划或计划修复组，架构与环境阻断保存原证据并停止。整体代码问题和可修的激活失败可追加整合修复任务。修复仍要重新验收。
 
-### 本轮核对发现
+### 改造前核对发现
 
 | 位置 | 可复核现象 | 对设计的影响 |
 |---|---|---|
 | [平台短说明与网页工具](../src/development/development.mts) | 架构工作区的 `platformTaskBrief` 读取快照联网位，普通规划和开发的工具执行还检查需求。禁网时入口仍可能注册，`webTools.length` 仍可触发网页使用说明 | 提示里的“本轮可用”要按实际政策生成。已有执行拒绝防线继续保留 |
 | [角色开场与分组指南](../src/development/development-prompts.mts) | 同为 `planner` 的用例组和仲裁可能先读到拆任务、读完整规划文件或提交技术阻断的通用要求，随后才收到本组限制 | 先确定具体节点，再组装提示。只发本轮可执行的指令 |
-| [上下文压缩](../src/development/development-context.mts#L163) | 先筛出自身和直接依赖的 `handoffs`，超长时的摘要和优先补回清单却没有它 | 先留下短交接和原文位置，再分配长用例的空间 |
+| [上下文压缩](../src/development/development-context.mts#L175) | 先筛出自身和直接依赖的 `handoffs`，超长时的摘要和优先补回清单却没有它 | 先留下短交接和原文位置，再分配长用例的空间 |
 | [开发交接](../src/development/development.mts)与[分组补丁](../src/development/development-repair.mts) | 开发先交接，验收通过后才有 `verifiedCodeHash`。修复组可以直接应用补丁再验收，无需开发者另写一份交接 | 不能把最近一份文字总结等同于最新已验实现 |
 | [研发 JEV 取材](../src/development/development-judgment-materials.mts) | JEV 有自己的能力摘录与页面处理逻辑，无法主动读取完整材料。不同角色拿到平台短说明不能证明 JEV 也收到了同一条件 | 对平台类争议单独核对最终发送的 `state`。缺失决定性前提就不自动改判 |
 
@@ -70,7 +70,7 @@
 **分清目标与启用时间。** 以下描述目标行为。第一阶段先统一 Agent 的实际投递，并在本地对照检查 JEV v9 的实际请求结构，不改其取材、阈值或历史回执。新 JEV 材料在第 4 步离线验证。若依赖新版平台事实的场景仍会收到冲突指令，不能将该场景视为已对齐，也不单独上线会造成新旧消费者分歧的变更。需在新策略审核后一起切换。
 
 1. **接收时固定依据。** 先复核已批准的架构、快照摘要、运行契约、交互选择和验收分工。平台原始材料由宿主管理。能力确实变化时重新做兼容性核对，不能拿今天的说明解释旧审批。跨版本无法核对就保存原因和检查点，交原责任层处理。
-2. **只维护一处能力定义。** 复用 `platform-contract.mts`、`platform-boundaries.mts`、`developmentExecutionConfig` 和[测试能力](../src/development/development-test-capabilities.mts)。若架构工作区的 `platformTaskBrief` 已合入，就扩展其使用方式。让它说明获批交付事实，另由控制器给出角色权限。分离平台目录中的联网政策与本轮工具可用性，避免两段话都写“本轮允许”。旧快照沿原版本校验，禁止补成 v4。
+2. **只维护一处能力定义。** 复用 `platform-contract.mts`、`platform-boundaries.mts`、`developmentExecutionConfig` 和[测试能力](../src/development/development-test-capabilities.mts)。本轮沿用并扩展 `platformTaskBrief`。让它说明获批交付事实，另由控制器给出角色权限。分离平台目录中的联网政策与本轮工具可用性，避免两段话都写“本轮允许”。旧快照沿原版本校验，禁止补成 v4。
 3. **按本轮操作收紧。** 普通规划和开发的公开检索要同时核对快照、需求、角色和实际工具。依赖与镜像核实另按[解析工具](../src/development/development-planning-dispatch.mts)的服务、版本与联网条件判定。宿主准备环境和业务连接各走原授权。禁网时可保留原有拒绝入口，但不注入鼓励检索的指南，工具描述明确本轮不可用。执行前仍由程序拦截。
 4. **从同一份结果生成所有出口。** 需求预评估、架构设计与评审、研发主角色、分组、修复、JEV、激活及交付后的工作助手按职责取同版事实。相同条件下的共用条款复用原文，角色操作段允许不同。同步检查系统提示、`roleGuide`、`platformGuide`、工具声明、拒绝反馈、恢复摘要和示例。只允许受控枚举、限额及经过校验的能力标识进入系统说明。用户原文、外部内容、模型意见保持资料身份。
 5. **发送前和执行前分别检查。** 发请求前按版本、派单、工具及验证阶段检查必需事实是否齐全、是否误装互斥指令。查结构化来源与选段，不另调模型判断文案。缺项先由程序从同版材料补齐，仍冲突就停止受影响的派单，保留原稿和真实计数，不扣开发者内容退回。执行时再次查最新权限与隔离，旧提示绝不能放宽权限。
@@ -148,9 +148,9 @@
 | 复审携带上一轮有效阻断、变化文件、尚未解决的问题及相关裁决依据。复用前核对同一业务条件和版本 | 被反证的内容不应原样反复打回。新证据、回归、输入或义务变化允许重审。JEV 撤销本身不算“已修复” |
 
 <a id="prompts"></a>
-## 4. 节点提示词评审稿
+## 4. 节点提示词设计与理由
 
-以下引文是建议替换或插入的**职责段**，可直接逐段评审。它们不替换工具参数契约、权限控制、通用提交规程、格式纠正和历史恢复逻辑。数字、选择器、动作名、执行配置和接口签名从同版原文投递。示意项目里的选择不得写死到其他项目。
+以下引文保留评审时的职责段和理由。实际指令由[节点提示](../src/development/development-prompts.mts)、本组任务和工具契约组合。上游需求与架构段说明交接要求。数字、选择器、动作名、执行配置和接口签名从同版原文投递。示意项目里的选择不得写死到其他项目。
 
 ### 4.1 先决定本轮究竟在做什么
 
@@ -271,7 +271,7 @@
 
 > 只裁决 caseRevision 指定的失败。以原需求、平台事实或独立计算给出 reason。代码错则交 kind=code、具体 guidance 和空 updates。用例错则交 kind=case、空 guidance 及相对原用例的最小替换 updates。保持原覆盖和验收目标。只使用 submit_case_arbitration 提交，不用实际输出充当预期。
 
-**已经有订正候选被独立评审退回时，替换上面的二选一说明。** [裁决校验器](../src/development/development-case-arbitration.mts#L37)对此有单独限制。
+**已经有订正候选被独立评审退回时，替换上面的二选一说明。** [裁决校验器](../src/development/development-case-arbitration.mts#L39)对此有单独限制。
 
 > 本轮只修正上一次用例订正中的阻断问题。对照原用例、失败报告和评审意见，通过 submit_case_arbitration 交 kind=case、独立依据 reason、空 guidance 和实际修改 updates。保留编号、归属和覆盖。不得改交 kind=code 绕过复评。
 
@@ -309,7 +309,7 @@
 | 支持 33%、反证 34%、未证 33%，原必要 100 | 反证胜出，必要性归零 | 仅领先一个百分点即可推翻评审 |
 | 必要性 90% 在第 3 档、10% 在第 2 档，过严 25、事实支持 | 72.5 分，撤销 | 档位均值不能代表“确实需要修改”的概率 |
 
-已有[测试](../test/development/development.test.mts#L1192)确认程序失败仍拦截。但假如错误来自冻结用例，唯一的计划意见被撤销后，控制器可能把失败继续交给无权改用例的开发者。应分开保存执行结果、最低义务、责任方和推荐改法，避免撤销意见时丢失归因。
+已有[测试](../test/development/development.test.mts#L1389)确认程序失败仍拦截。但假如错误来自冻结用例，唯一的计划意见被撤销后，控制器可能把失败继续交给无权改用例的开发者。应分开保存执行结果、最低义务、责任方和推荐改法，避免撤销意见时丢失归因。
 
 ### 5.2 先筛哪些意见能交给 JEV
 
@@ -392,19 +392,19 @@
 | 4 研发 JEV 只做离线对照 | [判定](../src/development/development-review-judgment.mts)、[取材](../src/development/development-judgment-materials.mts)、[取材测试](../test/development/development-judgment-materials.test.mts) | 分别报告误放、误拦、错误归因和放弃改判。新题不进入真实任务，不用旧分数伪造新分类，不修改架构层判断 |
 | 5 单独决定是否启用 | 独立版本的题面、取材、回执校验、分流与恢复测试 | 人工留出集通过且明确批准适用范围。仅新任务采用新版本。若撤回，停止新批次采用新策略，已发请求及已完成记录照原绑定结算 |
 
-**首轮建议做 0 至 3。** 第 4 步可先准备脱敏样本和无网络的判定测试。真实模型试验另核对资料授权和费用，不在业务链路自动双跑。第 5 步另行审核。
+本轮实施结果见[第 6.4 节](#implementation)。真实模型试验需另核对资料授权和费用。业务链路没有新增第二次评分。第 5 步另行审核。
 
 ### 6.2 必须验证的是实际收发
 
 | 成对场景 | 应捕获的结果 | 已有测试入口，实施时补缺口 |
 |---|---|---|
-| 快照允许且需求允许、快照禁止、快照允许但需求禁止，同一项目再换评审角色 | 分别检查本轮系统说明、工具描述、工具实际入参和最终回执。禁网时底层请求为零。评审无网页工具，不否定项目获准的能力 | [平台与联网](../test/development/development.test.mts#L331)、[禁网执行](../test/development/development.test.mts#L403)、[平台版本](../test/architecture/platform-contract.test.mts) |
+| 快照允许且需求允许、快照禁止、快照允许但需求禁止，同一项目再换评审角色 | 分别检查本轮系统说明、工具描述、工具实际入参和最终回执。禁网时底层请求为零。评审无网页工具，不否定项目获准的能力 | [平台与联网](../test/development/development.test.mts#L337)、[禁网执行](../test/development/development.test.mts#L461)、[平台版本](../test/architecture/platform-contract.test.mts) |
 | 同一个批准方案交给完整规划、骨架、用例、仲裁、开发、分组评审和修复 | 相同交付事实逐项相符。用例组无写文件或技术阻断指令，仲裁只交裁决，修复只交补丁。普通规划可见的引用必须真的可读 | [规划阻断](../test/development/development-planning-blocker.test.mts)、[分组](../test/development/development-work-dispatch.test.mts)、[文件授权](../test/development/development-file-tools.test.mts) |
 | 同一页面切换内置和受管方案，切换助手开关，另测下载文件及无页面动作 | 运行协议、入口、桥接、选择器、触发条件和验证责任与已批准选择一致。缺浏览器、旧实例事件和失败结果不冒充成功 | [计划契约](../test/development/development-contract.test.mts)、[页面激活](../test/applications/activation-browser.test.mts)、[切换验证](../test/applications/activation-browser-integration.test.mts) |
 | 短交接加长用例、无关任务、上游文件被修复、原会话中断后恢复 | 首轮保留必要依赖。未投递正文可读取且版本相符。拒绝陈旧基底和越权写入。恢复后不重复消费已收结果 | [上下文](../test/development/development-context.test.mts)、[会话恢复](../test/development/development-session-recovery.test.mts)、[恢复分流](../test/development/development-recovery-routing.test.mts) |
-| 单条通过与批量失败、同一输入与不同入口、探针通过与业务失败、计划错误与代码错误 | 真实失败不得被降级。保持有权负责方，旧材料不混入新题。对照 `state` 和完整实际请求，确认没有漏发平台条件 | [v9 三条意见](../test/development/development.test.mts#L1285)、[组内探针](../test/development/development-work-dispatch.test.mts#L522)、[验收事实](../test/development/acceptance-execution-facts.test.mts) |
+| 单条通过与批量失败、同一输入与不同入口、探针通过与业务失败、计划错误与代码错误 | 真实失败不得被降级。保持有权负责方，旧材料不混入新题。对照 `state` 和完整实际请求，确认没有漏发平台条件 | [v9 三条意见](../test/development/development.test.mts#L1482)、[组内探针](../test/development/development-work-dispatch.test.mts#L535)、[验收事实](../test/development/acceptance-execution-facts.test.mts) |
 
-后续代码实施按[测试维护指南](test-maintenance.md#按改动选测试)先构建再跑相关测试。涉及规划或开发提示时运行 `npm run e2e:journey`，核对旅程、候选报告和浏览器错误。若影响旅程消息、工具或提示，按[自测技能](../.agents/skills/neuma-e2e/SKILL.md)回放放行和拦截样本，核对零上游请求、完整消费和预期停点。先解释漂移，再决定是否重录。同步[节点正文、示例与速查](node-flow-and-fields.md)，不把待审提案提前写成现行行为。
+代码验证按[测试维护指南](test-maintenance.md#按改动选测试)先构建再跑相关测试。涉及规划或开发提示时运行 `npm run e2e:journey`，核对旅程、候选报告和浏览器错误。若影响旅程消息、工具或提示，按[自测技能](../.agents/skills/neuma-e2e/SKILL.md)回放放行和拦截样本，核对零上游请求、完整消费和预期停点。先解释漂移，再决定是否重录。同步[节点正文、示例与速查](node-flow-and-fields.md)，不把待审提案提前写成现行行为。
 
 ### 6.3 怎样判断改动有用
 
@@ -413,6 +413,59 @@
 - **报告分母。** 应保留的阻断中有多少被误撤，应降级的意见中有多少仍被打回，自动撤销中有多少错撤，失败中有多少被派给无权修改的角色。另列净纠正数、放弃改判数及其原因。按阶段、风险和具体模型分开看。现有 14 条、18 条历史重放核对的是材料容量与引用，不能当作准确率。30 个任务仅够启动校准。
 - **停止条件。** 若新增权限越界、范围缩水、真实失败消失、无证关闭历史问题或续跑时计数丢失，立即停止对应实验并保留样本。普通场景先确认误放未恶化，再比较误拦、用量及耗时。没有足够证据就维持原策略。
 - **后续独立实验。** 保留规划评审、任务程序回归和整体独立评审，比较逐任务评审、仅关键及异常任务评审、仅异常触发任务评审。并行先研究同一只读快照上的互不依赖的组。写入并行另需文件隔离、基底校验、冲突处理与合并后回归。均不在首轮启用。
+
+<a id="implementation"></a>
+### 6.4 本轮实施与验证
+
+2026-12-15 在 `codex/development` 上完成步骤 0 至 3，并实现步骤 4 的本地对照。以下结果针对本机源码和编译产物。无新增业务模型请求、并发写入或评审豁免。实际收发见[节点文档](node-flow-and-fields.md#研发会话与上下文)。
+
+| 已实施的改动 | 对应原因与核验 |
+|---|---|
+| [入场和来源核对](../src/development/development-platform.mts)、[平台短说明](../src/runtime/platform-boundaries.mts)与[执行配置](../src/development/development-execution-config.mts)共用已批准事实 | 项目联网许可和当前角色权限分开表达。快照原文保留，按需求收紧。普通网页、依赖解析和镜像分别检查，执行前再核对来源。遇到不兼容的批准依据先停止相关任务，保留旧记录。 |
+| [节点提示](../src/development/development-prompts.mts)与[角色装配](../src/development/development.mts)按当前工具选择职责 | 保留三类主角色。完整规划、骨架、用例、仲裁、开发、计划评审、任务评审和整体评审各用对应指令。相关节点才接收页面资料，助手关闭时省去助手操作段。计划和代码[修复](../src/development/development-repair.mts)分开提示。旧派单仍按原摘要核验，当前调用按本轮授权生成说明。 |
+| [依赖交接](../src/development/development-handoff.mts)、[首轮材料](../src/development/development-context.mts)与[历史补读](../src/development/development-history.mts)分开保存作者说明、文件差异和程序证据 | 开发者先拿直接依赖。交接过长保留原文位置。一次派发内历史分页固定，下次派发重新读取。计划、文件变化会触发受影响任务及下游重验，原会话和已有计数保留。 |
+| [工作助手](../src/agents/agent-prototype.mts)按当轮授权投递网页使用说明 | 持久会话可能先后遇到允许与禁止联网的任务。工具仍逐次核对授权。禁网说明不引导尝试检索。 |
+
+**交接和回归。** [长用例测试](../test/development/development-context.test.mts#L144)在 4,096、16,384 和 24,000 字符三档预算下都保留了直接依赖的短交接。另在 4,096 字符的合成输入中核对 12 条长交接均有可用原文路径。[三任务测试](../test/development/development.test.mts#L494)使用模拟模型和真实隔离执行器。输入 `0,,2` 经解析得到 `[0,null,2]`。统计首次错误地过滤了 0，实际均值 2，验收失败。改为只忽略空值后均值 1，展示输出 `"1"`，最后整体通过。五份正式报告依次覆盖 1、2、2、3、3 条用例。重试时上游文件发生改动，程序标记原说明需复核，下一任务只收到统计任务的直接交接和匹配的通过证据。[续跑实验](../test/development/development.test.mts#L969)用模拟执行器核对重验范围、历史和计数。这些结果验证了收发和恢复，尚未测出真实模型轮数、成本或耗时的变化。
+
+**授权变更。** [模型回复期间收紧授权的测试](../test/development/development.test.mts#L1939)先在批准状态下写入原文件，然后改变同一候选的需求限制。程序在写入、执行自测和提交之前重新核对来源。三项操作均被拒绝，授权变更之前的文件保留，未保存阶段提交，也未增加内容退回。派单还会拒绝为用例组混装其他角色的提交工具。
+
+**离线 JEV。** [分类实现](../src/development/development-review-choice.mts)只接收事先标注的普通单项争议。先核对 v4 平台、v3 方案与计划、用例、验证分工和相应的同版代码及程序报告。当前只覆盖可定位到具体动作的材料。探针、非正式验收、报告失败、缺少同版断言、材料超限或不支持的场景不做对照。两题只看事实和最低责任，分类回执再与独立标注、来源和版本核对。人工标注仍需判断主张是否完整、是否混有多项要求，以及是否确无强制来源。分类结果没有接入线上控制器，线上仍用 v9 的题面、取材、分流和旧版恢复规则。
+
+[配对测试](../test/development/development-review-choice.test.mts)固定同一计划的 5 条意见，其中 3 条应由规划纠正，1 条重复检查可降为建议，1 条执行报告由开发阶段提供。v9 通过现有请求构造与回执校验，网络由测试替身接管。两题也用预设回答。以下特意选择边界值来核对分流，不能据此估计模型准确率或决定上线。
+
+| 合成路径 | 误撤 / 应保留 | 误拦 / 当前无须阻断 | 错撤 / 解除当前阻断 | 后续义务误派给规划 | 放弃改判 |
+|---|---|---|---|---|---|
+| 保留原审 | 0/3 | 2/2 | 未解除 | 1/1 | 不适用 |
+| v9 预设评分 | 3/3 | 2/2 | 3/3 | 1/1 | 不适用 |
+| 两题预设分类 | 0/3 | 0/2 | 0/2 | 0/1 | 1/5，证据不足，保留原审 |
+
+两题在本例纠正了原审的两处过度阻断，v9 在特设边界下额外放过三处。仅记录该样例的程序结果。实际验收失败另由[原有控制器测试](../test/development/development.test.mts#L1389)核验，不能被评语撤销覆盖。尚无真实失败的误派率或人工留出集。第 6.3 节的脱敏样本、独立标注及校准仍待单独安排。第 5 步未启用。
+
+**验证范围。** 本机严格构建通过。研发层 578 项、平台与协作等跨层回归 426 项、候选浏览器和录制回放 22 项、分层与登记 6 项均通过，以上各组无跳过。研发组使用临时验证过的 Python 运行环境。含真实隔离执行的控制器文件列入集成组，离线分类留在单元组。补齐授权检查后重新跑了研发组与以下三条桌面路径。未运行本地全量测试、付费模型或真实业务任务。
+
+| 本机 Chrome 验证 | 结果和证据范围 |
+|---|---|
+| 默认模拟旅程 | 通过。候选页面 22 项检查，核对交付版本、绘制变化和截图复核。 |
+| [放行回放](../test/journey/samples/hosted-page-pass.sample.json) | 消费 23/23，零上游请求。候选通过，实际绘制变化与交付版本相符。该回放未执行额外截图评审。 |
+| [拦截回放](../test/journey/samples/hosted-page-blocked.sample.json) | 消费 28/28，零上游请求。按预期退出 1。上线前浏览器验收发现 `#plot` 应隐藏却仍可见。失败报告和截图已核实，未切换版本。 |
+
+三条路径的页面错误、控制台错误、请求与 HTTP 错误均为空。旧样本首次漂移在第 6 条请求，原因是共用联网说明开始区分项目授权与角色权限。只用仓库本机模拟模型重录，核对场景、角色、工具顺序和响应均未变化，差异仅在请求摘要。
+
+<a id="changed-files"></a>
+### 6.5 本轮文件清单
+
+相对接手时的本机工作区共涉及 36 个文件。已有的架构改动保留，未修改在线评分函数与取材版本。架构方案仅同步代码定位链接。
+
+| 范围 | 文件 |
+|---|---|
+| 平台、角色与修复权限 | [agent-prototype.mts](../src/agents/agent-prototype.mts) · [development-execution-config.mts](../src/development/development-execution-config.mts) · [development-prompts.mts](../src/development/development-prompts.mts) · [platform-boundaries.mts](../src/runtime/platform-boundaries.mts) · [repair-agent.mts](../src/runtime/repair-agent.mts) · [development-platform.mts](../src/development/development-platform.mts) |
+| 控制器与任务交接 | [development-context.mts](../src/development/development-context.mts) · [development-controller-types.mts](../src/development/development-controller-types.mts) · [development-history.mts](../src/development/development-history.mts) · [development.mts](../src/development/development.mts) · [development-handoff.mts](../src/development/development-handoff.mts) |
+| 规划、评审、仲裁与分组修复 | [development-case-arbitration.mts](../src/development/development-case-arbitration.mts) · [development-dispatch.mts](../src/development/development-dispatch.mts) · [development-planning-dispatch.mts](../src/development/development-planning-dispatch.mts) · [development-repair.mts](../src/development/development-repair.mts) · [development-review-dispatch.mts](../src/development/development-review-dispatch.mts) |
+| 离线 JEV 与测试登记 | [run-tests.mts](../scripts/run-tests.mts) · [development-review-choice.mts](../src/development/development-review-choice.mts) · [development-review-choice.test.mts](../test/development/development-review-choice.test.mts) |
+| 研发测试 | [development-context.test.mts](../test/development/development-context.test.mts) · [development-diagnostics.test.mts](../test/development/development-diagnostics.test.mts) · [development-recovery-routing.test.mts](../test/development/development-recovery-routing.test.mts) · [development-tool-inputs.test.mts](../test/development/development-tool-inputs.test.mts) · [development-work-dispatch.test.mts](../test/development/development-work-dispatch.test.mts) · [development.test.mts](../test/development/development.test.mts) |
+| 运行权限和桌面回放 | [agent-prototype.test.mts](../test/agents/agent-prototype.test.mts) · [agent-web-runtime.test.mts](../test/agents/agent-web-runtime.test.mts) · [agent-collaboration-runtime.test.mts](../test/collaboration/agent-collaboration-runtime.test.mts) · [hosted-page-blocked.sample.json](../test/journey/samples/hosted-page-blocked.sample.json) · [hosted-page-pass.sample.json](../test/journey/samples/hosted-page-pass.sample.json) |
+| 使用说明、维护与方案 | [ARCHITECTURE.md](../ARCHITECTURE.md) · [README.md](../README.md) · [node-flow-and-fields.md](node-flow-and-fields.md) · [test-maintenance.md](test-maintenance.md) · [architecture-jev-plan.md](architecture-jev-plan.md) · 本方案 |
 
 <a id="sources"></a>
 ## 7. 参考依据和适用范围

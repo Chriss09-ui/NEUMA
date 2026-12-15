@@ -343,6 +343,7 @@ test("群联网权限来自可信任务政策，其他成员能力卡文本不�
   for (const entry of denied) {
     assert.match(entry.options.systemPrompt!, /本轮禁止网页检索和外部业务请求/);
     assert.doesNotMatch(entry.options.systemPrompt!, /可以使用已批准的业务能力及公共联网|用户给出网址时先读取网页/);
+    for (const tool of entry.options.customTools!.filter(tool => tool.name.startsWith("web_"))) assert.match(tool.description, /本轮禁止联网/);
     assert.ok(entry.tools.write_workspace_file);
   }
   await assert.rejects(agents.executeCollaboration(round("a", "invalid-policy-session-12345", { revision: 2, taskAllowNetwork: "true" })), /参数无效/);

@@ -49,7 +49,7 @@ export interface DevelopmentActivationResult { delivery: string; reason?: string
 interface RunOptions { signal?: AbortSignal | undefined; onProgress?: (value: UnknownRecord) => void; resume?: boolean;
   activate?: (record: DevelopmentRunRecord, signal: AbortSignal) => Promise<DevelopmentActivationResult> }
 type RoleOptions<T> = { kind: DevelopmentRole; tools?: RegisteredTool[]; validate: (value: unknown) => T | Promise<T>; counter: { turns: number }; limit: number | null; scope: unknown;
-  submission?: { name: string; schema: ToolSchema; instruction: string }; blocker?: boolean; contentOwner?: string; yieldForSelfTest?: () => boolean; compaction?: false;
+  submission?: { name: string; schema: ToolSchema; instruction: string; page?: boolean }; blocker?: boolean; contentOwner?: string; yieldForSelfTest?: () => boolean; compaction?: false;
   diagnose?: (value: unknown, error: unknown) => SubmissionIssue[];
   onModelCall?: (event: { purpose?: string; retryAttempt?: number }) => Promise<void> };
 import { randomUUID } from "node:crypto";
@@ -61,8 +61,8 @@ import { toolInputValidation } from "../runtime/tool-input-diagnostics.mjs";
 import { modelSubmissionTool, modelReadInputIssues } from "../runtime/model-submission-arguments.mjs";
 import { renderSubmissionContract, readStructuredSubmission } from "../runtime/submission-contract.mjs";
 import { designHash, supportedArchitectureVersion, requiresDevelopment } from "../architecture/architecture-contract.mjs";
-import { platformTaskBrief } from "../runtime/platform-boundaries.mjs";
-import { renderPlatformRules, platformCapabilityCatalog, validatePlatformMetadata } from "../architecture/platform-contract.mjs";
+import { platformCapabilityCatalog } from "../architecture/platform-contract.mjs";
+import { checkDevelopmentPlatform, checkDevelopmentSource, developmentPlatformFacts, developmentNetworkAllowed } from "./development-platform.mjs";
 import { PLAN_SCHEMA, PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, REVIEW_SCHEMA, WORK_SCHEMA, validatePlan, validateReview, validateWork, hashValue, nextReadyDevelopmentTask } from "./development-contract.mjs";
 import { verifyManagedApplication } from "./managed-verification.mjs";
 import { SERVICE_MANIFEST_SCHEMA } from "../services/service-contract.mjs";
@@ -70,13 +70,14 @@ import { TEST_FIXTURE_SCHEMA, FIXTURE_LIMITS } from "./development-fixtures.mjs"
 import { serviceErrorMessage } from "../services/service-errors.mjs";
 import { DevelopmentStore } from "./development-store.mjs";
 import { pageAcceptanceIssues } from "../applications/browser-check-contract.mjs";
-import { DevelopmentWorkspace } from "./development-workspace.mjs";
+import { DevelopmentWorkspace, inspectDevelopmentCode } from "./development-workspace.mjs";
+import { changedPlanTasks, changedWorkspaceTasks, dependentTasks, developmentHandoffs } from "./development-handoff.mjs";
 import { DevelopmentExecutor } from "./development-executor.mjs";
-import { PLAN_PROMPT, CODE_PROMPT, REVIEW_PROMPT, developmentNodePrompt, developmentPartGuide } from "./development-prompts.mjs";
+import { developmentNode, developmentPrompts } from "./development-prompts.mjs";
 import { compactDevelopmentContext, developmentContextMessage, ownsPageResources, withPageAcceptance, restoreDevelopmentContext, createContextReadTool } from "./development-context.mjs";
 import { developmentCaseFacts } from "./development-case-facts.mjs";
 import { bindApplicationManifest, VALUE_SCHEMA_DESCRIPTION } from "../applications/application-contract.mjs";
-import { WebCapabilities, createWebTools, WEB_RUNTIME_PROMPT, networkAllowed } from "../runtime/web-capabilities.mjs";
+import { WebCapabilities, createWebTools, WEB_RUNTIME_PROMPT } from "../runtime/web-capabilities.mjs";
 import { AgentStorage } from "../agents/agent-storage.mjs";
 import { recordSubmission, submissionIssues, lastSubmissionDiagnostic, planningToolIssues } from "./development-diagnostics.mjs";
 import { developmentSessionBinding, developmentSessionStorage, bindDevelopmentSessionFile } from "./development-sessions.mjs";
@@ -264,6 +265,7 @@ export class DevelopmentController {
     if (current?.status !== "passed" || current.version !== ctx.record.architectureRef.version
       || current.candidateHash !== ctx.record.architectureRef.candidateHash)
       throw new Stop("架构版本已经变化，当前研发结果不能交付；请基于新的已评估方案开始研发");
+    checkDevelopmentSource(ctx.record.architecture, current);
   }
 
   async phase(ctx: DevelopmentContext, phase: string, summary = LABELS[phase]!) {
@@ -317,8 +319,7 @@ export class DevelopmentController {
   async role(ctx: DevelopmentContext, options: RoleOptions<DevelopmentReview> & { kind: "reviewer" }): Promise<DevelopmentHandle<DevelopmentReview>>;
   async role(ctx: DevelopmentContext, { kind, tools = [], validate, counter, limit, scope, submission, blocker, compaction, onModelCall, diagnose, contentOwner, yieldForSelfTest }: RoleOptions<unknown>): Promise<DevelopmentHandle> {
     limit = null;
-    validatePlatformMetadata(ctx.record.architecture);
-    const platform = ctx.record.architecture.platformSnapshot;
+    checkDevelopmentPlatform(ctx.record.architecture);
     const name = submission?.name ?? (kind === "planner" ? "submit_development_plan" : kind === "developer" ? "submit_development_work" : "submit_development_review");
     const schemas = { planner: ctx.record.architecture.design.schemaVersion === 3 ? PLAN_V3_SCHEMA : ctx.record.architecture.design.schemaVersion === 2 ? PLAN_V2_SCHEMA : PLAN_SCHEMA, developer: WORK_SCHEMA, reviewer: REVIEW_SCHEMA };
     const resultSchema = submission?.schema ?? schemas[kind];
@@ -328,13 +329,13 @@ export class DevelopmentController {
     const submitSchema = filePlan ? { type: "object", properties: { indexPath: { type: "string", minLength: 1, maxLength: 500,
       description: "独立规划目录内的 JSON 索引相对路径；计划和用例已用 write/edit 保存" } }, required: ["indexPath"], additionalProperties: false } : resultSchema;
     const pageTask = ctx.record.tasks?.find(task => task.id === ctx.record.currentTaskId);
+    const node = developmentNode(kind, name, ctx.record.pendingReview?.mode, !!submission?.schema.properties?.plan);
     const hostedPage = ctx.record.architecture.design.interaction?.page === true
-      && !(kind === "planner" && submission && !submission.schema.properties?.plan)
-      && (kind !== "developer" && !(kind === "reviewer" && ctx.record.pendingReview?.mode === "task")
-        || ownsPageResources(pageTask, ctx.record.plan?.application?.page));
+      && (submission?.page ?? (node !== "developer" && node !== "task-review" || ownsPageResources(pageTask, ctx.record.plan?.application?.page)));
+    const facts = developmentPlatformFacts(ctx.record.architecture, hostedPage);
     const handle = { kind, hostedPage, submitName: name, accepting: false, submitted: false, result: undefined, counter, limit, failed: false, turnsInPrompt: 0, disposed: false, submissionCalls: new Map<string, { value: unknown; recorded: boolean }>(),
       compactionAllowed: compaction !== false && kind === "developer",
-      ...(submission ? { nodeGuide: developmentPartGuide(kind, name, submission.instruction) } : {}) } as DevelopmentHandle;
+      platformGuide: facts.guide } as DevelopmentHandle;
     const planningBlocker = kind === "planner" && blocker !== false ? createDevelopmentPlanningBlocker(ctx.record, {
       acceptanceAdapterGuide: ctx.record.architecture.runtimeCapabilities ? ACCEPTANCE_ADAPTER_GUIDE : null }) : null;
     if (planningBlocker) handle.planningBlocker = planningBlocker.context;
@@ -377,6 +378,7 @@ export class DevelopmentController {
       this.guard(ctx);
       if (handle.submitted) throw new StageSubmitted("本阶段已完成交接，不再请求模型");
       checkToolInputs();
+      await this.current(ctx);
       await onModelCall?.({ purpose, retryAttempt });
       if (retryAttempt > 0) {
         persistent.reference.retryAttempts = (persistent.reference.retryAttempts ?? 0) + 1;
@@ -421,6 +423,7 @@ export class DevelopmentController {
       executionMode: "sequential" as const, execute: async (_id: string, value: unknown) => {
         this.guard(ctx);
         checkToolInputs();
+        await this.current(ctx);
         const calls = Array.isArray(handle.lastAssistant?.content) ? handle.lastAssistant.content.filter(part => part.type === "toolCall") : [];
         if (planningBlocker && handle.accepting && calls.some(call => call.name === name && call.id === _id)
           && calls.some(call => call.name === "submit_development_blocker")) {
@@ -484,7 +487,8 @@ export class DevelopmentController {
       } };
     const webTools = kind === "reviewer" || submission ? [] : createWebTools({ web: this.web, agentId: ctx.record.agentId,
       scope: `development:${ctx.record.id}`, signal: ctx.signal,
-      allowNetwork: objectFields(objectFields(platform).network).allowNetwork !== false && networkAllowed(ctx.record.architecture.requirements) });
+      allowNetwork: facts.allowNetwork }).map(tool => facts.allowNetwork ? tool : { ...tool,
+        description: "本轮禁止外部检索。入口仅保留拒绝回执，不得尝试联网。请使用已经提供的本地材料。" });
     const blockerTool: NeumaTool | null = planningBlocker ? { name: "submit_development_blocker", label: "提交规划技术阻断",
       description: "无需合法计划即可正式报告阻止规划的架构或环境问题；逐字引用当前design、runtimeCapabilities或acceptanceAdapterGuide原文。仅保存规划者的不可信技术意见，不修改需求或代表独立评审通过。",
       parameters: planningBlocker.parameters, executionMode: "sequential" as const, execute: async (_id: string, value: unknown) => {
@@ -512,11 +516,20 @@ export class DevelopmentController {
           hostModelBudget: budget() }), terminate: true };
       } } : null;
     const historyTool = createDevelopmentHistoryTool(ctx.record, persistent.reference,
-      await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id), persistent.options, ctx.signal);
+      await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id), persistent.options, ctx.signal, () => handle.payload);
+    const planEdits = new Set(["write", "edit", "save_plan_cases", "edit_plan_cases", "save_plan_json", "update_plan_json", "restore_plan_file"]);
     const guardedTools = [...tools, ...webTools, historyTool, createContextReadTool(() => handle.payload)].map((tool) => Object.assign({ ...tool }, { execute: async (...args: Parameters<ToolDefinition["execute"]>) => {
       this.guard(ctx);
       checkToolInputs();
       if (!handle.accepting || handle.submitted) throw new InputError("当前阶段不能继续修改或读取工具，请等待下一项工作");
+      const webRequest = webTools.some(web => web.name === tool.name);
+      // Approval may change while the model is answering. A stale source is not a model format error.
+      if (webRequest || planEdits.has(tool.name) || ["write_code_file", "run_development_checks", "probe_action"].includes(tool.name))
+        await this.current(ctx);
+      if (webRequest) {
+        if (!facts.allowNetwork || !developmentNetworkAllowed(ctx.record.architecture))
+          throw new InputError("本轮要求不联网，未执行任何网络请求。使用已提供的本地材料，不能改用其他通道。");
+      }
       let result;
       try { result = await tool.execute(args[0], args[1], args[2], args[3], args[4]); }
       catch (error) {
@@ -532,7 +545,7 @@ export class DevelopmentController {
       }
       if (!readRejected) await clearToolInputFailure(tool.name);
       let draftCheck, fileState;
-      if (filePlan && ["write", "edit", "save_plan_cases", "edit_plan_cases", "save_plan_json", "update_plan_json", "restore_plan_file"].includes(tool.name)) {
+      if (filePlan && planEdits.has(tool.name)) {
         const parameters = objectFields(args[1]);
         if (["write", "save_plan_json", "restore_plan_file"].includes(tool.name)) {
           try {
@@ -599,14 +612,17 @@ export class DevelopmentController {
       }
       return feedback;
     };
+    const prompts = developmentPrompts({ kind, node, submitName: name, config: executionConfig, hostedPage,
+      ...(submission ? { instruction: submission.instruction } : {}), tools: sessionTools,
+      assistant: ctx.record.architecture.design.interaction?.assistant?.enabled === true, allowNetwork: facts.allowNetwork });
+    handle.nodeGuide = prompts.guide;
+    handle.roleAccess = prompts.roleAccess;
     handle.session = await this.sessionFactory({ config: this.config, cwd: await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id),
       reasoningMode: kind === "reviewer" ? "off" : "auto",
       dataDir: await this.storage.directory(ctx.record.agentId, "", { create: true }),
-      systemPrompt: developmentNodePrompt(kind, hostedPage, ctx.record.architecture.design.interaction?.assistant?.enabled === true, ctx.record.pendingReview?.mode)
-        + "\n" + platformTaskBrief(platform, ctx.record.architecture.draft?.interaction ?? ctx.record.architecture.design.interaction)
-        + "\n" + developmentExecutionGuide(executionConfig)
-        + (submission ? "\n本次分派优先规则：" + submission.instruction : "")
-        + (webTools.length ? "\n" + WEB_RUNTIME_PROMPT : "")
+      systemPrompt: prompts.system + "\n" + facts.common
+        + "\n" + developmentExecutionGuide(executionConfig, node === "plan" || node === "outline")
+        + (prompts.roleAccess.publicWeb ? "\n" + WEB_RUNTIME_PROMPT : "")
         + "\n" + renderSubmissionContract({ role: kind, submitName: name, tools: sessionTools, alternativeTools: blockerTool ? [blockerTool.name] : [], structuredResponse: true }),
       customTools: sessionTools, sessionStorage: persistent.options, onModelCall: charge, stopAfterTurn: () => handle.submitted || Boolean(yieldForSelfTest?.()),
       transformContext: (messages) => {
@@ -687,9 +703,10 @@ export class DevelopmentController {
     this.guard(ctx);
     handle.checkToolInputs?.();
     ctx.lastRole = handle.kind;
-    handle.payload = clone({ ...withPageAcceptance(payload, handle.kind), ...(handle.planningBlocker ? { planningBlockerContract: handle.planningBlocker } : {}) });
+    handle.payload = clone({ ...withPageAcceptance(payload, handle.kind, handle.hostedPage), ...(handle.planningBlocker ? { planningBlockerContract: handle.planningBlocker } : {}) });
     const executionConfig = developmentExecutionConfig(ctx.record.architecture);
     handle.payload.executionConfig = executionConfig;
+    handle.payload.roleAccess = handle.roleAccess;
     handle.payload.runtime ??= executionConfig.runtime;
     if (handle.payload.planSchema) handle.payload.planSchema = withTestCapabilityGuide(withAssertionPathGuide(
       developmentExecutionInputSchema(handle.payload.planSchema as ToolSchema, executionConfig, ctx.record.architecture.design.interaction)));
@@ -698,9 +715,8 @@ export class DevelopmentController {
       else delete handle.payload.serviceManifestSchema;
     }
     handle.payload.testCapabilities = developmentTestCapabilities({ hostedPage: handle.hostedPage });
-    handle.payload.roleGuide = handle.nodeGuide ?? { planner: PLAN_PROMPT, developer: CODE_PROMPT, reviewer: REVIEW_PROMPT }[handle.kind];
-    if (ctx.record.architecture.platformSnapshot) handle.payload.platformGuide = renderPlatformRules(ctx.record.architecture.platformSnapshot,
-      { runtimeCapabilities: ctx.record.architecture.runtimeCapabilities });
+    handle.payload.roleGuide = handle.nodeGuide;
+    handle.payload.platformGuide = handle.platformGuide;
     handle.payload.modelBudget = { limit: null, used: handle.counter.turns, remaining: null, accountingOnly: true };
     handle.payload.historyPolicy = "每轮只带当前最新稿、上一轮反馈及全部未解决问题；原会话和旧稿保留，可用read_development_history按需读取。";
     const accepted = handle.reference.pendingResult;
@@ -787,7 +803,9 @@ export class DevelopmentController {
           maximum: 3, counting: "corrections_after_feedback",
           requiredTool: handle.submitName,
           ...(handle.planningBlocker ? { allowedTerminalTools: [handle.submitName, "submit_development_blocker"] } : {}),
-          instruction: "上一轮没有完成有效的正式提交。请先按formatCorrection列出的具体错误纠正，继续当前稿件并调用指定终止工具；也可按allowedTerminalTools提交合法技术阻断。不能以进度文字代替提交；资料仍可按需读取。首次错误不扣机会，收到反馈后的实际纠正才累计，最多三次。",
+          instruction: "上一轮没有完成有效的正式提交。请先按formatCorrection列出的具体错误纠正，继续当前稿件并调用指定终止工具。"
+            + (handle.planningBlocker ? "也可按allowedTerminalTools提交合法技术阻断。" : "")
+            + "不能以进度文字代替提交。资料仍可按需读取。首次错误不扣机会，收到反馈后的实际纠正才累计，最多三次。",
           modelBudget: { limit: null, used: handle.counter.turns, remaining: null, accountingOnly: true },
           ...(handle.payload.feedback || handle.payload.issues ? { existingFailureFeedback: compactDevelopmentContext({
             ...(handle.payload.feedback ? { feedback: handle.payload.feedback } : {}),
@@ -882,11 +900,7 @@ export class DevelopmentController {
     const previous = new Map(record.tasks.map(task => [task.id, task]));
     if (revisedCaseOwner) {
       // The patch cannot change task definitions. Recheck the case owner, its dependants and the interrupted task.
-      const affected = new Set([revisedCaseOwner]);
-      for (let size = -1; size !== affected.size;) {
-        size = affected.size;
-        for (const task of record.tasks) if (task.dependsOn.some(id => affected.has(id))) affected.add(task.id);
-      }
+      const affected = dependentTasks(record.tasks, [revisedCaseOwner]);
       for (const task of record.tasks) if (affected.has(task.id) || task.id === record.currentTaskId || task.integration) {
         task.status = "pending"; task.nextAction = "verify"; delete task.verifiedCodeHash;
       }
@@ -894,11 +908,15 @@ export class DevelopmentController {
       if (record.currentTaskId) closeDevelopmentFindings(record, `case:${record.currentTaskId}`);
       record.currentTaskId = null;
     } else {
+      const affected = changedPlanTasks(record.plan, plan);
       record.tasks = plan.tasks.map(task => {
         const prior = previous.get(task.id), taskHash = hashValue(task);
-        return { ...task, taskHash, status: prior?.taskHash === taskHash ? prior.status : "pending",
+        const same = prior?.taskHash === taskHash;
+        if (same && prior.status === "verified" && !affected.has(task.id)) return prior;
+        const reverify = same && prior.status === "verified";
+        return { ...task, taskHash, status: same && !reverify ? prior.status : "pending",
           attempts: prior?.attempts ?? 0, repairs: prior?.repairs ?? 0, turns: prior?.turns ?? 0,
-          summary: prior?.summary ?? "", nextAction: "implement" };
+          summary: prior?.summary ?? "", nextAction: reverify ? "verify" : "implement" };
       });
     }
     Object.assign(record, { plan, planHash, feedback: null, needsReplan: false, pendingPlan: null });
@@ -1098,12 +1116,15 @@ export class DevelopmentController {
           // A historical accepted handoff can precede the planner's decision. Consume it once, then actually deliver the guidance.
           const pending = handle.reference.pendingResult;
           const awaitingGuidance = guided && pending && pending.guidanceReportId !== guided.reportId;
+          const current = task.dependsOn.length ? await inspectDevelopmentCode(await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id)) : null;
           const work = await this.ask(ctx, handle, { ...this.base(ctx), task, feedback: task.feedback ?? null,
+            ...(current ? { handoffs: developmentHandoffs(ctx.record, task, current) } : {}),
             ...(guided ? { caseGuidance: { caseId: guided.caseId, reportId: guided.reportId, reason: guided.decision!.reason, guidance: guided.decision!.guidance } } : {}),
             cases: ctx.record.plan!.cases,
             ...(ctx.record.plan!.activationCases ? { activationCases: ctx.record.plan!.activationCases } : {}),
             ...(ctx.record.plan!.activationChecks ? { activationChecks: ctx.record.plan!.activationChecks } : {}),
-            checkpoint: ctx.record.snapshot ? { hash: ctx.record.snapshot.hash, files: ctx.record.snapshot.files } : null });
+            checkpoint: current ? { hash: current.hash, files: current.files }
+              : ctx.record.snapshot ? { hash: ctx.record.snapshot.hash, files: ctx.record.snapshot.files } : null });
           if (work.changedFiles.some((file) => !task.files.includes(file))) throw new Stop("开发结果声明了任务授权范围之外的改动，需要修订任务", "blocked");
           const snapshot = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
           const lastTest = taskSelfTests(ctx.record, task.id).at(-1);
@@ -1220,11 +1241,12 @@ export class DevelopmentController {
       for (const [owner, row] of Object.entries(ctx.record.retryPolicy!.content)) {
         if (row.count >= developmentContentLimit(ctx.record, owner) && !(owner === "plan" && resume && canResumeCaseWork(ctx.record))) checkContent(ctx, owner);
       }
-      await this.current(ctx);
+      checkDevelopmentSource(ctx.record.architecture, architecture);
       await this.phase(ctx, "intake");
       if (architecture.design.schemaVersion === 3 && architecture.design.execution?.language === "none")
         throw new Stop("已评审方案只使用现有工具，应返回架构层核对交付方式；当前代码和进度已保留。", "blocked",
           { stage: "architecture", phase: "intake", reason: "development_not_required" });
+      checkDevelopmentPlatform(ctx.record.architecture);
       if (resume && ctx.record.plan) {
         validatePlan(ctx.record.plan, { architecture, stored: true });
         if (ctx.record.planHash !== hashValue(ctx.record.plan)) throw new InputError("研发计划与保存摘要不一致，不能恢复旧会话或验收状态");
@@ -1276,8 +1298,12 @@ export class DevelopmentController {
       if (resume) {
         const actual = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
         if (ctx.record.snapshot?.hash !== actual.hash) {
+          const affected = changedWorkspaceTasks(ctx.record.tasks, ctx.record.snapshot, actual);
           for (const task of ctx.record.tasks) {
             if (task.status === "active") task.nextAction = "implement";
+            if (task.status === "verified" && (affected.has(task.id) || task.integration)) {
+              task.status = "pending"; task.nextAction = "verify"; delete task.verifiedCodeHash;
+            }
           }
           ctx.record.feedback = { reason: "工作区与最近检查点不同，已保留实际改动，必须重新验证", codeHash: actual.hash };
         }

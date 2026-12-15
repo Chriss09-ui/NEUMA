@@ -22,14 +22,18 @@ import { agentDevelopmentState } from "../../public/agent-runtime.js";
 import { createAcceptanceLedger } from "../../src/verification/acceptance-contract.mjs";
 import { readDevelopmentRunRecord } from "../../src/development/development-record.mjs";
 import { DevelopmentStore } from "../../src/development/development-store.mjs";
-import { DevelopmentWorkspace } from "../../src/development/development-workspace.mjs";
+import { validDesign, passingReview } from "../helpers/architecture.mjs";
+import { designHash } from "../../src/architecture/architecture-contract.mjs";
+import { developmentHandoffs } from "../../src/development/development-handoff.mjs";
+import { DevelopmentWorkspace, developmentSnapshotHash } from "../../src/development/development-workspace.mjs";
 import { DevelopmentExecutor } from "../../src/development/development-executor.mjs";
 import { developmentReviewRound } from "../../src/development/development-review-round.mjs";
 import { DEVELOPMENT_SCOPE_RULE, pageReviewGuide } from "../../src/development/development-prompts.mjs";
 import { readDevelopmentPolicy, sealDevelopmentPolicy, noteDevelopmentRejection } from "../../src/development/development-policy.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { InputError, ProviderError } from "../../src/requirements/core.mjs";
-import { createPlatformSnapshot, platformCapabilityCatalog, renderPlatformRules } from "../../src/architecture/platform-contract.mjs";
+import { createPlatformSnapshot, platformCapabilityCatalog } from "../../src/architecture/platform-contract.mjs";
+import { platformTaskBrief } from "../../src/runtime/platform-boundaries.mjs";
 import { WebCapabilities } from "../../src/runtime/web-capabilities.mjs";
 import { HOSTED_PAGE_GUIDE } from "../../src/runtime/platform-boundaries.mjs";
 import { developmentArchitecture, developmentPlan, developmentReview, developmentIssue, developmentWork, developmentJevResponse } from "../helpers/development.mjs";
@@ -200,7 +204,9 @@ for (const repairNode of ["plan", "task", "integration"] as const) test(`${repai
         const input = JSON.parse(text), assignment = input.repairAssignment;
         assert.equal(input.preparedContext.unresolvedIssues.length, 10, "子组保留全部未解决问题，仍只修改本组授权范围");
         if (repairNode === "plan") {
-          assert.match(options.systemPrompt!, /action 适配器只能提交 action.*不能用 node-check.*关键业务数值/);
+          assert.equal(input.preparedContext.executionConfig.runtime, "node-json");
+          assert.match(options.systemPrompt!, /process\.argv\[2\].*stdout/);
+          assert.doesNotMatch(options.systemPrompt!, /action 适配器只能提交 action|export const actions/);
           assert.ok(assignment.allowedPaths.includes("/cases/-"));
           assert.equal(input.materialReady, true, "数组末尾没有旧值需要补读");
         }
@@ -337,8 +343,15 @@ test("研发规划、开发与独立评审接收同一冻结平台事实，评�
       assert.equal(await contextField(record, payload, "platformContractVersion"), snapshot.version);
       assert.equal(await contextField(record, payload, "platformHash"), architecture.platformHash);
       assert.deepEqual(await contextField(record, payload, "capabilities"), platformCapabilityCatalog(snapshot));
-      assert.equal(await contextField(record, payload, "platformGuide"), renderPlatformRules(snapshot), `${record.role} 应能按需读取同一平台规则`);
+      const guide = String(await contextField(record, payload, "platformGuide"));
+      assert.ok(guide.includes(platformTaskBrief(snapshot, undefined, { hostedPage: false })));
+      assert.doesNotMatch(guide, /request_requirements|新候选提交|window\.neuma/);
+      assert.equal(record.options.systemPrompt!.includes("用户给出网址时先读取网页"), record.role !== "reviewer");
+      const access = objectFields(await contextField(record, payload, "roleAccess"));
+      assert.equal(access.projectNetwork, true);
+      assert.equal(access.publicWeb, record.role !== "reviewer");
       if (record.role === "reviewer") {
+        assert.doesNotMatch(record.options.systemPrompt!, /本轮允许公开网页检索/);
         assert.equal(record.tools.web_fetch, undefined); assert.equal(record.tools.web_search, undefined);
       } else {
         for (const name of ["web_search", "web_fetch"])
@@ -400,6 +413,51 @@ test("研发不接受与已评估摘要不一致的平台事实，启动模型�
   assert.match(result.summary, /平台事实契约无效/); assert.equal(sessions.length, 0);
 });
 
+test("批准后的交互选择冲突或契约漂移在首个研发会话前拦截", async t => {
+  const original = developmentArchitecture();
+  const design = validDesign(original.requirements, { schemaVersion: 2, connections: [], profile: "custom",
+    interaction: { defaultEntry: "conversation", page: false, operations: true, inputs: "输入", results: "结果", persistentData: "无" } });
+  const candidateHash = designHash(design);
+  const source = developmentArchitecture({ design, candidateHash, contractVersion: 2, review: passingReview(candidateHash) });
+  for (const change of ["page", "runtime", "missing"]) {
+    const architecture = bindPlatform(structuredClone(source), createPlatformSnapshot());
+    if (change === "runtime") Object.assign(architecture, { runtimeCapabilities: { hash: "a".repeat(64), version: 1 } });
+    else Object.assign(architecture.draft, { interaction: { ...design.interaction, operations: ["操作"], page: true } });
+    if (change === "missing") {
+      Reflect.deleteProperty(architecture.design, "interaction");
+      architecture.candidateHash = designHash(architecture.design);
+      architecture.review.candidateHash = architecture.candidateHash;
+      architecture.reviewContext.candidateHash = architecture.candidateHash;
+    }
+    const f = await fixture(t, { architecture });
+    const result = await f.controller.run(architecture);
+    assert.equal(result.delivery, "blocked");
+    assert.match(result.summary, /交付选择|运行能力契约/);
+    assert.equal(f.sessions.length, 0);
+    assert.equal(f.executor.calls.probe.length, 0);
+  }
+});
+
+test("同版候选在派单后收紧需求权限时，工具执行前复核来源且不消耗内容退回", async t => {
+  const architecture = bindPlatform(developmentArchitecture(), createPlatformSnapshot());
+  const current = structuredClone(architecture);
+  let calls = 0, denied = false;
+  const f = await fixture(t, { architecture, getArchitecture: async () => current,
+    web: { async fetch() { calls++; throw new Error("不应联网"); } },
+    onPrompt: async ({ record, respond }) => {
+      current.requirements.push({ id: "offline", text: "禁止联网" });
+      await assert.rejects(record.tools.web_fetch!.execute("changed", { url: "https://example.com/spec" }), /联网政策/);
+      denied = true;
+      await respond();
+    } });
+  const result = await f.controller.run(architecture);
+  assert.equal(denied, true);
+  assert.equal(calls, 0);
+  assert.equal(result.delivery, "blocked");
+  assert.equal(result.package, null);
+  assert.equal(Object.values(result.retryPolicy!.content).reduce((n, row) => n + row.count, 0), 0);
+});
+
 test("研发联网必须同时满足冻结平台许可和本轮需求，拒绝前不调用网络底座", async (t) => {
   for (const policy of ["snapshot", "requirements"]) await t.test(policy, async (child) => {
     const snapshot = createPlatformSnapshot({ allowNetwork: policy !== "snapshot" });
@@ -411,6 +469,10 @@ test("研发联网必须同时满足冻结平台许可和本轮需求，拒绝�
       web: new WebCapabilities({ lookup: refusedRequest, requestPublic: refusedRequest, fetchImpl: refusedRequest }),
       onPrompt: async ({ record, payload, respond }) => {
         assert.deepEqual(await contextField(record, payload, "platformSnapshot"), snapshot);
+        const access = objectFields(await contextField(record, payload, "roleAccess"));
+        assert.equal(access.projectNetwork, false);
+        assert.equal(access.publicWeb, false);
+        assert.doesNotMatch(String(await contextField(record, payload, "platformGuide")), /本轮允许公开网页检索/);
         if (record.role !== "reviewer") {
           assert.ok(record.tools.web_fetch, "宿主在工具入口执行授权判断");
           await assert.rejects(record.tools.web_fetch.execute("offline-read", { url: "https://example.com/spec" }), /不联网/);
@@ -420,7 +482,98 @@ test("研发联网必须同时满足冻结平台许可和本轮需求，拒绝�
     const result = await controller.run(architecture);
     assert.equal(result.status, "completed", result.summary);
     assert.equal(calls, 0); assert.ok(sessions.some((item) => item.role === "developer"));
+    for (const { options, role } of sessions) {
+      assert.doesNotMatch(options.systemPrompt!, /用户给出网址时先读取网页|本轮允许公开网页检索/);
+      assert.match(options.systemPrompt!, /禁止网页检索和外部业务请求/);
+      if (role !== "reviewer") for (const tool of options.customTools!.filter(item => item.name.startsWith("web_")))
+        assert.match(tool.description, /本轮禁止/);
+    }
   });
+});
+
+test("解析、统计与展示沿真实入口交接，丢掉零值须由统计任务修复后重验", async t => {
+  const native = new DevelopmentExecutor(), availability = await native.probe();
+  if (!availability.available) { t.skip(availability.reason); return; }
+  const rows = [
+    { id: "parse", text: "解析逗号分隔的数值，空白为 null，保留 0", expected: { rows: [0, null, 2] } },
+    { id: "avg", text: "只跳过空值，计算所有数值的平均数", expected: { mean: 1 } },
+    { id: "display", text: "将平均数格式化为文本", expected: { shown: "1" } },
+  ];
+  const requirements = rows.map(({ id, text }) => ({ id, text })), input = JSON.stringify({ csv: "0,,2" });
+  const design = validDesign(requirements, { schemaVersion: 2, profile: "custom", connections: [],
+    interaction: { defaultEntry: "conversation", page: false, operations: true, inputs: "原始文本", results: "平均数", persistentData: "不保存" },
+    acceptance: rows.map(({ id, expected }) => ({ id, kind: "success" as const, requirementIds: [id], input, expected: JSON.stringify(expected) })) });
+  const candidateHash = designHash(design);
+  const architecture = developmentArchitecture({ requirements, design, candidateHash, contractVersion: 2, review: passingReview(candidateHash) });
+  const plan: DevelopmentPlan = { schemaVersion: 2, runtime: "node-action", entrypoint: "main.mjs", summary: "顺序交付解析、平均数和展示",
+    tasks: rows.map(({ id, text }, i) => ({ id, title: text, description: text, requirementIds: [id], acceptanceIds: [id],
+      files: ["main.mjs", id + ".mjs"], dependsOn: i ? [rows[i - 1]!.id] : [] })),
+    application: { protocolVersion: 2, runtime: "node-action", entrypoint: "main.mjs", page: null, stateVersion: 1, evidenceIds: [],
+      actions: rows.map(({ id, text, expected }) => ({ id, title: text, connectionIds: [],
+        inputSchema: { type: "object", properties: { csv: { type: "string" } }, required: ["csv"], additionalProperties: false },
+        outputSchema: { type: "object", properties: { [Object.keys(expected)[0]!]: {} }, required: Object.keys(expected), additionalProperties: false } })) },
+    cases: rows.map(({ id, expected }) => ({ id: "case_" + id, kind: "action", taskId: id, actionId: id, acceptanceId: id, input, mocks: [],
+      assertions: [{ path: "", expectedJson: JSON.stringify(expected) }] })) };
+  let attempts = 0;
+  const historyReports: string[][] = [];
+  const f = await fixture(t, { architecture, onProbe: options => native.probe(options), onVerify: options => native.verify(options),
+    onPrompt: async ({ record, payload, submit, respond }) => {
+      if (record.role === "planner") return submit(plan);
+      if (record.role === "reviewer") return respond();
+      const task = payload.task!, id = task.id;
+      if (id === "avg") {
+        const page = JSON.parse(toolText(await record.tools.read_development_history!.execute("reports", { requests: [{ section: "reports", limit: 10000 }] }))).results[0];
+        const reports = JSON.parse(page.text) as { id: string }[];
+        historyReports.push(reports.map(row => row.id));
+      }
+      const source = id === "parse"
+        ? 'export function parse({csv}) { return {rows:csv.split(",").map(v=>v.trim()===""?null:Number(v))}; }'
+        : id === "avg"
+          ? `import {parse} from "./parse.mjs"; export function avg(input) { const v=parse(input).rows.filter(${++attempts === 1 ? "Boolean" : "n=>n!==null"}); return {mean:v.reduce((a,b)=>a+b,0)/v.length}; }`
+          : 'import {avg} from "./avg.mjs"; export function display(input) { return {shown:String(avg(input).mean)}; }';
+      const ids = rows.slice(0, 1 + rows.findIndex(row => row.id === id)).map(row => row.id);
+      await record.tools.write!.execute("module", { path: id + ".mjs", content: source });
+      await record.tools.write!.execute("entry", { path: "main.mjs", content:
+        ids.map(name => `import {${name}} from "./${name}.mjs";`).join("\n") + `\nexport const actions={${ids.join(",")}};` });
+      return submit(developmentWork(task, { summary: id + ".mjs " + task.description }));
+    } });
+  const result = await f.controller.run(architecture);
+  assert.equal(result.status, "completed", result.summary);
+  assert.deepEqual(result.reports.map(r => [r.taskId, r.status, r.results.length]), [
+    ["parse", "passed", 1], ["avg", "failed", 2], ["avg", "passed", 2], ["display", "passed", 3], [null, "passed", 3],
+  ]);
+  assert.deepEqual(result.reports[1]!.results[1]!.actual, { mean: 2 });
+  assert.deepEqual(result.reports.at(-1)!.results.map(r => r.actual), rows.map(row => row.expected));
+  const [, avg, display] = f.sessions.filter(s => s.role === "developer");
+  assert.equal(avg!.prompts.length, 2);
+  assert.deepEqual(historyReports, [[result.reports[0]!.id], [result.reports[0]!.id, result.reports[1]!.id]]);
+  assert.equal(objectFields(avg!.prompts[0]!.handoffs![0]).authorNeedsReview, false);
+  const changed = objectFields(avg!.prompts[1]!.handoffs![0]);
+  assert.deepEqual(changed.changedSinceHandoff, ["main.mjs"]);
+  assert.equal(changed.authorNeedsReview, true);
+  assert.equal(objectFields(changed.verification).matchesCurrentFiles, false);
+  assert.deepEqual(display!.payload!.handoffs!.map(h => h.taskId), ["avg"]);
+  const proof = objectFields(objectFields(display!.payload!.handoffs![0]).verification);
+  assert.equal(proof.reportId, result.reports[2]!.id);
+  assert.equal(proof.matchesCurrentFiles, true);
+});
+
+test("已批准计划中的上游用例变化会重验直接和间接依赖，保留无关任务进度及原计数", async t => {
+  const { controller, architecture } = await fixture(t), record = await controller.run(architecture);
+  assert.equal(record.status, "completed");
+  const old = record.plan!, guard = old.tasks[1]!;
+  old.tasks.push({ ...guard, id: "display", dependsOn: ["guard"], files: ["display.mjs"] },
+    { ...guard, id: "independent", dependsOn: [], files: ["independent.mjs"] });
+  for (const task of old.tasks.slice(2))
+    record.tasks.push({ ...task, taskHash: hashValue(task), attempts: 2, turns: 4, repairs: 1, status: "verified", nextAction: "done" });
+  record.planHash = hashValue(old);
+  const plan = structuredClone(old), before = record.tasks.map(task => [task.attempts, task.repairs, task.turns]);
+  plan.cases[0]!.input += " 0,,2";
+  await callFixture(controller.acceptPlan, controller, [{ record }, plan, hashValue(plan)]);
+  assert.deepEqual(record.tasks.map(task => task.status), ["pending", "pending", "pending", "verified"]);
+  assert.ok(record.tasks.slice(0, 3).every(task => task.nextAction === "verify" && !task.verifiedCodeHash));
+  assert.deepEqual(record.tasks.map(task => [task.attempts, task.repairs, task.turns]), before);
+  assert.equal(record.reports.length, 3);
 });
 
 test("两个任务使用独立会话，交接保留结果，评审均为全新只读会话", async (t) => {
@@ -443,6 +596,25 @@ test("两个任务使用独立会话，交接保留结果，评审均为全新�
   assert.equal(developers[0]!.payload!.task!.id, "core"); assert.equal(developers[1]!.payload!.task!.id, "guard");
   assert.equal(developers[1]!.payload!.handoffs![0]!.taskId, "core");
   assert.equal(developers[1]!.payload!.handoffs![0]!.codeHash, result.handoffs![0]!.codeHash);
+  const upstream = objectFields(developers[1]!.payload!.handoffs![0]);
+  assert.equal(objectFields(upstream.verification).reportId, result.reports![0]!.id);
+  assert.equal(objectFields(upstream.verification).codeHash, result.tasks[0]!.verifiedCodeHash);
+  assert.equal(upstream.fileStatus, "unchanged");
+  const current = result.verifiedSnapshot!, task = result.tasks[1]!;
+  const project = (files = current.files) => developmentHandoffs(result, task, { files, hash: developmentSnapshotHash(files) })[0]!;
+  const other = project(current.files.map(file => file.path === "guard.mjs" ? { ...file, hash: "c".repeat(64) } : file));
+  assert.equal(objectFields(other).fileStatus, "unchanged");
+  assert.equal(objectFields(objectFields(other).verification).matchesCurrentFiles, true);
+  const patch = project(current.files.map(file => file.path === "main.mjs" ? { ...file, hash: "d".repeat(64) } : file));
+  assert.equal(objectFields(patch).authorNeedsReview, true);
+  assert.equal(objectFields(objectFields(patch).verification).matchesCurrentFiles, false);
+  const checkpoint = structuredClone(result);
+  Object.assign(checkpoint.handoffs[0]!, { continue: true, codeHash: "e".repeat(64) });
+  checkpoint.tasks[0]!.status = "pending";
+  const partial = objectFields(developmentHandoffs(checkpoint, task, current)[0]);
+  assert.equal(partial.verification, null);
+  assert.equal(partial.fileStatus, "unknown");
+  assert.equal(partial.authorNeedsReview, true);
   assert.equal(developers[1]!.session!.messages.filter((item) => item.role === "user").length, 1);
   assert.equal(new Set(reviews.map((item) => item.session)).size, reviews.length);
   assert.ok(reviews.every((item) => !item.tools.write_code_file && !item.tools.run_development_checks));
@@ -792,6 +964,31 @@ test("重启恢复已经扣减的修复预算和任务回合，不重做规划�
   assert.equal(resumedSessions[0]!.role, "developer"); assert.equal(objectFields(resumedSessions[0]!.payload!.remaining!.contentRejections)["task:core"], 1);
   assert.equal(resumedSessions[0]!.payload!.task!.id, "core");
   assert.notEqual(resumedSessions[0]!.session, sessions.find!((item) => item.role === "developer")!.session);
+});
+
+test("中断后实际文件变化只重验所属任务、依赖它的任务和整体，保留旧证据与计数", async t => {
+  for (const path of ["main.mjs", "guard.mjs"]) {
+    const { controller, architecture, sessions, executor } = await fixture(t);
+    const completed = await controller.run(architecture);
+    assert.equal(completed.status, "completed", completed.summary);
+    const stored = readDevelopmentRunRecord(await controller.store.getRun(completed.id))!;
+    Object.assign(stored, { status: "interrupted", phase: "implementing", delivery: "blocked", package: null });
+    await controller.store.save(stored);
+    const file = join(await controller.workspace.workspacePath(stored.agentId, stored.id), path);
+    await writeFile(file, await readFile(file, "utf8") + "\n// 修改了已验收文件\n");
+    const before = sessions.length, checks = executor.calls.verify.length;
+    const result = await controller.run(architecture, { resume: true });
+    assert.equal(result.status, "completed", result.summary);
+    const expected = path === "main.mjs" ? ["core", "guard", "integration"] : ["guard", "integration"];
+    assert.deepEqual(result.reports.slice(stored.reports.length).map(item => item.taskId ?? item.mode), expected);
+    assert.equal(executor.calls.verify.length - checks, expected.length);
+    assert.deepEqual(result.reports.slice(0, stored.reports.length), stored.reports);
+    assert.deepEqual(result.budgets, stored.budgets);
+    assert.deepEqual(result.tasks.map(task => task.attempts), stored.tasks.map(task => task.attempts));
+    assert.ok(sessions.slice(before).every(item => item.role === "reviewer"));
+    assert.notEqual(result.package!.codeHash, completed.package!.codeHash);
+    assert.equal(result.package!.codeHash, result.reports.at(-1)!.codeHash);
+  }
 });
 
 test("旧版本留下的无代码矛盾计划在中断恢复时受阻，不能跳过计划校验后激活", async (t) => {
@@ -1694,6 +1891,12 @@ test("独立评审打回降低标准的订正，任务仲裁额度跨重启保�
   assert.equal(first.diagnostic?.reason, "self_test_arbitration_limit", first.summary);
   assert.equal(count, 2); assert.equal(first.planHash, hashValue(boundaryPlan()));
   assert.deepEqual(first.caseArbitrations?.map(row => row.outcome), ["rejected", "rejected"]);
+  const prompts = f.sessions.filter(session => session.tools.submit_case_arbitration).map(session => session.options.systemPrompt!);
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) assert.doesNotMatch(prompt, /planningBlockerContract|submit_development_blocker|planningFiles|actionOwners/);
+  assert.match(prompts[0]!, /kind=code/);
+  assert.doesNotMatch(prompts[1]!, /代码错时提交 kind=code/);
+  assert.match(prompts[1]!, /只.*kind=case/);
   const again = await new DevelopmentController(f.config).run(f.architecture, { resume: true });
   assert.equal(again.diagnostic?.reason, first.diagnostic?.reason); assert.equal(count, 2);
   assert.deepEqual(again.planAttempts, first.planAttempts);
@@ -1731,4 +1934,33 @@ test("旧研发记录已在规划五退处停止，按无任务编号的自测�
   assert.deepEqual(resumed.reports.slice(0, old.reports.length), old.reports);
   assert.deepEqual(resumed.planAttempts[0], old.planAttempts[0]);
   assert.deepEqual(resumed.handoffs.slice(0, old.handoffs.length), old.handoffs);
+});
+
+test("模型回复期间批准依据被收紧，不再写代码、执行自测或持久化阶段提交", async t => {
+  const architecture = bindPlatform(developmentArchitecture(), createPlatformSnapshot());
+  const current = structuredClone(architecture), outcomes: string[] = [];
+  const f = await fixture(t, { architecture, getArchitecture: async () => current,
+    onPrompt: async ({ record, payload, write, submit, respond }) => {
+      if (record.role !== "developer") return respond();
+      await write();
+      current.requirements.push({ id: "offline", text: "禁止联网" });
+      const actions = [
+        () => record.tools.write_code_file!.execute("stale", { path: "main.mjs", content: "// stale" }),
+        () => record.tools.run_development_checks!.execute("test", {}),
+        () => submit(developmentWork(payload.task!)),
+      ];
+      for (const act of actions) {
+        try { await act(); outcomes.push("accepted"); }
+        catch (error) { outcomes.push(error instanceof InputError && /联网政策/.test(error.message) ? "denied" : "unexpected"); }
+      }
+    } });
+  const result = await f.controller.run(architecture);
+  assert.deepEqual(outcomes, ["denied", "denied", "denied"]);
+  assert.equal(result.delivery, "blocked");
+  assert.equal(f.executor.calls.verify.length, 0);
+  assert.equal(result.handoffs.length, 0);
+  assert.equal(Object.values(result.sessions!).some(session => session.pendingResult), false);
+  assert.deepEqual(result.retryPolicy!.content, {});
+  const file = join(await f.controller.workspace.workspacePath(result.agentId, result.id), "main.mjs");
+  assert.match(await readFile(file, "utf8"), /simulated model task core/);
 });

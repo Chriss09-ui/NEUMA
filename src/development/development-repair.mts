@@ -3,7 +3,7 @@ import type { DevelopmentController } from "./development.mjs";
 import type { DevelopmentContext, VerificationFeedback, TaskProgress } from "./development-controller-types.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
 import { ownsPageResources, withPageAcceptance } from "./development-context.mjs";
-import { ACTION_CASE_GUIDE, DEVELOPMENT_SCOPE_RULE, PAGE_CHECK_GUIDE, PAGE_IMPLEMENTATION_GUIDE, PAGE_VISUAL_BASELINE } from "./development-prompts.mjs";
+import { ACTION_CASE_GUIDE, DEVELOPMENT_SCOPE_RULE, PAGE_CHECK_GUIDE, pageImplementationGuide, PAGE_VISUAL_BASELINE } from "./development-prompts.mjs";
 import { inspectDevelopmentCode, validateDevelopmentCodeFiles } from "./development-workspace.mjs";
 import { createDevelopmentTaskCheckpoint, readDevelopmentTaskCheckpoint, reconcileDevelopmentTaskSchedule, sameRepairIssues,
   runDevelopmentTaskSchedule, repairHash, repairPointer } from "../runtime/repair-scheduler.mjs";
@@ -13,8 +13,8 @@ import { runRepairAgent } from "../runtime/repair-agent.mjs";
 import { developmentModelOutputBudget } from "../runtime/model-limits.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { nextReadyDevelopmentTask, validatePlan } from "./development-contract.mjs";
-import { platformTaskBrief } from "../runtime/platform-boundaries.mjs";
-import { renderPlatformRules } from "../architecture/platform-contract.mjs";
+import { hostedPageGuide } from "../runtime/platform-boundaries.mjs";
+import { checkDevelopmentPlatform, developmentPlatformFacts } from "./development-platform.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { developmentExecutionConfig, developmentExecutionGuide } from "./development-execution-config.mjs";
 import { repairableDevelopmentResult } from "./development-failures.mjs";
@@ -150,36 +150,43 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
     },
     save: async checkpoint => { controller.guard(ctx); batch!.checkpoint = checkpoint; await controller.save(ctx); },
     run: async worker => {
-      controller.guard(ctx);
+      await controller.current(ctx);
+      checkDevelopmentPlatform(ctx.record.architecture);
       ctx.onProgress({ type: "status", phase: ctx.record.phase, label: `正在分组修复：${worker.group.id}，${worker.issues.length}个问题…` });
       const owners = new Set(worker.issues.flatMap(issue => issue.owner.split("+")));
       const assignedTasks = (ctx.record.plan?.tasks ?? []).filter(task => owners.has(task.id)
         || worker.group.paths.some(path => task.files.some(file => path === `/files/${repairPointer(file)}`)))
         .filter(task => task.id === ctx.record.currentTaskId || ctx.record.tasks.some(progress => progress.id === task.id && progress.status === "verified"));
-      const plan = ctx.record.plan, page = plan?.application?.page;
-      const repairFiles = page?.resources.filter(resource => worker.group.paths.includes("/files/" + repairPointer(resource.path))).map(resource => resource.path);
-      const projection = snapshot && page ? withPageAcceptance({ application: plan?.application, task: { files: repairFiles ?? [] } }, "developer") : null;
+      const plan = ctx.record.plan, architecture = ctx.record.architecture;
+      const application = snapshot ? plan?.application : objectFields(worker.base).application;
+      const page = objectFields(application).page;
+      const files = plan?.application?.page?.resources.filter(resource => worker.group.paths.includes("/files/" + repairPointer(resource.path))).map(resource => resource.path);
+      const pageWork = architecture.design.interaction?.page === true && (!snapshot || ownsPageResources({ files: files ?? [] }, page));
+      const assistant = architecture.design.interaction?.assistant?.enabled === true;
+      const projection = withPageAcceptance({ application }, "reviewer", pageWork);
+      const facts = developmentPlatformFacts(architecture, pageWork), executionConfig = developmentExecutionConfig(architecture);
       const requirementIds = new Set(assignedTasks.flatMap(task => task.requirementIds));
       return runRepairAgent({ worker, binding, config: controller.config, sessionFactory: controller.sessionFactory,
         cwd: await controller.workspace.workspacePath(ctx.record.agentId, ctx.record.id),
         dataDir: await controller.storage.directory(ctx.record.agentId, "", { create: true }),
         sessionDirectory: await controller.storage.directory(ctx.record.agentId, `development/repair-sessions/${ctx.record.id}/${key}`, { create: true }),
         signal: ctx.signal, maxOutputTokens: developmentModelOutputBudget(controller.config, "developer"),
-        taskInstructions: platformTaskBrief(ctx.record.architecture.platformSnapshot, ctx.record.architecture.draft?.interaction ?? ctx.record.architecture.design.interaction)
-          + "\n" + developmentExecutionGuide(developmentExecutionConfig(ctx.record.architecture)) + "\n" + DEVELOPMENT_SCOPE_RULE
-          + "\n修复沿用基底中的固定运行配置，不提交这些字段的替换补丁。"
-          + (!snapshot ? "\n" + ACTION_CASE_GUIDE + (ctx.record.feedback?.rejectedPlan?.application?.page ? "\n" + PAGE_CHECK_GUIDE : "") : "")
-          + (projection?.pageAcceptance ? "\n" + PAGE_IMPLEMENTATION_GUIDE : "")
-          + (snapshot && repairFiles?.length ? "\n" + PAGE_VISUAL_BASELINE : ""),
+        developmentTarget: snapshot ? "code" : "plan", checkSource: () => controller.current(ctx),
+        taskInstructions: [facts.common, developmentExecutionGuide(executionConfig, false), DEVELOPMENT_SCOPE_RULE,
+          "本组没有公开网页检索权限。只用 read_repair_context 补读，按 baseHash 和全部 issueIds 用 submit_repair_patch 交局部修改，不替换固定运行配置。",
+          snapshot ? "只修改代码基底中本组授权文件，不改计划或测试。" : "只修正计划基底中本组获准的字段。" + (executionConfig.runtime === "node-json" ? "" : ACTION_CASE_GUIDE),
+          ...(pageWork ? [hostedPageGuide(assistant), snapshot ? pageImplementationGuide(assistant) + PAGE_VISUAL_BASELINE : PAGE_CHECK_GUIDE] : [])
+        ].join("\n"),
         context: { requirements: assignedTasks.length ? ctx.record.architecture.requirements.filter(item => requirementIds.has(item.id)) : ctx.record.architecture.requirements,
           fullRequirements: ctx.record.architecture.requirements, design: ctx.record.architecture.design,
-          executionConfig: developmentExecutionConfig(ctx.record.architecture),
+          executionConfig, roleAccess: { projectNetwork: facts.allowNetwork, publicWeb: false, resolveDependencies: false, resolveImage: false },
           runtimeCapabilities: ctx.record.architecture.runtimeCapabilities ?? null,
-          platformRules: ctx.record.architecture.platformSnapshot ? renderPlatformRules(ctx.record.architecture.platformSnapshot,
-            { runtimeCapabilities: ctx.record.architecture.runtimeCapabilities }) : "以当前需求、架构和真实平台契约为准。",
+          platformRules: facts.guide,
+          ...(architecture.platformSnapshot ? { platformSnapshot: architecture.platformSnapshot, platformHash: architecture.platformHash,
+            platformContractVersion: architecture.platformContractVersion } : {}),
           unresolvedIssues: unresolvedDevelopmentIssues(ctx.record),
           ...(projection?.pageAcceptance ? { pageAcceptance: projection.pageAcceptance } : {}),
-          plan: projection ? { ...plan, application: projection.application } : plan ?? null, task: assignedTasks.length ? { tasks: assignedTasks, allowedPaths: worker.group.paths }
+          plan: snapshot && plan ? { ...plan, application: projection.application } : worker.base, task: assignedTasks.length ? { tasks: assignedTasks, allowedPaths: worker.group.paths }
             : ctx.record.tasks.find(task => task.id === ctx.record.currentTaskId) ?? null, feedback } });
     } });
   controller.guard(ctx); return result;

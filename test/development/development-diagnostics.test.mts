@@ -402,7 +402,10 @@ test("提交工具向模型反馈同份安全诊断，同时保存拒绝且不�
   const semantic = fixture(); record.architecture = semantic.architecture;
   delete semantic.plan.cases[0]!.mocks; semantic.plan.summary = "PRIVATE_SUBMITTED_VALUE";
   Reflect.set(controller, "artifacts", { submit: async () => ({ plan: semantic.plan, snapshot: {} }), diagnose: async () => ({ diagnostics: { total: 0 } }) });
-  const next = await callFixture(controller.role, controller, [ctx, { kind: "planner", scope: {}, counter, limit: 12,
+  const tools = ["save_plan_cases", "save_plan_json", "edit_plan_cases", "update_plan_json", "read_plan_diagnostics"].map(name => ({
+    name, label: name, description: name, parameters: valueSchema(), async execute() { throw new Error("提交诊断不应改写规划材料"); },
+  }));
+  const next = await callFixture(controller.role, controller, [ctx, { kind: "planner", scope: {}, tools, counter, limit: 12,
     validate: (value: unknown) => validatePlan(value, { architecture: semantic.architecture }) }]);
   next.accepting = true;
   const semanticTool = fixtureTools(options!.customTools).submit_development_plan!;

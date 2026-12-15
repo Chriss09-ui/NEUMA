@@ -1,3 +1,6 @@
+import { planningResolverTools } from "../../src/development/development-planning-dispatch.mjs";
+import { developmentExecutionGuide, developmentExecutionConfig } from "../../src/development/development-execution-config.mjs";
+import { developmentArchitecture } from "../helpers/development.mjs";
 import { withPageAcceptance } from "../../src/development/development-context.mjs";
 import { fixtureJsonObject, fixtureString } from "../helpers/http-model.mjs";
 import { recordArray, callFixture } from "../helpers/m7-test-boundaries.mjs";
@@ -10,26 +13,79 @@ import { InputError } from "../../src/requirements/core.mjs";
 import { compactDevelopmentContext, createContextReadTool } from "../../src/development/development-context.mjs";
 import { developmentCaseFacts } from "../../src/development/development-case-facts.mjs";
 import { developmentContextMessage } from "../../src/development/development-context.mjs";
-import { developmentNodePrompt, developmentPartGuide, CODE_PROMPT, DEVELOPMENT_SCOPE_RULE, PLAN_PROMPT, REVIEW_PROMPT } from "../../src/development/development-prompts.mjs";
+import { developmentPrompts, type DevelopmentNode, DEVELOPMENT_SCOPE_RULE } from "../../src/development/development-prompts.mjs";
 import { FIXTURE_LIMITS, TEST_FIXTURE_SCHEMA } from "../../src/development/development-fixtures.mjs";
 import { JSON_VALUE_SCHEMA_DESCRIPTION } from "../../src/applications/value-schema-rules.mjs";
 import type { NeumaTool } from "../../src/runtime/execution-port.mjs";
 
+function prompts(node: DevelopmentNode, page = false, assistant = false) {
+  const kind = node.endsWith("-review") ? "reviewer" : node === "developer" ? "developer" : "planner";
+  const submitName = kind === "reviewer" ? "submit_development_review" : kind === "developer" ? "submit_development_work"
+    : node === "arbitration" ? "submit_case_arbitration" : node === "plan" ? "submit_development_plan" : "submit_development_plan_part";
+  const names = [submitName, "read_development_history", "read_development_context",
+    ...node === "plan" ? ["save_plan_cases", "save_plan_json", "edit_plan_cases", "update_plan_json", "read_plan_diagnostics"] : [],
+    ...node === "developer" ? ["run_development_checks"] : [],
+    ...node === "task-review" || node === "integration-review" ? ["probe_action"] : []];
+  const { system, guide } = developmentPrompts({ node, kind, submitName, hostedPage: page, assistant, allowNetwork: false,
+    tools: names.map(name => ({ name })), config: { schemaVersion: 2, runtime: "node-action", language: "javascript", hosting: "builtin", protocolVersion: 2 } });
+  return [system, guide];
+}
+
+test("同一页面按已批准宿主、语言和本轮政策装配解析工具，禁网与撤销后不发请求", async () => {
+  for (const hosting of ["builtin", "managed", "docker"] as const) for (const allowNetwork of [true, false]) {
+    const architecture = developmentArchitecture();
+    Object.assign(architecture.design, { schemaVersion: 3, execution: { hosting, language: hosting === "builtin" ? "javascript" : "python" } });
+    Object.assign(architecture, { platformSnapshot: { network: { allowNetwork } } });
+    const calls: string[] = [];
+    const controller = { services: {
+      resolveDependencies: async () => { calls.push("dependencies"); return {}; },
+      resolveDockerImage: async () => { calls.push("image"); return {}; },
+    }, guard() {}, async current() {} };
+    const tools: NeumaTool[] = callFixture(planningResolverTools, undefined, [controller, { record: { architecture } }]);
+    const names = ["submit_development_plan_part", "read_development_context", "read_development_history"];
+    const config = developmentExecutionConfig(architecture);
+    const prompt = developmentPrompts({ kind: "planner", node: "outline", config, submitName: "submit_development_plan_part",
+      hostedPage: true, assistant: false, allowNetwork, tools: [...tools, ...names.map(name => ({ name }))] });
+    assert.equal(prompt.roleAccess.publicWeb, false);
+    assert.equal(prompt.roleAccess.resolveDependencies, allowNetwork && hosting !== "builtin");
+    assert.equal(prompt.roleAccess.resolveImage, allowNetwork && hosting === "docker");
+    assert.equal(prompt.guide.includes("resolve_service_dependencies"), prompt.roleAccess.resolveDependencies);
+    assert.equal(prompt.guide.includes("resolve_service_image"), prompt.roleAccess.resolveImage);
+    assert.equal(prompt.guide.includes("docker.buildSteps"), hosting === "docker");
+    assert.doesNotMatch(prompt.system + prompt.guide, /assistantCheck|window\.neuma\.assistant|用户给出网址时先读取网页/);
+    assert.match(developmentExecutionGuide(config), hosting === "builtin" ? /export const actions/ : /def run\(request, ctx\)/);
+    for (const tool of tools) await tool.execute("allowed", { packages: [], image: "example" });
+    assert.deepEqual(calls, !allowNetwork || hosting === "builtin" ? [] : hosting === "docker" ? ["dependencies", "image"] : ["dependencies"]);
+    const count = calls.length;
+    architecture.requirements.push({ id: "offline", text: "禁止联网" });
+    for (const tool of tools) await assert.rejects(async () => tool.execute("revoked", {}), /禁止联网/);
+    assert.equal(calls.length, count);
+  }
+});
+
+test("角色装配冲突在派单前拒绝，不能让用例组获得写入、探针、联网或阻断权限", () => {
+  const submitName = "submit_development_plan_part";
+  for (const other of ["write", "edit_plan_cases", "probe_action", "submit_development_blocker", "submit_development_plan",
+    "submit_case_arbitration", "resolve_service_image", "web_search"])
+    assert.throws(() => developmentPrompts({ kind: "planner", node: "cases", submitName, hostedPage: false, assistant: false, allowNetwork: false,
+      tools: [submitName, "read_development_context", "read_development_history", other].map(name => ({ name })),
+      config: { schemaVersion: 2, runtime: "node-action", language: "javascript", hosting: "builtin", protocolVersion: 2 } }), /工具不一致/);
+});
+
 test("规划、开发和评审的开场与详细规程共用确认需求的支持范围", () => {
   assert.match(DEVELOPMENT_SCOPE_RULE, /代表性样例用于验证.*确认需求.*降级响应不能替代核心能力.*禁止针对验收样例特判/);
-  for (const guide of [PLAN_PROMPT, CODE_PROMPT, REVIEW_PROMPT,
-    ...["planner", "developer", "reviewer"].map(role => developmentNodePrompt(role)),
-    developmentPartGuide("planner", "submit_development_plan_part", ""), developmentPartGuide("reviewer", "submit_development_review_part", "")])
-    assert.ok(guide.includes(DEVELOPMENT_SCOPE_RULE));
-  const plan = developmentNodePrompt("reviewer", false, false, "plan");
-  assert.doesNotMatch(plan, /probe_action/);
-  for (const guide of [plan, REVIEW_PROMPT]) assert.match(guide, /常见变体.*无需求依据.*内部排列.*采样点数.*说明文字/);
-  for (const guide of [developmentNodePrompt("reviewer", true, false, "task"), REVIEW_PROMPT])
+  for (const node of ["plan", "outline", "cases", "arbitration", "developer", "plan-review", "task-review", "integration-review"] as const)
+    for (const guide of prompts(node)) assert.ok(guide.includes(DEVELOPMENT_SCOPE_RULE));
+  for (const guide of prompts("plan-review")) {
+    assert.doesNotMatch(guide, /probe_action/);
+    assert.match(guide, /常见变体.*无需求依据.*内部排列.*采样点数.*说明文字/);
+  }
+  for (const guide of [...prompts("task-review", true), ...prompts("integration-review")])
     assert.match(guide, /requirements.*单组评审.*实际入口.*参数传递.*具体疑点.*probe_action.*1～2.*冻结样例之外.*业务结果/);
 });
 
 test("单会话与分组规划都指导精简出题，独立评审按实际覆盖把关", () => {
-  for (const guide of [developmentNodePrompt("planner"), PLAN_PROMPT, developmentPartGuide("planner", "submit_development_plan_part", "")]) {
+  for (const guide of [...prompts("plan"), ...prompts("cases")]) {
     assert.match(guide, /通常.{0,12}1～2 例/);
     assert.match(guide, /通常.{0,12}2～6 条关键断言/);
     assert.match(guide, /核心正常路径.*常见变体.*再覆盖必要异常和边界.*降级与拒绝用例不计作正常能力覆盖/);
@@ -37,18 +93,25 @@ test("单会话与分组规划都指导精简出题，独立评审按实际覆�
     assert.match(guide, /files\.write 等模拟回执只填业务/);
     assert.match(guide, /cases 和 activationCases.*原生 JSON 数组.*不要编码成字符串/);
   }
-  assert.match(REVIEW_PROMPT, /具体.*安全检查.*不以数量/);
-  assert.match(REVIEW_PROMPT, /程序测试不通过、未执行或发生异常时，不能宣称验收通过/);
+  assert.match(prompts("plan-review")[1]!, /具体.*安全检查.*不以数量/);
+  assert.match(prompts("plan-review")[1]!, /程序测试不通过、未执行或发生异常时，不能宣称验收通过/);
 });
 
 test("规划和复审按动作、页面交互与截图证据分工", () => {
-  for (const guide of [developmentNodePrompt("planner", true), developmentNodePrompt("reviewer", true, true, "plan"), PLAN_PROMPT, REVIEW_PROMPT]) {
+  for (const guide of [...prompts("plan", true), ...prompts("plan-review", true, true)]) {
     assert.match(guide, /browserChecks.*显隐.*assert-changed.*读数/);
     assert.match(guide, /node-check.*刻度.*遮挡.*visualReview.*不可.*打回规划/);
   }
-  for (const guide of [developmentNodePrompt("planner"), PLAN_PROMPT, developmentPartGuide("planner", "submit_development_plan_part", "")])
+  for (const guide of [...prompts("plan"), ...prompts("cases")])
     assert.match(guide, /action 适配器只能提交 action.*不能用 node-check.*关键业务数值或结构字段/);
-  assert.doesNotMatch(developmentNodePrompt("reviewer", false, false, "plan"), /visualReview/);
+  for (const text of prompts("plan-review")) assert.doesNotMatch(text, /visualReview/);
+  for (const node of ["plan", "outline", "cases", "arbitration", "developer", "plan-review", "task-review", "integration-review"] as const) {
+    for (const text of prompts(node, true)) {
+      assert.doesNotMatch(text, /assistantCheck|assistant\.setContext/);
+      assert.match(text, /host-browser/);
+    }
+    for (const text of prompts(node)) assert.doesNotMatch(text, /window\.neuma|browserChecks|assistantCheck/);
+  }
 });
 
 test("开发首包只给当前任务及依赖接口，完整回归和指南仍可按路径读取", async () => {
@@ -76,6 +139,44 @@ test("开发首包只给当前任务及依赖接口，完整回归和指南仍�
   assert.equal(JSON.parse((await call(tool, { section: "planSchema", pointer: "/properties/cases/description" })).text), "用例结构");
   assert.deepEqual(payload, original);
   assert.ok(JSON.stringify(packet).length <= 24000);
+});
+
+test("长用例不能挤掉短的直接依赖交接，超长原件仍能按原路径读取", async () => {
+  const direct = { taskId: "parse", summary: "parser.mjs 的 parseRows 保留 0，空值为 null。",
+    knownIssues: [], changedFiles: ["parser.mjs"], continue: false, codeHash: "a".repeat(64) };
+  const payload = { task: { id: "avg", files: ["avg.mjs"], dependsOn: ["parse"] },
+    handoffs: [{ taskId: "other", summary: "其他任务的改动" }, direct],
+    cases: [{ id: "through", taskId: "avg", notes: "长".repeat(25000) }] };
+  for (const budget of [4096, 16384, 24000]) {
+    const { message } = developmentContextMessage(payload, budget, { kind: "developer" });
+    const packet = JSON.parse(message);
+    assert.ok(message.length <= budget);
+    assert.deepEqual(packet.handoffs, [direct]);
+    assert.doesNotMatch(message, /其他任务的改动/);
+    assert.equal(recordArray(packet.contextSections).find(row => row.section === "handoffs")?.delivery, "summary");
+    assert.equal(recordArray(packet.contextSections).find(row => row.section === "cases")?.delivery, "paged");
+  }
+  const tool = createContextReadTool(() => payload);
+  assert.deepEqual(JSON.parse((await call(tool, { section: "handoffs", pointer: "/1" })).text), direct);
+});
+
+test("多项长交接至少保留直接依赖的原文路径、复核提示与当前任务权限", async () => {
+  const handoffs = Array.from({ length: 12 }, (_, i) => ({ taskId: "source_" + i, summary: "解析".repeat(1800),
+    contract: { files: ["a".repeat(170) + ".mjs"], description: "解析空值".repeat(640) },
+    knownIssues: ["待核对".repeat(400)], authorNeedsReview: false, fileStatus: "unchanged" }));
+  const payload = { task: { id: "display", files: ["result.mjs"], dependsOn: handoffs.map(item => item.taskId) },
+    handoffs: [{ taskId: "unrelated" }, ...handoffs], cases: [{ taskId: "display", input: "长".repeat(25000) }] };
+  const { message } = developmentContextMessage(payload, 4096, { kind: "developer" }), packet = JSON.parse(message);
+  assert.ok(message.length <= 4096);
+  assert.deepEqual(packet.task.files, ["result.mjs"]);
+  assert.deepEqual(recordArray(packet.handoffs).map(h => h.taskId), payload.task.dependsOn);
+  const tool = createContextReadTool(() => payload);
+  for (const [index, row] of recordArray(packet.handoffs).entries()) {
+    assert.equal(row.needsRead, true);
+    assert.equal(row.pointer, "/" + (index + 1));
+    const part = await call(tool, { section: "handoffs", pointer: row.pointer + "/taskId" });
+    assert.equal(JSON.parse(part.text), row.taskId);
+  }
 });
 
 test("页面验收只直接投给拥有资源的开发任务及整合任务，后台仍有动作契约", () => {

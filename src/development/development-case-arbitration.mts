@@ -5,6 +5,7 @@ import type { ToolSchema } from "../contracts/tools.mjs";
 import { hashValue, validatePlan } from "./development-contract.mjs";
 import { noteDevelopmentRejection } from "./development-policy.mjs";
 import { inspectDevelopmentCode } from "./development-workspace.mjs";
+import { ownsPageResources } from "./development-context.mjs";
 import { selfTestMismatch, TASK_ARBITRATION_LIMIT, type CaseDecision, type SelfTestFailure } from "./development-self-test.mjs";
 import type { DevelopmentController } from "./development.mjs";
 import type { DevelopmentContext, DevelopmentRunRecord, TaskProgress } from "./development-controller-types.mjs";
@@ -16,6 +17,7 @@ export const caseDecisionSchema: ToolSchema = { type: "object", additionalProper
       required: ["path", "value"], properties: { path: { type: "string", maxLength: 500 }, value: {} } } } } };
 const instruction = "你是本任务的规划方。按原需求、宿主事实或独立计算核对 caseRevision 和冻结代码。代码错时提交 kind=code、具体 guidance、空 updates。用例错时提交 kind=case、独立依据 reason、空 guidance，以及相对该用例的局部替换 updates（例如 /assertions/0/expectedJson，保持原值的 JSON 编码）。保留原验收目标和覆盖。修改须由独立计划评审确认，不能照抄实际输出作为预期。";
 const reviewInstruction = "逐项对照旧用例、失败证据、规划依据和确认的需求。只有修正了用例错误且没有降低真实需求标准才能通过。";
+const correctionInstruction = "本轮只允许 kind=case。对照原用例、失败报告和上轮评审意见，修正被退回的订正。提供独立依据 reason、空 guidance 和相对原用例的最小替换 updates，保留原编号、归属和覆盖。不能改判代码错误绕过复评。";
 
 function revisedPlan(record: DevelopmentRunRecord, caseId: string, decision: CaseDecision) {
   const plan = record.plan!, index = plan.cases.findIndex(row => row.id === caseId);
@@ -85,7 +87,11 @@ export async function arbitrateSelfTest(controller: DevelopmentController, ctx: 
     const scope = { taskId: task.id, planHash: row.planHash, reportId: report.id, signature, attempt: rows.indexOf(row) };
     const handle = await controller.role(ctx, { kind: "planner", counter: record.planning, limit: null, scope, blocker: false,
       contentOwner: `case:${task.id}`, tools: await controller.workspace.snapshotTools({ agentId: record.agentId, path: root, hash: inspected.hash, files: inspected.files }),
-      submission: { name: "submit_case_arbitration", schema: caseDecisionSchema, instruction },
+      submission: { name: "submit_case_arbitration", instruction: feedback ? correctionInstruction : instruction,
+        page: test.kind === "node-check" || ownsPageResources(record.plan!.tasks.find(item => item.id === test.taskId), record.plan!.application?.page),
+        schema: feedback ? { ...caseDecisionSchema, properties: { ...caseDecisionSchema.properties,
+          kind: { type: "string", enum: ["case"] }, guidance: { type: "string", enum: [""] },
+          updates: { ...caseDecisionSchema.properties!.updates, minItems: 1 } } } : caseDecisionSchema },
       diagnose: (_value, error) => [{ path: "arbitration", reason: "case_decision_invalid",
         remedy: error instanceof InputError ? error.message : "按裁决字段说明和上次独立评语修正本条提交。" }],
       validate: value => readDecision(value, record, caseId, Boolean(feedback)) });

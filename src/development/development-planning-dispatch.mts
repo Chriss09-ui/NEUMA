@@ -3,7 +3,8 @@ import type { ToolSchema } from "../contracts/tools.mjs";
 import type { NeumaTool } from "../runtime/execution-port.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { toolInputValidation } from "../runtime/tool-input-diagnostics.mjs";
-import { networkAllowed } from "../runtime/web-capabilities.mjs";
+import { developmentNetworkAllowed } from "./development-platform.mjs";
+import { ownsPageResources } from "./development-context.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { activationBusinessAcceptanceItems } from "../verification/acceptance-contract.mjs";
 import { PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, hashValue, nextReadyDevelopmentTask, validatePlan, validatePlanningFragment } from "./development-contract.mjs";
@@ -58,20 +59,24 @@ export function shouldDistributeDevelopmentPlanning(ctx: DevelopmentContext) {
 }
 
 export function planningResolverTools(controller: DevelopmentController, ctx: DevelopmentContext): NeumaTool[] {
-  if (!controller.services || ctx.record.architecture.design.schemaVersion !== 3) return [];
+  const { architecture } = ctx.record;
+  if (!controller.services || architecture.design.schemaVersion !== 3 || !developmentNetworkAllowed(architecture)
+    || !architecture.design.execution || architecture.design.execution.hosting === "builtin") return [];
   const tool = (name: string, description: string, parameters: ToolSchema, resolve: (value: Record<string, unknown>) => Promise<unknown>): NeumaTool => ({
     name, label: description, description, parameters, executionMode: "sequential", execute: async (_id, input) => {
       controller.guard(ctx);
-      if (!networkAllowed(ctx.record.architecture.draft)) throw new InputError("当前需求禁止联网，不能核实未缓存的依赖或镜像");
+      await controller.current(ctx);
+      if (!developmentNetworkAllowed(ctx.record.architecture)) throw new InputError("当前需求禁止联网，未请求依赖或镜像。");
       const result = await resolve(objectFields(input)); controller.guard(ctx);
       return { content: [{ type: "text", text: JSON.stringify(result) }], details: {} };
     } });
-  return [tool("resolve_service_dependencies", "核实服务依赖的固定版本与真实工件", object({ packages: { type: "array", maxItems: 40,
+  const dependencies = tool("resolve_service_dependencies", "核实服务依赖的固定版本与真实工件", object({ packages: { type: "array", maxItems: 40,
     items: object({ name: { type: "string" }, version: { type: "string" } }) } }), value => controller.services!.resolveDependencies({
       language: ctx.record.architecture.design.execution!.language, host: ctx.record.architecture.design.execution!.hosting,
-      packages: value.packages, signal: ctx.signal })),
-    tool("resolve_service_image", "核实官方容器镜像摘要", object({ image: { type: "string" } }), value =>
-      controller.services!.resolveDockerImage({ image: value.image, signal: ctx.signal }))];
+      packages: value.packages, signal: ctx.signal }));
+  if (architecture.design.execution.hosting !== "docker") return [dependencies];
+  return [dependencies, tool("resolve_service_image", "核实官方容器镜像摘要", object({ image: { type: "string" } }), value =>
+    controller.services!.resolveDockerImage({ image: value.image, signal: ctx.signal }))];
 }
 
 export function outlineSchema(schema: ToolSchema) {
@@ -185,6 +190,9 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
     const requirementIds = new Set(group.assignments.flatMap(row => architecture.design.acceptance.find(item => item.id === row.acceptanceId)!.requirementIds));
     const { expandedBytes, materialBytes } = group;
     return { id: partId, role: "planner", schema: partSchema,
+      page: group.assignments.some(row => ownsPageResources(outline!.plan.tasks.find(task => task.id === row.taskId), outline!.plan.application?.page)
+        || architecture.design.acceptance.some(item => item.id === row.acceptanceId && item.verification?.adapterId === "page-resources")),
+      liveInstruction: `本组最多${group.capacity}例，id 使用 ${prefix} 前缀。每项分配至少一例，指定 actionIds 须实际执行。两数组都提交，${group.activation ? "cases 填 []，仅按分配的 host-business 义务填写 activationCases，保留共享序列原顺序" : "activationCases 填 []，只填写 cases"}。${legacy ? "" : "按 expandedBytes、materialBytes 控制本组份额，必要边界可使用计划剩余额度。"}`,
       instruction: legacy
         ? `只设计caseAssignments中的冻结用例，最多${group.capacity}例；id使用${prefix}前缀。每项任务/验收组合必须有对应实际用例，指定actionIds各至少一次真实action执行；不能用入口拒绝代替。激活专用组仅返回activationCases，其他组仅返回cases。共享序列在本组按业务顺序提交。完整契约和夹具仍适用，直接提交分项，不写文件、不修改骨架。`
         : `按caseAssignments.rows覆盖核心正常和必要异常、边界，够用就停，本组最多${group.capacity}例。id使用${prefix}前缀，每项任务/验收组合至少一例，指定actionIds各至少一次真实action执行。cases 和 activationCases 直接交原生 JSON 数组，${group.activation ? "cases" : "activationCases"}填 []，共享序列按业务顺序提交。expandedBytes和materialBytes是本组份额，必要边界可使用计划剩余额度。`,

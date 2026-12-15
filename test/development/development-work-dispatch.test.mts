@@ -95,6 +95,11 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
             const terminal = tools.submit_development_plan_part ? "submit_development_plan_part" : "submit_development_review_part";
             assert.ok(guide.includes(terminal));
             assert.doesNotMatch(guide, /\bsubmit_development_plan\b|\bsubmit_development_review\b|save_plan_cases|save_plan_json/);
+            for (const text of [guide, options.systemPrompt!]) {
+              if (id.startsWith("cases_")) assert.doesNotMatch(text, /actionOwners|planningFiles|submit_development_blocker|planningBlockerContract|resolve_service_/);
+              if (id === "outline") assert.doesNotMatch(text, /planningFiles|resolve_service_dependencies|resolve_service_image/);
+              if (payload.mode === "plan") assert.doesNotMatch(text, /probe_action/);
+            }
           }
           if (tools.submit_development_plan_part) {
             const testCapabilities = objectFields(payload.testCapabilities);
@@ -103,6 +108,8 @@ async function fixture(t: test.TestContext, interrupt = false, activation = fals
             const page = JSON.parse(toolText(await tools.read_development_context!.execute("capabilities", { section: "testCapabilities", limit: 10000 })));
             assert.deepEqual(JSON.parse(page.text), testCapabilities, "骨架和用例节点读取同一份真实工具说明");
             if (id.startsWith("cases_")) {
+              assert.match(String(assignment.instruction), /两数组都提交/);
+              assert.doesNotMatch(options.systemPrompt!, /仅返回activationCases|仅返回cases/);
               const { capacity, expandedBytes, materialBytes } = objectFields(payload.caseAssignments);
               caseAllowances.push({ capacity: Number(capacity), expandedBytes: Number(expandedBytes), materialBytes: Number(materialBytes) });
               const schema = objectFields(tools.submit_development_plan_part.parameters);
@@ -480,7 +487,13 @@ test("规划各组复审收到上轮阻断，只归并跨组同责任同路径�
     if (tools.submit_repair_patch) return {
       sessionFile: join(options.sessionStorage!.directory, randomUUID() + ".jsonl"), abort() {}, dispose() {},
       async prompt(message) {
-        const { repairAssignment: assignment } = JSON.parse(message);
+        const { repairAssignment: assignment, preparedContext } = JSON.parse(message);
+        assert.deepEqual(Object.keys(tools).sort(), ["read_repair_context", "submit_repair_patch"]);
+        assert.match(options.systemPrompt!, /只修正计划基底/);
+        assert.match(options.systemPrompt!, /action 适配器只能提交 action.*不能用 node-check.*关键业务数值/);
+        assert.doesNotMatch(options.systemPrompt!, /代码修复的base|submit_development_|run_development_checks|save_plan_cases|用户给出网址时先读取网页/);
+        assert.equal(preparedContext.executionConfig.runtime, "node-action");
+        assert.equal(preparedContext.roleAccess.publicWeb, false);
         const paths = (assignment.allowedPaths as string[]).filter(path => path.startsWith("/tasks/"));
         await tools.submit_repair_patch!.execute("patch", { baseHash: assignment.baseHash, summary: "补齐本轮任务说明",
           issueIds: assignment.issues.map((row: { id: string }) => row.id),

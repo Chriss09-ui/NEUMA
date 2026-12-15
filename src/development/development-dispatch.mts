@@ -22,6 +22,7 @@ export type DevelopmentWorkCheckpoint = { version: 1; bindingHash: string; dispa
     submissionReplays?: DevelopmentSubmissionReplay[]; dispatch: RepairCheckpoint<null> };
 export interface DevelopmentPart<T, Budget = undefined> { id: string; role: DevelopmentRole; instruction: string; schema: ToolSchema;
   payload: UnknownRecord; tools?: RegisteredTool[]; allowBlocker?: boolean; validate(value: unknown, budget?: Budget): T;
+  liveInstruction?: string; page?: boolean;
   delivery?: UnknownRecord; diagnose?(value: unknown, error: unknown): SubmissionIssue[] }
 
 export function readDevelopmentWorkCheckpoint(value: unknown, sessions?: Record<string, DevelopmentSessionReference>): DevelopmentWorkCheckpoint {
@@ -224,10 +225,13 @@ export async function runDevelopmentParts<T, Budget = undefined>(controller: Dev
       ctx.onProgress({ type: "status", phase: ctx.record.phase,
         label: `${part.role === "reviewer" ? "正在分组检查研发成果" : "正在分组规划研发工作"}（${parts.indexOf(part) + 1}/${parts.length}）…` });
       const counter = { turns: worker.group.calls };
+      // The original instruction is part of the checkpoint hash. Specialize only the live delivery.
+      const instruction = part.liveInstruction ?? part.instruction;
       const handle = await controller.role(ctx, { kind: part.role, counter, limit: worker.callLimit,
         scope: { work: key, bindingHash, partId: part.id, baseHash: worker.baseHash },
         submission: { name: part.role === "reviewer" ? "submit_development_review_part" : "submit_development_plan_part",
-          schema: part.schema, instruction: part.instruction }, blocker: part.allowBlocker === true, compaction: false, tools: part.tools ?? [],
+          schema: part.schema, instruction, ...(part.page !== undefined ? { page: part.page } : {}) },
+        blocker: part.allowBlocker === true, compaction: false, tools: part.tools ?? [],
         onModelCall: event => worker.onCall(event.retryAttempt),
         ...(part.diagnose ? { diagnose: part.diagnose } : {}),
         validate: async value => {
@@ -239,7 +243,7 @@ export async function runDevelopmentParts<T, Budget = undefined>(controller: Dev
       try {
         if (!handle.session.sessionFile) throw new InputError("研发子会话没有可恢复的历史引用。");
         await worker.onSession(basename(handle.session.sessionFile));
-        const accepted = await controller.ask(ctx, handle, { ...part.payload, ...part.delivery, workAssignment: { id: part.id, instruction: part.instruction },
+        const accepted = await controller.ask(ctx, handle, { ...part.payload, ...part.delivery, workAssignment: { id: part.id, instruction },
           ...(worker.group.history?.length ? { feedback: { reason: worker.group.history.at(-1)!.reason } } : {}) });
         if (isPlanningBlockerOutcome(accepted)) throw new InputError("规划技术阻断已保存，等待上游条件变化。");
         delete handle.reference.pendingResult;

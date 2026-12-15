@@ -117,11 +117,23 @@ function summarizePlan(input: unknown, limit: number) {
     ...(Array.isArray(plan.cases) ? { caseCount: plan.cases.length } : {}) };
 }
 
-function summaries(payload: DevelopmentContextPayload, limit: number, count: number) {
+function summaries(payload: DevelopmentContextPayload, source: DevelopmentContextPayload, limit: number, count: number, locatorsOnly: boolean) {
   const result: UnknownRecord = {};
+  if (payload.handoffs?.length) result.handoffs = payload.handoffs.map(item => {
+    const row = objectFields(item), contract = objectFields(row.contract);
+    const locator = { taskId: item.taskId, pointer: "/" + source.handoffs!.indexOf(item), needsRead: true };
+    if (locatorsOnly) return locator;
+    return { ...locator, ...brief(row, ["taskId", "fileStatus", "continue", "authorNeedsReview"], 160),
+      ...brief(row, ["summary", "nextAction"], limit),
+      ...(row.contract ? { contract: { ...brief(contract, ["description"], limit),
+        files: Array.isArray(contract.files) ? contract.files.slice(0, count) : [] } } : {}),
+      ...(Array.isArray(row.knownIssues) ? { knownIssues: row.knownIssues.slice(0, count).map(issue => shortText(issue, limit)) } : {}),
+      ...(row.verification ? { verification: brief(row.verification, ["reportId", "matchesCurrentFiles"], 160) } : {}) };
+  });
   if (payload.task && typeof payload.task === "object") result.task = {
     ...brief(payload.task, ["id", "status", "attempts", "repairs", "turns", "integration"], 160),
     ...brief(payload.task, ["title", "description", "goal", "summary", "nextAction"], limit),
+    ...(payload.task.files ? { filesPointer: "/files" } : {}),
   };
   if (typeof payload.summary === "string") result.summary = shortText(payload.summary, limit);
   if (payload.report) result.report = summarizeReport(payload.report, limit, count);
@@ -161,18 +173,21 @@ function summaries(payload: DevelopmentContextPayload, limit: number, count: num
 
 /** Keep durable evidence separate from the initial prompt; all excerpts are explicitly incomplete. */
 export function compactDevelopmentContext(input: unknown, maxChars = 16_000, kind?: string): ProjectedContext {
-  const payload = checkedPayload(input);
+  return fitContext(checkedPayload(input), maxChars, kind);
+}
+
+function fitContext(payload: DevelopmentContextPayload, maxChars: number, kind?: string, original?: DevelopmentContextPayload): ProjectedContext {
+  const sourcePayload = original ?? payload;
   if (!Number.isSafeInteger(maxChars) || maxChars < 256) throw new InputError("上下文长度上限必须为至少 256 的安全整数");
-  const source = encoded(payload);
-  if (source.length <= maxChars) {
+  if (!original && encoded(payload).length <= maxChars) {
     try { return structuredClone(payload); }
     catch { throw new InputError("研发上下文无法建立独立副本"); }
   }
   const contextSections: ContextSection[] = [];
   const sectionSources = new Map<string, string>();
-  for (const section of Object.keys(payload)) {
+  for (const section of Object.keys(sourcePayload)) {
     validSection(section);
-    const value = encoded(payload[section]);
+    const value = encoded(sourcePayload[section]);
     if (value !== undefined) {
       contextSections.push({ section, path: `/${section}`, totalChars: value.length });
       sectionSources.set(section, value);
@@ -182,17 +197,28 @@ export function compactDevelopmentContext(input: unknown, maxChars = 16_000, kin
     delivery: !Object.hasOwn(value, item.section) ? "paged"
       : encoded(value[item.section]) === sectionSources.get(item.section) ? "full" : "summary",
   })) });
+  const contextNotice = original ? notice + " summary也可能是当前任务的完整子集；其他任务与全量回归原文仍可读取。" : notice;
+  const header = { contextTruncated: true, contextNotice };
+  if (original) {
+    const full = describeDelivery({ ...payload, ...header });
+    if (encoded(full).length <= maxChars) return full;
+  }
   const bindings: UnknownRecord = {};
-  for (const field of ["architectureRef", "executionConfig", "subjectHash", "mode", "modelBudget", "planningBlockerContract", "workAssignment"]) {
+  for (const field of ["architectureRef", "executionConfig", "roleAccess", "subjectHash", "mode", "modelBudget", "planningBlockerContract", "workAssignment"]) {
     if (Object.hasOwn(payload, field) && payload[field] !== undefined) bindings[field] = structuredClone(payload[field]);
   }
-  const base = describeDelivery({ contextTruncated: true, contextNotice: notice, ...bindings });
+  const base = describeDelivery({ ...header, ...bindings });
   if (encoded(base).length > maxChars) throw new InputError("上下文上限不足以保留架构绑定和字段索引，请扩大上限或减少顶层字段");
-  for (const [limit, count] of [[4000, 6], [1600, 4], [800, 3], [400, 2], [160, 1], [64, 1], [24, 1]] as const) {
-    let result = describeDelivery({ ...base, ...summaries(payload, limit, count) });
+  for (const [limit, count] of [[4000, 6], [1600, 4], [800, 3], [400, 2], [160, 1], [64, 1], [24, 1], [24, 0]] as const) {
+    let result = describeDelivery({ ...base, ...summaries(payload, sourcePayload, limit, Math.max(1, count), count === 0) });
     if (encoded(result).length <= maxChars) {
+      if (payload.task?.files) {
+        const task = { ...objectFields(result.task), files: [...payload.task.files], dependsOn: payload.task.dependsOn };
+        const scoped = describeDelivery({ ...result, task });
+        if (encoded(scoped).length <= maxChars) result = scoped;
+      }
       // For case groups, reserve space for the small fixture rules before expanding optional plan details.
-      for (const field of new Set(["pageAcceptance", "caseRevision", "caseGuidance", "task", "caseAssignments", "reviewRound", ...(kind === "developer" ? ["feedback", "unresolvedIssues", "requirements"] : []),
+      for (const field of new Set(["task", "handoffs", "caseRevision", "caseGuidance", "submissionFeedback", "caseAssignments", "reviewRound", "pageAcceptance", ...(kind === "developer" ? ["feedback", "unresolvedIssues", "requirements", "cases", "activationChecks", "activationCases"] : []),
         "testCapabilities", "reviewScope", "feedback", "unresolvedIssues", "historyPolicy",
         ...(payload.caseAssignments ? caseFixtureFields : []), "report", "plan", "previousPlan", "historicalPlanningDraft", "requirements", "deferredObligations", "platformOverview", "design", "runtimeCapabilities", "verificationAssignments", "deferredVerifications", "runtime", "entrypoint", "application", "checkpoint", "admissionFacts", "caseFacts", "planningWorkspace", "acceptanceAdapterGuide", "developmentRevision", "planningFiles", "valueSchemaGuide", "jsonValueSchemaGuide", "planSchema", "serviceManifestSchema", "testFixtureSchema", "testFixtureLimits"])) {
         if (!Object.hasOwn(payload, field)) continue;
@@ -211,20 +237,20 @@ export function ownsPageResources(task: ContextTask | null | undefined, page: un
     && resources.some(resource => task?.files?.includes(String(objectFields(resource).path))));
 }
 
-export function withPageAcceptance(payload: DevelopmentContextPayload, kind?: string): DevelopmentContextPayload {
-  if (kind !== "developer" && kind !== "reviewer") return payload;
-  const source = kind === "reviewer" ? objectFields(payload.plan).application ?? payload.application : payload.application;
+export function withPageAcceptance(payload: DevelopmentContextPayload, kind?: string, includePage?: boolean): DevelopmentContextPayload {
+  if (kind !== "developer" && kind !== "reviewer" && !(kind === "planner" && (payload.caseRevision || payload.caseAssignments))) return payload;
+  const source = kind !== "developer" ? objectFields(payload.plan).application ?? payload.application : payload.application;
   const app = objectFields(source), page = objectFields(app.page);
   if (!page.browserChecks && !page.assistantCheck) return payload;
   const { browserChecks, assistantCheck, ...resources } = page;
-  if ((kind === "developer" || payload.mode === "task" && payload.task) && !ownsPageResources(payload.task, page))
+  if (includePage === false || includePage === undefined && (kind === "developer" || payload.mode === "task" && payload.task) && !ownsPageResources(payload.task, page))
     return { ...payload, application: { ...app, page: resources } };
   return { ...payload, application: source, pageAcceptance: {
     ...(browserChecks ? { browserChecks } : {}), ...(assistantCheck ? { assistantCheck } : {}) } };
 }
 
 export function developmentNodeContext(payload: DevelopmentContextPayload, kind: string) {
-  const fields = ["architectureRef", "executionConfig", "subjectHash", "mode", "modelBudget", "planningBlockerContract", "workAssignment", "caseAssignments", "reviewScope", "partSchema", "pageAcceptance", "caseRevision", "caseGuidance", "task", "feedback", "submissionFeedback", "issues", "remaining", "unresolvedIssues", "historyPolicy",
+  const fields = ["architectureRef", "executionConfig", "roleAccess", "subjectHash", "mode", "modelBudget", "planningBlockerContract", "workAssignment", "caseAssignments", "reviewScope", "partSchema", "pageAcceptance", "caseRevision", "caseGuidance", "task", "feedback", "submissionFeedback", "issues", "remaining", "unresolvedIssues", "historyPolicy",
     "requirements", "design", "verificationAssignments", "entrypoint", "runtime", "application", "checkpoint", "planningWorkspace", "testCapabilities"];
   if (kind === "planner") fields.push("previousPlan", "planningRepair", "historicalPlanningDraft", "caseFacts", "completedTasks", "planningFiles");
   if (kind === "planner" && payload.caseAssignments) fields.push(...caseFixtureFields);
@@ -232,9 +258,10 @@ export function developmentNodeContext(payload: DevelopmentContextPayload, kind:
   if (kind === "developer") fields.push("cases", "activationCases", "activationChecks");
   if (kind === "reviewer") fields.push("completedTaskIds", "plan", "planHash", "report", "codeHash", "caseFacts", "admissionFacts", "reviewRound");
   const result: DevelopmentContextPayload = Object.fromEntries(fields.filter(key => payload[key] !== undefined).map(key => [key, payload[key]]));
-  if (payload.pageAcceptance && result.application) {
+  if (objectFields(result.application).page) {
     const app = objectFields(result.application), { browserChecks, assistantCheck, ...resources } = objectFields(app.page);
-    result.application = { ...app, page: resources };
+    if (payload.pageAcceptance) result.application = { ...app, page: resources };
+    if (objectFields(objectFields(result.plan).application).page) result.plan = { ...objectFields(result.plan), application: result.application };
   }
   if (payload.caseAssignments && result.design) {
     const rows = objectFields(payload.caseAssignments).rows;
@@ -251,7 +278,8 @@ export function developmentNodeContext(payload: DevelopmentContextPayload, kind:
     const { feedback: _duplicate, ...task } = objectFields(result.task);
     result.task = task;
   }
-  result.platformOverview = platformOverview(payload);
+  const { network, ...overview } = objectFields(platformOverview(payload));
+  result.platformOverview = { ...overview, ...(network ? { snapshotNetwork: network } : {}) };
   if (payload.deferredVerifications) result.deferredObligations = deferredObligations(payload.deferredVerifications);
   if (kind === "developer" && payload.handoffs) {
     const dependencies = new Set([payload.task?.id, ...payload.task?.dependsOn ?? []]);
@@ -284,15 +312,8 @@ export function developmentNodeContext(payload: DevelopmentContextPayload, kind:
 
 function initialDevelopmentContext(payload: DevelopmentContextPayload, maxChars: number, kind?: string): ProjectedContext {
   if (!kind) return compactDevelopmentContext(payload, maxChars);
-  const projected = developmentNodeContext(payload, kind);
-  const contextNotice = notice + " summary也可能是当前任务的完整子集；其他任务与全量回归原文仍可读取。";
-  const sections = Object.keys(payload).filter(section => encoded(payload[section]) !== undefined).map(section => ({ section, path: `/${section}`,
-    totalChars: encoded(payload[section]).length, delivery: "summary" }));
-  const overhead = encoded({ contextTruncated: true, contextNotice, contextSections: sections }).length + 2;
-  const initial = compactDevelopmentContext(projected, maxChars - overhead, kind);
-  return { ...initial, contextTruncated: true, contextNotice, contextSections: sections.map(item => ({ ...item,
-    delivery: !Object.hasOwn(initial, item.section) ? "paged"
-      : encoded(initial[item.section]) === encoded(payload[item.section]) ? "full" : "summary" })) };
+  // Count the original field index once. The projected subset is not a second document.
+  return fitContext(developmentNodeContext(payload, kind), maxChars, kind, payload);
 }
 
 const contextDigest = (value: string) => createHash("sha256").update(value).digest("hex");

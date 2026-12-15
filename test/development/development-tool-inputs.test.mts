@@ -35,6 +35,11 @@ async function fixture(t: test.TestContext, reply: (body: FixtureChatRequest, co
     } catch (error) { serverError = error; response.writeHead(500, { "content-type": "application/json" }); response.end('{"error":{"message":"local fixture failed"}}'); }
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(root, { recursive: true, force: true });
+  });
   const architecture = developmentArchitecture(), record = { id: "dev_inputs", agentId: "inputs", architecture,
     architectureRef: { version: architecture.version, candidateHash: architecture.candidateHash }, phase: "implementing", revision: 0,
     ...(boundedWorkload ? { workloadPolicyVersion: 1 as const } : {}) };
@@ -52,11 +57,13 @@ async function fixture(t: test.TestContext, reply: (body: FixtureChatRequest, co
   const tool: NeumaTool = { name: "change_input", label: "本地结构测试", description: "只接受文本值", executionMode: "sequential",
     parameters: { type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false },
     async execute(_id, args) { executed.push(objectFields(args).value); return { content: [{ type: "text", text: "saved" }], details: {} }; } };
-  const tools = [tool, ...extraTools], counter = { turns: 0 }, handle = await callFixture(controller.role, controller, [ctx, {
+  const checks: NeumaTool = { ...tool, name: "run_development_checks", label: "开发自测", description: "测试工具参数时不执行自测",
+    async execute() { throw new Error("不应执行自测"); } };
+  const tools = [tool, ...extraTools, ...(planning ? [] : [checks])], counter = { turns: 0 }, handle = await callFixture(controller.role, controller, [ctx, {
     kind: planning ? "planner" : "developer", tools, scope: {}, counter, limit: turns,
     ...(planning ? { blocker: false, submission: { name: "submit_development_plan", schema: LEGACY_PLAN_SCHEMA, instruction: "提交当前规划" } } : {}),
     validate: (value: unknown) => planning ? validatePlan(value, { architecture }) : value }]);
-  t.after(async () => { callFixture(controller.dispose, controller, [ctx, handle]); server.closeAllConnections(); await new Promise<void>((resolve,reject) => server.close(error => error ? reject(error) : resolve())); await rm(root, { recursive: true, force: true }); });
+  t.after(() => { callFixture(controller.dispose, controller, [ctx, handle]); });
   return { controller, ctx, handle, captured: capture.current, tools, requests, executed, counter, architecture, error: () => serverError };
 }
 

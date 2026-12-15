@@ -8,6 +8,7 @@ import { developmentCaseFacts } from "./development-case-facts.mjs";
 import { runDevelopmentParts, type DevelopmentPart } from "./development-dispatch.mjs";
 import { judgeDevelopmentReview } from "./development-review-judgment.mjs";
 import type { DevelopmentReviewRound } from "./development-review-round.mjs";
+import { ownsPageResources } from "./development-context.mjs";
 import { developmentReviewTools } from "./development-review-probe.mjs";
 
 interface ReviewPayload { plan: DevelopmentPlan; planHash: string; report?: DevelopmentEvidence; codeHash?: string;
@@ -51,7 +52,16 @@ export async function reviewDevelopmentParts(controller: DevelopmentController, 
       resultIndex: payload.report.results.map(row => ({ caseId: row.caseId, status: row.status, reason: row.reason })) } : undefined;
     const measuredPlanFragment = { ...payload.plan, cases: payload.plan.cases.filter(row => scope.ids.includes(row.id)),
       ...(payload.plan.activationCases ? { activationCases: payload.plan.activationCases.filter(row => scope.ids.includes(row.id)) } : {}) };
+    const page = payload.plan.application?.page;
+    const pageTasks = payload.plan.tasks.filter(task => (!taskScope || taskIds.has(task.id)) && ownsPageResources(task, page));
+    const responsibilities = { requirements: "逐条核对需求承接", cases: "核对指定用例、输入、断言和已有结果",
+      files: "实际读取指定快照文件", interfaces: "核对任务依赖、执行选择及接口衔接" };
     return { id: partId, role: "reviewer", schema: partSchema,
+      page: scope.kind === "interfaces" ? pageTasks.length > 0
+        : scope.kind === "files" ? ownsPageResources({ files: scope.ids }, page)
+        : scope.kind === "requirements" ? pageTasks.some(task => task.requirementIds.some(id => scope.ids.includes(id)))
+        : cases.some(row => row.kind === "node-check" || pageTasks.some(task => task.id === row.taskId)),
+      liveInstruction: `只在 reviewScope 的 ${scope.kind} 范围${responsibilities[scope.kind]}。按需查 fullPlan、fullDesign、fullRequirements${payload.report ? " 和 fullReport" : ""}。最多 ${issueLimit} 条意见，仅合并同一责任、同一缺陷的重复证据。程序负责跨组汇总。`,
       instruction: `这是独立评审分组，mode=${mode}。只负责reviewScope列出的${scope.kind}。requirements组逐条核对需求承接；cases组核对真实输入、断言与报告；files组实际读取指定快照代码；interfaces组核对任务依赖、接口、执行选择和跨组一致性。task模式仅要求当前及已完成任务的实现，未来任务尚未开发不算缺陷。全量原文按需读取fullPlan/fullDesign/fullRequirements/fullReport。最多${issueLimit}条意见，同责任同因问题可合并但必须保留具体依据和全部未解决项。本组通过只表示本组完成，所有分组通过后程序才汇总通过。`,
       payload: { ...controller.base(ctx), mode, subjectHash: partHash, reviewScope: scope, planHash: payload.planHash,
         ...(reviewRound?.isReReview ? { reviewRound } : {}),

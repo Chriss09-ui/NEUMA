@@ -179,6 +179,10 @@ test("主 Agent 可信禁网约束工作工具，复用会话不缓存权限且�
   assert.equal(requests, 2, "可信允许值也不能放宽本轮文字的禁网要求");
   assert.deepEqual(records[0]!.prompts.map(prompt => prompt.includes("本轮禁止网页检索和外部业务请求")), [false, true, false, true]);
   assert.deepEqual(records[0]!.prompts.map(prompt => prompt.includes("本轮允许公开网页检索")), [true, false, true, false]);
+  assert.doesNotMatch(records[0]!.options.systemPrompt!, /用户给出网址时先读取网页/);
+  assert.deepEqual(records[0]!.prompts.map(prompt => prompt.includes("用户给出网址时先读取网页")), [true, false, true, false]);
+  for (const tool of records[0]!.options.customTools!.filter(tool => tool.name.startsWith("web_")))
+    assert.match(tool.description, /本轮允许联网/);
   await assert.rejects(agents.prompt(turn(), undefined, { taskAllowNetwork: false }), /可信任务联网策略/);
   await assert.rejects(callFixture(agents.prompt, agents, [turn(), undefined, { ...source, taskAllowNetwork: "false" }]), /可信任务联网策略/);
   assert.equal(requests, 2);

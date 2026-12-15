@@ -20,17 +20,19 @@ const schema: ToolSchema = { type: "object", additionalProperties: false, requir
   baseHash: { type: "string" }, issueIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 3, uniqueItems: true },
   summary: { type: "string", minLength: 1, maxLength: 4000 }, updates: { type: "array", maxItems: 24, items: {
     type: "object", additionalProperties: false, required: ["path", "value"], properties: { path: { type: "string", minLength: 1, maxLength: 1000 }, value: {} } } } } };
-const prompt = `你是本次修复调度中的独立子Agent，仅负责repairAssignment列出的几个问题。
+function repairPrompt(target?: "plan" | "code") {
+  return `你是本次修复调度中的独立子Agent，仅负责repairAssignment列出的几个问题。
 先核对事实和原需求，历史评语可能错误。preparedContext直接提供本组已有字段和必要材料，未内联材料才用read_repair_context读取；只修改本组allowedPaths及其子字段。
 以baseHash绑定的base为基底，用submit_repair_patch提交issueIds和summary，单项修改可直接给path和value，多项修改用updates。
-当allowedPaths含/-路径（如/cases/-或/activationCases/-）或对应的整个数组时，可在updates中按该数组的末尾路径提交一条或多条 {path:"/cases/-",value:<新用例>}，依序追加并保留原有项。
-必须覆盖本组每个问题，在summary解释修复或原意见不成立的依据。不能删减原需求、已有验收输入和断言、授权或编号。
-代码修复的base是{files:{相对路径:完整文本}}，路径中的斜杠须JSON Pointer转义。修改只作为提案，由宿主校验后写入；不能声称验收通过。
+${target === "code" ? "" : `当allowedPaths含/-路径（如/cases/-或/activationCases/-）或对应的整个数组时，可在updates中按该数组的末尾路径提交一条或多条 {path:"/cases/-",value:<新用例>}，依序追加并保留原有项。
+`}必须覆盖本组每个问题，在summary解释修复或原意见不成立的依据。不能删减原需求、已有验收输入和断言、授权或编号。
+${target === "plan" ? "计划修复保留原义务和固定运行配置。" : "代码修复的base是{files:{相对路径:完整文本}}，路径中的斜杠须JSON Pointer转义。"}修改只作为提案，由宿主校验后写入；不能声称验收通过。
 原文可按requests批读，使用返回的nextRequest续读，未读取部分不能猜测。最后一次请求只用于正式提交。每组有独立会话和固定剩余额度，提交后结束；不递归创建Agent。`;
+}
 
 export async function runRepairAgent(options: { worker: RepairWorker<number | null>; context: Record<string, unknown>; binding: unknown;
   config: ModelConfig; cwd: string; dataDir: string; sessionDirectory: string; sessionFactory: SessionFactory;
-  maxOutputTokens: number; signal?: AbortSignal | undefined; tools?: NeumaTool[]; taskInstructions?: string;
+  maxOutputTokens: number; signal?: AbortSignal | undefined; tools?: NeumaTool[]; taskInstructions?: string; developmentTarget?: "plan" | "code"; checkSource?: () => Promise<void>;
   prepareMaterials?: (sources: UnknownRecord) => Promise<{ tool: NeumaTool; project: (input: UnknownRecord) => UnknownRecord | Promise<UnknownRecord>;
     transformContext?: (messages: ContextEvent["messages"]) => Promise<ContextEvent["messages"]>; resolvePointer?: ModelContextPointerResolver }> }): Promise<void> {
   const { worker, signal } = options;
@@ -79,6 +81,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
     executionMode: "sequential", parameters: singleUpdateSchema({ ...schema, properties: { ...schema.properties, baseHash: { type: "string", const: worker.baseHash },
       issueIds: { ...schema.properties!.issueIds, items: { type: "string", enum: worker.group.issueIds } } } }), execute: async (_id, value) => {
       active();
+      await options.checkSource?.();
       try { await worker.submit(modelUpdateBatch(value)); }
       catch (error) {
         if (objectFields(objectFields(error).diagnostic).reason === "content_rejection_limit") fatal = error;
@@ -116,7 +119,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
   const existingPaths = worker.group.paths.filter(path => !path.endsWith("/-"));
   for (const path of existingPaths) include(baseFields, path, modelContextValue(sources, "base", path));
   preparedContext.baseFields = baseFields;
-  for (const section of ["requirements", "candidateSchema", "task", "runtimeCapabilities", "acceptanceAdapterGuide", "rejectedRepair",
+  for (const section of ["requirements", "candidateSchema", "task", ...(options.developmentTarget ? ["pageAcceptance", "executionConfig", "roleAccess"] : []), "runtimeCapabilities", "acceptanceAdapterGuide", "rejectedRepair",
     ...(worker.callLimit === null ? ["unresolvedIssues", "feedback"] : [])])
     include(preparedContext, section, sources[section]);
   const ready = existingPaths.every(path => Object.hasOwn(baseFields, path))
@@ -162,6 +165,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
   } })), submit];
   const abort = () => { accepting = false; void session?.abort(); };
   signal?.addEventListener("abort", abort, { once: true });
+  const prompt = repairPrompt(options.developmentTarget);
   const activePrompt = worker.callLimit === null ? prompt.replace("最后一次请求只用于正式提交。每组有独立会话和固定剩余额度",
     "模型请求只记用量，无请求次数上限。每轮以最新基底、上轮反馈和全部未解决问题为准；旧repairHistory及sessionHistory可用read_repair_context按需读取。内容退回五次另计；格式错误先反馈，再给三次实际纠正机会，首次错误和正常读取不扣机会。每组保留独立原会话") : prompt;
   try {
@@ -181,7 +185,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
         return result.valid ? { valid: true } : { valid: false, reason: "工具参数不符合本组公开契约：" + JSON.stringify(result.issues) };
       }])),
       toolAvailability: ({ retryAttempt }) => worker.callLimit !== null && calls - (retryAttempt > 0 ? 1 : 0) >= worker.callLimit - 1 ? [submit.name] : tools.map(tool => tool.name),
-      onModelCall: async (event = {}) => { active(); await worker.onCall(event.retryAttempt); if (!event.retryAttempt) calls++;
+      onModelCall: async (event = {}) => { active(); await options.checkSource?.(); await worker.onCall(event.retryAttempt); if (!event.retryAttempt) calls++;
         if (recovery && deliverFormatFeedback(recovery, calls, preparedFeedbackId)) await saveRecovery(); } });
     session.setAutoCompactionEnabled?.(false);
     signal?.throwIfAborted();
@@ -203,6 +207,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
       if (!session.modelCallAccounting) {
         const correction = feedback();
         if (correction) message = JSON.stringify({ message, formatCorrection: correction });
+        await options.checkSource?.();
         await worker.onCall(); calls++;
         if (recovery && deliverFormatFeedback(recovery, calls, preparedFeedbackId)) await saveRecovery();
       }

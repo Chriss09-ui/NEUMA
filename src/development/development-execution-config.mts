@@ -88,10 +88,13 @@ export function developmentExecutionInputSchema(schema: ToolSchema, config: Deve
   return result;
 }
 
-export function developmentExecutionGuide(config: DevelopmentExecutionConfig) {
+export function developmentExecutionGuide(config: DevelopmentExecutionConfig, planning = true) {
   const entry = config.runtime === "node-json" ? "入口读取 process.argv[2]，stdout 返回一个 JSON。"
     : config.runtime === "node-action" ? "JavaScript 入口导出 export const actions = { async actionId(input, ctx) { ... } }。"
       : config.language === "python" ? "Python 入口定义 def run(request, ctx) 或 async def run(request, ctx)，ctx 方法为同步调用。"
         : "JavaScript 入口导出 async function run({ actionId, input }, ctx)，ctx 方法使用 await。";
-  return `本轮运行配置由程序从已批准架构确定：${JSON.stringify(config)}。无需填写或重新选择计划 schemaVersion/runtime、application.runtime/protocolVersion，以及受管 service.language/host；程序在接收时填入，旧稿同名字段以此配置为准。${entry}${config.runtime === "managed-service" ? "仍须按 serviceManifestSchema 提供 service 的其余实现配置。" : ""}入口路径、动作和依赖按本项目设计；旧稿的实现说明也须与固定运行方式一致，接收后仍执行完整校验。`;
+  const fixed = `本轮运行配置由程序从已批准架构确定为 ${JSON.stringify(config)}。保持该配置，入口路径、动作和依赖按本项目设计。${entry}`;
+  if (!planning || config.runtime === "node-json") return fixed;
+  return fixed + "无需填写或重新选择计划 schemaVersion/runtime、application.runtime/protocolVersion 及受管 service.language/host。宿主按固定配置填入并完整校验。"
+    + (config.runtime === "managed-service" ? "仍须按 serviceManifestSchema 提供 service 的其余实现配置。" : "");
 }
