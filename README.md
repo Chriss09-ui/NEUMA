@@ -73,7 +73,7 @@ neuma
 - **Google Cloud · Vertex AI** 需要已启用 Vertex AI API 的 Google Cloud 项目 ID，默认模型为 Gemini 4 Hydrogen。首次在本机运行 `gcloud auth application-default login` 完成登录。
 - **兼容接口 · API Key** 需要接口地址、模型名和服务商的 API Key。接口地址以 `/chat/completions` 结尾，模型需支持流式回复和工具调用。
 
-可在设置中单独启用 JEV。需求澄清时，只有影响交付的回答仍有歧义才核对，每轮最多一项。架构和研发评审沿用各自的规则。
+可在设置中单独启用 JEV。需求澄清时，只有影响交付的回答仍有歧义才核对，每轮最多一项。架构只对满足条件的轻量对话方案核对单条评审异议。独立范围复核保留原判，未证实的交付条件不能靠评分变成通过。研发评审沿用自己的规则。见[独立评审与范围复核](docs/node-flow-and-fields.md#独立范围复核与局部修订)。
 
 ### 3. 创建第一个智能体
 

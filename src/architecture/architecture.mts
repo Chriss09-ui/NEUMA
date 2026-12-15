@@ -1,8 +1,8 @@
 import { checkInstructionRevisionSource, tryInstructionRevision } from "./architecture-instruction-revision.mjs";
 import { ExecutionLifecycle } from "../runtime/execution-lifecycle.mjs";
 import { runRepairAgent } from "../runtime/repair-agent.mjs";
-import { runArchitectureReviewDispatch, revalidateArchitectureReviewDispatch, shouldDistributeArchitectureReview, architectureReviewDispatchRecovery } from "./architecture-review-dispatch.mjs";
-import { architectureGroupJevEnabled, judgeArchitectureReviewGroups, judgeArchitectureRevisionSource, judgmentApprovesReview } from "./architecture-review-judgment.mjs";
+import { permitsArchitectureJudgment, runArchitectureReviewDispatch, revalidateArchitectureReviewDispatch, shouldDistributeArchitectureReview, architectureReviewDispatchRecovery } from "./architecture-review-dispatch.mjs";
+import { architectureGroupJevEnabled, hasJudgmentEvidence, judgeArchitectureReviewGroups, judgeArchitectureRevisionSource, judgmentApprovesReview } from "./architecture-review-judgment.mjs";
 import { judgeArchitectureFidelity } from "./architecture-fidelity-judgment.mjs";
 import type { WebCapabilityPort } from "../runtime/web-capabilities.mjs";
 import { feedbackLedger } from "./architecture-feedback-port.mjs";
@@ -15,7 +15,7 @@ import type { ModelConfig } from "../contracts/model.mjs";
 import type { AssistantSessionMessage, SessionMessage, SessionFactory, VerificationSessionFactory, ExecutionSession, NeumaTool, SessionStorage, Progress, ExecutionOptions, RawToolInput } from "../runtime/execution-port.mjs";
 import { modelOutputLimitReceipt, type ModelOutputLimitReceipt } from "../runtime/execution-port.mjs";
 import type { AgentStoragePort } from "../runtime/storage-port.mjs";
-import { checkedStoredArchitectureRecord, checkedArchitectureDiagnostic } from "./architecture-storage-boundary.mjs";
+import { assertNewDeliveryScope, checkedStoredArchitectureRecord, checkedArchitectureDiagnostic } from "./architecture-storage-boundary.mjs";
 import { objectFields, isArray, isInteger } from "../runtime/type-boundary.mjs";
 import { InputError, ProviderError } from "../requirements/core.mjs";
 import { basename } from "node:path";
@@ -28,6 +28,7 @@ import { textWithinLimit } from "../runtime/text-length.mjs";
 import { createArchitectureRoundContext } from "./architecture-round-context.mjs";
 import { architectureMaterialPointer } from "./architecture-material-path.mjs";
 import { createModelContextReader } from "../runtime/model-context.mjs";
+import { platformReviewFacts } from "../runtime/platform-boundaries.mjs";
 import { architectureModelContext, architectureRepairModelContext, architectureNodePrompt } from "./architecture-model-context.mjs";
 import { DESIGN_SUBMISSION_REJECTION_LIMIT, designRejectionKind, recoverDesignSubmissionPolicy, readDesignSubmissionPolicy, assertDesignSubmissionHistory } from "./architecture-design-rejections.mjs";
 import type { DesignSubmissionPolicy } from "./architecture-design-rejections.mjs";
@@ -208,7 +209,9 @@ function failure(reason = "request_failed", details: UnknownRecord = {}) {
     review_revision_unchanged: "本次修订交回了被退回的同一方案，请按保存的具体问题修正候选",
     scope_review_stalled: "需求范围复核的正式结果连续三次因同一问题被退回，已保留原会话和进度",
     scope_evaluation_incomplete: "系统尚未完成原需求范围复核，已有需求与候选保留，不能宣布架构通过",
-    scope_not_preserved: "范围复核已有有效否定结论，原候选与依据已保留；请修订技术方案后重新独立评审，不能缩减用户承诺",
+    scope_not_preserved: objectFields(details.requirementFidelity).verdict === "unproven"
+      ? "范围复核还缺少证明原要求得到保留的依据。已保留原候选与未证项目，需补足依据后重新核对。"
+      : "范围复核已有有效否定结论，原候选与依据已保留；请修订技术方案后重新独立评审，不能缩减用户承诺",
     submission_incomplete: "本阶段尚未正式提交完整结果，系统已提醒继续提交；已有有效定义保留，请重试",
     review_repair_stalled: "评审连续三次遇到相同提交问题，已保留草稿并停止继续请求；请检查提交协议或更换模型后继续",
     design_repair_stalled: "同一设计任务因方案内容被退回五轮，已保留原会话、成果及用量，停止继续请求",
@@ -510,7 +513,7 @@ export class ArchitectureDesigner {
               validateDesign(applyArchitectureIntegration(checked, node.integrationContext!), context);
             return checked;
           };
-          return this.role({ role: node.role, agentId: record.agentId,
+          return this.role({ role: node.role, agentId: record.agentId, platformSource: record,
             systemPrompt: `${node.stageInstruction}\n${CAPABILITY_VERIFICATION_RULE}\n${platformRules}${node.stage === "blueprint" ? `\n${researchRules}` : ""}`,
             payload: node.payload, submitName: node.submitName, parameters: node.parameters, validate,
             tools: [...(node.tools ?? []), ...(node.stage === "blueprint" ? tools
@@ -554,12 +557,30 @@ export class ArchitectureDesigner {
   async role<T>(options: ArchitectureRoleOptions<T> & { role: "specialist"; allowHandoff?: false }): Promise<T>;
   async role<T>(options: ArchitectureRoleOptions<T> & {allowHandoff?:false}):Promise<T>;
   async role<T>(options: ArchitectureRoleOptions<T>): Promise<T | HandoffResult>;
-  async role<T>({ role, agentId: id, systemPrompt, payload, submitName, parameters, legacyReviewParameters, previousReviewParameters, prepareSubmission, validate, tools = [], signal, onProgress, allowHandoff = false, reviewEvidenceContext, recoverReviewReferences, onFidelity, onDiagnostics, editableDesign,
+  async role<T>({ role, agentId: id, systemPrompt, payload, platformSource, submitName, parameters, legacyReviewParameters, previousReviewParameters, prepareSubmission, validate, tools = [], signal, onProgress, allowHandoff = false, reviewEvidenceContext, recoverReviewReferences, onFidelity, onDiagnostics, editableDesign,
     onMainReviewValidated, onMainReviewBudget, resumeMainReview, assembledReview, initialModelCalls = 0, resumeReviewProgress, onReviewProgress,
     getFidelitySessionStorage, resumeFidelityProgress, resumeFidelityReport, onFidelityProgress, technicalRevision = false,
     modelCallLimit = role === "reviewer" || payload.pipelineStage === "review_slice" ? null : ARCHITECTURE_ROLE_TURN_LIMIT, previousRejection, onSliceRejection, onStageModelCall, onStageResult, sessionStorage, onSessionRef, resumeStage = false,
     stageReasoningMode, maxOutputTokens, formatSubmissionLimit, resumeSubmissionIssue, reviewRetry = false,
     initialSubmissionRejections = 0, initialFormatRejections = 0, onStageSubmissionRejected }: ArchitectureRoleOptions<T>): Promise<T | HandoffResult> {
+    // A narrowed assignment can omit the draft or snapshot. Keep these inputs out of the model's writable payload.
+    const snapshot = platformSource ? platformSource.platformSnapshot : payload.platformSnapshot;
+    const interaction = platformSource ? platformSource.draft.interaction : objectFields(payload.draft).interaction;
+    if (platformSource) {
+      const { platformHash, platformContractVersion, runtimeCapabilities } = platformSource;
+      const version = objectFields(snapshot).version;
+      const drafts = [payload.draft, objectFields(payload.requirement).draft ?? payload.requirement];
+      if (!snapshot || designHash(snapshot) !== platformHash
+        || platformContractVersion !== undefined && platformContractVersion !== version
+        || payload.platformHash !== undefined && payload.platformHash !== platformHash
+        || payload.platformContractVersion !== undefined && payload.platformContractVersion !== version
+        || payload.platformSnapshot !== undefined && payload.platformSnapshot !== snapshot && designHash(payload.platformSnapshot) !== platformHash
+        || payload.runtimeCapabilities !== undefined && payload.runtimeCapabilities !== runtimeCapabilities
+          && designHash(payload.runtimeCapabilities) !== designHash(runtimeCapabilities ?? null)
+        || payload.capabilities && designHash(payload.capabilities) !== designHash(platformCapabilityCatalog(snapshot, { runtimeCapabilities }))
+        || drafts.some(draft => draft !== undefined && designHash(objectFields(draft).interaction ?? null) !== designHash(interaction ?? null)))
+        throw new InputError("角色使用的平台事实与本轮冻结来源不一致，已停止发送。");
+    }
     const validationRepair = payload.validationRepair !== undefined;
     const meteredReview = modelCallLimit === null && (role === "reviewer" || payload.pipelineStage === "review_slice");
     const meteredStage = modelCallLimit === null && Boolean(onStageModelCall && onStageSubmissionRejected);
@@ -978,7 +999,7 @@ export class ArchitectureDesigner {
       lastHandoffDiagnostic = { contextHash: decision.contextHash, modelCalls: decision.modelCalls,
         decisions: decision.decisions.map(({ issueId, classification }) => ({ issueId, classification })) };
       if (decision.decisions.some((item) => item.classification !== "user_choice"))
-        throw new InputError("返需必要性复核未认定需求本身不清楚。技术问题必须留在当前会话修正，不能返回给用户：" + JSON.stringify(decision.decisions));
+        throw new InputError("返需复核未确认全部问题都需要用户决定业务取舍。请核对原要求和平台依据，技术问题留在当前会话处理。" + JSON.stringify(decision.decisions));
       return proposals.map((item) => ({ ...structuredClone(item), owner: "user" as const, blocking: true,
         necessity: { contextHash: decision.contextHash, ...decision.decisions.find((entry) => entry.issueId === item.id) } }));
     };
@@ -1377,8 +1398,8 @@ export class ArchitectureDesigner {
           modelMaterials = { ...modelMaterials, ...objectFields(JSON.parse(text)) };
           return roundContext.preparePrompt();
         },
-        systemPrompt: architectureNodePrompt({ role, platformVersion: payload.platformContractVersion ?? objectFields(payload.platformSnapshot).version, pipelineStage: payload.pipelineStage, submitName, blueprintProtocol: payload.blueprintProtocol,
-          hostedPage: objectFields(objectFields(payload.draft).interaction).page !== false, flatHandoffs: Boolean(parameters.properties?.handoffText) })
+        systemPrompt: architectureNodePrompt({ role, platformVersion: objectFields(snapshot).version ?? payload.platformContractVersion, pipelineStage: payload.pipelineStage, submitName, blueprintProtocol: payload.blueprintProtocol,
+          platformSnapshot: snapshot, interaction, flatHandoffs: Boolean(parameters.properties?.handoffText) })
           + (meteredStage ? "\n本设计任务使用两套计数：格式、字段类型等输出或工具参数错误按formatRecovery连续三次停止，前两次修正重交；缺少需求、方案不成立等内容问题按submissionRecovery累计五次停止，前四次修改方案。格式错误不占用五次内容退回。换字段、换工具或重启不能清零；有效正式提交结束格式纠错，正常读取及模型请求只记用量。" : "")
           + (validationRepair ? "\n这是历史阶段局部修复。validationRepair.previousResult是待修原稿；repairPreparation存在时提供已核验的平台事实。保留有效内容，优先用editableSubmission的submissionHash调用局部修订工具，仍须完整校验。按当前modelBudget执行：task_rejections允许按需读取，只按正式退回轮数停止；数字调用额度的旧模式在末次请求仅开放正式提交。确有不能解决的问题须在结果中如实保留，不能声称已通过。" : "")
           + (platformContractTool && role === "designer" ? "\n" + PLATFORM_CLAIMS_PROMPT : "") + "\n" + renderSubmissionContract({ role, submitName, tools: roleTools,
@@ -1884,7 +1905,7 @@ export class ArchitectureDesigner {
         onProgress({ type: "status", phase: "designing", label: "正在检查局部设计…" });
         const settled = await Promise.allSettled(modules.map(async (input) => {
           const assignment = input as ModuleConsultation["assignment"];
-          const result = await this.role({ role: "specialist", agentId: definition.id, technicalRevision: Boolean(record.design ?? revisionSeed?.design),
+          const result = await this.role({ role: "specialist", agentId: definition.id, platformSource: record, technicalRevision: Boolean(record.design ?? revisionSeed?.design),
             systemPrompt: `${SPECIALIST_PROMPT}\n${platformRules}`,
             payload: { assignment, requirements, candidateSchema, runtimeCapabilities, acceptanceAdapterGuide: ACCEPTANCE_ADAPTER_GUIDE,
               capabilities: platformCapabilityCatalog(platformSnapshot, { runtimeCapabilities }), evidence: record.evidence,
@@ -1946,7 +1967,7 @@ export class ArchitectureDesigner {
       let revisionAssessmentContext: unknown;
       if (reviewRevision && !reviewRetry && !patchScopeSeed && reviewRevisionSource?.reviewDispatchCheckpoint
         && (!savedReviewRevision || !savedReviewRevision.result && !savedReviewRevision.dispatch?.groups.some(group => group.result))
-        && (architectureGroupJevEnabled(this.config) || record.reviewRevisionJudgment !== undefined)) {
+        && (record.reviewRevisionJudgment !== undefined || reviewRevisionSource.reviewJudgmentCheckpoint !== undefined && architectureGroupJevEnabled(this.config))) {
         const subject = structuredClone(reviewRevisionSource);
         revisionAssessmentContext = historicalArchitectureReviewEvidence(subject, { design: subject.design!, requirements: subject.requirements,
           runtimeCapabilities: subject.runtimeCapabilities, evidence: subject.evidence,
@@ -1984,7 +2005,9 @@ export class ArchitectureDesigner {
           requireAcceptanceVerification: Boolean(definition.draft.taskSpec), capabilities: platformCapabilityCatalog(platformSnapshot, { runtimeCapabilities }), evidence: record.evidence,
           ...(record.revisionSource ? { revisionSource: record.revisionSource } : {}),
           ...(revisionSeed?.fidelityRevision ? { requirementFidelityFeedback: { ...revisionSeed.fidelityRevision,
-            scope: "原候选的正式范围否定仅作技术修改依据，不是新需求、用户授权或当前评审。保留原承诺；可用真实平台事实修正说明或提供反证，新候选仍须全部原门禁，旧结论不改写。" } } : {}),
+            scope: revisionSeed.fidelityRevision.evidence.verdict === "unproven"
+              ? "范围尚未证实。按原检查逐项补证，所列位置仅用于定位，不能直接认定为缺陷。保留原承诺，仍须重新独立评审与范围复核。"
+              : "原候选的正式范围否定仅作技术修改依据，不是新需求、用户授权或当前评审。保留原承诺；可用真实平台事实修正说明或提供反证，新候选仍须全部原门禁，旧结论不改写。" } } : {}),
           ...(revisionSeed?.rejectedFidelityReference ? { rejectedRequirementFidelitySubmission: { ...revisionSeed.rejectedFidelityReference,
             scope: "原复核提交实际被拒，结论和引文均未接受，不能当作用户要求或有效评审。仅用于检查当前技术候选及平台事实是否确有缺陷；不得为刷新预算制造无关改动。原候选的角色轮次已用完，同一候选不能重新评审；真实修改后的候选仍须全部原门禁。" } } : {}),
           ...(record.developmentRevision ? { developmentRevision: developmentRevisionContext(record.developmentRevision) } : {}),
@@ -2052,7 +2075,8 @@ export class ArchitectureDesigner {
             const decision = original && revisionAssessment.review.issues.find(issue => issue.id === original.id);
             return decision && !decision.blocking ? { ...item, description: `本组 JEV 已撤销原打回：${item.description}`,
               remedy: "保留原正确内容，不为该意见修改设计；在提交说明中记录撤销依据，仍须覆盖原任务编号。" } : item;
-          }) } : worker, taskInstructions: ARCHITECTURE_DESIGN_SCOPE, context: { requirements, candidateSchema, platformRules,
+          }) } : worker, taskInstructions: [ARCHITECTURE_DESIGN_SCOPE, platformReviewFacts(platformSnapshot, record.draft.interaction)].join("\n"),
+            context: { requirements, candidateSchema, platformRules,
             ...(record.deferredVerifications ? { deferredVerifications: record.deferredVerifications } : {}),
             runtimeCapabilities: runtimeCapabilities ?? null, acceptanceAdapterGuide: ACCEPTANCE_ADAPTER_GUIDE },
             binding: { agentId: record.agentId, source: record.reviewRevisionSource }, config: this.config,
@@ -2081,7 +2105,7 @@ export class ArchitectureDesigner {
             }
           },
           formatSubmissionIssue: previous?.diagnostic?.lastSubmissionIssue,
-          runRole: node => this.role({ role: "designer", agentId: record.agentId,
+          runRole: node => this.role({ role: "designer", agentId: record.agentId, platformSource: record,
             systemPrompt: `${REVIEW_REVISION_PROMPT}\n${platformRules}`,
             payload: { ...context(), pipelineStage: "review_revision", baseCandidate: node.candidate, baseHash: node.baseHash,
               issues: node.issues, allowedRoots: node.allowedRoots, revisionSource: revisionSeed!.source },
@@ -2093,7 +2117,7 @@ export class ArchitectureDesigner {
             stageReasoningMode: "off", maxOutputTokens: architectureModelOutputBudget(this.config, "reviewer"), signal, onProgress }) }) : null;
         const candidate = resumeReview ? validateDesign(revisionSeed!.design, context(), "stored") : reviewRevision ? revisedCandidate : useStages
           ? stageResult && "needsInput" in stageResult ? stageResult : validateDesign(stageResult, context())
-          : await this.role({ role: "designer", agentId: definition.id, systemPrompt: `${DESIGN_PROMPT}\n${researchRules}\n${platformRules}`,
+          : await this.role({ role: "designer", agentId: definition.id, platformSource: record, systemPrompt: `${DESIGN_PROMPT}\n${researchRules}\n${platformRules}`,
           payload: { requirement: { name: definition.name, draft: definition.draft }, ...context(),
             previousDesign, issues: record.design ? record.issues : revisionSeed?.issues ?? record.issues, modules: record.modules,
             researchGaps: record.researchGaps, remaining: { revisions: 1 - attempt,
@@ -2246,7 +2270,11 @@ export class ArchitectureDesigner {
           assembledReview = revisionAssessment!.review;
           record.reviewJudgmentCheckpoint = structuredClone(revisionAssessment!.checkpoint);
         }
-        const groupedJudgment = architectureGroupJevEnabled(this.config) || record.reviewJudgmentCheckpoint !== undefined;
+        // Pending receipts retain their original request, material and budget. Never start a second judgment
+        // on an independent main review that is already in progress.
+        const resumeJudgment = record.reviewJudgmentCheckpoint !== undefined;
+        const groupedJudgment = resumeJudgment || architectureGroupJevEnabled(this.config) && !resumeReviewProgress?.modelCalls
+          && permitsArchitectureJudgment(design, checks.issues, priorFindings, record.draft, record.deferredVerifications);
         if (evidenceContext && !resumeMainReview && !assembledReview && (groupedJudgment || !(resumeReviewProgress?.modelCalls ?? 0))
           && (record.reviewDispatchSource || groupedJudgment || !resumeReview && shouldDistributeArchitectureReview(evidenceContext, priorFindings))) {
           const schema = reviewSubmissionSchema({ evidenceRequired: true, priorFindingsRequired: Boolean(priorFindings) });
@@ -2269,7 +2297,7 @@ export class ArchitectureDesigner {
               runRole: async node => {
                 const { worker, assignment } = node;
                 onProgress({ type: "status", phase: "evaluating", label: `正在分组独立评审（本组${assignment.ids.length}项）…` });
-                return this.role({ role: "specialist", agentId: definition.id,
+                return this.role({ role: "specialist", agentId: definition.id, platformSource: record,
                   systemPrompt: ARCHITECTURE_REVIEW_SCOPE + "\n你是独立评审小组，只核对本组指定分项，引用本次冻结证据。你有本组通过权；只把明确影响已确认需求且当前必须改的问题设为阻塞。表达偏好、等价可行方案和已有安排的后续验证不阻塞。每条意见只描述一个可独立处理的问题。interfaces只检查跨组业务输入输出和职责一致性。你不修改设计，也不能代表其他组通过。",
                   payload: { ...node.payload, pipelineStage: "review_slice" }, submitName: "submit_architecture_review_slice",
                   parameters: node.parameters, prepareSubmission: node.prepareArguments, legacyReviewParameters: node.legacyParameters, previousReviewParameters: node.previousParameters, tools: node.tools, validate: node.validate,
@@ -2287,7 +2315,7 @@ export class ArchitectureDesigner {
                   maxOutputTokens: architectureModelOutputBudget(this.config, "reviewer"), signal, onProgress });
               } });
             let acceptedParts = dispatched.parts;
-            if (groupedJudgment) {
+            if (resumeJudgment || groupedJudgment && hasJudgmentEvidence(dispatched.groups, evidenceContext)) {
               const judged = await judgeArchitectureReviewGroups(this.reviewJudgmentOptions(record, record, dispatched, evidenceContext,
                 priorFindings, "reviewJudgmentCheckpoint", signal));
               acceptedParts = judged.parts; assembledReview = judged.review;
@@ -2305,7 +2333,7 @@ export class ArchitectureDesigner {
           }
         }
         const batchMode = Boolean(evidenceContext && definition.draft.taskSpec && !resumeReviewProgress?.review && !resumeMainReview);
-        const review = await this.role({ role: "reviewer", agentId: definition.id,
+        const review = await this.role({ role: "reviewer", agentId: definition.id, platformSource: record,
           assembledReview,
           systemPrompt: `${renderArchitectureReviewPrompt({ batchMode })}\n${platformRules}`,
           modelCallLimit: null, reviewRetry: reviewRetryCheckpoint ?? false,
@@ -2346,7 +2374,8 @@ export class ArchitectureDesigner {
           onMainReviewBudget: saveMainReviewBudget,
           onFidelity: async (original, fidelityContext) => {
             let evidence = original;
-            if (record.fidelityJudgmentCheckpoint !== undefined || original.verdict !== "preserved" && original.restrictions.length && architectureGroupJevEnabled(this.config)) {
+            // Only a previously persisted v1 judgment can resume. New scope decisions remain independent.
+            if (record.fidelityJudgmentCheckpoint !== undefined) {
               const parent = readMainReviewCheckpoint(record);
               if (!parent || !evidenceContext) throw new InputError("范围裁决缺少有效的主评审或冻结材料。");
               onProgress({ type: "status", phase: "evaluating", label: "正在逐条核对范围复核提出的限制…" });
@@ -2461,6 +2490,7 @@ export class ArchitectureDesigner {
     const current = await this.get(record.agentId);
     if (current?.version !== record.version || current.candidateHash !== record.candidateHash
       || current.status !== "passed" || current.buildable !== true) throw new InputError("架构版本已改变，请重新检查后生成");
+    assertNewDeliveryScope(current);
     current.delivery = "ready";
     current.summary = current.instructionRevision ? "输出格式修改已通过样例验证，新指令已生效。" : "方案检查通过，执行定义已生成，可以开始任务。";
     await this.save(current); return current;

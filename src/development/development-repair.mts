@@ -13,6 +13,7 @@ import { runRepairAgent } from "../runtime/repair-agent.mjs";
 import { developmentModelOutputBudget } from "../runtime/model-limits.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { nextReadyDevelopmentTask, validatePlan } from "./development-contract.mjs";
+import { platformTaskBrief } from "../runtime/platform-boundaries.mjs";
 import { renderPlatformRules } from "../architecture/platform-contract.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { developmentExecutionConfig, developmentExecutionGuide } from "./development-execution-config.mjs";
@@ -164,7 +165,8 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
         dataDir: await controller.storage.directory(ctx.record.agentId, "", { create: true }),
         sessionDirectory: await controller.storage.directory(ctx.record.agentId, `development/repair-sessions/${ctx.record.id}/${key}`, { create: true }),
         signal: ctx.signal, maxOutputTokens: developmentModelOutputBudget(controller.config, "developer"),
-        taskInstructions: developmentExecutionGuide(developmentExecutionConfig(ctx.record.architecture)) + "\n" + DEVELOPMENT_SCOPE_RULE
+        taskInstructions: platformTaskBrief(ctx.record.architecture.platformSnapshot, ctx.record.architecture.draft?.interaction ?? ctx.record.architecture.design.interaction)
+          + "\n" + developmentExecutionGuide(developmentExecutionConfig(ctx.record.architecture)) + "\n" + DEVELOPMENT_SCOPE_RULE
           + "\n修复沿用基底中的固定运行配置，不提交这些字段的替换补丁。"
           + (!snapshot ? "\n" + ACTION_CASE_GUIDE + (ctx.record.feedback?.rejectedPlan?.application?.page ? "\n" + PAGE_CHECK_GUIDE : "") : "")
           + (projection?.pageAcceptance ? "\n" + PAGE_IMPLEMENTATION_GUIDE : "")

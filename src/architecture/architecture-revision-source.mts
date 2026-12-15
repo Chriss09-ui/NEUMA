@@ -105,13 +105,18 @@ function architectureMaterialSeed(previous: StoredArchitectureRecord | null | un
   try {
     const { platformSnapshot, platformHash } = platformContext;
     if (!Array.isArray(previous.evidence) || !Array.isArray(previous.modules) || !Array.isArray(previous.researchGaps)) return null;
-    const currentPlatformEvidence = platformEvidence(platformSnapshot);
+    let currentPlatformEvidence = platformEvidence(platformSnapshot);
+    let seenPlatform = false;
     const shape = (value: unknown, keys: string[]): value is UnknownRecord => value !== null && typeof value === "object" && !Array.isArray(value)
       && Object.keys(value).every((key) => keys.includes(key));
     const boundedText = (value: unknown, maximum: number, nonempty = true): value is string => textWithinLimit(value, maximum) && (!nonempty || Boolean(value.trim()));
     for (const source of previous.evidence) {
       if (!shape(source, ["id", "title", "url", "retrievedAt", "versionScope", "excerpt", "truncated", "kind"])) return null;
       if (source.id === currentPlatformEvidence.id) {
+        if (seenPlatform) return null;
+        seenPlatform = true;
+        if (source.versionScope !== currentPlatformEvidence.versionScope)
+          currentPlatformEvidence = platformEvidence(platformSnapshot, { legacy: true });
         if (designHash(source) !== designHash(currentPlatformEvidence)) return null;
         continue;
       }
@@ -188,7 +193,8 @@ export async function automaticArchitectureRevision(record: StoredArchitectureRe
   const review = record.status === "needs_changes" && recovery?.kind === "review_revision" && recovery.status === "available"
     && request.kind === "review_revision" && request.version === record.version && request.candidateHash === record.candidateHash;
   const scope = record.status === "failed" && record.diagnostic?.reason === "scope_not_preserved"
-    && record.mainReviewCheckpoint?.fidelityStatus === "not_preserved";
+    && record.mainReviewCheckpoint?.fidelityStatus === "not_preserved"
+    && objectFields(record.mainReviewCheckpoint.fidelityEvidence).verdict === "narrowed";
   if (!review && !scope) return;
   const history = [record];
   // Early v2 reviews kept the frozen catalog in an earlier version. Only those need a history lookup.

@@ -40,6 +40,8 @@ test("托管入口也提供对话交接的方向、作用域和生命周期，�
   const verify = createRequirementSystemVerifier(), reference = "platform.applicationExperience";
   const [page] = await verify({ platform: createPlatformSnapshot(), issues: [system("page", ["platform.deliveryRoutes.hostedApplication"])] });
   const facts = page!.evidence.find(entry => entry.reference === reference)!.detail;
+  const routes = page!.evidence.find(entry => entry.reference === "platform.deliveryRoutes.hostedApplication")!.detail;
+  assert.match(routes, /托管页.*node-action.*协议 2.*managed-service.*协议 3/);
   assert.equal(page!.status, "verified");
   for (const detail of ["assistant.setContext", "run_application_action", "tasks.subscribe", "stale", "tasks.get(taskId)", "result", "没有页面绑定", "任务记录跨会话保留", "已提交的任务保留原绑定"])
     assert.ok(facts.includes(detail), detail);

@@ -1,5 +1,6 @@
 import type { readExecutionHistory } from "../runtime/execution-history.mjs";
-import type { ReviewParts } from "../contracts/architecture.mjs";
+import type { RequirementDraft } from "../contracts/requirements.mjs";
+import type { ArchitectureDesign, ArchitectureIssue, ReviewParts } from "../contracts/architecture.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ToolSchema } from "../contracts/tools.mjs";
 import type { NeumaTool, SessionMessage } from "../runtime/execution-port.mjs";
@@ -38,6 +39,22 @@ function assignments(schema: ToolSchema, context: unknown, prior: unknown): Assi
       result.push({ id: `review_${field}_${offset / sizes[field]}`, field, ids: items[field].slice(offset, offset + sizes[field]) });
     return result;
   });
+}
+
+/** Selecting an independent reviewer must not depend on a configured scoring key alone. */
+export function permitsArchitectureJudgment(design: ArchitectureDesign, programIssues: readonly ArchitectureIssue[], prior: unknown,
+  draft: RequirementDraft, deferred?: unknown) {
+  if (draft.externalAction?.mode !== "none" || draft.usage?.mode !== "on_demand" || draft.connections?.length
+    || draft.capabilityDependencies?.length !== 0 || draft.conflict !== null || draft.unresolved?.length !== 0
+    || draft.interaction && (draft.interaction.page !== false || draft.interaction.defaultEntry !== "conversation"
+      || draft.interaction.operations?.length !== 0 || draft.interaction.assistant?.enabled)) return false;
+  const obligations = objectFields(deferred).issues;
+  if (deferred != null && (!Array.isArray(obligations) || rows(obligations).some(row => row.blocking !== false || row.stage !== "runtime"))) return false;
+  return design.schemaVersion === 3 && design.profile === "light" && design.execution.language === "none" && design.execution.hosting === "builtin"
+    && !design.interaction.page && !design.interaction.operations && !design.connections.length && design.state.mode !== "persistent"
+    && design.capabilities.length > 0 && design.capabilities.every(item => item.status === "available" && item.id === "conversation")
+    && !design.unknowns.length && !programIssues.some(issue => issue.blocking)
+    && (prior == null || Array.isArray(objectFields(prior).findings) && rows(objectFields(prior).findings).length === 0);
 }
 
 export function shouldDistributeArchitectureReview(context: unknown, prior: unknown) {

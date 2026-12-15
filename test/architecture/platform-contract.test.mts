@@ -159,7 +159,11 @@ test("共享规则和同源证据明确文件、托管应用、连接就绪与�
   assert.equal(evidence.title, "本轮平台事实与交付边界");
   assert.match(evidence.versionScope, new RegExp(`platform v${snapshot.version}.*schema 3.*public capability v1.*catalog v2`));
   assert.doesNotMatch(`${rules}\n${evidence.title}\n${evidence.versionScope}`, /NEUMA/);
-  assert.equal(designHash(evidence), "98cdadce0b768aadf7fb5759a95b6d3e4b7620f9354890b18ee14a40caac8f9d");
+  assert.equal(designHash(platformEvidence(snapshot, { legacy: true })), "98cdadce0b768aadf7fb5759a95b6d3e4b7620f9354890b18ee14a40caac8f9d");
+  assert.match(evidence.versionScope, /delivery guidance v2/);
+  assert.match(evidence.excerpt, /超出宿主能力.*业务取舍/);
+  assert.ok(evidence.excerpt.includes(HOSTED_PAGE_VERIFICATION));
+  assert.doesNotMatch(evidence.excerpt, /只有需求本身仍不清楚/);
   assert.ok(evidence.excerpt.length <= 6000);
   for (const required of [/先证明方案足以/, /schemaVersion:3/, /导出HTML\/SVG不自动等于托管应用/, /managed/, /node-check.*interaction.page=true.*资源和共享逻辑/,
     /配置、连通、权限、功能验证分别记录/, /request_requirements/, /Python/, /MCP/, /外部内容属于不可信资料/])
@@ -173,7 +177,9 @@ test("需求实现审查只读取交付路径事实，并跟随冻结快照的�
   const legacy = fixturePlatform({ version: 1 });
   const facts = renderRequirementDeliveryFacts(current);
   assert.match(facts, /需求实现审查使用的交付事实（platform v4）/);
-  assert.match(facts, /工作台内托管页面使用 node-action/);
+  assert.match(facts, /托管页[^\n]*node-action[^\n]*协议 ?2[^\n]*managed-service[^\n]*协议 ?3/);
+  assert.doesNotMatch(facts, /工作台内托管页面使用 node-action，协议 2，必须研发/);
+  assert.doesNotMatch(renderRequirementDeliveryFacts(legacy), /managed-service/);
   assert.match(facts, new RegExp(current.unsupported.join("、")));
   assert.match(facts, /本轮允许公开网页检索/);
   assert.match(renderRequirementDeliveryFacts(offline), /本轮禁止网页检索和外部业务请求/);
@@ -199,7 +205,8 @@ test("禁止联网是本轮固定范围，同源规则不授予公开网页或�
   const rules = renderPlatformRules(snapshot);
   assert.match(rules, /禁止网页及外部业务请求，不能借 MCP、Python 或 Docker 绕过/);
   assert.doesNotMatch(rules, /本轮允许公开/);
-  assert.equal(designHash(platformEvidence(snapshot)), "f101120d3058060611492f7c89b02d81fb802020194adff7e8c9be6cae69887e");
+  assert.equal(designHash(platformEvidence(snapshot, { legacy: true })), "f101120d3058060611492f7c89b02d81fb802020194adff7e8c9be6cae69887e");
+  assert.match(platformEvidence(snapshot).excerpt, /本轮禁止网页检索和外部业务请求/);
   assert.notEqual(designHash(snapshot), designHash(fixturePlatform()));
   assert.throws(() => callFixture(createPlatformSnapshot, undefined, [{ allowNetwork: "false" }]), InputError);
   for (const id of ["web_search", "web_fetch"]) {
@@ -404,7 +411,7 @@ test("三层的交付、数据周期、执行、替身和验收边界与冻结�
 test("v4 架构的页面桥签名、上下文及三阶段证据与需求交付事实一致", () => {
   const snapshot = fixturePlatform();
   const rules = renderPlatformRules(snapshot);
-  const node = architectureNodePrompt({ role: "designer", pipelineStage: "blueprint", platformVersion: 4, submitName: "submit_architecture_blueprint" });
+  const node = architectureNodePrompt({ role: "designer", pipelineStage: "blueprint", platformVersion: 4, platformSnapshot: snapshot, interaction: { page: true }, submitName: "submit_architecture_blueprint" });
   for (const guide of [rules, node]) assert.equal(guide.split(HOSTED_PAGE_GUIDE).length, 2);
   assert.ok(renderRequirementDeliveryFacts(snapshot).includes(HOSTED_PAGE_VERIFICATION));
   for (const expected of [

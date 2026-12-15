@@ -1,8 +1,9 @@
+import { DELIVERY_PATHS, HANDOFF_BOUNDARY } from "../runtime/platform-boundaries.mjs";
 import { ARCHITECTURE_ID_READ_RULE } from "./architecture-material-path.mjs";
 import { PAGE_ASSISTANT_RULE } from "./architecture-stage-semantics.mjs";
 import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mjs";
 
-const REQUIREMENTS_RETURN_RULE = "业务范围尚未明确，或用户的生命周期或运行要求超出平台边界时，保留原要求，交由有返需权限的设计者或主评审通过 request_requirements 返回需求层确认业务取舍。系统额外后移的技术检查与交付形态或宿主事实冲突时，由正式架构重查纠正验证手段并同步交接，保留用户义务。";
+const REQUIREMENTS_RETURN_RULE = HANDOFF_BOUNDARY + "仅有返需权限的设计者或主评审可提交 request_requirements，须经独立必要性复核。系统额外后移的技术检查与交付形态或宿主事实冲突时，由正式架构重查纠正验证手段并同步交接，保留用户义务。";
 
 export const ARCHITECTURE_DESIGN_SCOPE = `你负责根据已确认需求，提出足以指导后续研发的总体方案。讲清业务结果、用户约束、关键能力、必要职责、数据流转及待验证事项。
 写清对外输入输出和平台约束。要求广泛支持或接受开放输入时，依据原需求说明应正常处理的主要输入类别、常见变体及可观察结果。代表性样例只用于验证，不限定支持范围。用 acceptance[].expected 说明正常交付，用 failureHandling 区分允许降级的条件、仍须交付的内容和不支持时的错误响应，不擅自扩大或缩减范围。
@@ -17,7 +18,8 @@ ${FAILURE_ACCEPTANCE_GUIDE}`;
 
 export const ARCHITECTURE_REVIEW_SCOPE = `你负责判断当前总体方案能否支持已确认需求，并交给研发继续实施。评审深度以架构职责为限。
 只有以下问题可以要求修改架构：漏掉或违背已确认需求，包括擅自缩小输入范围或交付范围；存在明确的可行性障碍，或关键依赖尚无法确认，影响总体方案能否成立；关键职责、业务输入输出或主要流程相互矛盾，导致某项需求无法完成。
-打回时简要说明哪项需求受影响、当前方案哪里有问题、不修改会造成什么后果，并提供相关文件位置。修复建议以解决该问题所需的最小改动为限。
+先读原要求和同一入口的候选条款，查找支持与反驳材料。核对同版平台事实的适用主体、前提和例外。未看到某项能力时先查来源，不以当前角色无权调用认定缺失。
+每条意见只写一个能独立修复的问题。用可达场景说明触发条件、原承诺、实际设计结果和差异，提供原文位置。修复建议以解决该问题所需的最小改动为限。除用户或平台明确限定外，不强制某个库或实现。已有可行路径和后续验证责任时，保留义务但不提前要求实测通过。
 以下情况不能单独作为打回理由：没有确定函数名、内部接口参数、代码文件或逐个研发任务；尚未提供测试脚本、模拟数据、完整回归清单或实际执行结果；没有为每个组件各写一份验收；表达方式、模块划分或技术选择与你偏好不同，但能满足需求。已有验证能够覆盖相同业务要求即可，不要求逐组件重复验证。
 对照原需求核对正常支持范围及其实现依据，区分常见变体与允许降级的情形。用少数样例或降级响应替代核心能力属于需求遗漏。仅缺少实现细节或另有等价选型不阻断。
 评审验收安排时，只判断业务要求是否保留、验证方向是否适合。后续阶段尚未准备的测试材料，不等于当前架构存在缺陷；明确无法证明业务要求的验证方式，仍应指出。
@@ -46,11 +48,13 @@ export const REVIEW_FORMAT_RULE = "checks、issues、acceptanceScopeChecks、pri
 
 export const REVIEW_SCOPE_LOCATION_RULE = "验收范围检查只采用一种推荐写法：acceptanceScopeChecks每项填acceptanceId、adapterRulePath、sufficient、reason。acceptanceId取本轮分派编号，adapterRulePath取reviewEvidenceIndex的本项合法规则位置；先读取该项完整验收和规则，再独立判断sufficient并说明理由。结构示例：{\"acceptanceId\":\"本轮验收编号\",\"adapterRulePath\":\"索引给出的规则位置\",\"sufficient\":true,\"reason\":\"说明该规则为何能证明本项承诺\"}。示例中的编号、位置和判断不能照抄，不代表任何验收已通过。引用是交文件位置，不是粘贴原文；不用填写原文摘录或宿主可恢复的适配器信息。旧记录由程序兼容。附带信息若与对应位置不一致，按具体字段诊断重新查证。";
 
-export const CAPABILITY_VERIFICATION_RULE = `capabilities只记录当前执行路径实际要调用的工具、连接或专属代码能力，不记录“尚未验收”的业务效果。available须有当前完整能力目录依据；已有明确且受平台支持的实现路径、需研发的专属代码用needs_development，实际依赖是否存在或可用仍不确定时保留unverified。已排除或未来才采用的方案写入decisions。
-平台提供 managedService 时，interaction.page=true 的托管页面既可配内置 node-action，也可配 managed-service。页面负责展示和交互，通过 window.neuma.actions.run 提交公开动作，按任务结果更新。锁定依赖由服务端执行。
+export const DEPENDENCY_RULE = `capabilities只记录当前执行路径实际要调用的工具、连接或专属代码能力，不记录“尚未验收”的业务效果。available须有当前完整能力目录依据；已有明确且受平台支持的实现路径、需研发的专属代码用needs_development，实际依赖是否存在或可用仍不确定时保留unverified。已排除或未来才采用的方案写入decisions。
+待配置的必需连接单独核对 needs_connection，禁止项不能换名或换运行方式绕过。宿主运行器和网关不当作工作工具调用。
 架构确定语言、宿主、能力类别和最低支持范围。允许解析依赖时，由研发规划用 resolve_service_dependencies 实查包名、精确版本、SHA-256 和纯 JS 或 wheel 兼容性，容器镜像用 resolve_service_image 锁定。仅未预锁版本或未写页面具体调用细节不属 unverified，不因此退回 builtin。实查无兼容方案再由研发报技术阻断。
 分别核对执行依赖与验收义务：生成页面、数值计算的代码是实现内容，浏览器视觉、滑块交互效果或数值精度尚未验收是验证状态，不能仅凭名称分类。单纯待验收的效果保留在unknowns及适用的acceptance或后续验证义务中，必要时用decisions解释分工；逐条保留原需求引用、验证阶段、具体证据和失败处置，不新增不存在的验收适配器。deferredVerifications已有明确后续安排且不影响当前架构可行性的事项，不因尚未执行就升级为能力缺口，也不代表已验证或可直接交付。
 候选误将验收义务列入unverified能力时，设计/修订者修正capabilities中的分类并保留完整验收义务；评审者只指出当前实际字段及保留义务的修正建议，不修改候选。不能伪改为available、删除验收或修改程序blocking标记。真实缺失的必需引擎、浏览器自动执行工具、接口或权限仍须阻断，不能仅移入unknowns或改验证阶段来放行。降级仍须满足逐条需求覆盖、具体步骤、可观察验收和证据。`;
+
+export const CAPABILITY_VERIFICATION_RULE = DELIVERY_PATHS + "\n" + DEPENDENCY_RULE;
 
 const PAGE_RESOURCE_VERIFICATION_RULE = `page-resources的node-check在隔离Node中真实执行独立检查程序，可读取已交付托管页面资源、导入页面共享纯逻辑，并对冻结输入执行数值、边界和分支断言；不能因断言涉及计算或动态分支就一律要求改为action。它必须有实际托管页面，下载HTML文件不等于托管页面，无页面不得使用，也不能为了验收擅自新增页面。它不提供业务ctx、用户文件或状态，不调用公开动作，不填actionId或mocks；公开业务动作仍由action真实验收。它不证明浏览器DOM、布局、交互或视觉效果，也不能把Node运行器不可用或真实宿主故障当作纯逻辑断言已经验证。按本轮冻结指南的executionFacts与executionRule核对具体断言，不能仅凭scope名称把共享纯逻辑执行误读为只看源码。`;
 

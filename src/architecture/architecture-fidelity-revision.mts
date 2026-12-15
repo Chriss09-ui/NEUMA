@@ -49,11 +49,16 @@ export function readArchitectureFidelityRevision(record: unknown, evidenceInput:
     if (Object.hasOwn(objectFields(record), "reviewProgressCheckpoint") && !progress || Object.hasOwn(objectFields(record), "requirementFidelityProgress") && !fidelity) return null;
     const schemaHash = fidelity?.state.schemaHash ?? diagnoseRequirementFidelitySubmission(context, null).schemaHash;
     const checked = diagnoseRequirementFidelitySubmission(context, submission, { canonical: true, schemaHash });
+    let referenceEvidence = evidence;
     if (Object.hasOwn(objectFields(record), "fidelityJudgmentCheckpoint")) {
       const judged = own(record, "fidelityJudgmentCheckpoint") as FidelityJudgmentCheckpoint;
-      verifyFidelityJudgment(judged, { original: judged.original, parent: checkpoint, context: evidenceContext });
-      if (!judged.effective || designHash(judged.effective) !== designHash(evidence)) return null;
-      if (!diagnoseStoredFidelityReport(context, judged.original, schemaHash).valid) return null;
+      const effective = verifyFidelityJudgment(judged, { original: judged.original, parent: checkpoint, context: evidenceContext });
+      if (!effective || !diagnoseStoredFidelityReport(context, judged.original, schemaHash).valid) return null;
+      if (designHash(effective) !== designHash(evidence)) {
+        // An old v1 checkpoint may contain the verified subset. Keep its source hash, but return every unproven check.
+        if (effective.verdict !== "unproven" || evidence.verdict !== "unproven" || designHash(judged.effective) !== designHash(evidence)) return null;
+        referenceEvidence = objectFields(jsonCopy(effective));
+      }
     }
     if (!checked.valid || evidence.fidelityDiagnostic && (objectFields(evidence.fidelityDiagnostic).schemaVersion !== 1
       || objectFields(evidence.fidelityDiagnostic).contextVersion !== contextVersion || objectFields(evidence.fidelityDiagnostic).contextHash !== checked.contextHash
@@ -66,7 +71,8 @@ export function readArchitectureFidelityRevision(record: unknown, evidenceInput:
     const modelCalls = Math.max(checkpoint.modelCalls, progress?.modelCalls ?? 0, fidelity?.parentModelCalls ?? 0);
     if (modelCalls < evidence.modelCalls) return null;
     const issues: ArchitectureIssue[] = [];
-    for (const restriction of Array.isArray(evidence.restrictions) ? evidence.restrictions : []) {
+    // Only narrowed requires a validated correspondence between restrictions and negative checks.
+    for (const restriction of evidence.verdict === "narrowed" && Array.isArray(evidence.restrictions) ? evidence.restrictions : []) {
       const row = objectFields(restriction);
       if (typeof row.candidatePath !== "string" || typeof row.reason !== "string") return null;
       issues.push({ id: `scope_${designHash({ source: binding.source, restriction }).slice(0, 24)}`, blocking: true,
@@ -75,6 +81,6 @@ export function readArchitectureFidelityRevision(record: unknown, evidenceInput:
     }
     return { trust: "untrusted-technical-reference", source: { ...binding.source, bindingHash: binding.bindingHash,
       reviewHash: checkpoint.reviewHash, contextHash: checked.contextHash, schemaHash: checked.schemaHash, evidenceHash: designHash(evidence) },
-      modelCalls, evidence, issues };
+      modelCalls, evidence: referenceEvidence, issues };
   } catch { return null; }
 }

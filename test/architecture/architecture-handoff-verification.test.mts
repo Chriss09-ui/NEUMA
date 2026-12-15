@@ -19,6 +19,8 @@ import { validDraft, validDesign } from "../helpers/architecture.mjs";
 import { fixtureChatRequest, fixtureRequirements, fixtureText as modelText } from "../helpers/http-model.mjs";
 import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
 import type { ExecutionOptions,RegisteredTool, VerificationSessionFactory } from "../../src/runtime/execution-port.mjs";
+import { createPlatformSnapshot } from "../../src/architecture/platform-contract.mjs";
+import { HANDOFF_BOUNDARY, HOSTED_PAGE_HANDOFF, HOSTED_PAGE_ROUTE, networkPolicy } from "../../src/runtime/platform-boundaries.mjs";
 
 const requirements = [{ id: "extension", text: "扩展名1至16字符，包含点并转小写。" }];
 const proposal = () => ({ id: "allowed_characters", question: "是否只允许点和英文字母？", impact: "决定允许字符", requirementIds: ["extension"],
@@ -34,6 +36,10 @@ for (const wrapped of [false, true]) test(`返需复核完整JSON${wrapped ? "�
     assert.match(options.systemPrompt!, /需求原文仍未写明用户要的业务结果/);
     assert.match(options.systemPrompt!, /已确认要求确实超出平台.*用户决定可接受范围/);
     assert.match(options.systemPrompt!, /系统添加的验收手段.*candidate_design_issue/);
+    assert.ok(options.systemPrompt!.includes(HANDOFF_BOUNDARY));
+    assert.equal(options.systemPrompt!.includes(HOSTED_PAGE_ROUTE), wrapped);
+    assert.equal(options.systemPrompt!.includes(HOSTED_PAGE_HANDOFF), wrapped);
+    if (wrapped) assert.ok(options.systemPrompt!.includes(networkPolicy(false)));
     assert.match(options.systemPrompt!, /结构化结果也是本阶段正式提交通道/u);
     assert.equal(options.reasoningMode, "auto");
     const session = { messages: [] as SessionMessage[], modelCallAccounting: true, dispose() {}, async prompt(text: string) {
@@ -45,7 +51,8 @@ for (const wrapped of [false, true]) test(`返需复核完整JSON${wrapped ? "�
     } };
     return session;
   };
-  const run = () => verifyArchitectureHandoff({ issues: [proposal()], context: { requirements, draft: {}, candidate: {} }, sessionFactory });
+  const run = () => verifyArchitectureHandoff({ issues: [proposal()], context: { requirements, candidate: {},
+    ...(wrapped ? { platformSnapshot: createPlatformSnapshot({ allowNetwork: false }), draft: { interaction: { page: true } } } : { draft: {} }) }, sessionFactory });
   assert.equal((await run()).modelCalls, 1); assert.equal(prompts.length, 1);
 });
 

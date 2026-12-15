@@ -22,7 +22,7 @@ function designFor(requirements: RequirementItem[]) {
   });
 }
 
-export function startJourneyModel(scenario: JourneyScenario) {
+export function startJourneyModel(scenario: JourneyScenario, inspectPrompt?: (system: string, names: readonly string[]) => void) {
   let requirements: RequirementItem[] = [];
   const controls = `<section class="filters">
     <label>复盘备注 <input id="note" oninput="document.getElementById('echoNote').textContent=this.value"></label><output id="echoNote"></output>
@@ -30,6 +30,7 @@ export function startJourneyModel(scenario: JourneyScenario) {
     <svg id="plot" aria-label="展示比例" width="100" height="20"><rect id="bar" width="30" height="20" fill="#2b6149"/></svg></section>`;
   return startDashboardApplicationModel({ imageInput: true, html: DASHBOARD_APPLICATION_HTML.replace('<section class="insight">', controls + '<section class="insight">'), browserChecks: scenario.browserChecks, async respond(body: FixtureChatRequest, names): Promise<FixtureReply | undefined> {
     const system = fixtureText(body.messages[0]?.content);
+    inspectPrompt?.(system, names);
     const content = body.messages.find(message => message.role === "user")?.content;
     const first = fixtureText(content);
     if (!names.length && Array.isArray(content) && content.some(part => part.type === "image_url"

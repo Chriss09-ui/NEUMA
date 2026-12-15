@@ -528,13 +528,21 @@ const legacyInstructions = {
   module: "你只设计本轮assignment主责的功能模块。遵守已冻结蓝图、编号、输入输出与依赖，交付本模块的组件、步骤、能力、失败处理、决策、需求覆盖和验收义务。不得修改其他模块或全局选择，不递归委派、不重新统筹整个架构。不确定事项明确保留，不能缩减用户要求。只按当前节点工具提交完整模块产物；保存不代表最终通过。",
 };
 
-function revisionOwners(revision: DesignRevision, blueprint: ArchitectureBlueprint, modules: ArchitectureModule[], assembledCandidate: CandidateDraft) {
+function revisionOwners(revision: DesignRevision, blueprint: ArchitectureBlueprint, modules: ArchitectureModule[], assembledCandidate: CandidateDraft, scopeEvidence: unknown) {
   const owners = new Set<string>(); let reviseBlueprint = false;
   const candidate = revision.candidate;
   const globalFields = Object.keys(blueprint.global).filter(key => key !== "instructions");
   const arrays = ["components", "steps", "capabilities", "failureHandling", "decisions", "coverage", "acceptance", "unknowns", "platformClaims"];
   const issues = (revision.issues ?? []).filter(issue => issue.blocking !== false);
   const paths = issues.flatMap(issue => issue.candidatePaths?.length ? issue.candidatePaths : issue.candidateFields ?? []);
+  // A manual evidence follow-up goes to its owner without charging a design rejection.
+  const proof = objectFields(scopeEvidence);
+  if (proof.verdict === "unproven" && Array.isArray(proof.restrictions)) {
+    for (const restriction of proof.restrictions) {
+      const path = objectFields(restriction).candidatePath;
+      if (typeof path === "string") paths.push(path);
+    }
+  }
   for (const raw of paths) {
     if (typeof raw !== "string") continue;
     const [field = "", index] = raw.replace(/^\//u, "").split("/");
@@ -674,7 +682,8 @@ export async function runArchitectureDesignPipeline({ record, context, binding, 
       const candidate = applyArchitectureIntegration(checkpoint.integration.result, { ...context, ...assembled, blueprint, modules, mergeCapabilityReasons });
       if (designHash(candidate) !== designHash(revisionValue.candidate)
         || revisionValue.candidateHash !== undefined && revisionValue.candidateHash !== designHash(candidate)) throw invalid();
-      const { reviseBlueprint, owners, hasBlockingIssues } = revisionOwners({ candidate, issues: revisionIssues(revisionValue.issues), candidateHash: revisionValue.candidateHash }, blueprint, modules, assembled.candidate);
+      const { reviseBlueprint, owners, hasBlockingIssues } = revisionOwners({ candidate, issues: revisionIssues(revisionValue.issues), candidateHash: revisionValue.candidateHash },
+        blueprint, modules, assembled.candidate, forceIntegration ? objectFields(objectFields(context).requirementFidelityFeedback).evidence : null);
       if (!hasBlockingIssues && !forceIntegration) return candidate;
       const targets = stages(checkpoint).filter(({ stage, entry }) => stage === "integration"
         || stage === "blueprint" && reviseBlueprint || stage === "module" && (reviseBlueprint || owners.has(entry.key)));

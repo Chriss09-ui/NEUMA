@@ -1,9 +1,30 @@
+import type { ArchitectureEvidenceContext, ArchitectureIssue } from "../contracts/architecture.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import { containsPath, judgmentTerms, judgmentTextScore, recordRows, stringIds } from "../runtime/jev-material.mjs";
 import { modelContextValue } from "../runtime/model-context.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 
 export interface JudgmentReference { source: string; path: string }
+
+/** A real pointer alone does not establish that a component implements the cited requirement. */
+export function linkedJudgmentRequirement({ candidate, requirements }: Pick<ArchitectureEvidenceContext, "candidate" | "requirements">,
+  issue: ArchitectureIssue) {
+  const paths = issue.candidatePaths, refs = issue.references;
+  if (paths?.length !== 1 || refs?.length !== 2) return null;
+  const componentRef = refs.find(ref => ref.source === "candidate" && ref.path === paths[0]);
+  const requirementRef = refs.find(ref => ref.source === "requirements");
+  const pointer = componentRef?.path.match(/^\/components\/(0|[1-9]\d*)\/(purpose|necessity)$/u);
+  const index = requirementRef?.path.match(/^\/(0|[1-9]\d*)(?:\/text)?$/u);
+  if (!pointer || !index) return null;
+  const component = candidate.components[Number(pointer[1])], requirement = requirements[Number(index[1])];
+  if (!component || !requirement || !candidate.coverage.some(row => row.requirementId === requirement.id && row.componentIds.includes(component.id))
+    || !candidate.acceptance.some(row => row.requirementIds.includes(requirement.id))) return null;
+  const text = pointer[2] === "purpose" ? component.purpose : component.necessity;
+  if (componentRef?.quote && !text.includes(componentRef.quote)
+    || requirementRef?.quote && !requirement.text.includes(requirementRef.quote)) return null;
+  return requirement;
+}
+
 export function judgmentMaterials(source: UnknownRecord, direct: JudgmentReference[], supplement: JudgmentReference[]) {
   const refs: JudgmentReference[] = [];
   const add = (ref: JudgmentReference) => {

@@ -42,6 +42,7 @@ import { makeProviders } from "../requirements/providers.mjs";
 import { createRequirementSystemVerifier } from "../agents/requirement-verification.mjs";
 import { advanceRequirement, isMainConfirmation, prepareRequirement, rememberRequirement, requirementContext } from "./main-requirements.mjs";
 import type { WebCapabilityPort } from "../runtime/web-capabilities.mjs";
+import { HANDOFF_BOUNDARY, networkPolicy, PLATFORM_PROOF_RULE } from "../runtime/platform-boundaries.mjs";
 import { WebCapabilities, createWebTools, WEB_RUNTIME_PROMPT, networkAllowed } from "../runtime/web-capabilities.mjs";
 import { textWithinLimit } from "../runtime/text-length.mjs";
 import { REQUIREMENT_MESSAGE_MAX_CHARACTERS } from "../requirements/requirement-limits.mjs";
@@ -720,7 +721,8 @@ export class MainAgent {
       if (!this.config.llmConfigured) throw failed("not_configured", "请先在设置中连接模型");
       ctx.onProgress({ type: "status", phase: "thinking", label: "正在了解你的要求…" });
       ctx.session = await this.sessionFactory({ config: this.config, cwd: this.store.root, dataDir: this.store.root,
-        systemPrompt: `${MAIN_PROMPT}\n${WEB_RUNTIME_PROMPT}`, customTools: this.tools(ctx), maxOutputTokens: modelOutputBudget(this.config, 8192),
+        systemPrompt: [MAIN_PROMPT, PLATFORM_PROOF_RULE, HANDOFF_BOUNDARY, networkPolicy(networkAllowed(ctx.message)),
+          ...(networkAllowed(ctx.message) ? [WEB_RUNTIME_PROMPT] : [])].join("\n"), customTools: this.tools(ctx), maxOutputTokens: modelOutputBudget(this.config, 8192),
         stopAfterTurn: () => ctx.forcedReply !== undefined });
       this.guard(ctx);
       unsubscribe = ctx.session.subscribe?.((event) => {

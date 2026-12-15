@@ -18,7 +18,7 @@ import { ACCEPTANCE_ADAPTER_GUIDE } from "../../src/verification/acceptance-cont
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { fidelityResult } from "../helpers/fidelity.mjs";
 import { architectureRecordFidelityContext } from "../../src/architecture/architecture-fidelity-context.mjs";
-import { verifyRequirementFidelity } from "../../src/architecture/requirement-fidelity.mjs";
+import { diagnoseStoredFidelityReport, verifyRequirementFidelity } from "../../src/architecture/requirement-fidelity.mjs";
 
 function fixture(verdict = "narrowed", contextVersion?: string, extraRequirements = 0, largeContext = false) {
   const draft = validDraft(), requirements = [...requirementItems(draft), ...Array.from({ length: extraRequirements }, (_, index) => ({ id: `extra_${index}`, text: `额外要求${index}` }))],
@@ -66,6 +66,71 @@ function scopeScore(necessity: number, strictness: number) {
     probabilities: Object.fromEntries([0, 1, 2, 3, 4].map(i => [i, Number(i === level)])) });
   return { answers: { necessity: score(necessity), strictness: score(strictness) } };
 }
+
+test("范围未证时撤销另一要求的异议不能连带改写未证标记或触发自动修订", async () => {
+  const f = scopeJudgment();
+  const original: FidelityReport = { ...f.original, verdict: "unproven", restrictions: f.original.restrictions.slice(1),
+    checks: f.original.checks.map((row, i) => i ? row : { ...row, admissionPreserved: true, deliveryPreserved: false, newUnconfirmedRestriction: false }) };
+  const context = architectureRecordFidelityContext(f.record, f.context, { contextVersion: "full-v2" });
+  assert.equal(diagnoseStoredFidelityReport(context, original).valid, true);
+  const effective = await judgeArchitectureFidelity({ ...f.options, original,
+    request: async ({ onAttempt }) => { await onAttempt(1); return scopeScore(0, 4); } });
+  assert.equal(diagnoseStoredFidelityReport(context, effective).valid, true);
+  assert.equal(effective.verdict, "unproven");
+  assert.deepEqual(effective.checks, original.checks);
+  f.record.mainReviewCheckpoint = createMainReviewCheckpoint(f.record, f.review, 3, { fidelityStatus: "not_preserved", fidelityEvidence: original });
+  const source = readArchitectureFidelityRevision(f.record, f.context);
+  assert.ok(source);
+  assert.deepEqual(source.evidence, original);
+  assert.deepEqual(source.issues, []);
+});
+
+test("历史未证报告只撤销一条后仍能恢复全部原检查，完整回执不重复发出请求", async () => {
+  const f = scopeJudgment(), { parent } = f.options;
+  const original: FidelityReport = { ...f.original, verdict: "unproven" };
+  let bindingHash = "";
+  // Use the v1 request's own frozen questions and platform wording to build a pre-upgrade checkpoint.
+  await judgeArchitectureFidelity({ ...f.options, request: async ({ state, questions, onAttempt }) => {
+    bindingHash = designHash({ version: 1, parentBinding: parent.bindingHash, reviewHash: parent.reviewHash, original,
+      questions, platformBoundaries: objectFields(state).platformBoundaries });
+    await onAttempt(1); return scopeScore(4, 0);
+  } });
+  const pending = { version: 1 as const, original, bindingHash, receipts: [], effective: null };
+  let calls = 0;
+  const verdict = await judgeArchitectureFidelity({ ...f.options, original, checkpoint: { ...pending, hash: designHash(pending) },
+    request: async ({ onAttempt }) => { await onAttempt(1); return ++calls === 1 ? scopeScore(0, 4) : scopeScore(4, 0); } });
+  assert.equal(calls, 2);
+  assert.deepEqual(verdict, original);
+  const saved = f.saves.at(-1)!;
+  assert.equal(saved.effective?.verdict, "unproven");
+  assert.equal(saved.effective?.restrictions.length, 1);
+  assert.deepEqual(await judgeArchitectureFidelity({ ...f.options, original, checkpoint: saved,
+    request: async () => assert.fail("已完成的旧回执不能重新发送") }), original);
+  f.record.fidelityJudgmentCheckpoint = saved;
+  f.record.mainReviewCheckpoint = createMainReviewCheckpoint(f.record, f.review, 3, { fidelityStatus: "not_preserved", fidelityEvidence: saved.effective! });
+  const before = structuredClone(f.record);
+  const source = readArchitectureFidelityRevision(f.record, f.context);
+  assert.deepEqual(source?.evidence, original);
+  assert.deepEqual(source?.issues, []);
+  assert.equal(source?.source.evidenceHash, designHash(saved.effective));
+  assert.deepEqual(f.record, before);
+  const other = { ...saved.effective!, restrictions: original.restrictions.slice(0, 1) };
+  f.record.mainReviewCheckpoint = createMainReviewCheckpoint(f.record, f.review, 3, { fidelityStatus: "not_preserved", fidelityEvidence: other });
+  assert.equal(readArchitectureFidelityRevision(f.record, f.context), null);
+});
+
+test("同一要求的两个限制在旧版续判时只有一条被撤销，另一条仍然阻断", async () => {
+  const f = scopeJudgment(), first = f.original.restrictions[0]!;
+  const original: FidelityReport = { ...f.original, restrictions: [first, { ...first, candidatePath: f.paths[1]! }],
+    checks: f.original.checks.map((row, i) => i === 1 ? { ...row, admissionPreserved: true, newUnconfirmedRestriction: false } : row) };
+  let votes = 0;
+  const effective = await judgeArchitectureFidelity({ ...f.options, original,
+    request: async ({ onAttempt }) => { await onAttempt(1); return votes++ === 0 ? scopeScore(0, 4) : scopeScore(4, 0); } });
+  assert.equal(votes, 2);
+  assert.equal(effective.verdict, "narrowed");
+  assert.deepEqual(effective.checks[0], original.checks[0]);
+  assert.deepEqual(effective.restrictions, original.restrictions.slice(1));
+});
 
 test("范围裁决逐条撤销过严异议，局部修订只接收已证实的限制", async () => {
   const f = scopeJudgment();

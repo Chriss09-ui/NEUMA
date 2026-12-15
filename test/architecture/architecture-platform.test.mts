@@ -67,6 +67,22 @@ function revisionReview(payload: { candidateHash: string; }, issues: Architectur
   return review;
 }
 
+test("子节点材料和平台快照、版本、交付选择有冲突时，不创建会话，也不把技术冲突交用户", async t => {
+  const { designer, sessions } = await fixture(t, () => {});
+  const platformSnapshot = createPlatformSnapshot({ allowNetwork: false }), draft = validDraft();
+  draft.interaction = { defaultEntry: "conversation", page: false, inputs: "记录", results: "周报", persistentData: "无", operations: [] };
+  const platformSource = { draft, platformSnapshot, platformHash: designHash(platformSnapshot) };
+  for (const payload of [{ platformSnapshot: createPlatformSnapshot({ allowNetwork: true }) },
+    { platformHash: "f".repeat(64) }, { platformContractVersion: 3 }, { runtimeCapabilities: { invented: true } },
+    { capabilities: [] }, { requirement: { draft: validDraft(), name: "其他选择" } },
+    { draft: { interaction: { ...draft.interaction, page: true } } }]) {
+    await assert.rejects(designer.role({ role: "designer", platformSource, payload, systemPrompt: "仅核实来源",
+      submitName: "submit_architecture", parameters: { type: "object", properties: {} }, validate: value => value,
+      onProgress() {} }), /冻结来源/);
+  }
+  assert.equal(sessions.length, 0);
+});
+
 test("三个架构角色共享固定平台规则，局部模型修改其输入不会污染本轮快照", async (t) => {
   let firstSnapshot: unknown;
   const { designer, sessions } = await fixture(t, async ({ record, submit }) => {

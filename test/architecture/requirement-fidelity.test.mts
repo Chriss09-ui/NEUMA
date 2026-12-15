@@ -135,7 +135,8 @@ test("关键可行性或正常覆盖不明可判unproven，合法自选样本不
         assert.match(options.systemPrompt!, /不要求用户提供具体样本或逐一确认可选质量提升/u);
         assert.match(options.systemPrompt!, /正常能力和合理降级.*判preserved.*以实现和验收为准.*无法判断关键业务覆盖.*判unproven/u);
         assert.match(options.systemPrompt!, /只有业务映射不明或关键技术缺口使原承诺能否保持无法确认时才用unproven/u);
-        assert.match(options.systemPrompt!, /托管页面.*node-action.*managed-service.*研发规划.*resolve_service_dependencies.*仅缺具体包版本.*不构成.*unproven.*禁网/u);
+        assert.match(options.systemPrompt!, /研发规划.*resolve_service_dependencies.*仅缺具体包版本.*不构成.*unproven.*禁网/u);
+        assert.doesNotMatch(options.systemPrompt!, /本轮平台 v4|托管页面.*node-action.*managed-service/u, "无快照的旧材料不自动补出 v4 的受管通道");
         assert.deepEqual(options.customTools!.map(({ name }) => name), ["submit_requirement_fidelity", "read_model_context", "read_architecture_file"]);
         if (classification === "unproven") value.checks[0]!.deliveryPreserved = false;
         await fixtureToolAt(options.customTools, 0)!.execute("classification", value);

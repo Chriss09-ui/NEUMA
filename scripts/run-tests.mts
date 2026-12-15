@@ -38,7 +38,7 @@ export const TEST_LAYERS = Object.freeze({
   // 新增集成测试必须在此登记，hygiene 的测试登记检查会拒绝新遗漏。
   integration: Object.freeze([
     "journey/contract.test.mjs", "journey/cassette.test.mjs",
-    "architecture/architecture-review-judgment.test.mjs",
+    "architecture/architecture-review-judgment.test.mjs", "architecture/architecture-review-choice.test.mjs",
     "services/workflow-crash-recovery.test.mjs",
     "agents/agent-operations.test.mjs",
     "runtime/execution-runtime.test.mjs",

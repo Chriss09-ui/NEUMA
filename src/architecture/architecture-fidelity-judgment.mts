@@ -49,7 +49,8 @@ function assess(response: unknown): FidelityJudgmentReceipt["assessment"] {
   } catch (error) { if (!(error instanceof InputError)) throw error; return null; }
 }
 
-function effectiveReport(original: FidelityReport, receipts: FidelityJudgmentReceipt[]): FidelityReport {
+// Rebuild v1 receipts exactly. A historical score cannot fill gaps in an unproven report.
+function legacyEffectiveReport(original: FidelityReport, receipts: FidelityJudgmentReceipt[]): FidelityReport {
   const restrictions = original.restrictions.filter((_, index) => receipts[index]!.assessment!.route === "revise");
   const retained = new Set(restrictions.map(row => row.requirementId));
   return { ...original, verdict: restrictions.length ? original.verdict : "preserved", restrictions,
@@ -85,17 +86,20 @@ export function verifyFidelityJudgment(saved: FidelityJudgmentCheckpoint, materi
     if (failures !== receipt.formatFailures || repairHash(score) !== repairHash(receipt.assessment)) invalid();
   }
   if (saved.effective !== null && (saved.receipts.length !== saved.original.restrictions.length || saved.receipts.some(row => !row.assessment)
-    || repairHash(saved.effective) !== repairHash(effectiveReport(saved.original, saved.receipts)))) invalid();
+    || repairHash(saved.effective) !== repairHash(legacyEffectiveReport(saved.original, saved.receipts)))) invalid();
+  return saved.effective && saved.original.verdict === "unproven" ? saved.original : saved.effective;
 }
 
 export async function judgeArchitectureFidelity(options: Options): Promise<FidelityReport> {
   const { original, config, signal } = options;
   signal?.throwIfAborted();
-  if (options.checkpoint !== undefined) verifyFidelityJudgment(options.checkpoint, options);
-  if (original.verdict === "preserved" || !original.restrictions.length) return original;
+  if (options.checkpoint !== undefined) {
+    const completed = verifyFidelityJudgment(options.checkpoint, options);
+    if (completed) return structuredClone(completed);
+  }
+  if (original.verdict === "preserved" || !original.restrictions.length || original.verdict === "unproven" && !options.checkpoint) return original;
   const checkpoint: FidelityJudgmentCheckpoint = options.checkpoint ? structuredClone(options.checkpoint)
     : { version: 1, bindingHash: binding(options), original: structuredClone(original), receipts: [], effective: null, hash: "" };
-  if (checkpoint.effective) return checkpoint.effective;
   const persist = async () => {
     const { hash, ...body } = checkpoint;
     checkpoint.hash = repairHash(body);
@@ -134,7 +138,7 @@ export async function judgeArchitectureFidelity(options: Options): Promise<Fidel
     }
     if (!receipt.assessment) stop("fidelity_judgment_format", "本条范围裁决连续三次返回无效评分，原报告和响应已保存。", { index });
   }
-  checkpoint.effective = effectiveReport(original, checkpoint.receipts);
+  checkpoint.effective = legacyEffectiveReport(original, checkpoint.receipts);
   await persist();
-  return checkpoint.effective;
+  return original.verdict === "unproven" ? original : checkpoint.effective;
 }

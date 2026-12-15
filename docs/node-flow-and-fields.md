@@ -26,6 +26,8 @@
 
 ## 二、节点 1：需求澄清与确认（`src/requirements/`）
 
+主聊说明本轮联网政策。需求预评估和独立复核使用[平台交付事实](../src/architecture/platform-contract.mts)，[宿主核实](../src/agents/requirement-verification.mts)按本次冻结版本回答。托管页必须研发。内置 JavaScript 可用 `node-action` 协议 2，平台支持受管服务时也可使用 `managed-service` 协议 3。需求层只判断有无可行路径，不代选后端。技术事实、配置和环境问题由系统核实。业务范围不明确或确实超出宿主能力且须用户选择可接受的结果时，才按[返需必要性](../src/architecture/architecture-handoff-verification.mts)复核。
+
 > 收：用户消息 + 材料 + 业务澄清后的技术预评估 → 出：需求草稿 `RequirementDraft` + 任务规格 `TaskSpecV1` + 确认回执 `RequirementReceipt`。主对话草稿和请求保存在 `.neuma/main/conversations/<id>.json`，确认后的正式需求保存在 `.neuma/agents/<id>/requirements.json`。流向：确认后把 `draft` + `requirements[]` + `deferredVerifications` 交给架构层。
 
 主聊先区分讨论、一次性工作、创建和修改。只有明确切换需求或离开原对话时才切换去向，寻址引用须保留原话的否定和转折。主聊直接采用需求控制器返回的问题。即使同一轮还调用了其他工具，收到需求回复后也结束本轮，保存草稿，不再请求主模型改写。独立需求会话通过原有 NDJSON 事件发送已校验的摘要和问题。
@@ -85,7 +87,7 @@
 | `externalAction` | 对外动作 | `{ mode:"none", operation:"", target:"", scope:"", trigger:"", source:"user" }` |
 | `interaction` | 交互形态 | `{ defaultEntry:"application", page:true, operations:["导出报告"], inputs:"合同 PDF", results:"风险清单", persistentData:"审查历史", assistant:{ enabled:false, purpose:"" } }` |
 | `connections[]` | 外部连接 | `[]`（本例无外部连接） |
-| `capabilityDependencies[]` | 能力依赖 | `["pdf-render"]` |
+| `capabilityDependencies[]` | 能力依赖 | `["read_material"]` |
 | `unresolved[]` | 当前待澄清的业务字段 | `["deliverable"]` |
 | `conflict` | 需求冲突 | `null` |
 | `taskSpec` | 任务规格 | 见下表 |
@@ -148,7 +150,9 @@
 
 架构节点等待主模型超时时，运行时把阶段与收包统计交给宿主，宿主写入失败记录的 `diagnostic.modelTransport`。`phase` 的 `auth` 表示 Vertex 正在取 Google 本机凭据，`headers` 表示已调用模型 HTTP 传输并在等响应头，`body` 表示已收到响应头并在等正文。旧记录保留原阶段与数值，早期 Vertex 记录的 `headers` 也可能包含取凭据等待。[字段与计时口径](../ARCHITECTURE.md#模型输出等待与重试)
 
-架构 v4 的托管页面节点接收浏览器桥契约和各阶段的验证分工。蓝图、模块与整合节点共用文件回执。轻量文件工具与 `ctx.files` 均按原文件返回 `integrity.sha256/bytes/utf16Units`。降级产物、预览脱敏和验收证据的含义见[平台契约与能力目录](../ARCHITECTURE.md#42-平台契约与能力目录)。
+平台 v4 的新任务用 [platformTaskBrief](../src/runtime/platform-boundaries.mts)从同一快照和需求交付选择生成共用说明。实际系统提示包含默认入口、是否交付页面、助手开关、专属操作、联网政策、工具目录摘要、合法交付组合和证明边界。蓝图、顾问、模块、整合、修订、主审和子组共用这些事实。控制器向子节点单独提供已核对的平台来源，不增加提交字段和工具权限。缺少页面选择时不默认开启。范围与返需复核获得相应的交付和验收事实。新本地证据在 `versionScope` 标记 `delivery guidance v2`，历史摘录按原摘要读取。
+
+托管页面节点接收浏览器桥契约和各阶段的验证分工。蓝图、模块与整合节点共用文件回执。轻量文件工具与 `ctx.files` 均按原文件返回 `integrity.sha256/bytes/utf16Units`。降级产物、预览脱敏和验收证据的含义见[平台契约与能力目录](../ARCHITECTURE.md#42-平台契约与能力目录)。
 
 ### 2.1 子节点：蓝图（blueprint）
 
@@ -222,13 +226,13 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `steps[].componentId` | `StageReference` | 所属组件（跨模块用 `{moduleId,id}`） | `"risk-classifier"` 或 `{ moduleId:"contract-ingest", id:"step-parse" }` |
 | `steps[].input` / `output` / `completion` | string | 步骤输入/输出/完成判据 | `"条款文本数组"` / `"分级结果数组"` / `"每条条款均有 level"` |
 | `steps[].dependsOn[]` | `StageReference[]` | 步骤依赖（无环） | `[{ moduleId:"contract-ingest", id:"step-parse" }]` |
-| `capabilities[].id/status/reason` | 能力声明 | status：`available`/`needs_connection`/`needs_development`/`unverified` | `{ id:"pdf-render", status:"available", reason:"平台公共材料工具已具备" }` |
-| `failureHandling[].scenario/response` | 失败处理 | `{ scenario:"扫描件无文本层", response:"标记需 OCR，不入风险统计" }` | — |
+| `capabilities[].id/status/reason` | 能力声明 | status：`available`/`needs_connection`/`needs_development`/`unverified` | `{ id:"read_material", status:"available", reason:"按授权材料编号读取已提取的合同文字" }` |
+| `failureHandling[].scenario/response` | 失败处理 | `{ scenario:"扫描件无文本层", response:"检查可用的页面图像，无法核对时标明缺失范围，不报完整审查" }` | — |
 | `decisions[].*` | 决策；模型可省略补充疑点，程序保存 `uncertainties:[]` | `{ id:"dec-01", problem:"分级规则", choice:"三级", alternatives:[{option:"五级",reason:"过细"}], reason:"用户只要高/中/低", evidenceIds:["ev-01"], uncertainties:[] }` | — |
 | `coverage[].requirementId/componentIds/verification` | 规范覆盖或旧格式输入 | 新格式由明确组件关联生成，与主责编号相等，每条另有验收 | `{ requirementId:"req-003", componentIds:["risk-classifier"], verification:"对照冻结用例核对分级输出" }` |
 | `acceptance[].*` | 验收场景 | `{ id:"acc-01", kind:"success", requirementIds:["req-003"], input:"含违约条款的样例合同", expected:"输出 level=高 的风险项", verification:{ stage:"development", owner:"generated-code", adapterId:"action" } }`；kind 另有 `missing_input`/`boundary`/`tool_failure` | — |
 | `unknowns[].question/blocking/resolution` | 未知项 | `{ question:"扫描件占比未知", blocking:false, resolution:"运行期统计" }` | — |
-| `platformClaims[]` | 平台声明 | 关联平台事实字段 | `[{ id:"claim-01", source:"runtimeCapabilities", path:"/tools/pdfRender", expected:true, decisionIds:["dec-01"], acceptanceIds:["acc-01"] }]` |
+| `platformClaims[]` | 平台声明 | 关联平台事实字段 | `[{ id:"claim-01", source:"runtimeCapabilities", path:"/admission/taskEnvelopeBytes", expected:131072, decisionIds:[], acceptanceIds:["acc-01"] }]` |
 
 ### 2.3 程序组装（宿主执行）
 
@@ -244,9 +248,9 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `instructions` | string ≤12000 | 总指令（global + 各模块拼接） | `"你是合同审查助手…\n按违约/赔偿/保密三级…"` |
 | `components[]` | 组件（全模块合并、全局编号） | `{ id:"m2-risk-classifier", purpose:…, necessity:…, inputs:…, outputs:… }` | — |
 | `steps[]` | 步骤（依赖无环、组件全覆盖） | `{ id:"m2-step-score", componentId:"m2-risk-classifier", dependsOn:["m1-step-parse"], input:…, output:…, completion:… }` | — |
-| `capabilities[]` | 能力 | 最终路径实际依赖 | `[{ id:"pdf-render", status:"available", reason:"…" }]` |
+| `capabilities[]` | 能力 | 最终路径实际依赖 | `[{ id:"read_material", status:"available", reason:"按授权编号分段读取合同文字" }]` |
 | `state` | 状态模式 | `{ mode:"task", reason:"每次任务独立" }` | — |
-| `failureHandling[]` | 失败处理 | `{ scenario:"扫描件无文本层", response:"标记需 OCR" }` | — |
+| `failureHandling[]` | 失败处理 | `{ scenario:"扫描件无文本层", response:"核对页面图像和实际可读范围，缺页不报完整审查" }` | — |
 | `decisions[]` | 决策 | 各模块 decisions 合并，evidenceIds 引用记录层证据 | — |
 | `coverage[]` | 需求覆盖 | 覆盖全部正式需求 | `{ requirementId:"req-003", componentIds:["m2-risk-classifier"], verification:… }` |
 | `acceptance[]` | ≥3 项验收 | 必含 success/missing_input/boundary，用工具另含 tool_failure | `[{ id:"acc-01", kind:"success",… },{ id:"acc-02", kind:"missing_input",… },{ id:"acc-03", kind:"boundary",… },{ id:"acc-04", kind:"tool_failure",… }]` |
@@ -255,7 +259,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `connections[]` | 连接（0–40） | 本例为空 | `[]` |
 | `execution` | 执行选择 | `{ language:"javascript", hosting:"managed", reason:"…" }` | — |
 | `selectionBasis` | 选型依据 | `{ capacity:…, process:…, quality:…, requirementIds:[…], assumptions:[…] }` | — |
-| `platformClaims[]` | 平台声明 | expected 与公开平台材料逐字相同 | `[{ id:"claim-01", source:"runtimeCapabilities", path:"/tools/pdfRender", expected:true, … }]` |
+| `platformClaims[]` | 平台声明 | expected 与公开平台材料逐字相同 | `[{ id:"claim-01", source:"runtimeCapabilities", path:"/admission/taskEnvelopeBytes", expected:131072, … }]` |
 
 ### 2.4 整合（integration）
 
@@ -285,6 +289,10 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 > 宿主绑定完整候选、正式需求、证据和平台快照。主评审及分组评审收到任务、当前进度和只读资料目录 `materialFiles`，用 `read_architecture_file` 按文件名和路径读取所需原文。报告可用 `{file:"candidate.json",path:"/components"}` 指明依据。宿主校验位置与版本后，在 `architecture.json` 保存评审结果和尝试记录。[评审输入](../src/architecture/architecture-model-context.mts) · [资料文件](../src/architecture/architecture-material-files.mts)
 
+新任务先检查是否适合启用[分组评分](../src/architecture/architecture-review-dispatch.mts)。仅对无代码、无连接或外部操作、无持久状态、只依赖对话、没有未知项、历史问题或程序阻塞的轻量候选考虑 JEV。还须核对原需求和后移义务。其他候选沿用独立主审，材料量达到原有分组条件时先分组。已有未完成的评分按原记录恢复，不能通过关闭配置重置。
+
+各组按一个可独立修复的场景给出事实、差异、原文位置和最低修复目标。分组原稿都通过时无需评分请求。有负评时只允许单条、可追溯到原要求和候选具体位置的设计异议进入现有评分。主题仅限最简性或验证设计。当前要求只有一个组件的 `purpose` 或 `necessity` 位置，分别引用该位置与一条原始需求。组件必须在这条需求的 `coverage` 中，且有对应验收。涉及平台事实、范围、历史关闭、验收不足、多个阻塞、算术事实、关联材料缺失或超出单题容量的负评交独立主审。主审接收已有分项。修订时不会因后来启用 JEV 而给原先未经评分的负评补做评分。
+
 子组按 `assignment.ids` 提交自己负责的结果行。若某组对同一主题同时提交通过和阻塞意见，程序退回该组。当其他组的 `issues[].checkId` 指向主责组已通过的主题且 `blocking:true` 时，分派汇总将副本中对应的 `checks[].passed` 置为 `false`，`evidence` 列出来源组。逐组 JEV 从 `groups[*].parts` 的原稿取意见。主责组原判通过时，相关阻塞全部撤销则该项通过，保留任一条则未通过。[分组评审](../src/architecture/architecture-review-dispatch.mts) · [JEV 判定](../src/architecture/architecture-review-judgment.mts)
 
 分组评审按 `sourceFingerprint`、`candidateHash` 和当前蓝图的 `pipelineId` 续接。新蓝图生成相同候选时，按本轮配置分派评审。旧分组结果和 JEV 判定留在原版本。[同候选跨蓝图回归](../test/architecture/architecture-design-integration.test.mts)
@@ -295,19 +303,25 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 `modelBudget` 保存 `policy:"task_rejections"`、`limit:null` 和累计请求数 `used`。正式报告退回和读取参数纠正分别记录，恢复时沿用原分项与会话。[评审提交](../ARCHITECTURE.md#范围复核与评审报告的提交) · [读取参数纠正](../ARCHITECTURE.md#读取参数纠正)
 
-架构 JEV v5 的 `state.materials` 提供本条引用的来源、路径和原值，并补充相关组件、步骤、失败响应与验收。已提供正文的验收从 `acceptanceIndex` 去重，确认引文和待验证义务按需附带。两层的 `previousPolicy` 保存升级来源，已用请求次数和格式失败计数继续累计。
+架构 JEV v5 的 `state.materials` 提供本条引用的来源、路径和原值，并补充相关组件、步骤、失败响应与验收。已提供正文的验收从 `acceptanceIndex` 去重，确认引文和待验证义务按需附带。两层的 `previousPolicy` 保存升级来源，已用请求次数和格式失败计数继续累计。现有架构组内判断保留必要分至少 75 且过严分低于 50 才打回的规则。[事实关系和阶段责任两道分类题](../src/architecture/architecture-review-choice.mts)仅用于带独立标注的离线对照，不发送线上请求，也不能改变交付。
 
 ### 独立范围复核与局部修订
 
-范围复核将 `contextHash,verdict,checks,restrictions` 提交给架构控制器。启用 JEV 或已有本次裁决检查点时，控制器逐条处理非 `preserved` 报告中的限制。
+范围复核将 `contextHash,verdict,checks,restrictions` 提交给架构控制器。新任务无论是否配置 JEV，均保留独立范围原判。`preserved` 才能通过范围检查，仍须程序校验。`narrowed` 的负向检查与限制逐条对应，符合条件时可以沿原依据修订。`unproven` 保留未证项目，不自动分派设计缺陷。手动继续时可按限制位置由原模块补证，不因补证本身新增设计退回。变更候选后仍须完整独立复核。
+
+历史记录即使已保存为通过，只要原范围判为 `unproven`，也不能据此再次交付。构建复用、局部改格式、写入新定义、标记就绪、研发接收和激活均执行[同一检查](../src/architecture/architecture-storage-boundary.mts)。原活动版本和原始证据保留。[历史交付回归](../test/architecture/architecture-deferred-verification.test.mts)
+
+如果旧版只撤销部分限制，主评审保存的可能是当时的有效子集。恢复时先重算原回执，只接受与原报告或合法子集精确匹配的检查点。`source.evidenceHash` 继续绑定当时保存的报告，`unproven` 的补证材料交回未经删减的原检查与限制。不会重发已结算的题。[历史续判回归](../test/architecture/architecture-fidelity-revision.test.mts)
+
+下表仅适用于已有 `fidelityJudgmentCheckpoint` 的历史续判。
 
 | 交接 | 字段与用途 |
 | --- | --- |
 | 控制器 → 范围 JEV | `requirement` 和与其关联的 `confirmedRequirementContext,deferredVerifications`。另有 `materials[{source,path,value}]` 中的候选引用原值、`design` 顶层选择、`platformBoundaries` 和单条 `objection`。 |
 | JEV → 控制器 | `necessity` 和 `strictness` 的有效评分转换为百分制，产生 `revise` 或 `pass`。[评分门槛](../ARCHITECTURE.md#jev-评分规则) · [单题容量](../ARCHITECTURE.md#模型输出等待与重试) |
-| 控制器 → 修订或交付 | 可选的 `fidelityJudgmentCheckpoint` v1 保存 `bindingHash,original,receipts,effective,hash`。回执按限制原序保存材料摘要、模型、每次请求计数、各响应及对应尝试序号、`transportFailures` 中的传输失败、格式失败数与评分。全部撤销时 `requirementFidelity.verdict=preserved`。有保留项时，仅生效限制的 `candidatePath` 进入修订。 |
+| 控制器 → 修订或交付 | 可选的 `fidelityJudgmentCheckpoint` v1 保存 `bindingHash,original,receipts,effective,hash`。回执按限制原序保存材料摘要、模型、每次请求计数、各响应及对应尝试序号、`transportFailures` 中的传输失败、格式失败数与评分。旧 `narrowed` 报告全部撤销并再校验后才可变为 `preserved`。旧 `unproven` 回执按原公式核验，交付仍以原未证报告为准，不将未涉及的要求一并转正。 |
 
-`needs_changes` 提供评审修订授权，`scope_not_preserved` 携带生效的范围限制。控制器用这些回执建立下一版，轮次与停止条件见[修订路径](../ARCHITECTURE.md#45-修订路径)。
+`needs_changes` 提供评审修订授权，`scope_not_preserved` 可能表示已证实缩水或证据不足，须核对 `requirementFidelity.verdict` 与对应原文。控制器用这些回执建立下一版，轮次与停止条件见[修订路径](../ARCHITECTURE.md#45-修订路径)。
 
 ### JEV 请求失败的交接
 
@@ -318,7 +332,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 节点 | 请求失败原因 | 待判位置 |
 | --- | --- | --- |
 | 架构分组评审 | `review_judgment_request`，分组外层通过 `causeReason` 保留 | `groupId`、`objection` |
-| 架构范围裁决 | `fidelity_judgment_request` | `index`，从 0 起算的限制条目 |
+| 历史架构范围裁决续判 | `fidelity_judgment_request` | `index`，从 0 起算的限制条目 |
 | 研发评审 | `review_judgment_request` | `groupId`、`issueId` |
 
 ### JEV 中文材料预检校准
@@ -346,8 +360,10 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `reviewEvidenceIndex.candidateSections` | 名称到 `{source,pointer}` 的目录 | 主评审和分组评审可直接选择设计稿中存在的项目 | `"能力清单": {"source":"candidate","pointer":"/capabilities"}` |
 | `requirements[]` | `{id,text}` | 正式需求清单 | `[{ id:"req-001", … }]` |
 | `evidence[]` | `EvidenceItem` | 证据目录（decisions 引用） | `[{ id:"ev-01", … }]` |
-| `platformSnapshot` | 平台快照 v4 | 能力目录与适配器指南 | `platformHash:"9f86d081…0a08"` |
+| `platformSnapshot` | 控制器冻结的平台快照 v4 | 主审与子组共享其适用说明，分组不接收完整草稿。引用使用实际可读的运行契约和验收指南 | `platformHash:"9f86d081…0a08"` |
 | `acceptanceAdapterGuide` | 指南 | 九类适配器能力边界 | — |
+
+设计声明和 `check_platform_contract` 仅支持 `runtimeCapabilities`、`acceptanceAdapterGuide`，工具以实际装配为准。评审问题的 `factClaims` 支持 `runtimeCapabilities`、`contextManifest`，平台类问题须有前者的真实依据。不得用不存在的 `platformSnapshot` 引用，或由方法表的缺项推断平台不支持。
 
 证据工具的 `source="candidate"` 对应评审消息里的 `design`。选择这份来源后，`pointer` 可填目录中的名称或相对路径。只多写一次 `/design`、候选没有同名字段且目标存在时，工具读取目标原文，用实际路径签发引用回执。
 
@@ -567,7 +583,7 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 
 计划评审核对稳定选择器、动作和任务说明能覆盖核心路径。边缘按钮和主观样式偏好不作为打回依据。任务及整合评审按冻结检查核对 DOM、桥接和动作；Node 报告的 `browserVerified:false` 属于正常阶段交接。
 
-规划和编码使用独立会话。评审检查冻结的计划、任务或整体交付，按本组职责提交完整报告。配置 JEV 时，新托管页面的逐项评分使用 `development-group-jev-v7`，按当前阶段和冻结的页面声明判断。其余沿用 v6，已有判定按原材料核验，采用[架构与研发共用的 JEV 评分门槛](../ARCHITECTURE.md#jev-评分规则)。实际探针反证所称输出时，依据为 `contradicted`，必要分归零。控制器汇总生效报告，正式测试、环境、隔离、权限和存储校验仍独立决定能否交付。没有 JEV 配置时使用普通评审，已开始的判定保留原停点。
+规划和编码使用独立会话。评审检查冻结的计划、任务或整体交付，按本组职责提交完整报告。研发新评分使用 `development-group-jev-v9`，按阶段和冻结的页面声明判断。已有判定按原材料核验，采用[研发 JEV 评分规则](../ARCHITECTURE.md#jev-评分规则)。实际探针反证所称输出时，依据为 `contradicted`，必要分归零。控制器汇总生效报告，正式测试、环境、隔离、权限和存储校验仍独立决定能否交付。没有 JEV 配置时使用普通评审，已开始的判定保留原停点。
 
 代码评审可对声明动作或旧文本入口调用 `probe_action`。输入最多 16 KiB UTF-8，回传最多 4 KiB 输出。分组各有 3 次，单组有 6 次，同组同快照的相同动作与输入复用回执。控制器仅通过隔离验证器运行，使用空替身、全新临时范围和 8 秒执行期限。受管服务核验已准备的本地验证工件，缺件即报告未执行。探针既不追加正式用例，也不产生验收台账项。
 
@@ -692,6 +708,8 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 交付包由[激活节点](#激活与版本回退)消费。研发完成、活动版本切换及真实业务调用分别记录。
 
 ### 研发会话与上下文
+
+规划、开发、评审与修复接收同版交付选择和平台说明。执行配置由已批准的架构决定。规划、页面资源责任方和整合等需要页面契约的任务另外获取相应细节，后台任务按分工读取。共用说明不授予其他节点的工具或文件权限。
 
 NEUMA 的[会话循环](../src/runtime/execution-runtime.mts)负责单个角色的模型请求、工具往返、重试和上下文压缩。每轮按本次可用工具清单发出声明并校验执行权限。工具未开放、派发时调用编号重复或参数不合格时，该调用不执行。输出因 `length` 截断、流中出现无效 UTF-8、Chat Completions 分片归属冲突或 Responses 同轮工具的 `call_id` 重复时，整批工具都不执行。参数拼接、累计片段去重和诊断使用相同的分片归属规则。[协议要求](connections-guide.md#工作台模型连接)
 
@@ -890,7 +908,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 ## 七、节点 6：运行交付（`src/applications/`、`src/services/`）
 
-用户打开已交付页面后，`runtime/conversation` 观察实际对话与当前选择是否一致，以及滑块等控件的操作手感。
+私聊在当轮消息中更新联网政策，复用会话也要重新判断。群成员分别核对本轮业务权限和联网许可。禁网不妨碍获准的本地处理。用户打开已交付页面后，`runtime/conversation` 观察实际对话与当前选择是否一致，以及滑块等控件的操作手感。
 
 > 收：任务请求 `ApplicationTaskInput` → 出：`ApplicationTask`（result + artifacts）。符合上述无代码轻量条件的助手直接生成工作指令，随后进入工作对话。
 
@@ -952,8 +970,8 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 | 2.2 模块（最多同时 3 个） | assignment + blueprint + dependencyInterfaces + requirements | `ArchitectureModule` | →checkpoint.modules[] |
 | 2.3 程序组装 | blueprint + modules | 基底候选及冲突清单 | 交整合节点，以 baseHash 绑定 |
 | 2.4 整合 | baseCandidate + baseHash + conflicts + policy | 单处或批量补丁，通过校验后形成候选 | →checkpoint.integration |
-| 3 独立评审 | CandidateDraft + requirements + evidence + 平台 | `ArchitectureReview`，当前已完成分组判定可供同一候选修订 | →review/attempts，配置 JEV 时另存 reviewJudgmentCheckpoint |
-| 3 范围复核 | 同候选的主评审、原需求、平台与范围报告 | 生效范围结论，具体阻塞位置交局部修订 | →requirementFidelity，可选 fidelityJudgmentCheckpoint |
+| 3 独立评审 | CandidateDraft + requirements + evidence + 平台 | `ArchitectureReview`，当前已完成分组判定可供同一候选修订 | →review/attempts，进入组内判定时另存 reviewJudgmentCheckpoint |
+| 3 范围复核 | 同候选的主评审、原需求、平台与范围报告 | 保持、缩水或未证。仅明确缩水可自动修订 | →requirementFidelity，历史续判保留 fidelityJudgmentCheckpoint |
 | 4.1 intake | PassedDevelopmentArchitecture | running/intake 记录 + 工作区 | development/records/ |
 | 4.2 planning | 冻结架构、需求、托管页面桥契约（有页面时），分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.2 规划分组修复 | 评审问题、本组授权路径、基底摘要 | 原位替换或数组末尾追加，合并后校验计划 | 研发记录的 `repairBatches` |

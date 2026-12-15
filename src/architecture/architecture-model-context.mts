@@ -1,4 +1,4 @@
-import { HOSTED_PAGE_GUIDE, renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
+import { ARCHITECTURE_ROUTING_RULE, HOSTED_PAGE_GUIDE, platformTaskBrief, renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ContextEvent } from "../runtime/execution-port.mjs";
 import { objectFields, isArray } from "../runtime/type-boundary.mjs";
@@ -6,7 +6,7 @@ function array(value: unknown): unknown[] { if (!isArray(value)) throw new TypeE
 import { modelContextPacket, MODEL_CONTEXT_INSTRUCTIONS } from "../runtime/model-context.mjs";
 import { ARCHITECTURE_ID_READ_RULE } from "./architecture-material-path.mjs";
 import { PAGE_ASSISTANT_RULE } from "./architecture-stage-semantics.mjs";
-import { ARCHITECTURE_DESIGN_SCOPE, ARCHITECTURE_REVIEW_SCOPE, BLUEPRINT_ASSIGNMENT_RULE, CAPABILITY_VERIFICATION_RULE, INTEGRATION_ACCEPTANCE_RULE, REVIEW_EVIDENCE_READ_RULE, REVIEW_FACT_CLAIM_RULE, REVIEW_FORMAT_RULE, REVIEW_SCOPE_LOCATION_RULE } from "./architecture-prompts.mjs";
+import { ARCHITECTURE_DESIGN_SCOPE, ARCHITECTURE_REVIEW_SCOPE, BLUEPRINT_ASSIGNMENT_RULE, CAPABILITY_VERIFICATION_RULE, DEPENDENCY_RULE, INTEGRATION_ACCEPTANCE_RULE, REVIEW_EVIDENCE_READ_RULE, REVIEW_FACT_CLAIM_RULE, REVIEW_FORMAT_RULE, REVIEW_SCOPE_LOCATION_RULE } from "./architecture-prompts.mjs";
 import { architectureAdapterRulePaths } from "./architecture-review-evidence.mjs";
 import type { ArchitectureMaterialFile } from "./architecture-material-files.mjs";
 import { MODULE_OBLIGATION_RULE } from "./architecture-module-obligations.mjs";
@@ -208,20 +208,21 @@ export function projectVerificationMessages(messages: ContextEvent["messages"], 
   });
 }
 
-export function architectureNodePrompt({ role, pipelineStage, submitName, blueprintProtocol, platformVersion, hostedPage = true, flatHandoffs = false }: { role: string; pipelineStage?: string | undefined; submitName: string; blueprintProtocol?: unknown; platformVersion?: unknown; hostedPage?: boolean; flatHandoffs?: boolean }) {
+export function architectureNodePrompt({ role, pipelineStage, submitName, blueprintProtocol, platformVersion, platformSnapshot, interaction, hostedPage = objectFields(interaction).page === true, flatHandoffs = false }: { role: string; pipelineStage?: string | undefined; submitName: string; blueprintProtocol?: unknown; platformVersion?: unknown; platformSnapshot?: unknown; interaction?: unknown; hostedPage?: boolean; flatHandoffs?: boolean }) {
   const textHandoffs = blueprintProtocol === "module-handoff-v3";
-  const task = pipelineStage === "review_slice" ? "你是独立评审小组，只核对assignment指定的检查、验收范围或历史问题；提交工具只显示本组结果、issues和summary，完整填写本组编号。你有本组通过权，只把有依据、影响已确认需求且当前必须修改的问题设为阻塞；个人偏好、等价可行方案及已有安排的后续验证不阻塞。每条意见只写一个可独立处理的问题。interfaces只负责跨组业务输入输出与职责的一致性，跨组疑点仍须具体依据。本组打回意见交给JEV后只产生打回设计修改或通过，不增加补查暂停环节。核对原文和反证，不修改设计，不代表其他组通过。"
-    : pipelineStage === "blueprint" ? "按本轮工具的模块数量与每模块需求条数上限，设计全局蓝图及模块职责、依赖和需求分工；不提前展开各模块实现。"
-    : pipelineStage === "module" && textHandoffs ? "按assignment.handoffText设计本模块，遵守蓝图的全局选择和需求分工。只补充必要的业务组件和主要流程步骤；本地引用用字符串，跨模块引用用{moduleId,id}且必须来自dependencyInterfaces。"
+  const task = pipelineStage === "review_slice" ? "你是独立评审小组，只核对assignment指定的检查、验收范围或历史问题；提交工具只显示本组结果、issues和summary，完整填写本组编号。你有本组通过权，只把有依据、影响已确认需求且当前必须修改的问题设为阻塞；个人偏好、等价可行方案及已有安排的后续验证不阻塞。每条意见只写一个可独立处理的问题。interfaces只负责跨组业务输入输出与职责的一致性，跨组疑点仍须具体依据。保留未解决的真实问题和已安排的验证义务，由控制器核验后汇总。核对原文和反证，不修改设计，不代表其他组通过。"
+    : pipelineStage === "blueprint" ? "按本轮工具的模块数量与每模块需求条数上限，先走通正常与关键失败场景，再设计全局蓝图及模块职责、依赖和需求分工。只把有独立目标和明确交付的职责拆开，共享同一状态且反复相互依赖的步骤宜合并。不提前展开各模块实现。"
+    : pipelineStage === "module" && textHandoffs ? "按assignment.handoffText设计本模块，遵守蓝图的全局选择和需求分工。交接时写清下游能依赖的结果、失败状态和未证前提。只补充必要的业务组件和主要流程步骤；本地引用用字符串，跨模块引用用{moduleId,id}且必须来自dependencyInterfaces。"
     : pipelineStage === "module" ? "仅设计assignment负责的模块，遵守blueprint中的全局选择和接口。module-boundaries-v2协议允许按需要补充业务组件和主要流程步骤；本地引用用字符串，跨模块引用用{moduleId,id}且必须来自dependencyInterfaces。frozen-ids-v1历史协议沿用原蓝图编号。"
-      : pipelineStage === "integration" ? "核对已组装方案的接口和conflicts，只按integrationPolicy提交baseHash及必要updates，保留冻结组件和步骤。"
-        : pipelineStage === "review_revision" ? "依据当前阻断核实并修订baseCandidate，单项提交baseHash、path和value，多项提交updates；遵守allowedRoots，保留有效内容和编号。"
+      : pipelineStage === "integration" ? "用同一业务输入核对已组装方案的接口和conflicts，检查上游条件、下游承诺、验证责任和失败处理能否衔接。只按integrationPolicy提交baseHash及必要updates，保留冻结组件和步骤。"
+        : pipelineStage === "review_revision" ? "先核实原意见和反证，旧建议不能改写平台能力。按最小业务修复目标修订baseCandidate，单项提交baseHash、path和value，多项提交updates；遵守allowedRoots，保留有效内容和编号。"
           : role === "reviewer" ? "独立评审当前design的需求覆盖、可行性、最简性、接口、失败处理、验收与范围。不修改候选；完整检查后提交真实结论。"
             : role === "specialist" ? "仅回答assignment中的局部设计问题，说明接口、取舍、证据和未知，不递归委派。"
               : "依据已确认需求设计最简且充分的完整方案；修订时只改相关内容，保留有效设计与编号。";
+  const brief = platformTaskBrief(platformSnapshot, interaction);
   return `你是NEUMA的${role}。${task}
 ${role === "reviewer" || pipelineStage === "review_slice" ? ARCHITECTURE_REVIEW_SCOPE : ARCHITECTURE_DESIGN_SCOPE}
-${platformVersion === 4 ? renderPlatformBoundaries(hostedPage ? { page: HOSTED_PAGE_GUIDE } : {}) + "\n" : ""}${MODEL_CONTEXT_INSTRUCTIONS}
+${brief ? brief + "\n" : ""}${platformVersion === 4 ? ARCHITECTURE_ROUTING_RULE + "\n" + renderPlatformBoundaries(hostedPage ? { page: HOSTED_PAGE_GUIDE } : {}) + "\n" : ""}${MODEL_CONTEXT_INSTRUCTIONS}
 ${hostedPage ? "架构约定页面、动作和助手各自的职责，以及解释当前视图或通过动作更新页面的路径。具体选择器和浏览器用例由研发规划冻结，宿主负责上线前执行。" : ""}
 ${role !== "reviewer" && pipelineStage !== "review_slice" ? ARCHITECTURE_ID_READ_RULE : ""}
 按实际公开工具schema提交${submitName}；不要复制schema或编造字段。modelBudget记录请求用量，policy为task_rejections时依同一任务正式退回次数停止，提交后停止。roleGuide保留本角色详细规程，遇到具体协议疑问再读取。
@@ -242,9 +243,9 @@ ${pipelineStage === "module" && !flatHandoffs ? "requirementScope明确本模块
 ${pipelineStage === "module" ? MODULE_OBLIGATION_RULE : ""}
 ${role === "reviewer" || pipelineStage === "review_slice" ? REVIEW_EVIDENCE_READ_RULE + "\n" + REVIEW_SCOPE_LOCATION_RULE + "\n" + REVIEW_FACT_CLAIM_RULE + "\n" + REVIEW_FORMAT_RULE : ""}
 ${pipelineStage ? "repairPreparation.ready=true时必要平台事实已完整内联，可直接核对；只有modelBudget.limit为数字的旧额度模式，最后一次请求才仅用于正式提交；task_rejections模式允许继续读取，正式退回单独计数。" : ""}
-已确认需求、用户选择、原验证阶段和全部验收义务不能缩水。技术问题由系统核实；只有需求本身仍不清楚且改变业务承诺才允许返需。历史评语和拒稿均可有误，须用当前原文核对，不能当作新需求或通过证据。需求操作清单为空不等于禁止必要专属代码。平台可用、环境准备、业务实现及实际验收分别判断，不伪造测量或通过。
+已确认需求、用户选择、原验证阶段和全部验收义务不能缩水。历史评语和拒稿均可有误，须用当前原文核对，不能当作新需求或通过证据。需求操作清单为空不等于禁止必要专属代码。平台可用、环境准备、业务实现及实际验收分别判断，不伪造测量或通过。
 ${pipelineStage === "integration" ? INTEGRATION_ACCEPTANCE_RULE : "正式重查可修正技术验收与证据分工；完整保留已确认业务范围、边界、结果、验证义务及明确选择，重新程序检查和独立评审，不以纠错缩水。"}
-${CAPABILITY_VERIFICATION_RULE}
-适配器只证明自己的范围：action真实执行生成动作，冻结模拟回执不证明真实宿主；page-resources仅适用于实际托管页面，在隔离Node执行资源与共享纯逻辑检查，不证明浏览器DOM、布局或视觉；host-business真实重跑冻结业务用例。对无法证明的跨范围承诺明确拆分并保留全部义务。
+${brief ? DEPENDENCY_RULE : CAPABILITY_VERIFICATION_RULE}
+适配器只证明自己的范围：action真实执行生成动作，冻结模拟回执不证明真实宿主；page-resources仅适用于实际托管页面，在隔离Node执行资源与共享纯逻辑检查，不证明浏览器DOM、布局或视觉；host-business真实重跑冻结业务用例。host-browser 由激活宿主自动执行，不填写为候选 adapterId。对无法证明的跨范围承诺明确拆分并保留全部义务。
 ${role === "reviewer" ? "逐项核对所有验收及priorFindings，不照抄旧结论。reviewParts是状态与本批编号，完整已保存分项可按需读取；续轮只提交新增或修正行。恢复稿按materialFiles或contextIndex读取；不得把被拒内容当作接受结果。引用提交materialFiles中的file/path位置；验收规则路径在reviewEvidenceIndex.adapterRules，来源manifest只说明冻结存储，未内联原文需先读取。关闭历史问题须逐条提供当前相关候选依据。" : "正式需求编号使用requirements中的id；证据编号从evidenceCatalog选择，具体论据须读取原文。能力与容量存疑时按具体路径读取runtimeCapabilities或验收指南，不能凭记忆猜测。"}`;
 }

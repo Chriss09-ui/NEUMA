@@ -12,6 +12,9 @@ import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { runJourney } from "./cli.mjs";
 import { startJourneyModel } from "./model.mjs";
 import { dashboardScenario } from "./scenario.mjs";
+import { dashboardApplicationDraft } from "../helpers/dashboard-application-fixture.mjs";
+import { createPlatformSnapshot } from "../../src/architecture/platform-contract.mjs";
+import { HOSTED_PAGE_GUIDE, HOSTED_PAGE_ROUTE, HOSTED_PAGE_VERIFICATION, platformTaskBrief } from "../../src/runtime/platform-boundaries.mjs";
 
 test("录制真桌面后关闭上游，用场景引用在另一数据目录回放；标准样本分别放行和拦截", { timeout: 300_000 }, async t => {
   if (!await testBrowser(t)) return;
@@ -19,7 +22,8 @@ test("录制真桌面后关闭上游，用场景引用在另一数据目录回�
   const recordTemp = join(root, "separate-recording-temp"), scenario = join(root, "live.json"), sample = join(root, "roundtrip.json");
   await mkdir(recordTemp);
   await writeFile(scenario, JSON.stringify({ ...dashboardScenario, mode: "live" }));
-  const upstream = await startJourneyModel(dashboardScenario);
+  const prompts: { system: string; names: readonly string[] }[] = [];
+  const upstream = await startJourneyModel(dashboardScenario, (system, names) => prompts.push({ system, names }));
   try {
     await promisify(execFile)(process.execPath, [fileURLToPath(new URL("./cli.mjs", import.meta.url)), "--live", "--scenario", scenario,
       "--record-sample", sample, "--out", join(root, "record")], { timeout: 100_000, env: { ...process.env, TMPDIR: recordTemp, TEMP: recordTemp, TMP: recordTemp,
@@ -27,6 +31,23 @@ test("录制真桌面后关闭上游，用场景引用在另一数据目录回�
       TYPESAFE_API_KEY: "", NEUMA_LLM_PROVIDER: "", OPENAI_API_KEY: "", NEUMA_LLM_AUTH_TYPE: "", NEUMA_LLM_MODEL_PROFILE: "" } });
     assert.ok(upstream.requests.length > 0);
   } finally { await upstream.close(); }
+  const common = platformTaskBrief(createPlatformSnapshot(), dashboardApplicationDraft().interaction);
+  const preflight = prompts.find(row => row.system.includes("需求实现审查者"));
+  assert.ok(preflight);
+  assert.ok(preflight.system.includes(HOSTED_PAGE_ROUTE));
+  assert.ok(preflight.system.includes(HOSTED_PAGE_VERIFICATION));
+  for (const tool of ["submit_architecture_blueprint", "submit_architecture_module", "submit_architecture_integration",
+    "submit_architecture_review", "submit_requirement_fidelity", "submit_development_plan", "submit_development_work", "submit_development_review"]) {
+    const requests = prompts.filter(row => row.names.includes(tool));
+    assert.ok(requests.length, tool);
+    for (const { system } of requests) {
+      assert.equal(system.split(common).length, 2, tool + " 应逐字带同一份交付选择与能力边界");
+      assert.equal(system.split(HOSTED_PAGE_ROUTE).length, 2, tool);
+      assert.doesNotMatch(system, /托管页面(?:必须|只能)使用 node-action|交互留给 runtime\/conversation/);
+      if (tool === "submit_requirement_fidelity") assert.ok(system.includes(HOSTED_PAGE_VERIFICATION));
+      else if (tool !== "submit_development_work" && tool !== "submit_development_review") assert.ok(system.includes(HOSTED_PAGE_GUIDE), tool);
+    }
+  }
   await assert.rejects(fetch(upstream.config.chatUrl));
   const recorded = JSON.parse(await readFile(join(root, "record/journey-report.json"), "utf8"));
   assert.equal(recorded.observed.cassette.upstreamRequests, upstream.requests.length);

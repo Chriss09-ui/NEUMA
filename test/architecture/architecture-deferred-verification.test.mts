@@ -13,6 +13,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliDecompressSync } from "node:zlib";
+import { repairHash } from "../../src/runtime/repair-scheduler.mjs";
+import { checkedPassedArchitecture } from "../../src/architecture/architecture-storage-boundary.mjs";
 import { ArchitectureDesigner, architectureVerificationContext } from "../../src/architecture/architecture.mjs";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { AgentStorage } from "../../src/agents/agent-storage.mjs";
@@ -227,10 +229,23 @@ test("旧版轻量交付在构建入口按冻结义务和验收决定是否从�
   // Keep the original bindings, completed stages and review receipts together for the historical reader.
   const archive = await readFile(new URL("../fixtures/published-light-delivery.json.br", import.meta.url));
   const examples = objectFields(JSON.parse(brotliDecompressSync(archive).toString("utf8")));
-  for (const scenario of ["deferred", "adapter", "conversation"]) await t.test(scenario, async child => {
+  for (const scenario of ["deferred", "adapter", "conversation", "unproven"]) await t.test(scenario, async child => {
     const root = await mkdtemp(join(tmpdir(), "neuma-published-light-")), storage = new AgentStorage({ dataDir: root });
     child.after(() => rm(root, { recursive: true, force: true }));
-    const files = objectFields(examples[scenario]);
+    const files = objectFields(structuredClone(examples[scenario === "unproven" ? "conversation" : scenario]));
+    if (scenario === "unproven") {
+      // A synthetic stored v1 result at the delivery boundary. The original published fixture remains untouched.
+      const published = recordArray(objectFields(files["architecture.json"]).records)[0]!;
+      const original = structuredClone(objectFields(published.requirementFidelity));
+      original.verdict = "unproven";
+      const checks = recordArray(original.checks);
+      checks[0]!.deliveryPreserved = false;
+      checks[1]!.newUnconfirmedRestriction = true;
+      original.restrictions = [{ requirementId: checks[1]!.requirementId, candidatePath: "/instructions",
+        source: "requirements", path: "/1/text", reason: "未确认的限制" }];
+      const legacy = { version: 1, original, effective: published.requirementFidelity, bindingHash: "a".repeat(64), receipts: [] };
+      published.fidelityJudgmentCheckpoint = { ...legacy, hash: repairHash(legacy) };
+    }
     for (const name of ["architecture.json", "definition.json", "requirements.json"]) await storage.writeJson("agent", name, files[name]);
     const stop = new AbortController(), calls: unknown[] = [], model = sessions();
     const agents = new PrototypeAgents({ config: { llmConfigured: true }, cwd: root, dataDir: root, storage,
@@ -248,9 +263,13 @@ test("旧版轻量交付在构建入口按冻结义务和验收决定是否从�
       assert.ok(active);
       const old = active.architecture, input = { id: old.agentId, name: old.name, draft: old.draft };
       assert.equal(old.status, "passed"); assert.equal(old.delivery, "ready");
+      if (scenario === "unproven") {
+        assert.throws(() => checkedPassedArchitecture(old), /范围.*未证/);
+        await assert.rejects(agents.architecture.markReady(old), /范围.*未证/);
+      }
       assert.equal(old.design?.profile, "light"); assert.ok(old.designProgressCheckpoint?.pipelineId);
       assert.equal(recordArray(objectFields(old.deferredVerifications).issues ?? []).some(row => row.stage === "development"), scenario === "deferred");
-      assert.equal(old.design.acceptance.some(row => row.verification?.adapterId === "action"), scenario !== "conversation");
+      assert.equal(old.design.acceptance.some(row => row.verification?.adapterId === "action"), ["deferred", "adapter"].includes(scenario));
       if (scenario === "conversation") {
         const reused = await agents.build(input);
         assert.deepEqual(reused.agent?.architectureRef, { version: old.version, candidateHash: old.candidateHash });

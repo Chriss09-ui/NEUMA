@@ -20,13 +20,20 @@ import { designSubmissionCounts, readDesignSubmissionPolicy } from "../../src/ar
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { createPlatformSnapshot, validatePlatformMetadata } from "../../src/architecture/platform-contract.mjs";
 import { networkAllowed } from "../../src/runtime/web-capabilities.mjs";
+import { HOSTED_PAGE_GUIDE, HOSTED_PAGE_ROUTE, PLATFORM_BOUNDARIES, platformTaskBrief } from "../../src/runtime/platform-boundaries.mjs";
+import { scopeAllowsNewDelivery } from "../../src/architecture/architecture-storage-boundary.mjs";
 import { authorizeConfirmedRequirement, evaluateConsultation, issueConfirmation, newConsultation } from "../../src/requirements/consultation.mjs";
 import { sufficientPreflight } from "../helpers/consultation.mjs";
 import { readReviewTaskCheckpoint } from "../../src/runtime/repair-scheduler.mjs";
 import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
-import { designHash, requirementItems } from "../../src/architecture/architecture-contract.mjs";
+import { DESIGN_PROMPT } from "../../src/architecture/architecture-prompts.mjs";
+import { designHash, requirementItems, validateDesign } from "../../src/architecture/architecture-contract.mjs";
 import { tryInstructionRevision } from "../../src/architecture/architecture-instruction-revision.mjs";
 import { createReviewProgressCheckpoint } from "../../src/architecture/architecture-review-progress.mjs";
+import { readMainReviewCheckpoint } from "../../src/architecture/architecture-main-review-checkpoint.mjs";
+import { architectureReviewEvidenceContext } from "../../src/architecture/architecture-review-evidence.mjs";
+import { judgeArchitectureFidelity } from "../../src/architecture/architecture-fidelity-judgment.mjs";
+import type { FidelityReport } from "../../src/contracts/architecture.mjs";
 import { createArchitectureReviewRetry, createArchitectureReviewTestRetry } from "../../src/architecture/architecture-review-revision.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import { architectureStageSubmission } from "../helpers/architecture-stages.mjs";
@@ -65,9 +72,9 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
   acceptanceCount = 0, failReviewSlice = false, malformedReviewSlice = false, autoCorrectSlice = false, mixedFormatSlice = false,
   readReviewPages = false, rejectSlice = false, reviewSliceJson = false, legacyModuleContext = false, compactHandoffs = false, malformedCoverage = false,
   interruptIntegration = false, truncateBlueprint = false, encodedIntegrationValue = false, mixedScopeReferences = false,
-  scopeRejections = 0, scopeVariants = Infinity } = {}) {
+  scopeRejections = 0, scopeVariants = Infinity, scopeUnproven = false, concreteGroupIssue = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-design-native-")), requests: { kind: string; body: FixtureChatRequest }[] = [], errors: ((unknown))[] = [], sessions: ({ "session": (RuntimeSession); "options": (ExecutionOptions); })[] = [], researchCalls: ((unknown))[] = [];
-  const state = { sampleDropsEvidence: false, invalidSample: false, scopeReports: 0, failModule, rejectReview, researchBeforeBlueprint, rejectModuleCalls, formatModuleCalls, rejectIntegrationCalls, failRevisionCalls, failRevisedReview,
+  const state = { directCandidate: null as CandidateDraft | null, sampleDropsEvidence: false, invalidSample: false, scopeReports: 0, failModule, rejectReview, researchBeforeBlueprint, rejectModuleCalls, formatModuleCalls, rejectIntegrationCalls, failRevisionCalls, failRevisedReview,
     programBlocker, researchIssued: false, consultationIssued: false, reviewRejected: false, malformedSliceSubmitted: false, malformedSliceInterrupted: false, formatSliceCalls: 0,
     blueprintDraft: null as Record<string, unknown> | null, blueprintAllocation: null as Record<string, unknown> | null, blueprintPatched: false,
     blueprintRawRejected: false, blueprintRawFeedback: "",
@@ -102,7 +109,7 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
       }
       const stage = (Object.keys(stageNames) as (keyof typeof stageNames)[]).find(key => names.includes(stageNames[key]));
       const kind = stage ?? (names.includes("submit_architecture_review_slice") ? "review_slice" : names.includes("submit_blueprint_analysis") ? "consultation" : names.includes("submit_repair_patch") ? "repair" : names.includes("submit_architecture_review_revision") ? "review_revision"
-        : names.includes("submit_requirement_fidelity") ? "fidelity" : "reviewer");
+        : names.includes("submit_requirement_fidelity") ? "fidelity" : names.includes("submit_architecture") ? "designer" : "reviewer");
       const firstSlice = kind === "review_slice" && objectFields(payloads.findLast(row => row.pipelineStage === "review_slice")?.assignment).id === "review_checks_0";
       requests.push({ kind, body });
       if (firstSlice && mixedFormatSlice) assert.ok(++state.formatSliceCalls <= 4, "首次读错不占正式提交次数，三次正式格式失败后不能再请求模型");
@@ -152,7 +159,10 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
           total_tokens: 100 + completion, ...(stage === "blueprint" ? { completion_tokens_details: { reasoning_tokens: 3800 } } : {}) } })}\n\ndata: [DONE]\n\n`);
         return;
       }
-      if (stage) {
+      if (kind === "designer") {
+        assert.ok(state.directCandidate);
+        name = "submit_architecture"; args = state.directCandidate;
+      } else if (stage) {
         const payload = payloads.find((row) => row.pipelineStage === stage && (stage === "blueprint" ? row.requirements : stage === "module" ? row.assignment : row.baseCandidate));
         assert.ok(payload, "恢复的原生历史应保留首次完整节点材料");
         if (stage === "blueprint" && consultBeforeBlueprint && !state.consultationIssued) {
@@ -162,9 +172,11 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
           state.researchIssued = true;
           name = "search_technical_sources"; args = { query: "固定技术依据，无真实检索", topics: ["sdk"] };
         } else {
-          if (stage === "blueprint") candidate = validDesign(payload.requirements!, { schemaVersion: 3, connections: [],
-            interaction: { defaultEntry: "conversation", page: false, operations: false, inputs: "已确认记录", results: "完整摘要", persistentData: "无跨任务状态" },
-            execution: { language: "none", hosting: "builtin", reason: "复用已有对话能力" },
+          const page = draft.interaction?.page === true;
+          if (stage === "blueprint") candidate = validDesign(payload.requirements!, { schemaVersion: 3, connections: [], profile: page ? "custom" : "light",
+            interaction: { defaultEntry: page ? "application" : "conversation", page, operations: page, inputs: "已确认记录", results: "完整摘要", persistentData: "无跨任务状态" },
+            execution: page ? { language: "python", hosting: "managed", reason: "按操作核对数据" }
+              : { language: "none", hosting: "builtin", reason: "复用已有对话能力" },
             selectionBasis: { capacity: "已确认记录集合", process: "逐项核对", quality: "保留原文事实", requirementIds: payload.requirements!.map((item) => item.id), assumptions: [] } });
           if (stage === "blueprint" && state.programBlocker) candidate.unknowns = [{ question: "固定尚未核实的业务效果",
             blocking: true, resolution: "保留独立程序阻断，用于检验评审恢复不能绕过未完成核实" }];
@@ -240,7 +252,10 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
           args.acceptanceScopeChecks = args.acceptanceScopeChecks.map(row => ({ ...row, adapterRulePath: `/adapters/${objectFields(row).adapterId}/proves` }));
         if (rejectReview && !state.reviewRejected && ids.includes("verification")) {
           args.checks.find(row => row.id === "verification")!.passed = false;
-          args = { ...args, issues: [{ id: "review_scope", blocking: false, kind: "context", checkId: "verification",
+          args = { ...args, issues: concreteGroupIssue ? [{ id: "review_scope", blocking: true, kind: "design", checkId: "verification",
+            description: "已确认周报的核对职责缺少逐条核对说明。", remedy: "核对该职责的业务结果。",
+            candidatePaths: ["/components/0/purpose"], references: [{ source: "candidate", path: "/components/0/purpose" },
+              { source: "requirements", path: "/0/text" }] }] : [{ id: "review_scope", blocking: false, kind: "context", checkId: "verification",
             description: "本组认为职责说明需进一步核对，交主评审裁决。", remedy: "核对并完善职责说明。",
             candidatePaths: ["/components/0/purpose"], references: [{ source: "candidate", path: "/components/0/purpose" }] }] };
         }
@@ -321,6 +336,10 @@ async function fixture(t: test.TestContext, { failModule = false, rejectReview =
         const narrowed = state.scopeReports < scopeRejections;
         if (narrowed) state.scopeReports++;
         args = fidelityResult(payload, narrowed ? "narrowed" : "preserved", { candidatePath: "/acceptance/0/expected" });
+        if (scopeUnproven && narrowed) {
+          args.verdict = "unproven";
+          args.checks[1]!.deliveryPreserved = false;
+        }
       }
       const reviewNode = ["review_slice", "reviewer", "fidelity"].includes(kind);
       if (kind === "fidelity" && autoCorrectSlice && !body.messages.some(row => row.role === "tool")) {
@@ -483,7 +502,7 @@ test("正式修改周报表格在原入口发布新指令，两份独立样例�
 });
 
 test("样例未达到新格式就回蓝图，新增能力从正式设计开始", { timeout: 30000 }, async t => {
-  for (const scenario of ["新增能力", "原验收需要运行代码", "样例不符合格式", "格式符合但缺材料时编造事实"]) await t.test(scenario, async t => {
+  for (const scenario of ["新增能力", "原验收需要运行代码", "原范围未证实", "样例不符合格式", "格式符合但缺材料时编造事实"]) await t.test(scenario, async t => {
     const addCapability = scenario === "新增能力";
     const requiresCode = scenario === "原验收需要运行代码";
     const f = await fixture(t), agents = await normalBuild(t, f);
@@ -492,13 +511,13 @@ test("样例未达到新格式就回蓝图，新增能力从正式设计开始",
     f.state.invalidSample = scenario === "样例不符合格式";
     f.state.sampleDropsEvidence = scenario === "格式符合但缺材料时编造事实";
     const next = await confirmReportChange(f, agents, addCapability);
-    if (requiresCode) {
-      // An older published light design can contain an action acceptance that new submissions reject.
+    if (requiresCode || scenario === "原范围未证实") {
       const previous = structuredClone(first.architecture!);
-      previous.design!.acceptance[0]!.verification = { stage: "development", owner: "generated-code", adapterId: "action" };
+      if (requiresCode) previous.design!.acceptance[0]!.verification = { stage: "development", owner: "generated-code", adapterId: "action" };
+      else previous.requirementFidelity!.verdict = "unproven";
       previous.review!.candidateHash = previous.candidateHash = designHash(previous.design);
       const current = { ...previous, version: previous.version + 1, draft: next.draft, sourceFingerprint: "new-format", requirements: requirementItems(next.draft) };
-      const unexpected = () => assert.fail("原验收依赖代码，不能启动局部指令修改或样例");
+      const unexpected = () => assert.fail(scenario + "，不能启动局部指令修改或样例");
       assert.equal(await tryInstructionRevision(previous, current, { requirements: current.requirements },
         { version: previous.version, candidateHash: previous.candidateHash }, unexpected, { config: f.config, cwd: f.root, dataDir: f.dataDir,
           sessionFactory: unexpected, charge: unexpected, saveSample: unexpected }), null);
@@ -700,6 +719,98 @@ test("首次读错单独反馈，正式提交换字段错误仍累计三次并�
   const requests = f.requests.length;
   await assert.rejects(f.run(), /连续三次/);
   assert.equal(f.requests.length, requests);
+});
+
+test("离线分工对照只替换派单，三种路径核对同一完整候选与原范围，直接稿不绕过阻断", { timeout: 30000 }, async t => {
+  const grouped = await fixture(t);
+  grouped.designer.config.jevApiKey = "fixture-only";
+  const local = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(input instanceof Request ? input.url : String(input)).hostname !== "127.0.0.1") return Promise.reject(new Error("离线分工对照禁止外部请求"));
+    return local(input, init);
+  });
+  const reference = await grouped.run();
+  assert.equal(reference.status, "passed");
+  assert.ok(reference.design && reference.design.schemaVersion === 3);
+  const frozen = reference.design;
+  assert.equal(nativeCheckpoint(reference.designProgressCheckpoint).modules.length, 1);
+  assert.ok(frozen.acceptance.length <= 6);
+  const main = await fixture(t), reviewed = await main.run();
+  assert.equal(reviewed.candidateHash, reference.candidateHash);
+  assert.equal(reviewed.status, "passed");
+  assert.equal(main.requests.some(row => row.kind === "review_slice"), false);
+
+  // No public switch: only this isolated model fixture can substitute a complete design for the staged proposal.
+  async function direct(rejectScope = false, blocked = false) {
+    const f = await fixture(t, { scopeRejections: Number(rejectScope) });
+    f.state.directCandidate = structuredClone(frozen);
+    if (blocked) f.state.directCandidate.unknowns = [{ question: "依赖未核实", blocking: true, resolution: "留在技术复核" }];
+    f.designer.stagedDesign = ({ record, context, platformRules, signal, onProgress }) => f.designer.role({
+      role: "designer", agentId: record.agentId, platformSource: record, payload: { ...context },
+      systemPrompt: DESIGN_PROMPT + "\n" + platformRules, submitName: "submit_architecture", parameters: context.candidateSchema,
+      validate(value) {
+        const candidate = validateDesign(value, context);
+        assert.equal(candidate.schemaVersion, 3, "对照仅适用 v3");
+        return candidate;
+      }, signal, onProgress, allowHandoff: true,
+    });
+    return f;
+  }
+  const full = await direct(), result = await full.run();
+  assert.equal(result.candidateHash, reference.candidateHash);
+  assert.equal(result.status, "passed");
+  assert.deepEqual(full.requests.map(row => row.kind), ["designer", "reviewer", "fidelity"]);
+  for (const item of [reference, reviewed, result]) {
+    assert.equal(item.review?.checks.length, 8);
+    assert.equal(item.review?.acceptanceScopeChecks?.length, frozen.acceptance.length);
+    assert.equal(item.requirementFidelity?.verdict, "preserved");
+  }
+  t.diagnostic(`单模块模拟请求数，分组 ${grouped.requests.length}，单主审 ${main.requests.length}，直接稿 ${full.requests.length}`);
+  const negative = await direct(true);
+  await assert.rejects(negative.run(), error => failureFields(error).diagnostic?.reason === "scope_not_preserved");
+  const hard = await direct(false, true);
+  const stopped = await hard.run();
+  assert.notEqual(stopped.status, "passed");
+  assert.ok(stopped.issues.some(row => row.blocking));
+});
+
+function checkBoundaryConsistency(prompt: string) {
+  assert.doesNotMatch(prompt, /托管页面(?:必须使用 node-action|只能使用内置动作)|交互留给 runtime\/conversation/u);
+  assert.doesNotMatch(prompt, /文件可自动删除|关闭页面即清除任务记录/u);
+}
+
+test("在正确段落之外另写相反的路由或旧建议，检测仍应失败", () => {
+  const common = platformTaskBrief(createPlatformSnapshot(), undefined) + PLATFORM_BOUNDARIES.storage;
+  checkBoundaryConsistency(common);
+  for (const wrong of ["托管页面只能使用内置动作", "文件可自动删除"])
+    assert.throws(() => checkBoundaryConsistency(common + "\n" + wrong), assert.AssertionError);
+});
+
+for (const page of [false, true]) test(`${page ? "受管 Python 托管页面" : "无页面任务"}各节点共享平台边界，只给有权执行的角色对应工具`, { timeout: 30000 }, async t => {
+  const f = await fixture(t, { consultBeforeBlueprint: true, acceptanceCount: 13, readReviewPages: true });
+  f.definition.draft.interaction = { defaultEntry: page ? "application" : "conversation", page, operations: page ? ["核对数据"] : [],
+    inputs: "工作记录", results: "摘要", persistentData: "无" };
+  const result = await f.run();
+  assert.equal(result.status, "passed");
+  assert.equal(result.design!.execution!.hosting, page ? "managed" : "builtin");
+  const observed = new Set<string>();
+  const common = platformTaskBrief(createPlatformSnapshot({ allowNetwork: networkAllowed(f.definition.draft) }), f.definition.draft.interaction);
+  for (const { kind, body } of f.requests) {
+    const prompt = body.messages.filter(row => row.role === "system").map(row => text(row.content)).join("\n");
+    observed.add(kind);
+    checkBoundaryConsistency(prompt);
+    assert.equal(prompt.split(common).length, 2, kind + " 按本轮选择投递同一段且不重复");
+    assert.equal(prompt.split(HOSTED_PAGE_ROUTE).length, 2, kind + " 正确保留两条托管路径及前提");
+    assert.equal(prompt.includes(PLATFORM_BOUNDARIES.storage), true, kind + " 应有文件与状态边界");
+    assert.equal(prompt.includes(HOSTED_PAGE_GUIDE), page && kind !== "fidelity", kind + " 按实际交付方式分配页面指南");
+    if (page) assert.match(prompt, /host-browser/, kind);
+    assert.equal(prompt.includes("只有需求本身仍不清楚且改变业务承诺才允许返需"), false, kind + " 不应排除超出平台的业务取舍");
+    if (kind === "review_slice") {
+      assert.equal(prompt.includes("本组打回意见交给JEV后只产生"), false);
+      assert.equal(body.tools?.some(tool => ["check_platform_contract", "request_requirements", "web_fetch"].includes(tool.function.name)), false);
+    }
+  }
+  for (const role of ["blueprint", "consultation", "module", "integration", "review_slice", "reviewer", "fidelity"]) assert.ok(observed.has(role), role);
 });
 
 test("子组、主评审和范围复核都能在四次读取后提交，累计用量可重新载入", { timeout: 30000 }, async t => {
@@ -1199,8 +1310,31 @@ test("原生评审以短历史编号和原文路径提交，落盘完整编号�
   assert.ok(passed.requirementFidelity);
 });
 
+for (const programBlocker of [false, true]) test(`架构${programBlocker ? "已有程序硬阻断" : "只有主题负评没有具体缺陷"}时跳过评分，保留独立评审与修订依据`, { timeout: 30000 }, async t => {
+  const f = await fixture(t, { rejectReview: true, programBlocker, concreteGroupIssue: programBlocker });
+  f.designer.config.jevApiKey = "fixture-only";
+  let external = 0;
+  const local = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(input instanceof Request ? input.url : String(input)).hostname === "127.0.0.1") return local(input, init);
+    external++;
+    const score = { type: "score", score: 0, confidence: 1, probabilities: { 0: 1, 1: 0, 2: 0, 3: 0, 4: 0 } };
+    return Promise.resolve(Response.json({ answers: { necessity: score, strictness: score,
+      basis: { type: "choice", choice: "unproven", probabilities: { supported: 0, contradicted: 0, unproven: 1 } } } }));
+  });
+  const result = await f.run();
+  assert.equal(external, 0);
+  assert.ok(f.requests.some(row => row.kind === "reviewer"));
+  assert.equal(result.reviewJudgmentCheckpoint, undefined);
+  assert.equal(result.status, "needs_changes");
+  assert.equal(result.review?.verdict, "revise");
+  assert.ok(result.issues.some(issue => issue.blocking));
+  assert.equal(f.requests.some(row => row.kind === "fidelity"), false);
+  assert.deepEqual(f.errors, []);
+});
+
 test("已完结的本组 JEV 打回直接进入原候选局部修订，零重复评分", { timeout: 30000 }, async t => {
-  const f = await fixture(t, { rejectReview: true, failRevisionCalls: 1 });
+  const f = await fixture(t, { rejectReview: true, failRevisionCalls: 1, concreteGroupIssue: true });
   f.designer.config.jevApiKey = "fixture-only";
   const fetchLocal = globalThis.fetch;
   let votes = 0;
@@ -1227,7 +1361,29 @@ test("已完结的本组 JEV 打回直接进入原候选局部修订，零重复
   assert.deepEqual((await f.designer.getVersion(f.definition.id, source.version))!.reviewJudgmentCheckpoint, source.reviewJudgmentCheckpoint);
 });
 
-test("范围 JEV 中断后从落盘原报告续判，全部撤销即可交付原候选", { timeout: 30000 }, async t => {
+for (const scopeUnproven of [false, true]) test(`新任务的独立范围${scopeUnproven ? "未证" : "缩水"}不能由 JEV 覆盖`, { timeout: 30000 }, async t => {
+  const f = await fixture(t, { scopeRejections: 1, scopeUnproven });
+  f.designer.config.jevApiKey = "fixture-only";
+  const localFetch = globalThis.fetch;
+  let external = 0;
+  t.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(input instanceof Request ? input.url : String(input)).hostname === "127.0.0.1") return localFetch(input, init);
+    external++;
+    const score = { type: "score", score: 0, confidence: 1, probabilities: { 0: 1, 1: 0, 2: 0, 3: 0, 4: 0 } };
+    return Promise.resolve(Response.json({ answers: { necessity: score, strictness: score } }));
+  });
+  await assert.rejects(f.run(), error => failureFields(error).diagnostic?.reason === "scope_not_preserved");
+  await f.reload();
+  const record = (await f.designer.get(f.definition.id))!;
+  assert.equal(external, 0);
+  assert.equal(record.fidelityJudgmentCheckpoint, undefined);
+  assert.equal(record.mainReviewCheckpoint?.fidelityStatus, "not_preserved");
+  assert.equal(record.requirementFidelity?.verdict, scopeUnproven ? "unproven" : "narrowed");
+  assert.equal(recordArray(record.requirementFidelity?.checks)[1]?.deliveryPreserved, !scopeUnproven);
+  assert.equal(recordArray(record.requirementFidelity?.restrictions).length, 1);
+});
+
+test("历史范围 JEV 中断后从落盘原报告续判，重启不重复请求或丢失次数", { timeout: 30000 }, async t => {
   const f = await fixture(t, { scopeRejections: 1 }), agents = await normalBuild(t, f);
   f.designer.config.jevApiKey = "fixture-only";
   const localFetch = globalThis.fetch;
@@ -1241,6 +1397,23 @@ test("范围 JEV 中断后从落盘原报告续判，全部撤销即可交付原
     if (requests === 2) return Promise.resolve(Response.json({}, { status: 400 }));
     const score = { type: "score", score: 2, confidence: 1, probabilities: { 0: 0, 1: 0, 2: 1, 3: 0, 4: 0 } };
     return Promise.resolve(Response.json({ answers: { necessity: score, strictness: score } }));
+  });
+  // Recreate a v1 interruption at the old boundary, without allowing new builds to opt back into it.
+  const persist = f.designer.save.bind(f.designer);
+  let pending: ReturnType<typeof readMainReviewCheckpoint> = null;
+  t.mock.method(f.designer, "save", async (record: Parameters<typeof persist>[0]) => {
+    if (record.mainReviewCheckpoint?.fidelityStatus === "pending") pending = readMainReviewCheckpoint(record);
+    if (record.requirementFidelity?.verdict === "narrowed" && pending) {
+      const original = record.requirementFidelity as FidelityReport;
+      delete record.requirementFidelity;
+      record.mainReviewCheckpoint = { ...pending };
+      await judgeArchitectureFidelity({ config: f.designer.config, original, parent: pending,
+        context: architectureReviewEvidenceContext({ design: record.design, requirements: record.requirements,
+          runtimeCapabilities: record.runtimeCapabilities, evidence: record.evidence,
+          confirmedRequirementContext: record.confirmedRequirementContext, deferredVerifications: record.deferredVerifications }),
+        save: async checkpoint => { record.fidelityJudgmentCheckpoint = checkpoint; await persist(record); } });
+    }
+    await persist(record);
   });
   await assert.rejects(agents.build(f.definition), error => failureFields(error).diagnostic?.reason === "fidelity_judgment_request");
   const first = (await f.designer.get(f.definition.id))!;
@@ -1268,6 +1441,7 @@ test("范围 JEV 中断后从落盘原报告续判，全部撤销即可交付原
   const result = await restarted.build(f.definition), record = result.architecture!;
   assert.equal(record.status, "passed"); assert.equal(result.agent?.status, "ready");
   assert.equal(record.candidateHash, first.candidateHash); assert.equal(record.requirementFidelity?.verdict, "preserved");
+  assert.equal(scopeAllowsNewDelivery(record), true);
   const settled = record.fidelityJudgmentCheckpoint!;
   assert.deepEqual(settled.original, original.original); assert.equal(settled.receipts[0]!.formatFailures, 1);
   assert.deepEqual(settled.receipts[0]!.responses.map(row => row.attempt), [1, 3]);

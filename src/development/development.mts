@@ -61,6 +61,7 @@ import { toolInputValidation } from "../runtime/tool-input-diagnostics.mjs";
 import { modelSubmissionTool, modelReadInputIssues } from "../runtime/model-submission-arguments.mjs";
 import { renderSubmissionContract, readStructuredSubmission } from "../runtime/submission-contract.mjs";
 import { designHash, supportedArchitectureVersion, requiresDevelopment } from "../architecture/architecture-contract.mjs";
+import { platformTaskBrief } from "../runtime/platform-boundaries.mjs";
 import { renderPlatformRules, platformCapabilityCatalog, validatePlatformMetadata } from "../architecture/platform-contract.mjs";
 import { PLAN_SCHEMA, PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, REVIEW_SCHEMA, WORK_SCHEMA, validatePlan, validateReview, validateWork, hashValue, nextReadyDevelopmentTask } from "./development-contract.mjs";
 import { verifyManagedApplication } from "./managed-verification.mjs";
@@ -602,6 +603,7 @@ export class DevelopmentController {
       reasoningMode: kind === "reviewer" ? "off" : "auto",
       dataDir: await this.storage.directory(ctx.record.agentId, "", { create: true }),
       systemPrompt: developmentNodePrompt(kind, hostedPage, ctx.record.architecture.design.interaction?.assistant?.enabled === true, ctx.record.pendingReview?.mode)
+        + "\n" + platformTaskBrief(platform, ctx.record.architecture.draft?.interaction ?? ctx.record.architecture.design.interaction)
         + "\n" + developmentExecutionGuide(executionConfig)
         + (submission ? "\n本次分派优先规则：" + submission.instruction : "")
         + (webTools.length ? "\n" + WEB_RUNTIME_PROMPT : "")

@@ -94,12 +94,26 @@ export function checkedStoredArchitectureRecord(input: unknown): StoredArchitect
   return record;
 }
 
+/** Reopening a published version is distinct from authorizing another delivery from its evidence. */
+export function scopeAllowsNewDelivery(record: Pick<StoredArchitectureRecord, "requirementFidelity" | "fidelityJudgmentCheckpoint">) {
+  if (record.requirementFidelity !== undefined && record.requirementFidelity.verdict !== "preserved") return false;
+  const saved = record.fidelityJudgmentCheckpoint;
+  if (saved === undefined) return true;
+  return saved.original.verdict === "narrowed" && saved.effective?.verdict === "preserved"
+    && record.requirementFidelity !== undefined && repairHash(saved.effective) === repairHash(record.requirementFidelity);
+}
+
+export function assertNewDeliveryScope(record: StoredArchitectureRecord) {
+  if (!scopeAllowsNewDelivery(record)) throw new InputError("原架构的需求范围仍未证实或与历史回执不符，请重新核对方案后再交付。");
+}
+
 /** A shape bridge for an already passed record; downstream source hashes and delivery gates still apply. */
 export function checkedPassedArchitecture(input: unknown): StoredArchitectureRecord & import("../contracts/development.mjs").DevelopmentArchitecture & {
   design: import("../contracts/architecture.mjs").ArchitectureDesign; review: import("../contracts/architecture.mjs").ArchitectureReview; candidateHash: string;
 } {
   const record = checkedStoredArchitectureRecord(input);
   if (record.status !== "passed" || !record.design || !record.review || record.review.verdict !== "pass" || typeof record.candidateHash !== "string") invalid();
+  assertNewDeliveryScope(record);
   if (record.deferredVerifications !== undefined && record.deferredVerifications !== null) {
     if (!isRecord(record.deferredVerifications)) invalid();
     const issues = record.deferredVerifications.issues;

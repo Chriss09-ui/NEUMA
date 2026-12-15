@@ -14,7 +14,8 @@
 | 主聊、群组、材料 | [主聊行为](../test/collaboration/main-agent.test.mts)、[群组控制](../test/collaboration/groups.test.mts) | 成员权限、文件分享或中断改变时，跑[真实群协作](../test/collaboration/groups-integration.test.mts)，核对成员可见范围、产物和停止状态。 |
 | 模型、工具、执行循环 | [协议适配](../test/runtime/model-adapter.test.mts)、[字节流](../test/runtime/model-stream-bounds.test.mts)、[会话状态](../test/runtime/session-state.test.mts) | 改动实际请求、记账、重试或工具副作用时，跑[模型与工具往返](../test/runtime/agent-loop.test.mts)。工具内抛错可能被捕获，在回调外核对次数、参数和回执。 |
 | 历史、分支、压缩 | [历史读写](../test/runtime/execution-history.test.mts) | 改动角色投递、历史复用或压缩后首包时，查看[研发会话恢复](../test/development/development-session-recovery.test.mts)，比对原文件、授权计数和首次发出的请求。 |
-| 架构、评审、范围复核 | [分阶段契约](../test/architecture/architecture-design-stages.test.mts)、[主评审检查点](../test/architecture/architecture-main-review-checkpoint.test.mts) | 改动阶段切换、退回和原会话续跑时，验证[管线集成](../test/architecture/architecture-design-integration.test.mts)及[范围复核恢复](../test/architecture/requirement-fidelity-recovery.test.mts)。 |
+| 架构、评审、范围复核 | [分阶段契约](../test/architecture/architecture-design-stages.test.mts)、[平台说明和历史摘要](../test/architecture/platform-contract.test.mts)、[主评审检查点](../test/architecture/architecture-main-review-checkpoint.test.mts) | 改动阶段切换、退回和原会话续跑时，验证[管线集成](../test/architecture/architecture-design-integration.test.mts)及[范围复核恢复](../test/architecture/requirement-fidelity-recovery.test.mts)。 |
+| 架构 JEV 准入与原判保护 | [评分与原回执](../test/architecture/architecture-review-judgment.test.mts)、[两道分类题的离线对照](../test/architecture/architecture-review-choice.test.mts)、[范围与修订](../test/architecture/architecture-fidelity-revision.test.mts) | 用[原生请求](../test/architecture/architecture-design-integration.test.mts)核对实际投递、无权请求次数为零、旧任务恢复和未证结论。涉及托管页提示再用[录制回放](../test/journey/cassette-browser.test.mts)比较各节点的共用段。 |
 | 研发规划、开发、交付 | [规划契约](../test/development/development-contract.test.mts)、[续交](../test/development/development-submission-continuation.test.mts) | 改动工作区、文件授权或实际执行时，验证[研发集成](../test/development/development-integration.test.mts)、[交付验收](../test/development/acceptance-delivery-integration.test.mts)和[执行器](../test/development-executor.test.mts)。 |
 | 助手、旧版本和操作 | [运行状态](../test/agents/agent-runtime.test.mts)、[操作回执](../test/agents/agent-operations.test.mts) | 版本切换、重启或失败回落时，查[实际可用版本](../test/agents/agent-active-runtime.test.mts)与[界面](../test/agents/agents-ui.test.mts)，同时确认旧版仍可用和新版真实失败。 |
 | 托管应用、页面桥和激活 | [实例与上下文](../test/applications/application-context-ui.test.mts)、[页面与消息来源](../test/applications/application-ui.test.mts) | 改动交付、激活、绘制判定时，查[激活记录](../test/applications/activation-browser-integration.test.mts)和[真实候选页面](../test/applications/activation-browser.test.mts)。主聊到上线的路径再跑桌面旅程。 |
@@ -80,7 +81,7 @@ node --expose-gc --test --test-name-pattern="通用结构化提交通道保留" 
 | A2 [范围复核损坏回执与额度](../test/architecture/requirement-fidelity-recovery.test.mts#L234) | 原测试声称两次用尽。缺失、错误、截断和重复回执分别触发了一次 `charge`。回调自己抛错，测试仍通过。显式使用旧模式 `meterRequests: false` 后同一用例通过且未进入回调。[计数实现](../src/architecture/requirement-fidelity.mts#L414)在该回调之后累计。 | 初始、中断、恢复使用一致的额度模式。旧模式在回调外检查零新增记账尝试、零新请求、无有效结果。现行模式单独核对坏回执不能直接恢复成功。保留[有真实回执时免重跑](../test/architecture/requirement-fidelity-recovery.test.mts#L197)。实验只观察到回调进入，未产生真实扣费。 |
 | A3 [工作进程输入字节](../test/requirements/input-framing-integration.test.mts#L57) | 将[发送端](../src/services/managed-service-manager.mts#L100)行尾从 LF 换成 CRLF，测试仍通过。子进程按行读取，去掉换行后自行补上 LF。 | 子进程直接累计原始字节到首个 LF，按独立构造的协议字段、动态请求编号与一个 LF 比对。CRLF、多余字段和编码错误应失败。保留[输入上界](../test/requirements/input-framing.test.mts)验证。 |
 | A4 [头像资源路由](../test/server.test.mts#L230) | 模拟将六个遮罩请求都送到同一张 `core.png`，测试仍通过。当前只查状态、类型与解码后的文本长度。 | 用响应 `body` 与每个目标资产的原始字节对照。调换两张图应失败。保留 MIME、未知路径和越界拒绝。[素材本身的解码与尺寸](../test/agents/agent-avatar.test.mts#L35)仍有独立价值。 |
-| A5 [关闭服务等待正在执行的请求](../test/runtime/model-connection-api.test.mts#L142)，另见同文件第 253、315 行 | 在内存中移除[等待活动请求](../src/server.mts#L704)这一步，三项仍通过。观测到四次关闭执行到此时活动请求数均已归零。`Promise.all` 验证最终都结束，无法证明先后关系。 | 让探针收到取消后等待受控放行。先验证关闭尚未完成，再释放探针、核对服务退出和新请求 503。三条路由保留各自的取消和迟到响应检查。 |
+| A5 [关闭服务等待正在执行的请求](../test/runtime/model-connection-api.test.mts#L142)，另见同文件第 253、315 行 | 在内存中移除[等待活动请求](../src/server.mts#L677)这一步，三项仍通过。观测到四次关闭执行到此时活动请求数均已归零。`Promise.all` 验证最终都结束，无法证明先后关系。 | 让探针收到取消后等待受控放行。先验证关闭尚未完成，再释放探针、核对服务退出和新请求 503。三条路由保留各自的取消和迟到响应检查。 |
 
 **复验顺序。** 先证明原输入可通过，再让错误实现或错误条件确实到达被测位置，补强断言，确认同一错误能让用例失败，最后用原始实现重跑。A2 要先决定该用例验证当前模式还是旧版兼容规则，不能把旧额度加回现行流程。
 
@@ -111,7 +112,7 @@ B1–B7 的[改动和保留位置](#本次精简与全量回归)已更新。合�
 | [页面来源和幂等](../test/applications/application-ui.test.mts#L186)、[重载后的在途响应](../test/applications/application-context-ui.test.mts#L90)和[激活浏览器](../test/applications/activation-browser.test.mts#L269) | 分别检测伪造来源、旧文档响应进入新页面、正确数据在真实浏览器中没有绘制。 |
 | [工作进程](../test/services/managed-services.test.mts#L85)和[完整 Python 网关](../test/services/python-gateway-integration.test.mts#L243) | 前者检查同一进程连续调用与隔离，后者跨 HTTP、MCP 和文件边界检查完整字节、分页及下载。 |
 | [协议录制](../test/journey/cassette.test.mts#L16)、[离线重放](../test/journey/cassette-browser.test.mts#L16)与[桌面旅程](../test/journey/desktop.test.mts#L84) | 前者保护隐私和匹配规则，第二项验证关闭上游后仍可在新目录重走，第三项覆盖当前流程、失败证据和服务清理。旧样本与新流程可分别失效。 |
-| [执行历史](../test/runtime/execution-history.test.mts)、[流式模型](../test/runtime/model-stream-bounds.test.mts)、[工具编号](../test/runtime/model-adapter.test.mts)与[并行取消](../test/runtime/session-state.test.mts#L410) | 损坏记录被静默忽略、无效字节被替换、重复调用实际执行、取消丢失拒绝回执是四种独立故障。四条回归均有此前先失败再通过的验证记录。 |
+| [执行历史](../test/runtime/execution-history.test.mts)、[流式模型](../test/runtime/model-stream-bounds.test.mts)、[工具编号](../test/runtime/model-adapter.test.mts)与[并行取消](../test/runtime/session-state.test.mts#L424) | 损坏记录被静默忽略、无效字节被替换、重复调用实际执行、取消丢失拒绝回执是四种独立故障。四条回归均有此前先失败再通过的验证记录。 |
 
 ## 必要性与独立性验证
 

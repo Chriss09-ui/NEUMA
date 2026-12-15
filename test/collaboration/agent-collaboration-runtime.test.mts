@@ -330,7 +330,7 @@ test("群执行绑定能力版本，配置变化阻止后续工具并保留已�
 
 test("群联网权限来自可信任务政策，其他成员能力卡文本不能误禁联网或绕过自身限制", async (t) => {
   const policies: ((boolean))[] = [];
-  const { agents } = await fixture(t, async (record) => { await record.tools.web_search!.execute("search", { query: "群任务公开资料" }); });
+  const { agents, executions } = await fixture(t, async (record) => { await record.tools.web_search!.execute("search", { query: "群任务公开资料" }); });
   agents.web.search = async (_input, options) => { policies.push(options!.allowNetwork!); return { status: "fixture" }; };
   await agents.executeCollaboration(round("a", "other-policy-session-12345", { taskAllowNetwork: true,
     message: JSON.stringify({ task: "搜索公开资料", members: [{ id: "offline-agent", boundaries: ["禁止联网"] }] }) }));
@@ -338,6 +338,13 @@ test("群联网权限来自可信任务政策，其他成员能力卡文本不�
   await agents.build(input("a", "仅使用离线材料整理信息"));
   await agents.executeCollaboration(round("a", "own-policy-session-12345", { revision: 2, taskAllowNetwork: true, message: "群任务资料" }));
   assert.deepEqual(policies, [true, false, false]);
+  const [allowed, ...denied] = executions();
+  assert.match(allowed!.options.systemPrompt!, /本轮允许公开网页检索/);
+  for (const entry of denied) {
+    assert.match(entry.options.systemPrompt!, /本轮禁止网页检索和外部业务请求/);
+    assert.doesNotMatch(entry.options.systemPrompt!, /可以使用已批准的业务能力及公共联网|用户给出网址时先读取网页/);
+    assert.ok(entry.tools.write_workspace_file);
+  }
   await assert.rejects(agents.executeCollaboration(round("a", "invalid-policy-session-12345", { revision: 2, taskAllowNetwork: "true" })), /参数无效/);
 });
 

@@ -1,4 +1,4 @@
-import type { ReviewParts, ArchitectureReview } from "../contracts/architecture.mjs";
+import type { ReviewParts, ArchitectureReview, ArchitectureEvidenceContext } from "../contracts/architecture.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ReviewDiagnostic } from "../contracts/architecture.mjs";
@@ -6,7 +6,7 @@ import { InputError } from "../requirements/core.mjs";
 import { jevRequestDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { containsPath, jevMaterialOverflow, stringIds } from "../runtime/jev-material.mjs";
-import { judgmentMaterials, judgmentRequirementContext, relatedJudgmentDesign, type JudgmentReference } from "./architecture-judgment-materials.mjs";
+import { judgmentMaterials, judgmentRequirementContext, linkedJudgmentRequirement, relatedJudgmentDesign, type JudgmentReference } from "./architecture-judgment-materials.mjs";
 import { modelContextValue } from "../runtime/model-context.mjs";
 import { repairHash } from "../runtime/repair-scheduler.mjs";
 import { ARCHITECTURE_JEV_SCOPE } from "./architecture-prompts.mjs";
@@ -67,6 +67,30 @@ function stop(reason: string, message: string, details: UnknownRecord = {}): nev
 
 export function architectureGroupJevEnabled(config: ModelConfig) {
   return typeof config.jevApiKey === "string" && Boolean(config.jevApiKey.trim());
+}
+
+/** Never treat a failed roll-up, an unresolved finding or a platform assertion as an ordinary objection. */
+export function hasJudgmentEvidence(groups: readonly JudgmentGroup[], context: ArchitectureEvidenceContext) {
+  const blockers = groups.flatMap(group => group.parts.issues.filter(issue => issue.blocking));
+  if (blockers.length > 1) return false;
+  return groups.every(group => {
+    const { parts } = group;
+    if (parts.priorFindingDecisions.length || parts.acceptanceScopeChecks.some(row => !row.sufficient)) return false;
+    const issue = parts.issues.find(row => row.blocking);
+    if (parts.checks.some(row => !row.passed && row.id !== issue?.checkId)) return false;
+    if (!issue) return true;
+    if (issue.kind !== "design" || !["verification", "minimality"].includes(issue.checkId ?? "") || issue.factClaims?.length
+      || !linkedJudgmentRequirement(context, issue)) return false;
+    const [objection] = objections(parts, context);
+    if (objection?.field !== "issues") return false;
+    try {
+      const state = objectFields(judgmentState(group, objection, context, null, CURRENT_POLICY));
+      return !Object.keys(objectFields(state.omittedRelatedRows)).length && !rows(state.programFacts).length;
+    } catch (error) {
+      if (objectFields(objectFields(error).diagnostic).reason === "review_judgment_material_capacity") return false;
+      throw error;
+    }
+  });
 }
 
 export function judgmentApprovesReview(record: unknown, review: unknown): boolean {
