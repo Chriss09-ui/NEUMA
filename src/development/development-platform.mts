@@ -18,7 +18,10 @@ export function developmentNetworkAllowed(architecture: unknown) {
 
 /** A recovery must keep its approved sources, including restrictions outside the candidate hash. */
 export function checkDevelopmentSource(approved: PassedDevelopmentArchitecture, current: unknown) {
-  const source = objectFields(current);
+  const source = objectFields(current), frozen = objectFields(approved);
+  if (!isDeepStrictEqual(source.requirementFidelity, frozen.requirementFidelity)
+    || !isDeepStrictEqual(source.fidelityJudgmentCheckpoint, frozen.fidelityJudgmentCheckpoint))
+    throw new InputError("研发依据的范围复核报告或历史裁决已变化。已保留原记录，请核对同版架构的批准依据。");
   if (source.platformHash !== approved.platformHash || source.platformContractVersion !== approved.platformContractVersion
     || !isDeepStrictEqual(source.platformSnapshot, approved.platformSnapshot)
     || !isDeepStrictEqual(source.runtimeCapabilities, approved.runtimeCapabilities)

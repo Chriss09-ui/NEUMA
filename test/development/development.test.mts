@@ -33,9 +33,9 @@ import { readDevelopmentPolicy, sealDevelopmentPolicy, noteDevelopmentRejection 
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { InputError, ProviderError } from "../../src/requirements/core.mjs";
 import { createPlatformSnapshot, platformCapabilityCatalog } from "../../src/architecture/platform-contract.mjs";
-import { platformTaskBrief } from "../../src/runtime/platform-boundaries.mjs";
+import { HOSTED_PAGE_GUIDE, platformTaskBrief } from "../../src/runtime/platform-boundaries.mjs";
+import { repairHash } from "../../src/runtime/repair-scheduler.mjs";
 import { WebCapabilities } from "../../src/runtime/web-capabilities.mjs";
-import { HOSTED_PAGE_GUIDE } from "../../src/runtime/platform-boundaries.mjs";
 import { developmentArchitecture, developmentPlan, developmentReview, developmentIssue, developmentWork, developmentJevResponse } from "../helpers/development.mjs";
 import type { DevelopmentPlan } from "../../src/contracts/development.mjs";
 import type { PathLike } from "fs";
@@ -1936,14 +1936,21 @@ test("旧研发记录已在规划五退处停止，按无任务编号的自测�
   assert.deepEqual(resumed.handoffs.slice(0, old.handoffs.length), old.handoffs);
 });
 
-test("模型回复期间批准依据被收紧，不再写代码、执行自测或持久化阶段提交", async t => {
-  const architecture = bindPlatform(developmentArchitecture(), createPlatformSnapshot());
+for (const change of ["需求禁网", "范围未证", "历史范围原判未证"] as const) test(`模型回复期间批准依据被收紧（${change}），不再写代码、执行自测或持久化阶段提交`, async t => {
+  const architecture = bindPlatform({ ...developmentArchitecture(), requirementFidelity: { verdict: "preserved" } }, createPlatformSnapshot());
   const current = structuredClone(architecture), outcomes: string[] = [];
+  const reason = change === "需求禁网" ? /联网政策/ : /范围复核/;
   const f = await fixture(t, { architecture, getArchitecture: async () => current,
     onPrompt: async ({ record, payload, write, submit, respond }) => {
-      if (record.role !== "developer") return respond();
+      if (record.role !== "developer" || outcomes.length) return respond();
       await write();
-      current.requirements.push({ id: "offline", text: "禁止联网" });
+      if (change === "需求禁网") current.requirements.push({ id: "offline", text: "禁止联网" });
+      else if (change === "范围未证") current.requirementFidelity.verdict = "unproven";
+      else {
+        const legacy = { version: 1, original: { verdict: "unproven" }, effective: current.requirementFidelity,
+          bindingHash: "a".repeat(64), receipts: [] };
+        Object.assign(current, { fidelityJudgmentCheckpoint: { ...legacy, hash: repairHash(legacy) } });
+      }
       const actions = [
         () => record.tools.write_code_file!.execute("stale", { path: "main.mjs", content: "// stale" }),
         () => record.tools.run_development_checks!.execute("test", {}),
@@ -1951,7 +1958,7 @@ test("模型回复期间批准依据被收紧，不再写代码、执行自测�
       ];
       for (const act of actions) {
         try { await act(); outcomes.push("accepted"); }
-        catch (error) { outcomes.push(error instanceof InputError && /联网政策/.test(error.message) ? "denied" : "unexpected"); }
+        catch (error) { outcomes.push(error instanceof InputError && reason.test(error.message) ? "denied" : "unexpected"); }
       }
     } });
   const result = await f.controller.run(architecture);
