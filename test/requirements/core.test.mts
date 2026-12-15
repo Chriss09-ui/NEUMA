@@ -198,11 +198,17 @@ test("对外动作不能仅凭系统暂定的信息标为可交接", () => {
 
 test("用户禁止外发或只说可以时，候选和 JEV 都不能追加发送权限", async () => {
   for (const [message, expected] of [["只写草稿，先别发给主管", "none"], ["可以", "possible"], ["发给主管还是财务？", "possible"],
-    ["新增一份发给主管的邮件草稿", "possible"],
+    ["不允许发送周报给主管", "none"], ["请不要帮我发送周报给主管", "none"],
+    ["请勿发送周报给主管", "none"], ["不能发送周报给主管", "none"], ["由我来发送周报给主管", "none"],
+    ["别再帮我发送周报", "none"], ["我确认后发送邮件草稿给主管", "requested"],
+    ["不自动发送周报给主管", "none"], ["发给财务不要发给主管", "possible"],
+    ["新增一份发给主管的邮件草稿", "possible"], ["只生成邮件草稿供我发送", "possible"],
+    ["我确认后把邮件草稿发送给主管", "requested"],
     ["不要发给主管，发给财务", "possible"], ["我确认后发送周报给主管", "requested"]] as const) {
     let calls = 0;
     const draft = completeDraft();
-    draft.externalAction = { mode: "requested", operation: "发送", target: "主管", scope: "周报", trigger: "用户确认后", source: "user" };
+    draft.externalAction = { mode: "requested", operation: "发送", target: "主管",
+      scope: message.includes("邮件草稿") ? "邮件草稿" : "周报", trigger: "用户确认后", source: "user" };
     const turn = await processTurn({ message, draft: completeDraft(), lastQuestion: "建议增加发送功能" }, {
       generateDraft: async () => ({ draft, answeredPoint: "external_boundary" }),
       judgeJev: async () => { calls++; return jevAnswers(); },
@@ -577,6 +583,58 @@ test("选中第二项时剔除错误采纳的第一项，保留原文和编号",
   assert.deepEqual(result.draft.taskSpec!.items.map(item => item.id), ["output_1"]);
   assert.equal(result.draft.deliverable.value, "详细报告");
   assert.doesNotMatch(result.summary, /摘要/);
+});
+
+test("整句引文覆盖多个选项时，按编号匹配实际内容，不能悄悄沿用旧交付", async () => {
+  for (const items of [["详细报告"], ["摘要", "详细报告"], ["报告", "详细报告"], ["摘要"]]) {
+    const question = items.includes("报告") ? "1）报告 2）详细报告" : "请选择格式，1）摘要 2）详细报告";
+    const { input, generateDraft } = suggested("第二项", question, items);
+    const candidate = await generateDraft();
+    for (const item of candidate.draft.taskSpec!.items) item.source.evidence[0]!.quote = question;
+    let calls = 0;
+    const result = await processTurn(input, withPreflight({ generateDraft: async () => candidate, judgeJev: async () => { calls++; } }),
+      { enforceConsultation: true });
+    assert.equal(calls, 0);
+    if (!items.includes("详细报告")) {
+      assert.equal(result.status, "needs_input"); assert.equal(result.confirmationQuestion, null);
+      assert.deepEqual(result.draft.taskSpec!.items, []);
+      continue;
+    }
+    assert.equal(result.status, "ready"); assert.equal(result.draft.deliverable.value, "详细报告");
+    assert.deepEqual(result.draft.taskSpec!.items.map(item => item.content), ["详细报告"]);
+    assert.equal(result.draft.taskSpec!.items[0]!.source.evidence[0]!.quote, question);
+  }
+});
+
+test("系统只推荐一项交付时，按建议即可采纳，即使未配置 JEV 也不重复追问", async () => {
+  const previous = completeDraft();
+  previous.deliverable = { value: "中文周报", source: "inferred" };
+  const question = decideNext(previous).question!;
+  const { input, generateDraft } = suggested("按建议", question, ["中文周报"]);
+  const result = await processTurn({ ...input, draft: previous }, withPreflight({ generateDraft }), { enforceConsultation: true });
+  assert.equal(result.status, "ready"); assert.equal(result.question, null);
+  assert.deepEqual(result.draft.deliverable, { value: "中文周报", source: "user" });
+  assert.equal(result.draft.taskSpec!.items[0]!.source.kind, "accepted");
+});
+
+test("只有选项的共用部分被记录时，不把它当作唯一匹配的完整交付", async () => {
+  const { input, generateDraft } = suggested("第二项", "1）简要报告 2）详细报告", ["报告"]);
+  const result = await processTurn(input, withPreflight({ generateDraft }), { enforceConsultation: true });
+  assert.equal(result.status, "needs_input");
+  assert.deepEqual(result.draft.taskSpec!.items, []);
+  assert.equal(result.confirmationQuestion, null);
+});
+
+test("否定句中的候选词不能作为接受依据", async () => {
+  for (const [message, hasItem] of [["我不想要报告", true], ["我不想要报告", false], ["不接受报告", true]] as const) {
+    const { input, generateDraft } = suggested(message, "需要摘要和报告吗？", ["报告"]);
+    const candidate = structuredClone(await generateDraft());
+    if (!hasItem) candidate.draft.taskSpec = emptyTaskSpec();
+    const result = await processTurn(input, withPreflight({ generateDraft: async () => candidate }), { enforceConsultation: true });
+    assert.equal(result.status, "ready");
+    assert.deepEqual(result.draft.taskSpec!.items, []);
+    assert.deepEqual(result.draft.deliverable, input.draft.deliverable);
+  }
 });
 
 test("明确说只要摘要、不需要报告时，即使关闭 JEV 也逐项保留选择", async () => {

@@ -48,19 +48,25 @@ function selectedOption(message: string, lastQuestion: string) {
   if (!choice || !lastQuestion) return;
   const index = choice[1] ? Number(choice[1]) || "一二三四五六七八九".indexOf(choice[1]) + 1 : choice[2] === "前者" ? 1 : 2;
   const markers = [...lastQuestion.matchAll(/[（(]?([1-9一二三四五六七八九])[.)）、]/gu)];
-  if (markers.length >= 2 && markers.every((match, i) => match[1] === String(i + 1) || match[1] === "一二三四五六七八九"[i])) {
-    const marker = markers[index - 1];
-    if (marker) return lastQuestion.slice(marker.index + marker[0].length, markers[index]?.index);
-  }
-  const pair = lastQuestion.split(/还是|或者/u);
-  if (pair.length === 2) return pair[index - 1];
+  const numbered = markers.length >= 2 && markers.every((match, i) => match[1] === String(i + 1) || match[1] === "一二三四五六七八九"[i]);
+  const options = (numbered ? markers.map((marker, i) => lastQuestion.slice(marker.index + marker[0].length, markers[i + 1]?.index))
+    : lastQuestion.split(/还是|或者/u)).map(text => text.trim().replace(/[，,。；;！!？?]$/u, ""));
+  if (!numbered && options.length !== 2 || !options[index - 1]) return;
+  // A verified quote can span the whole question. Locate the item inside the
+  // options, leaving text shared by multiple options unresolved.
+  return (candidate: string) => {
+    const exact = options.includes(candidate);
+    const matches = options.filter(option => candidate && (exact ? option === candidate : option.includes(candidate)));
+    if (matches.length === 1) return matches[0] === options[index - 1] ? "selected" : "other";
+  };
 }
 
 function rejectsItem(message: string, candidate: string) {
   if (refuses.test(message)) return true;
   return Boolean(candidate && message.split(/[，,。！!；;\n]/u).some(part => {
-    const stripped = part.trim().replace(/^(?:也|先|暂时)?(?:不需要|不要|不用|不想要|拒绝|别|不)/u, "");
-    return stripped !== part.trim() && (stripped === candidate || stripped.endsWith(candidate));
+    const clause = part.trim();
+    const stripped = clause.replace(/^(?:我|请)?(?:也|先|暂时)?(?:不需要|不要|不用|不想要|不接受|不同意|拒绝|别|不)/u, "");
+    return stripped !== clause && stripped.trim() === candidate;
   }));
 }
 
@@ -68,17 +74,19 @@ function explicitlyIncludes(message: string, candidate: string) {
   if (!candidate || /[?？]|前提|如果|只有|除非|以后再|看情况/u.test(message)) return false;
   return message.split(/[，,。！!；;\n]/u).some(part => {
     const clause = part.trim();
-    return clause.replace(/^(?:只要|只做|要|保留|仅保留|就要|选|接受)/u, "") === candidate
+    return clause === candidate || clause.replace(/^(?:我|请)?(?:只要|只做|想要|需要|要|保留|仅保留|就要|选|接受)/u, "").trim() === candidate
       || clause === candidate + "要" || clause === candidate + "保留";
   });
 }
 
-export function explicitAnswer(message: string, lastQuestion: string, candidate: string) {
-  const reply = compact(message);
+function agreesToSuggestion(message: string, lastQuestion: string, candidate: string, recommendation?: string) {
+  return !!lastQuestion && agrees.test(compact(message)) && (candidate === recommendation || !multiple.test(lastQuestion));
+}
+
+export function explicitAnswer(message: string, lastQuestion: string, candidate: string, recommendation?: string) {
   return refuses.test(message) || explicitlyIncludes(message, candidate)
-    || Boolean(candidate && reply.includes(compact(candidate)) && !qualified.test(message))
-    || Boolean(selectedOption(message, lastQuestion))
-    || Boolean(lastQuestion && agrees.test(reply) && !multiple.test(lastQuestion));
+    || selectedOption(message, lastQuestion)?.(candidate) === "selected"
+    || agreesToSuggestion(message, lastQuestion, candidate, recommendation);
 }
 
 // Short assent to a business suggestion cannot grant a new external action.
@@ -86,12 +94,17 @@ export function explicitAnswer(message: string, lastQuestion: string, candidate:
 export function guardExternalAction(draft: RequirementDraft, previous: RequirementDraft, message: string) {
   const action = draft.externalAction;
   if (action.mode !== "requested" || !action.operation) return;
-  const verbs = [/发送|发给|发出|代发|转发|群发|外发/u, /删除|删掉|清空|清除/u, /写入|修改|更新|覆盖/u];
-  const verb = verbs.find(pattern => pattern.test(action.operation));
+  const verbs = [/发送|发给|发出|代发|转发|群发|外发/gu, /删除|删掉|清空|清除/gu, /写入|修改|更新|覆盖/gu];
+  const verb = verbs.find(pattern => action.operation.search(pattern) >= 0);
   const clauses = message.split(/[，,。；;！!\n]/u);
-  const mentions = (clause: string) => clause.includes(action.operation) || Boolean(verb?.test(clause));
-  const related = clauses.filter(mentions);
-  const negative = related.filter(clause => /(?:不要|不许|禁止|不必|不需要|不得|先别|别|不再|不|我自己)(?:自动|直接|实际|代为|向\S{1,12})?(?:发|代发|外发|转发|群发|删|清空|清除|写入|修改|更新|覆盖)|(?:发送|删除|写入|修改).{0,6}自己来/u.test(clause));
+  const related = clauses.flatMap(clause => {
+    const indexes = verb ? Array.from(clause.matchAll(verb), match => match.index) : [clause.indexOf(action.operation)].filter(i => i >= 0);
+    return indexes.map((index, i) => ({ before: clause.slice(indexes[i - 1] ?? 0, index).trim(), actionText: clause.slice(index, indexes[i + 1]) }));
+  });
+  const denied = /不要|不许|不允许|禁止|严禁|请勿|不必|不用|不需要|不得|不能|不可以|不再|不想|不希望|不接受|不同意/u;
+  const negative = related.filter(({ before, actionText }) => denied.test(before)
+    || /(?:勿|别再?|不)(?:自动|直接|实际|代为|帮我|替我|向\S{1,12})?$/u.test(before)
+    || /(?:由我|我自己|我来)(?:来|手动|亲自)?$/u.test(before) || actionText.includes("自己来"));
   if (negative.length && (negative.length !== related.length || /[?？]/u.test(message))) {
     draft.externalAction = { ...previous.externalAction, mode: "possible", source: "unknown" };
     return;
@@ -103,7 +116,12 @@ export function guardExternalAction(draft: RequirementDraft, previous: Requireme
   const prior = previous.externalAction;
   const changed = prior.mode !== "requested" || (["operation", "target", "scope", "trigger"] as const).some(key => prior[key] !== action[key]);
   if (!changed) return;
-  const explicit = related.some(clause => !/草稿|草案|拟稿|模板|示例|样例/u.test(clause)) && !/[?？]/u.test(message);
+  const draftWords = /草稿|草案|拟稿|模板|示例|样例/u;
+  const explicit = !/[?？]/u.test(message) && related.some(({ before, actionText }) => {
+    const object = before.match(draftWords);
+    if (draftWords.test(actionText)) return /确认(?:之)?后(?:再)?$/u.test(before) && !/的(?:邮件)?(?:草稿|草案)/u.test(actionText);
+    return !object || before.endsWith(object[0]) && /把|将/u.test(before.slice(0, object.index));
+  });
   const completing = prior.mode === "requested" && prior.operation === action.operation && prior.source === "user"
     && (["target", "scope", "trigger"] as const).every(key => prior[key] === action[key] || !!action[key] && message.includes(action[key]));
   if (!explicit && !completing) draft.externalAction = { ...prior, mode: "possible", source: "unknown" };
@@ -117,40 +135,52 @@ export function pointValue(draft: RequirementDraft, point: string): string {
 
 export interface AnswerCheck extends JudgeInput { item?: Item; direct?: "rejected" | "unclear" }
 
-export function answerChecks({ draft, previous, message, lastQuestion, answeredPoint, alternative, evidence }: {
+export function answerChecks({ draft, previous, message, lastQuestion, answeredPoint, alternative, evidence, suggestedDelivery }: {
   draft: RequirementDraft; previous: RequirementDraft; message: string; lastQuestion: string;
-  answeredPoint: string; alternative: string; evidence: EvidenceMessage[];
+  answeredPoint: string; alternative: string; evidence: EvidenceMessage[]; suggestedDelivery: string | undefined;
 }): AnswerCheck[] {
   const checks: AnswerCheck[] = [];
   const originals = new Map(previous.taskSpec?.items.map(item => [item.id, item]));
   const messages = new Map(evidence.map(entry => [entry.id, entry]));
-  const selected = selectedOption(message, lastQuestion);
+  const selection = selectedOption(message, lastQuestion);
+  let selectionKept = false;
   const proposed = draft.taskSpec?.items.filter(item => item.source.kind === "accepted" && item.applicability === "applies") ?? [];
   for (const item of proposed) {
     const before = originals.get(item.id);
     if (before?.source.kind === "accepted" && before.content === item.content && before.dimension === item.dimension
       && before.applicability === item.applicability && before.critical === item.critical) continue;
     const refs = item.source.evidence;
-    const suggestion = refs.find(ref => messages.get(ref.messageId)?.role === "assistant")?.quote;
+    const suggestions = refs.filter(ref => messages.get(ref.messageId)?.role === "assistant" && lastQuestion.includes(ref.quote));
+    const suggestion = (suggestions.find(ref => ref.quote.includes(item.content)) ?? suggestions[0])?.quote;
     const currentUser = refs.some(ref => messages.get(ref.messageId)?.role === "user"
       && messages.get(ref.messageId)?.content === message);
     const point = points[item.dimension];
-    const exactOption = selected && suggestion && lastQuestion.indexOf(suggestion) === lastQuestion.lastIndexOf(suggestion)
-      && (suggestion.includes(item.content) || selected.includes(item.content));
-    const direct = rejectsItem(message, item.content) || selected && suggestion && exactOption && !selected.includes(suggestion) ? "rejected"
-      : !currentUser || !suggestion || !lastQuestion.includes(suggestion) ? "unclear" : undefined;
-    if (!direct && (selected && exactOption || explicitlyIncludes(message, item.content)
-      || !selected && !alternative && explicitAnswer(message, lastQuestion, item.content)
-      && (!agrees.test(compact(message)) || proposed.length === 1 && suggestion?.includes(item.content)))) continue;
+    const option = selection?.(item.content);
+    const direct = rejectsItem(message, item.content) || option === "other" ? "rejected"
+      : !currentUser || !suggestion ? "unclear" : undefined;
+    if (!direct && explicitlyIncludes(message, item.content)) continue;
+    if (!direct && suggestion?.includes(item.content)) {
+      if (option === "selected") { selectionKept = true; continue; }
+      const recommendation = point === "deliverable" ? suggestedDelivery : undefined;
+      const single = recommendation === item.content || !alternative && proposed.length === 1;
+      if (single && agreesToSuggestion(message, lastQuestion, item.content, recommendation)) continue;
+    }
     checks.push({ item, message, lastQuestion, answeredPoint: point, candidate: item.content, userMessages: [],
       ...(suggestion ? { suggestion } : {}), ...(direct ? { direct } : {}),
       alternative: point === answeredPoint && alternative || "仅采纳已明确的部分，不增加这一项" });
   }
+  if (selection && !selectionKept) {
+    for (const pending of checks) if (pending.direct === "rejected") pending.direct = "unclear";
+  }
   if (checks.length) return checks.sort((a, b) => Number(!!b.item?.critical) - Number(!!a.item?.critical)
     || Number(b.answeredPoint === answeredPoint) - Number(a.answeredPoint === answeredPoint));
   const candidate = pointValue(draft, answeredPoint);
+  if (candidate && (selection?.(candidate) === "other" || !refuses.test(message) && rejectsItem(message, candidate))) {
+    return [{ message, lastQuestion, answeredPoint, candidate, alternative, userMessages: [], direct: selection ? "unclear" : "rejected" }];
+  }
   if (!candidate || candidate === pointValue(previous, answeredPoint) || !lastQuestion && !alternative
-      || explicitAnswer(message, lastQuestion, candidate) || !alternative && !qualified.test(message)) return [];
+      || explicitAnswer(message, lastQuestion, candidate, answeredPoint === "deliverable" ? suggestedDelivery : undefined)
+      || !alternative && !qualified.test(message)) return [];
   return [{ message, lastQuestion, answeredPoint, candidate, alternative: alternative || pointValue(previous, answeredPoint)
     || "沿用原来的范围，不增加这一项", userMessages: [] }];
 }
@@ -168,7 +198,7 @@ export function withholdAnswer(draft: RequirementDraft, previous: RequirementDra
     const retained = draft.taskSpec?.items.filter(entry => entry.dimension === item?.dimension && entry.applicability === "applies"
       && ["accepted", "user"].includes(entry.source.kind) && draft[key].value.includes(entry.content)) ?? [];
     const supported = retained.map(entry => entry.content).join("、");
-    if (item && supported && supported.length <= 1200 && !supported.includes(item.content))
+    if (item && supported && supported.length <= 1200 && !retained.some(entry => entry.content === item.content))
       draft[key] = { value: supported, source: "user" };
     else if (!item || draft[key].value.includes(item.content) || !check.message.includes(draft[key].value))
       draft[key] = structuredClone(previous[key]);

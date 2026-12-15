@@ -573,13 +573,15 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   const skipOptionalBoundary = declinesExtraBoundary(message, lastQuestion);
   const answeredPoint = matchedAnswerPoint(modelResult?.answeredPoint);
   const alternative = cleanText(modelResult.alternative, 200);
+  const suggestedDelivery = previousDraft.deliverable.value && lastQuestion === questionForGap("deliverable", previousDraft)
+    && lastQuestion.includes(previousDraft.deliverable.value) ? previousDraft.deliverable.value : undefined;
   const duplicate = answeredPoint !== "none" && modelResult.proposedGap === answeredPoint
     && lastQuestion && cleanText(modelResult.question, 500) === lastQuestion && !alternative
-    && explicitAnswer(message, lastQuestion, pointValue(draft, answeredPoint));
+    && explicitAnswer(message, lastQuestion, pointValue(draft, answeredPoint), answeredPoint === "deliverable" ? suggestedDelivery : undefined);
   const suggestion = duplicate ? {} : modelResult;
   const baseDecision = decideNext(draft, suggestion, null, { skipOptionalBoundary });
   const checks = answerChecks({ draft, previous: previousDraft, message, lastQuestion,
-    answeredPoint, alternative, evidence: consultation?.evidenceMessages ?? [] });
+    answeredPoint, alternative, evidence: consultation?.evidenceMessages ?? [], suggestedDelivery });
   const check = baseDecision.status === "ready" && !draft.taskSpec?.items.some(item => item.critical
     && (item.applicability === "unknown" || item.source.kind === "unknown")) && !awaitingConfirmation
     && !skipOptionalBoundary && !isAssessmentContinuation(message)
@@ -633,7 +635,7 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   for (const pending of checks) {
     const outcome = pending === check && jevResult ? answerVerdict(jevResult) : pending.direct;
     if (outcome === "accepted" || outcome === "sufficient") continue;
-    if (!pending.item && (!jevResult || pending !== check || review.used && !review.reask)) continue;
+    if (!pending.item && !pending.direct && (!jevResult || pending !== check || review.used && !review.reask)) continue;
     withholdAnswer(draft, previousDraft, pending);
     if (pending.item?.critical !== false && outcome !== "rejected" && !(pending === check && review.used && !review.reask))
       addGap(draft.unresolved, pending.answeredPoint);
