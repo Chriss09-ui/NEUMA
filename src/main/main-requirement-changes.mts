@@ -1,5 +1,34 @@
-import type { RequirementDraft } from "../contracts/requirements.mjs";
+import type { Consultation, RequirementDraft } from "../contracts/requirements.mjs";
 import { normalizeDraft, resolvedRoutingCondition } from "../requirements/core.mjs";
+import { consultationGate } from "../requirements/consultation.mjs";
+import { contentHash } from "../requirements/task-spec.mjs";
+
+// A new assessment id or a rewritten explanation alone does not change what is handed off.
+export function requirementReview(draft: RequirementDraft, consultation?: Consultation | null) {
+  const gate = consultationGate(draft, consultation);
+  if (!gate.allowed || !consultation) return null;
+  const assessment = consultation.assessments.find(entry => entry.id === gate.assessmentId);
+  if (!assessment) return null;
+  const userIds = new Set(consultation.evidenceMessages.filter(entry => entry.role === "user").map(entry => entry.id));
+  const choices = consultation.issues.flatMap(issue => {
+    if (issue.owner !== "user" || issue.status !== "resolved" || issue.current !== false
+      || issue.requirementHash !== gate.requirementHash || issue.resolution?.status !== "resolved") return [];
+    const reviewed = consultation.assessments.find(entry => entry.id === issue.resolution?.assessmentId);
+    if (!reviewed || reviewed.failure || reviewed.requirementHash !== gate.requirementHash
+      || reviewed.platformHash !== gate.platformHash || reviewed.evidenceHash !== issue.resolution.evidenceHash) return [];
+    const quotes = [...new Set(issue.resolution.evidence.filter(ref => userIds.has(ref.messageId)).map(ref => ref.quote))].sort();
+    return quotes.length ? [{ id: issue.id, question: issue.question, quotes }] : [];
+  }).sort((a, b) => a.id.localeCompare(b.id));
+  const obligations = (assessment.deferredIssues ?? []).map(({ id, stage, question, impact, requirementIds, checks }) =>
+    ({ id, stage, question, impact, requirementIds, checks })).sort((a, b) => a.id.localeCompare(b.id));
+  const hash = contentHash({ platform: gate.platformHash, review: assessment.systemReviewVersion, choices, obligations,
+    handoff: consultation.handoff?.resolved ? consultation.handoff.id : null });
+  return { hash, choices };
+}
+
+export function requirementReviewHash(draft: RequirementDraft, consultation?: Consultation | null) {
+  return requirementReview(draft, consultation)?.hash ?? null;
+}
 
 // Compare the user-facing commitments. Evidence references can change between turns
 // without changing what the user has asked the assistant to do.
@@ -44,7 +73,8 @@ function rows(draft: RequirementDraft) {
   return result;
 }
 
-export function requirementChanges(saved: unknown, draft: RequirementDraft): string[] {
+export function requirementChanges(saved: unknown, draft: RequirementDraft,
+  review?: { baselineReviewHash?: string | null; consultation?: Consultation | undefined }): string[] {
   const before = rows(normalizeDraft(saved)), after = rows(normalizeDraft(draft)), changes = new Set<string>();
   for (const [key, { label, text }] of after) {
     const previous = before.get(key);
@@ -56,5 +86,12 @@ export function requirementChanges(saved: unknown, draft: RequirementDraft): str
     }
   }
   for (const [key, row] of before) if (!after.has(key)) changes.add(`移除${row.label}：${row.text}`);
+  if (review?.baselineReviewHash !== undefined) {
+    const current = requirementReview(draft, review.consultation);
+    if (current && current.hash !== review.baselineReviewHash) {
+      if (!changes.size) changes.add("需求正文保持不变，已重新核实交付条件。确认后将保存本次评估并继续制作。");
+      for (const choice of current.choices) changes.add(`${choice.question} 本次选择为“${choice.quotes.join("、")}”。`);
+    }
+  }
   return [...changes];
 }

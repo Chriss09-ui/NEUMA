@@ -16,7 +16,7 @@ import { createRequestHandler, type RequestHandler } from "../../src/server.mjs"
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { makeProviders } from "../../src/requirements/providers.mjs";
 import { validDraft } from "../helpers/architecture.mjs";
-import { sufficientPreflight, withPreflight } from "../helpers/consultation.mjs";
+import { assessedDraft, sufficientPreflight, withPreflight } from "../helpers/consultation.mjs";
 
 async function folder(t: test.TestContext) {
   const dataDir = await mkdtemp(join(tmpdir(), "neuma-requirement-sessions-"));
@@ -146,6 +146,24 @@ test("旧确认重试及并发编辑不能覆盖其他会话后来保存的需�
   }
   assert.deepEqual(await readFile(file), before);
   assert.equal((await agents.getRequirements()).requirements[0]!.draft.goal.value, "整理月报");
+});
+
+test("独立会话跨平台重评无需人为修改原稿，保存后再次核对不重复开工", async t => {
+  const original = validDraft();
+  original.routingCondition = { value: "每周复盘工作时", source: "user" };
+  const saved = await assessedDraft(original);
+  const baseline = { id: "reports", draft: saved.draft, name: saved.draft.name.value };
+  const agents = { getRequirements: async () => ({ requirements: [baseline] }), getRequirementConsultation: async () => saved.consultation,
+    saveRequirements: async () => ({ requirement: baseline }) };
+  const dataDir = await folder(t);
+  const source = withPreflight({ generateDraft: async () => ({ draft: saved.draft }), getPlatform: () => ({ version: 2 }) });
+  const turn = (message: string, requestId: string, requirementVersion: number) =>
+    new RequirementSessions({ dataDir, agents }).turn({ agentId: baseline.id, requirementSessionId: "revise", requestId, message, requirementVersion }, source);
+  const preview = await turn("重新检查原要求", "review", 0);
+  assert.equal(preview.status, "ready"); assert.match(String(preview.summary), /重新核实交付条件/);
+  assert.equal((await turn("确认修改", "confirm", 1)).confirmed, true);
+  await new RequirementSessions({ dataDir, agents }).save("revise", baseline.id, baseline, agents);
+  assert.equal((await turn("重新检查原要求", "retry", 2)).status, "needs_input");
 });
 
 test("独立会话迭代先展示变化，确认时另一会话已保存就重新展示差异", async t => {

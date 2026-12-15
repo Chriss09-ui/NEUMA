@@ -3020,6 +3020,33 @@ test("服务器已取消或明确失败后主动重发使用新请求，取消�
   }
 });
 
+test("澄清中发送也绑定所见版本，冲突后重新加载保留文字和材料且不自动重发", async () => {
+  const writes: WireBody[] = [], attachment = { id: "source", name: "明细.txt" };
+  const context = { type: "requirements", agentId: "report", mode: "create", version: 2, status: "needs_input", draft: {} };
+  const conversation = { id: "main-one", title: "报表助手", messages: [], context };
+  const ui = setup(mainSource, async (path, options = {}) => {
+    if (path.endsWith("/materials")) return Response.json({ attachment });
+    if (path.endsWith("/operations")) {
+      writes.push(JSON.parse(String(options.body)));
+      context.version = 3; context.status = "ready";
+      return Response.json({ error: "草稿已变化，请重新加载。", reason: "conversation_conflict" }, { status: 409 });
+    }
+    return Response.json(path === "/api/main/conversations" ? { conversations: [conversation] } : { conversation });
+  }, [], { nativeOperations: true });
+  await ui.route({ page: "chat" }); await settle();
+  const file = Object.assign(new Blob(["明细"], { type: "text/plain" }), { name: attachment.name });
+  await ui.get("main-file-input").dispatchEvent({ type: "change", target: { files: [file] } }); await settle();
+  const original = "  改成周报。\n要逐条列出来源。  ";
+  ui.get("main-message").value = original;
+  await ui.submit("main-chat-form"); await settle();
+  assert.equal(ui.get("main-refresh").hidden, false);
+  await ui.get("main-refresh").click(); await settle();
+  assert.equal(ui.get("main-message").value, original);
+  assert.match(ui.text("main-pending-materials"), /明细.txt/);
+  assert.equal(writes.length, 1); assert.equal(writes[0]!.expectedRequirementAgentId, "report");
+  assert.equal(writes[0]!.expectedRequirementVersion, 2); assert.deepEqual(writes[0]!.attachmentIds, ["source"]);
+});
+
 test("确认被拦截时当轮与重载均在同一条用户消息之后显示原因", async () => {
   const id = "main-one", hint = "草稿已保存，还有待澄清项，本次确认未生效。";
   const previous = { id: "earlier", role: "assistant", content: "要在哪里输入公式？", status: "complete" };

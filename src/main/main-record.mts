@@ -20,7 +20,8 @@ const receipt = object({ version: oneOf(1), requestId: string, requirementHash: 
 const requirement = object({ agentId: string, mode: string, draft, status: string, confirmed: boolean, version: number,
   question: nullable(string), lastQuestion: nullable(string), confirmationQuestion: nullable(string), summary: string, userMessages: strings,
   consultation: optional((value) => { try { checkedConsultation(value); return true; } catch { return false; } }),
-  savedRequirement: optional(saved), createdAt: string, updatedAt: string, confirmation: optional(receipt) });
+  savedRequirement: optional(saved), baselineReviewHash: optional(nullable(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))),
+  createdAt: string, updatedAt: string, confirmation: optional(receipt) });
 const context = object({ type: string, agentId: maybeString, groupId: maybeString, taskId: maybeString });
 const diagnostic = object({ stage: string, reason: string });
 const record = object({ schemaVersion: oneOf(1), id: string, title: string, version: number, createdAt: string, updatedAt: string,

@@ -282,14 +282,15 @@ function restoreObservation() {
 }
 async function send({ message: shortcutMessage, expectedReplyId }: { message?: string | undefined; expectedReplyId?: string } = {}) {
   const shortcut = shortcutMessage !== undefined;
-  const attachmentIds = expectedReplyId ? [] : materials.refs(), supplied = (shortcut ? shortcutMessage! : byId("main-message").value).trim();
+  const original = messageInput.value;
+  const attachmentIds = expectedReplyId ? [] : materials.refs(), supplied = (shortcutMessage ?? original).trim();
   const message = supplied || (attachmentIds.length ? "请处理这些材料，任务目标不明确时先向我提问。" : "");
   if (!message || busy()) return;
   if (Array.from(message).length > 12_000) return notice(byId("main-error"), "单条要求最多 12000 字，请拆分后发送。", true);
   if (!selected) { await create(); if (!selected) return; }
   const id = selected.id;
   const previousContext = structuredClone(selected.context ?? null), previousPanel = contextPanel.capture();
-  const displayed = previousContext?.type === "requirements" && previousContext.status === "ready" && previousContext.agentId && previousContext.version
+  const displayed = previousContext?.type === "requirements" && previousContext.agentId && previousContext.version
     ? { expectedRequirementAgentId: previousContext.agentId, expectedRequirementVersion: previousContext.version } : {};
   const input = { message, ...displayed, ...(attachmentIds.length ? { attachmentIds } : {}), ...(expectedReplyId ? { expectedReplyId } : {}) }, fingerprint = JSON.stringify(input);
   const request = retryRequest?.id === id && retryRequest.fingerprint === fingerprint
@@ -334,8 +335,14 @@ async function send({ message: shortcutMessage, expectedReplyId }: { message?: s
     if (stopped || error.reason) retryRequest = null;
     selected.context = previousContext; contextPanel.restore(previousPanel);
     selected!.messages!.splice(previous);
-    if (!stopped && (error.status === 400 || error.status === 409)) {
-      if (error.status === 409 && previousContext?.type === "requirements") showRecovery(error.message || "草稿已变化，请重新加载。");
+    if (!stopped && error.status === 409) {
+      if (!shortcut && original && messageInput.value !== original)
+        messageInput.value = messageInput.value ? `${original}\n${messageInput.value}` : original;
+      retryRequest = null;
+      showRecovery(error.message || "草稿已变化，请重新加载。");
+      return;
+    }
+    if (!stopped && error.status === 400) {
       selected.messages!.push(user, { role: "assistant", content: "", status: "failed",
         diagnostic: { stage: "input", message: error.message || "这条请求未生效，请核对输入。" } });
       retryRequest = null;

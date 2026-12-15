@@ -7,6 +7,9 @@ import { CHANGE_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, InputError } from 
 import { advanceRequirement, prepareRequirement, rememberRequirement, requirementContext } from "../../src/main/main-requirements.mjs";
 import { validDraft } from "../helpers/architecture.mjs";
 import { assessedDraft, sufficientPreflight } from "../helpers/consultation.mjs";
+import { substantiveRequirementHash } from "../../src/requirements/task-spec.mjs";
+import { architectureConfirmedContext } from "../../src/architecture/architecture-input-context.mjs";
+import type { Consultation, RequirementHandoff } from "../../src/contracts/requirements.mjs";
 
 const providers = { preflight: sufficientPreflight, generateDraft: async (_input?: unknown) => ({ draft: validDraft("核对用户提供的会议记录"), proposedGap: "none", question: "" }) };
 const existing = await assessedDraft(validDraft("已有任务"));
@@ -53,6 +56,53 @@ test("迭代复用保存的 Agent 身份，没有改动时不再次提交制作"
   const reopened = await prepareRequirement({ record, conversationId: "one", mutationId: "edit_again", agentId: "existing", mode: "edit" }, agents);
   assert.equal(reopened.agentId, "existing"); assert.equal(reopened.confirmed, false); assert.equal(reopened.lastQuestion, null);
   assert.equal(requirementContext!(reopened)!.needsBuild, false); assert.equal(objectFields(objectFields(record).requirement).confirmed, true);
+});
+
+test("正文未变时，新的平台评估先展示再确认，等价评估不重复制作", async () => {
+  const loaded = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "edit", agentId: "existing", mode: "edit" }, agents);
+  let calls = 0;
+  const updated = { getPlatform: () => ({ version: 2 }), preflight: async () => { calls++; return sufficientPreflight(); },
+    generateDraft: async () => assert.fail("不应让模型重新整理已有草稿") };
+  const preview = await advanceRequirement(loaded, "确认", updated, { agents });
+  assert.equal(preview.action, undefined);
+  assert.equal(preview.requirement.lastQuestion, CHANGE_CONFIRMATION_QUESTION);
+  assert.match(preview.reply, /重新核实交付条件/);
+  const confirmed = await advanceRequirement(preview.requirement, "确认修改", updated, { agents });
+  assert.equal(confirmed.action?.agentId, "existing");
+  assert.equal(calls, 1);
+  const same = structuredClone(loaded);
+  same.consultation!.assessments[0]!.id = "same_conditions_new_request";
+  assert.deepEqual(requirementContext(same)!.changes, []);
+  assert.equal((await advanceRequirement(same, "确认", providers, { agents })).action, undefined);
+});
+
+test("返需只补充逐字依据时仍能确认并将新决定交给架构，重新打开不重复提交", async () => {
+  const answer = "逐项完整覆盖全部输入，不允许抽样";
+  const question = "交付结果需要逐项完整覆盖，还是允许抽样？";
+  const handoff: RequirementHandoff = { id: "coverage", requirementHash: substantiveRequirementHash(existing.draft), architectureVersion: 2,
+    issues: [{ id: "choice", owner: "user", blocking: true, question, impact: "影响输出覆盖范围", requirementIds: ["task"] }] };
+  let persisted: Consultation | undefined;
+  const api = { ...agents, getRequirementHandoff: async () => handoff,
+    async saveRequirements(id: string, input: unknown, options?: { consultation?: unknown }) {
+      persisted = options?.consultation as Consultation;
+      return agents.saveRequirements(id, input);
+    } };
+  const loaded = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "edit", agentId: "existing", mode: "edit" }, api);
+  const preview = await advanceRequirement(loaded, answer, {
+    generateDraft: async () => ({ draft: structuredClone(existing.draft), proposedGap: "none" }),
+    preflight: async () => ({ ...await sufficientPreflight(), issueDecisions: [{ issueId: "choice", status: "resolved",
+      reason: "用户已明确覆盖标准", evidence: [{ messageId: "answer", quote: answer }] }] }),
+  }, { agents: api, evidenceMessages: [{ id: "answer", role: "user", content: answer }] });
+  assert.equal(preview.action, undefined);
+  assert.equal(preview.requirement.lastQuestion, CHANGE_CONFIRMATION_QUESTION);
+  assert.ok(preview.reply.includes(question)); assert.ok(preview.reply.includes(answer));
+  const approved = await advanceRequirement(preview.requirement, "确认", providers, { agents: api });
+  assert.equal(approved.action?.agentId, "existing");
+  const context = await architectureConfirmedContext(approved.requirement.draft, persisted, {});
+  assert.deepEqual(context?.resolvedChoices.map(choice => choice.id), ["choice"]);
+  const reopened = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "reopen", agentId: "existing", mode: "edit" },
+    { ...agents, getRequirementConsultation: async () => persisted ?? null });
+  assert.equal((await advanceRequirement(reopened, "确认", providers, { agents: api })).action, undefined);
 });
 
 test("显式迭代已确认草稿读取另一会话保存的新需求，确认不会回写旧版本", async () => {

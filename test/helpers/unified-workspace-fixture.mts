@@ -273,15 +273,16 @@ async function selfCheck(fixture: Awaited<ReturnType<typeof startUnifiedWorkspac
     const response = await fetch(fixture.url + path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const value = await response.json(); assert.equal(response.ok, true, JSON.stringify(value)); return value;
   };
-  const prompt = async (id: string, message: string, mutationId: string, attachmentIds?: string[]) => {
-    const response = await fetch(`${fixture.url}/api/main/conversations/${id}/messages`, { method: "POST", headers: { "content-type": "application/json", accept: "application/x-ndjson" }, body: JSON.stringify({ message, mutationId, ...(attachmentIds ? { attachmentIds } : {}) }) });
+  const prompt = async (id: string, message: string, mutationId: string, attachmentIds?: string[], displayed?: { agentId: string; version: number }) => {
+    const response = await fetch(`${fixture.url}/api/main/conversations/${id}/messages`, { method: "POST", headers: { "content-type": "application/json", accept: "application/x-ndjson" },
+      body: JSON.stringify({ message, mutationId, attachmentIds, expectedRequirementAgentId: displayed?.agentId, expectedRequirementVersion: displayed?.version }) });
     const events = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(events.some((event) => event.type === "error"), false, JSON.stringify(events)); return events.find((event) => event.type === "done").result;
   };
   const { conversation } = await json("/api/main/conversations", { mutationId: "self_check_create" }), id = conversation.id;
   const initial = await prompt(id, "帮我创建一个研究 Agent", "self_check_requirements"); assert.equal(initial.context.status, "needs_input");
   const ready = await prompt(id, "我会提供文字研究资料，帮我提炼关键事实、风险和待办，输出中文研究报告；只处理我提供的材料，缺失信息要标注。", "self_check_clarify"); assert.equal(ready.context.status, "ready");
-  const confirmed = await prompt(id, "确认需求", "self_check_confirm"); assert.equal(confirmed.context.confirmed, true);
+  const confirmed = await prompt(id, "确认需求", "self_check_confirm", undefined, ready.context); assert.equal(confirmed.context.confirmed, true);
   const record = confirmed.context.requirement, built = await json("/api/agents/build", { id: record.id, name: record.name, draft: record.draft }); assert.equal(built.agent.status, "ready"); assert.equal(built.architecture.design.profile, "light");
   const created = await prompt(id, "帮我创建一个研究组", "self_check_group");
   const groupId = created.sources.find((source: { type: string; operation: string; }) => source.type === "group" && source.operation === "created")?.groupId;

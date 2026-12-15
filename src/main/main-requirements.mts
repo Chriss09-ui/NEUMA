@@ -7,15 +7,15 @@ export interface MainRequirementAgents {
   get?(agentId: string): Promise<{ name: string; draft?: unknown } | null>;
   getRequirementConsultation?(agentId: string): Promise<Consultation | null>;
   getRequirementHandoff?(agentId: string): Promise<RequirementHandoff | null>;
-  saveRequirements?(agentId: string, input: unknown, options?: { confirmation?: unknown; requestId?: unknown; consultation?: unknown; expectedDraft?: unknown }): Promise<{ requirement?: MainSavedRequirement | null; [key: string]: unknown }>;
+  saveRequirements?(agentId: string, input: unknown, options?: { confirmation?: unknown; requestId?: unknown; consultation?: unknown; expectedDraft?: unknown; expectedRequirementHash?: string | null }): Promise<{ requirement?: MainSavedRequirement | null; [key: string]: unknown }>;
 }
 type TurnOptions = NonNullable<Parameters<typeof processTurn>[2]>;
 type AdvanceOptions = Pick<TurnOptions, "signal" | "onProgress" | "requestId" | "platform" | "research"> & { agents?: MainRequirementAgents; evidenceMessages?: Parameters<typeof processTurn>[0]["evidenceMessages"] };
 import { createHash } from "node:crypto";
 import { CHANGE_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, InputError, ProviderError, decideNext, emptyDraft, isRequirementApproval, isRequirementConfirmationReply, normalizeDraft, processTurn, systemReviewPending } from "../requirements/core.mjs";
-import { requirementChanges } from "./main-requirement-changes.mjs";
+import { requirementChanges, requirementReview, requirementReviewHash } from "./main-requirement-changes.mjs";
 import { claimRequirementHandoff, consultationGate, newConsultation } from "../requirements/consultation.mjs";
-import { substantiveRequirementHash } from "../requirements/task-spec.mjs";
+import { savedRequirementHash, substantiveRequirementHash } from "../requirements/task-spec.mjs";
 import { textLength } from "../runtime/text-length.mjs";
 import { errorField } from "../runtime/type-boundary.mjs";
 import { REQUIREMENT_HISTORY_MAX_MESSAGES, REQUIREMENT_HISTORY_MAX_CHARACTERS } from "../requirements/requirement-limits.mjs";
@@ -35,7 +35,8 @@ const recentMessages = (messages: string[]) => {
 export function requirementContext(requirement: MainRequirement | null | undefined) {
   if (!requirement) return null;
   const { agentId, mode, draft, status, confirmed, lastQuestion, summary, question, confirmationQuestion, savedRequirement, version } = requirement;
-  const changes = !confirmed && savedRequirement?.id === agentId ? requirementChanges(savedRequirement.draft, draft) : undefined;
+  const changes = !confirmed && savedRequirement?.id === agentId
+    ? requirementChanges(savedRequirement.draft, draft, status === "ready" ? requirement : undefined) : undefined;
   const confirmChange = changes && status === "ready" ? (changes.length ? CHANGE_CONFIRMATION_QUESTION : null) : undefined;
   const changeSummary = changes?.length ? ["本次修改", ...changes.map(line => `• ${line}`)].join("\n") : "当前没有正式需求变更。";
   const gate = status === "needs_input" && question && decideNext(draft).status === "ready"
@@ -73,6 +74,10 @@ export async function prepareRequirement({ record, conversationId, mutationId, a
     const restored = structuredClone(existing);
     if (mode === "edit" || restored.savedRequirement?.id === restored.agentId) restored.mode = "edit";
     restored.consultation ??= newConsultation();
+    if (restored.savedRequirement && restored.baselineReviewHash === undefined) {
+      const saved = await agents.getRequirementConsultation?.(restored.agentId);
+      restored.baselineReviewHash = requirementReviewHash(normalizeDraft(restored.savedRequirement.draft), saved);
+    }
     if (restored.status === "ready") {
       const decision = decideNext(restored.draft), gate = consultationGate(restored.draft, restored.consultation);
       if (decision.question || !gate.allowed) {
@@ -108,7 +113,7 @@ export async function prepareRequirement({ record, conversationId, mutationId, a
     question, confirmationQuestion, summary: "",
     userMessages: [], consultation,
     version: refresh ? existing.version + 1 : 1, createdAt: refresh ? existing.createdAt : new Date().toISOString(), updatedAt: new Date().toISOString(),
-    ...(savedRequirement ? { savedRequirement: structuredClone(savedRequirement) } : {}) };
+    ...(savedRequirement ? { savedRequirement: structuredClone(savedRequirement), baselineReviewHash: requirementReviewHash(draft, consultation) } : {}) };
   const handoff = targetId && await agents.getRequirementHandoff?.(targetId);
   return handoff ? claimRequirementHandoff(requirement, handoff) : requirement;
 }
@@ -118,14 +123,23 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
   if (isMainConfirmation(message) && requirement.status !== "ready")
     throw Object.assign(new InputError("草稿已保存，仍有待澄清或核实的事项，本次确认未生效。"), { reason: "requirement_not_ready" });
   const change = requirement.mode === "edit";
+  let { lastQuestion, consultation } = requirement;
   if (change && requirement.status === "ready" && isRequirementConfirmationReply(message)) {
     const context = requirementContext(requirement)!;
-    if (context.changes?.length === 0)
-      return { requirement, context, action: undefined, source: undefined, reply: "这位助手的正式需求已经保存。你可以直接告诉我想改哪一项。" };
+    if (context.changes?.length === 0) {
+      platform ??= await providers.getPlatform?.({ draft: requirement.draft, message }) ?? {};
+      signal?.throwIfAborted();
+      if (consultationGate(requirement.draft, consultation, platform).allowed)
+        return { requirement, context, action: undefined, source: undefined, reply: "这位助手的正式需求已经保存。你可以直接告诉我想改哪一项。" };
+      // The previous approval covered a different platform. Verify the same draft and require a fresh preview.
+      lastQuestion = CHANGE_CONFIRMATION_QUESTION;
+      consultation = structuredClone(consultation ?? newConsultation());
+      delete consultation.displayedReviewHash;
+    }
   }
   const userMessages = recentMessages([...(requirement.userMessages ?? []), message]);
-  const result = await processTurn({ message, change, draft: requirement.draft, lastQuestion: requirement.lastQuestion, userMessages,
-    consultation: requirement.consultation, evidenceMessages }, providers, { signal, onProgress, enforceConsultation: true,
+  const result = await processTurn({ message, change, draft: requirement.draft, lastQuestion, userMessages,
+    consultation, evidenceMessages }, providers, { signal, onProgress, enforceConsultation: true,
     requestId: requestId ?? `req_${requirement.agentId}_${requirement.version}`, platform, research,
     verificationContext: { agentId: requirement.agentId } });
   signal?.throwIfAborted();
@@ -136,8 +150,10 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
   let action, source, versionNotice;
   if (result.confirmed) {
     try {
+      const baseline = requirement.savedRequirement;
       const saved = await agents!.saveRequirements!(next.agentId, { name: next.draft.name.value || "我的 Agent", draft: next.draft },
-        { confirmation: result.confirmation, requestId: result.confirmation!.requestId, consultation: result.consultation, expectedDraft: requirement.savedRequirement?.draft });
+        { confirmation: result.confirmation, requestId: result.confirmation!.requestId, consultation: result.consultation, expectedDraft: baseline?.draft,
+          ...(baseline?.updatedAt ? { expectedRequirementHash: savedRequirementHash(baseline) } : {}) });
       if (!saved?.requirement || saved.requirement.id !== next.agentId) throw new ProviderError("需求未能保存到对应 Agent，请重试。", { stage: "main", reason: "requirement_save_failed" });
       next.savedRequirement = structuredClone(saved.requirement);
     } catch (error) {
@@ -145,7 +161,10 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
       const latest = (await agents!.getRequirements!()).requirements.find(item => item.id === next.agentId);
       if (!latest) throw error;
       next.confirmed = false; next.status = "ready"; next.savedRequirement = latest; next.consultation = requirement.consultation;
-      versionNotice = "其他对话已更新这位助手的需求。下面是这份草稿和最新版本的差异。";
+      const review = requirementReview(normalizeDraft(latest.draft), await agents!.getRequirementConsultation?.(next.agentId));
+      next.baselineReviewHash = review?.hash ?? null;
+      versionNotice = ["其他对话已更新这位助手的需求。请核对最新版本和本次修改。",
+        ...(review?.choices ?? []).map(choice => `• ${choice.question} 已保存的选择为“${choice.quotes.join("、")}”。`)].join("\n");
     }
   }
   if (next.confirmed) {

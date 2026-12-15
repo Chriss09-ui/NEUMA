@@ -6,7 +6,7 @@ import { isArray, isInteger, objectFields, errorField } from "../runtime/type-bo
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { GroupStorage, id } from "../collaboration/group-store.mjs";
-import { requirementChanges } from "../main/main-requirement-changes.mjs";
+import { requirementChanges, requirementReviewHash } from "../main/main-requirement-changes.mjs";
 import { CHANGE_CONFIRMATION_QUESTION, InputError, normalizeDraft, processTurn, systemReviewPending } from "./core.mjs";
 import { contentHash, savedRequirementHash } from "./task-spec.mjs";
 import { issueConfirmation, newConsultation } from "./consultation.mjs";
@@ -14,7 +14,7 @@ import { assertRequirementDraftSize, REQUIREMENT_CONVERSATION_MAX_BYTES } from "
 interface RequirementRecord extends UnknownRecord {
   schemaVersion: 1; id: string; version: number; draft: unknown; lastQuestion: unknown; consultation: unknown;
   requests: { id: string; inputHash: string; result: UnknownRecord }[];
-  baseRequirementHash?: string | null; boundAgentId?: string; confirmed?: boolean; confirmedRequestId?: string | null;
+  baseRequirementHash?: string | null; baselineReviewHash?: string | null; boundAgentId?: string; confirmed?: boolean; confirmedRequestId?: string | null;
 }
 interface RequirementAgentsPort {
   getRequirements?(): Promise<{ requirements: { id: string; draft: unknown }[] }>;
@@ -52,6 +52,7 @@ export class RequirementSessions {
     const value = await readStoredObject(this.storage, sessionId, "session.json", { maxBytes: REQUIREMENT_CONVERSATION_MAX_BYTES });
     if (value && (value.schemaVersion !== 1 || value.id !== sessionId || !isInteger(value.version)
       || value.baseRequirementHash != null && (typeof value.baseRequirementHash !== "string" || !/^[a-f0-9]{64}$/.test(value.baseRequirementHash))
+      || value.baselineReviewHash != null && (typeof value.baselineReviewHash !== "string" || !/^[a-f0-9]{64}$/.test(value.baselineReviewHash))
       || !isArray(value.requests) || !value.consultation || value.requests.some((raw) => {
         const request = objectFields(raw); return typeof request.id !== "string" || typeof request.inputHash !== "string" || !request.result || typeof request.result !== "object";
       }))) throw new InputError("需求协商记录损坏，请保留文件并检查");
@@ -99,6 +100,10 @@ export class RequirementSessions {
       const latestHash = baseline ? savedRequirementHash(baseline) : null;
       const stale = latestHash !== record.baseRequirementHash;
       const prior = checkedConsultation(record.consultation);
+      if (record.boundAgentId && baseline && (stale || record.baselineReviewHash === undefined)) {
+        const saved = existing ? await this.agents?.getRequirementConsultation?.(record.boundAgentId) : prior;
+        record.baselineReviewHash = requirementReviewHash(normalizeDraft(baseline.draft), saved ? checkedConsultation(saved) : null);
+      }
       // Invalidate the preview before processTurn can issue an approval for an obsolete baseline.
       if (stale) delete prior.displayedReviewHash;
       const turnOptions = { signal, onProgress, enforceConsultation: true, requestId,
@@ -111,7 +116,8 @@ export class RequirementSessions {
       turnOptions);
       signal?.throwIfAborted();
       if (record.boundAgentId && baseline && result.status === "ready") {
-        const changes = requirementChanges(baseline.draft, result.draft);
+        const changes = requirementChanges(baseline.draft, result.draft,
+          { baselineReviewHash: record.baselineReviewHash ?? null, consultation: result.consultation });
         if (!changes.length) {
           result.confirmed = false; result.status = "needs_input"; result.confirmationQuestion = null;
           result.summary = "当前没有正式需求变更。";
@@ -148,8 +154,9 @@ export class RequirementSessions {
       const saved = objectFields(objectFields(result).requirement);
       if (saved.id === agentId) {
         const hash = savedRequirementHash(saved);
-        if (record.baseRequirementHash !== hash)
-          await this.storage.writeJson(sessionId, "session.json", { ...record, baseRequirementHash: hash });
+        const baselineReviewHash = requirementReviewHash(normalizeDraft(record.draft), checkedConsultation(record.consultation));
+        if (record.baseRequirementHash !== hash || record.baselineReviewHash !== baselineReviewHash)
+          await this.storage.writeJson(sessionId, "session.json", { ...record, baseRequirementHash: hash, baselineReviewHash });
       }
       return result;
     });

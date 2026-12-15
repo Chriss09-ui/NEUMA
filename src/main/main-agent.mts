@@ -633,6 +633,10 @@ export class MainAgent {
     if (this.active.has(conversationId)) throw new InputError("当前主 Agent 对话正在处理，请等待完成或停止");
     if (expected && (record.context?.type !== "requirements" || expected.agentId !== record.context.agentId || expected.version !== record.context.version))
       throw mainConversationFailure("conversation_conflict", "当前草稿已变化，请重新加载并核对最新需求。");
+    // A different window may have completed clarification since this sender last opened the conversation.
+    if (record.context?.type === "requirements" && record.requirement?.status === "ready" && isMainConfirmation(message)
+      && (!expected || record.context.status !== "ready"))
+      throw mainConversationFailure("conversation_conflict", "尚未核对当前版本，请重新加载并查看最新需求后再确认。");
     const ctx: MainTurn = { conversationId, message, mutationId, fingerprint, expectedReplyId, attachmentIds, attachments: [],
       visibleAttachmentIds: new Set(record.messages.flatMap((item) => item.role === "user" ? (item.attachments ?? []).map((ref) => ref.id) : [])),
       onProgress, controller: new AbortController(), reply: "", sources: [], actions: [], operations: new Map() };
@@ -716,7 +720,8 @@ export class MainAgent {
       if (!this.config.llmConfigured) throw failed("not_configured", "请先在设置中连接模型");
       ctx.onProgress({ type: "status", phase: "thinking", label: "正在了解你的要求…" });
       ctx.session = await this.sessionFactory({ config: this.config, cwd: this.store.root, dataDir: this.store.root,
-        systemPrompt: `${MAIN_PROMPT}\n${WEB_RUNTIME_PROMPT}`, customTools: this.tools(ctx), maxOutputTokens: modelOutputBudget(this.config, 8192) });
+        systemPrompt: `${MAIN_PROMPT}\n${WEB_RUNTIME_PROMPT}`, customTools: this.tools(ctx), maxOutputTokens: modelOutputBudget(this.config, 8192),
+        stopAfterTurn: () => ctx.forcedReply !== undefined });
       this.guard(ctx);
       unsubscribe = ctx.session.subscribe?.((event) => {
         if (ctx.controller.signal.aborted) return;
