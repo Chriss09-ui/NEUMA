@@ -28,13 +28,15 @@
 
 > 收：用户消息 + 材料 + 业务澄清后的技术预评估 → 出：需求草稿 `RequirementDraft` + 任务规格 `TaskSpecV1` + 确认回执 `RequirementReceipt`。主对话草稿和请求保存在 `.neuma/main/conversations/<id>.json`，确认后的正式需求保存在 `.neuma/agents/<id>/requirements.json`。流向：确认后把 `draft` + `requirements[]` + `deferredVerifications` 交给架构层。
 
-主聊先区分讨论、一次性工作、创建和修改。只有明确切换需求或离开原对话时才切换去向，寻址引用须保留原话的否定和转折。主聊接手后直接采用需求控制器返回的问题。独立需求会话通过原有 NDJSON 事件发送已校验的摘要和问题，省去额外的模型润色请求。
+主聊先区分讨论、一次性工作、创建和修改。只有明确切换需求或离开原对话时才切换去向，寻址引用须保留原话的否定和转折。主聊直接采用需求控制器返回的问题。即使同一轮还调用了其他工具，收到需求回复后也结束本轮，保存草稿，不再请求主模型改写。独立需求会话通过原有 NDJSON 事件发送已校验的摘要和问题。
 
 **整理与追问**　用户只说宽泛目标时，先给一条具体建议和一个有实质差别的选项。每轮更新所有有依据的内容，保留其他有效条目和编号，只展示一个当前需要决定的问题。输入内容、来源和交给方式要有用户依据。按次处理且能说明超限时怎样处理、规模不影响承诺的，可把未约定规模单列为非关键未知。批量、全量、容量和时限会影响结果时先问相关量级。系统继续核实承载能力，不把未知解释成小规模、无限处理或允许截断。
 
 **回答判断**　[需求控制器](../src/requirements/core.mts)先核对逐字依据和关键条目变更，再用 `decideNext` 处理冲突、对外操作、必需字段、`unresolved` 和有效的 `proposedGap`。例如 `unresolved=["task"]` 时先问业务问题，`confirmationGate.allowed=false`。来源补丁限一次，只修待修编号。明确选择、明确拒绝、已知缺口、放弃可选标准和正式确认不追加 JEV 判断。无新事实时不为相同答案重新评分。
 
 [单项判断](../src/requirements/answer-review.mts)按本轮原话、上一问、拟采纳的变化和引用挑选至多一个影响交付的疑点。整理模型的 `answeredPoint` 指明本轮回答点，可选 `alternative` 说明另一种解释。只发送当前问题需要的材料，候选理解与原话分开。
+
+回答“第二项”时，按上一问中的选项定位内容。即使引文覆盖整个问题，也只采纳能唯一对应的内容。若只提取了错项，保留待澄清的问题。程序只推荐一项交付时，“按建议”可以采纳该项。明确拒绝时，句中出现的候选词不能作为同意依据。对外动作结合动作所在的原句判断。“请不要帮我发送周报”排除发送，“我确认后把邮件草稿发送给主管”可记为有条件的发送需求。既有禁止又有发送要求而范围未明确时先追问。
 
 | 判断对象 | 返回 | 控制器处理 |
 | --- | --- | --- |
@@ -105,7 +107,11 @@
 
 **正式确认**　新建只接受“确认”“确认需求”，迭代只接受“确认”“确认修改”“确认本次修改”。按钮提交对应短句。“可以”“按建议”、问句、附加条件和模型返回的 `confirmed` 均不能签发确认。迭代先展示相对已保存版本的变化，无变更不再次开工。确认制作不增加对外发送、修改、删除等执行权限。
 
-主聊界面在待确认时附带 `expectedRequirementAgentId` 和 `expectedRequirementVersion`。独立会话校验 `requirementSessionId` 和 `requirementVersion`。两者均核对展示时的 `consultation.displayedHash` 和 `displayedReviewHash`，后者绑定完整草稿、平台与评估编号。缺少绑定的旧展示、平台或评估变化时重新展示，已签发的历史回执不改写。若此时收到新的架构返需，按原编号恢复对应问题。
+主聊界面从澄清开始，按所见草稿附带 `expectedRequirementAgentId` 和 `expectedRequirementVersion`。待确认时缺少整组编号或版本不匹配，后台提交接口在受理前返回 `conversation_conflict`。重新加载保留输入文字和材料，等待用户核对后主动重发。相同请求的回执仍可按原编号查回。独立会话校验 `requirementSessionId` 和 `requirementVersion`。
+
+两者均核对展示时的 `consultation.displayedHash` 和 `displayedReviewHash`，后者绑定完整草稿、平台与评估编号。缺少绑定的旧展示、平台或评估变化时重新展示，已签发的历史回执不改写。若此时收到新的架构返需，按原编号恢复对应问题。
+
+修改已保存的助手时，服务端用 `baselineReviewHash` 比较已保存的评估和本次评估。即使正文相同，平台、核实后的业务选择、已解决的返需或后续验证义务变化，也要在 `changes` 中提示，再由用户确认。仅评估编号或时间更新不重复制作。保存时再核对正式需求版本。若两个主聊对同一问题选择不同，后提交的一方会看到已保存的选择和本次选择，重新确认后才能覆盖。[需求差异](../src/main/main-requirement-changes.mts) · [跨对话回归](../test/collaboration/main-context-integration.test.mts)
 
 主对话提前确认会返回 `requirement_not_ready`。请求和对应回复保留失败状态与可读提示，后台快照标记 `inputRejected=true`。当轮和重新打开历史时均在对应消息下显示提示。
 
@@ -687,7 +693,9 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 
 ### 研发会话与上下文
 
-NEUMA 的[会话循环](../src/runtime/execution-runtime.mts)负责单个角色的模型请求、工具往返、重试和上下文压缩。每轮按本次可用工具清单发出声明并校验执行权限。工具未开放、派发时调用编号重复或参数不合格时，该调用不执行。输出因 `length` 截断、流中出现无效 UTF-8 或 Responses 同轮工具的 `call_id` 重复时，整批工具都不执行。[协议要求](connections-guide.md#工作台模型连接)
+NEUMA 的[会话循环](../src/runtime/execution-runtime.mts)负责单个角色的模型请求、工具往返、重试和上下文压缩。每轮按本次可用工具清单发出声明并校验执行权限。工具未开放、派发时调用编号重复或参数不合格时，该调用不执行。输出因 `length` 截断、流中出现无效 UTF-8、Chat Completions 分片归属冲突或 Responses 同轮工具的 `call_id` 重复时，整批工具都不执行。参数拼接、累计片段去重和诊断使用相同的分片归属规则。[协议要求](connections-guide.md#工作台模型连接)
+
+需要续轮时，运行时在下一次请求前检查是否要压缩上下文。回复已完成或宿主要求结束时，直接结束本轮。后续再提问时仍执行压缩检查，避免已完成的回复因额外的摘要请求失败。
 
 含串行工具的批次依次执行，其余批次先按序校验再并行，回执按模型声明的顺序记录。并行批次取消时保留工具明确返回的拒绝原因，舍弃迟到的成功结果，停止后续调用。读历史和恢复时都核验消息角色。角色字段类型损坏时拒绝读取并保留原文件。
 
@@ -938,7 +946,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 | 节点 | 输入 | 输出 | 持久化 |
 | --- | --- | --- | --- |
-| 1 需求澄清与确认 | 本轮原话、上一问、草稿、证据 → 程序检查、按需单项判断、六维预评估 | 待选问题、系统复查或确认摘要，明确确认后签发 `RequirementReceipt` | 会话 `consultation`、已保存的 `requirements.json` 和独立的制作回执 |
+| 1 需求澄清与确认 | 本轮原话、上一问、所见草稿版本和证据 → 程序检查、按需单项判断、六维预评估 | 待选问题、系统复查或确认摘要，明确确认后签发 `RequirementReceipt` | 会话 `consultation`、迭代时的 `baselineReviewHash`、已保存的 `requirements.json` 和独立的制作回执 |
 | 构建入口 | 已确认需求 + 活动定义 + 最新架构的冻结义务与验收 | 可直接复用的原版本，或交架构处理的构建请求 | `definition.json`、`architecture.json` |
 | 2.1 蓝图 | requirements + taskSpec + 冻结验证义务（如有） + 平台快照 + 预算 | `ArchitectureBlueprint` | `architecture.json`→checkpoint.blueprint |
 | 2.2 模块（最多同时 3 个） | assignment + blueprint + dependencyInterfaces + requirements | `ArchitectureModule` | →checkpoint.modules[] |

@@ -28,7 +28,9 @@
 
 NEUMA 按接口地址和模型名在本机匹配能力。内置 OpenAI Terra 会话使用 Responses，兼容接口及 Vertex 使用 Chat Completions。Vertex 沿用本机应用默认凭据，工具调用签名按原项目核对。模型能力目录随源码提供，启动时不联网更新。[模型画像](../src/runtime/model-profile.mts) · [协议适配](../src/runtime/model-adapter.mts) · [流式响应与签名测试](../test/runtime/model-adapter.test.mts)
 
-遇到流式工具调用格式不兼容时，检查网关返回的事件流是否为有效 UTF-8。Responses 在同一轮中用 `call_id` 匹配回执，两个调用即使有不同的输出项 `id`，也不能共用一个 `call_id`。NEUMA 用竖线分隔这两个编号，编号本身不能含竖线。上述协议错误会阻止该轮工具执行。
+遇到流式工具调用格式不兼容时，检查网关返回的事件流是否为有效 UTF-8。Chat Completions 的工具分片按 `index` 和 `id` 匹配。只有已知调用唯一时，后续分片才可同时省略两者。同一帧出现重复编号、编号绑定冲突或分片归属不明时，整轮工具都不执行。
+
+Responses 在同一轮中用 `call_id` 匹配回执，两个调用即使有不同的输出项 `id`，也不能共用一个 `call_id`。NEUMA 用竖线分隔这两个编号，编号本身不能含竖线。上述协议错误会阻止该轮工具执行。
 
 ## HTTP 与 MCP 支持范围
 
@@ -108,7 +110,9 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 ## 工作台需求与制作回执
 
-主聊在展示待确认草稿后，提交时带上 `expectedRequirementAgentId` 和 `expectedRequirementVersion`。当前助手或草稿版本已变时，重新读取对应主聊并核对最新差异。独立会话 `POST /api/requirements/turn` 沿用服务端的 `requirementSessionId` 与 `requirementVersion`。返回 `systemReviewPending=true` 表示系统仍需核实。流式回复直接传递经检查的摘要和问题。
+主聊展示需求后，澄清和确认请求都带上当前 `context.agentId` 和 `context.version`，对应字段为 `expectedRequirementAgentId` 和 `expectedRequirementVersion`。当前助手或版本不匹配、待确认时缺少整组版本信息，后台提交接口会在受理前返回 HTTP 409 和 `conversation_conflict`。若只提供一个字段或值无效，请先修正请求。重新读取原对话，展示最新差异，等用户核对后再发送新请求。若另一对话已保存不同的正式需求或返需选择，主聊会展示冲突并暂停制作。
+
+独立会话 `POST /api/requirements/turn` 沿用服务端的 `requirementSessionId` 与 `requirementVersion`。返回 `systemReviewPending=true` 表示系统仍需核实。流式回复直接传递经检查的摘要和问题。
 
 主聊后台确认时先保存，再提交制作。若上下文 `buildSubmission.submitted=false`，用对应的 `operationId` 读取原操作回执。核对所属助手、操作编号和代次后再显示已提交。确认需求、提交制作、验收通过是三个不同结果。[需求与交接规则](node-flow-and-fields.md#二节点-1需求澄清与确认srcrequirements)
 

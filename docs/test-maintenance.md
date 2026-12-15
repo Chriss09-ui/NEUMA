@@ -10,7 +10,7 @@
 
 | 改动范围 | 先验证什么 | 什么时候再向外验证 |
 | --- | --- | --- |
-| 需求澄清、预评估 | [草稿状态](../test/requirements/core.test.mts)、[候选与复核](../test/requirements/requirement-consultation.test.mts) | 确认、恢复、版本绑定改变时，验证[主聊交接](../test/collaboration/main-context-integration.test.mts)，防止重复保存或再次请求模型。 |
+| 需求澄清、预评估 | [草稿状态](../test/requirements/core.test.mts)、[候选与复核](../test/requirements/requirement-consultation.test.mts) | 确认、恢复、版本绑定改变时，验证[主聊交接与跨对话冲突](../test/collaboration/main-context-integration.test.mts)及[独立会话](../test/requirements/requirement-sessions.test.mts)。正文不变时，分别检查[新返需选择和等价重评](../test/collaboration/main-requirements.test.mts)。 |
 | 主聊、群组、材料 | [主聊行为](../test/collaboration/main-agent.test.mts)、[群组控制](../test/collaboration/groups.test.mts) | 成员权限、文件分享或中断改变时，跑[真实群协作](../test/collaboration/groups-integration.test.mts)，核对成员可见范围、产物和停止状态。 |
 | 模型、工具、执行循环 | [协议适配](../test/runtime/model-adapter.test.mts)、[字节流](../test/runtime/model-stream-bounds.test.mts)、[会话状态](../test/runtime/session-state.test.mts) | 改动实际请求、记账、重试或工具副作用时，跑[模型与工具往返](../test/runtime/agent-loop.test.mts)。工具内抛错可能被捕获，在回调外核对次数、参数和回执。 |
 | 历史、分支、压缩 | [历史读写](../test/runtime/execution-history.test.mts) | 改动角色投递、历史复用或压缩后首包时，查看[研发会话恢复](../test/development/development-session-recovery.test.mts)，比对原文件、授权计数和首次发出的请求。 |
