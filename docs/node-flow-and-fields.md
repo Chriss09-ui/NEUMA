@@ -34,11 +34,17 @@
 
 **整理与追问**　用户只说宽泛目标时，先给一条具体建议和一个有实质差别的选项。每轮更新所有有依据的内容，保留其他有效条目和编号，只展示一个当前需要决定的问题。输入内容、来源和交给方式要有用户依据。按次处理且能说明超限时怎样处理、规模不影响承诺的，可把未约定规模单列为非关键未知。批量、全量、容量和时限会影响结果时先问相关量级。系统继续核实承载能力，不把未知解释成小规模、无限处理或允许截断。
 
-**回答判断**　[需求控制器](../src/requirements/core.mts)先核对逐字依据和关键条目变更，再用 `decideNext` 处理冲突、对外操作、必需字段、`unresolved` 和有效的 `proposedGap`。例如 `unresolved=["task"]` 时先问业务问题，`confirmationGate.allowed=false`。来源补丁限一次，只修待修编号。明确选择、明确拒绝、已知缺口、放弃可选标准和正式确认不追加 JEV 判断。无新事实时不为相同答案重新评分。
+**回答判断**　[需求控制器](../src/requirements/core.mts)先核对逐字依据，再按稳定编号[合并任务要求](../src/requirements/task-spec.mts)。漏写已约定条目或关键未知项时保留原项。改写已约定内容、撤销或恢复时核对本轮用户原话。来源补丁限一次，只修待修编号。
 
-[单项判断](../src/requirements/answer-review.mts)按本轮原话、上一问、拟采纳的变化和引用挑选至多一个影响交付的疑点。整理模型的 `answeredPoint` 指明本轮回答点，可选 `alternative` 说明另一种解释。只发送当前问题需要的材料，候选理解与原话分开。
+[逐项回答状态](../src/requirements/answer-state.mts)按 `taskSpec.items[].id` 关联本轮整理结果 `changes[]`，核对主题、适用性、来源和消息编号。只将与有效条目一致的状态保存在 `consultation.answers[]`，供下一轮使用。未改变的条目继承原决定，已撤销的条目退出当前选择。旧会话允许缺少此字段，无需改写历史。状态本身不授予权限。
+
+[单项判断](../src/requirements/answer-review.mts)按本轮原话、上一问、拟采纳的变化和引用挑选至多一个影响交付的疑点。整理模型的 `answeredPoint` 指明本轮主要回答点，可选 `alternative` 说明另一种解释。其他字段待补时也可核对当前疑点。明确选择、明确拒绝、放弃可选标准和正式确认不追加 JEV 判断。争议修改未核实时保留原决定和其他明确修改。
+
+再由 `decideNext` 处理冲突、对外操作、必需字段、`unresolved` 和有效的 `proposedGap`。用 `proposedTopic` 区分同一字段下的具体问题，排除已解决的追问，保留关键未知项和仍需核对的争议。例如 `unresolved=["task"]` 时先问业务问题，`confirmationGate.allowed=false`。
 
 回答“第二项”时，按上一问中的选项定位内容。即使引文覆盖整个问题，也只采纳能唯一对应的内容。若只提取了错项，保留待澄清的问题。程序只推荐一项交付时，“按建议”可以采纳该项。明确拒绝时，句中出现的候选词不能作为同意依据。对外动作结合动作所在的原句判断。“请不要帮我发送周报”排除发送，“我确认后把邮件草稿发送给主管”可记为有条件的发送需求。既有禁止又有发送要求而范围未明确时先追问。
+
+上一问列出多种资料提供方式时，单独回答“都会有”“都有吧”可以选中列出的方式。程序按上一问和本轮原话核对 `input_scale` 条目，保留已有的资料名称，将选中的方式补入 `inputSource`。其他事项仍待确认时也保留这些选择。资料内容已知且没有关键规模缺口时，清除重复的 `source` 标记。若还缺资料内容或数量，只问缺少的部分。带条件或否定的回答不按全选处理，选择提供方式也不会授权对外操作。
 
 | 判断对象 | 返回 | 控制器处理 |
 | --- | --- | --- |
@@ -69,7 +75,12 @@
 
 ### 1.2 输出（最全形态）
 
-需求草稿 `RequirementDraft`（`src/contracts/requirements.d.mts:6`）。九个核心字段均为 `RequirementField = { value, source }`，`source` 取 `user`（用户说明）/ `inferred`（推导）/ `default`（缺省）/ `unknown`（未知）：
+整理模型在草稿外返回本轮 `changes` 和下一问的 `proposedTopic`。例如，接受上传文件后仍缺数量时，可提交 `{"changes":[{"itemId":"upload","topic":"method","status":"accepted"}],"proposedGap":"source","proposedTopic":"quantity"}`。`upload` 对应的任务条目同时引用上一问中的建议和用户接受它的原话。
+
+- `topic` 把输入分为内容 `material`、方式 `method`、数量 `quantity`、篇幅或大小 `size`、限制 `restriction`。其他主题为 `task`、`deliverable`、`boundary`。
+- `status` 记录直接说明 `stated`、接受 `accepted`、拒绝 `rejected`、有条件 `conditional`、待澄清 `unclear`、可暂缓 `deferred` 或冲突 `conflict`。条件、正文和依据保存在任务条目内。
+
+[需求草稿 `RequirementDraft`](../src/contracts/requirements.d.mts) 的九个核心字段均为 `RequirementField = { value, source }`，`source` 取 `user`（用户说明）/ `inferred`（推导）/ `default`（缺省）/ `unknown`（未知）。
 
 | 字段 | 界面含义 | 示例（取 value，source 略） |
 | --- | --- | --- |
@@ -995,7 +1006,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 | 节点 | 输入 | 输出 | 持久化 |
 | --- | --- | --- | --- |
-| 1 需求澄清与确认 | 本轮原话、上一问、所见草稿版本和证据 → 程序检查、按需单项判断、六维预评估 | 待选问题、系统复查或确认摘要，明确确认后签发 `RequirementReceipt` | 会话 `consultation`、迭代时的 `baselineReviewHash`、已保存的 `requirements.json` 和独立的制作回执 |
+| 1 需求澄清与确认 | 本轮原话、上一问、所见草稿版本和证据 → 按条目合并 `changes`、按需单项判断、选择未决问题、六维预评估 | 待选问题、系统复查或确认摘要，明确确认后签发 `RequirementReceipt` | 会话 `consultation` 及可选的 `answers[]`、迭代时的 `baselineReviewHash`、已保存的 `requirements.json` 和独立的制作回执 |
 | 构建入口 | 已确认需求 + 活动定义 + 最新架构的冻结义务与验收 | 可直接复用的原版本，或交架构处理的构建请求 | `definition.json`、`architecture.json` |
 | 2.1 蓝图 | requirements + taskSpec + 冻结验证义务（如有） + 平台快照 + 预算 | `ArchitectureBlueprint` | `architecture.json`→checkpoint.blueprint |
 | 2.2 模块（最多同时 3 个） | assignment + blueprint + dependencyInterfaces + requirements | `ArchitectureModule` | →checkpoint.modules[] |

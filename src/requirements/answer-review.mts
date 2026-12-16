@@ -1,7 +1,8 @@
-import type { EvidenceMessage, RequirementDraft } from "../contracts/requirements.mjs";
+import type { EvidenceMessage, RequirementAnswer, RequirementDraft } from "../contracts/requirements.mjs";
 import type { TaskSpecV1 } from "../contracts/versions.mjs";
 import type { Adoption, JudgeInput, JevResult } from "./requirement-provider-port.mjs";
 import { isRecord } from "../runtime/type-boundary.mjs";
+import { points } from "./answer-state.mjs";
 
 const choices: Adoption[] = ["accepted", "rejected", "conditional", "unclear"];
 const probability = (p: unknown): p is number => typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 1;
@@ -35,13 +36,43 @@ export function answerVerdict({ answers }: JevResult) {
 type Item = TaskSpecV1["items"][number];
 const fieldKeys = { source: "inputSource", goal: "goal", scenario: "scenario", task: "task",
   deliverable: "deliverable", boundary: "successCriteria" } as const;
-const points = { input_scale: "source", processing: "task", workflow: "task", delivery: "deliverable",
-  data_lifecycle: "boundary", external_conditions: "external_boundary" };
 const compact = (value: string) => value.replace(/[\s，,。！!]/gu, "");
 const qualified = /不过|除了|除外|前提|仅|先别|暂不|不要|不需要|不生成|不做|以后再|看情况|都行|随便|差不多|看着办|不确定|可能|也许|应该吧|[?？]|但|如果|只/u;
 const refuses = /^(?:不|否|不要|不用|拒绝|不接受|不需要|都不要|不同意|算了|先不做|先别|以后再说)[。！!\s]*$/u;
 const agrees = /^(?:可以|同意|好|好的|是|是的|确定|就这样|都要|全部接受|没问题|按(?:这个|你的)?建议(?:来|就行)?)$/u;
 const multiple = /还是|或者|[12一二][.)）、]|并且|同时|另外|以及|再加|[、；;]/u;
+
+// A collective answer selects input methods only. Any object named in an option
+// must already be part of the user's material, not a new quantity or operation.
+const inputMethods = [
+  { label: "粘贴", word: "粘贴", form: /^(?:在对话[中里]|直接)?粘贴(.*?)(?:内容|文本)?$/u },
+  { label: "上传文件", word: "上传", form: /^上传(.*?)(?:文件|到对话)?$/u },
+  { label: "发链接", word: "链接", form: /^(?:发|提供|发送)?(?:公开的?)?(.*?)链接$/u },
+  { label: "从指定位置读取", word: "指定位置读取", form: /^从?(?:用户)?指定的?位置读取(.*)$/u },
+];
+type InputMethod = typeof inputMethods[number];
+
+function inputMethodFor(option: string, material: string) {
+  return inputMethods.find(method => {
+    const object = method.form.exec(option)?.[1];
+    return object !== undefined && (!object || material.includes(object));
+  });
+}
+
+export function legacyInputMethods(message: string, question: string, material: string) {
+  if (!/^(?:都(?:会)?有|全都有|都有的|都要|都需要|都会用到|全部都要)吧?$/u.test(compact(message))
+    || /不|除外|仅|禁止|如果|[?？]./u.test(question)) return [];
+  const options = question.replace(/[?？]$/u, "").split(/、|，?(?:还是|或者)/u);
+  const listed = new Set<InputMethod>();
+  for (const [index, option] of options.entries()) {
+    const start = index === 0 ? option.search(/粘贴|上传|发链接|提供链接|指定位置读取/u) : 0;
+    if (start < 0) return [];
+    const method = inputMethodFor(option.slice(start).trim(), material);
+    if (!method) return [];
+    listed.add(method);
+  }
+  return listed.size > 1 ? [...listed] : [];
+}
 
 function selectedOption(message: string, lastQuestion: string) {
   const choice = /^(?:只)?(?:选|用|就选|就用)?(?:第?([一二三四五六七八九1-9])(?:个|项|种|条|个方案)?|(前者|后者))$/u.exec(compact(message));
@@ -68,6 +99,21 @@ function rejectsItem(message: string, candidate: string) {
     const stripped = clause.replace(/^(?:我|请)?(?:也|先|暂时)?(?:不需要|不要|不用|不想要|不接受|不同意|拒绝|别|不)/u, "");
     return stripped !== clause && stripped.trim() === candidate;
   }));
+}
+
+// A short refusal alone refers to the latest question. Only a named, previously
+// accepted method can be withdrawn when the model updated just the synopsis.
+export function withdrawNamedMethods(draft: RequirementDraft, answers: RequirementAnswer[] | undefined,
+  changes: Map<string, RequirementAnswer>, message: string, userId: string | undefined) {
+  if (!userId || !answers?.length || !draft.taskSpec || refuses.test(message) || /[?？]|如果|除非/u.test(message)) return;
+  for (const answer of answers) {
+    if (answer.topic !== "method" || answer.status !== "accepted" || changes.has(answer.itemId)) continue;
+    const item = draft.taskSpec.items.find(entry => entry.id === answer.itemId);
+    if (!item || item.source.kind !== "accepted" || item.dimension !== "input_scale" || !rejectsItem(message, item.content)) continue;
+    item.applicability = "not_applicable";
+    item.source = { kind: "user", evidence: [{ messageId: userId, quote: message }] };
+    changes.set(item.id, { ...answer, status: "rejected" });
+  }
 }
 
 function explicitlyIncludes(message: string, candidate: string) {
@@ -135,9 +181,11 @@ export function pointValue(draft: RequirementDraft, point: string): string {
 
 export interface AnswerCheck extends JudgeInput { item?: Item; direct?: "rejected" | "unclear" }
 
-export function answerChecks({ draft, previous, message, lastQuestion, answeredPoint, alternative, evidence, suggestedDelivery }: {
+export function answerChecks({ draft, previous, message, lastQuestion, answeredPoint, alternative, evidence, suggestedDelivery, methods, changes, userId }: {
   draft: RequirementDraft; previous: RequirementDraft; message: string; lastQuestion: string;
   answeredPoint: string; alternative: string; evidence: EvidenceMessage[]; suggestedDelivery: string | undefined;
+  methods: InputMethod[];
+  changes: Map<string, RequirementAnswer>; userId: string | undefined;
 }): AnswerCheck[] {
   const checks: AnswerCheck[] = [];
   const originals = new Map(previous.taskSpec?.items.map(item => [item.id, item]));
@@ -152,15 +200,24 @@ export function answerChecks({ draft, previous, message, lastQuestion, answeredP
     const refs = item.source.evidence;
     const suggestions = refs.filter(ref => messages.get(ref.messageId)?.role === "assistant" && lastQuestion.includes(ref.quote));
     const suggestion = (suggestions.find(ref => ref.quote.includes(item.content)) ?? suggestions[0])?.quote;
-    const currentUser = refs.some(ref => messages.get(ref.messageId)?.role === "user"
-      && messages.get(ref.messageId)?.content === message);
+    const currentUser = refs.some(ref => ref.messageId === userId && messages.get(ref.messageId)?.content === message);
     const point = points[item.dimension];
     const option = selection?.(item.content);
     const direct = rejectsItem(message, item.content) || option === "other" ? "rejected"
       : !currentUser || !suggestion ? "unclear" : undefined;
     if (!direct && explicitlyIncludes(message, item.content)) continue;
+    if (!direct && methods.length && item.dimension === "input_scale") {
+      const method = inputMethodFor(item.content, pointValue(previous, "source"));
+      if (method && methods.includes(method) && suggestion?.includes(method.word)) continue;
+    }
     if (!direct && suggestion?.includes(item.content)) {
       if (option === "selected") { selectionKept = true; continue; }
+      if (!selection && changes.get(item.id)?.status === "accepted" && !alternative
+        && !/只|仅|但|除了|除外|如果|除非|都行|随便|看情况|不(?!同)|拒绝|取消|撤销|[?？]/u.test(message)
+        && !(agrees.test(compact(message)) && multiple.test(lastQuestion) && proposed.length > 1)
+        && item.dimension !== "external_conditions" && item.dimension !== "data_lifecycle"
+        && refs.some(ref => ref.messageId === userId && ref.quote === message)
+        && suggestions.some(ref => messages.get(ref.messageId)?.content === lastQuestion && ref.quote.includes(item.content))) continue;
       const recommendation = point === "deliverable" ? suggestedDelivery : undefined;
       const single = recommendation === item.content || !alternative && proposed.length === 1;
       if (single && agreesToSuggestion(message, lastQuestion, item.content, recommendation)) continue;
@@ -178,6 +235,11 @@ export function answerChecks({ draft, previous, message, lastQuestion, answeredP
   if (candidate && (selection?.(candidate) === "other" || !refuses.test(message) && rejectsItem(message, candidate))) {
     return [{ message, lastQuestion, answeredPoint, candidate, alternative, userMessages: [], direct: selection ? "unclear" : "rejected" }];
   }
+  if (!alternative && draft.taskSpec?.items.some(item => {
+    if (points[item.dimension] !== answeredPoint) return false;
+    const status = changes.get(item.id)?.status;
+    return status === "accepted" || status === "rejected" && !candidate.includes(item.content);
+  })) return [];
   if (!candidate || candidate === pointValue(previous, answeredPoint) || !lastQuestion && !alternative
       || explicitAnswer(message, lastQuestion, candidate, answeredPoint === "deliverable" ? suggestedDelivery : undefined)
       || !alternative && !qualified.test(message)) return [];
@@ -192,6 +254,8 @@ export function withholdAnswer(draft: RequirementDraft, previous: RequirementDra
   if (item && draft.taskSpec) {
     const old = previous.taskSpec?.items.find(entry => entry.id === item.id);
     draft.taskSpec.items = draft.taskSpec.items.flatMap(entry => entry.id !== item.id ? [entry] : old ? [old] : []);
+    const retired = previous.taskSpec?.retired?.find(entry => entry.id === item.id);
+    if (retired && !draft.taskSpec.retired?.some(entry => entry.id === item.id)) (draft.taskSpec.retired ??= []).push(retired);
   }
   if (Object.hasOwn(fieldKeys, answeredPoint)) {
     const key = fieldKeys[answeredPoint as keyof typeof fieldKeys];

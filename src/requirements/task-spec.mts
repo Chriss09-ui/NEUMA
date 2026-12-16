@@ -1,4 +1,4 @@
-import type { TaskSpecV1 } from "../contracts/versions.mjs";
+import type { EvidenceReference, TaskSpecV1 } from "../contracts/versions.mjs";
 import type { EvidenceMessage, EvidenceMessageInput } from "../contracts/requirements.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ToolSchema } from "../contracts/tools.mjs";
@@ -186,6 +186,51 @@ export function validateTaskEvidence(taskSpec: unknown, evidenceMessages: Eviden
     if (item.evidence.some((ref) => !messages.get(ref.messageId)?.content.includes(ref.quote))) throw new Error("失效要求依据无法核对");
   }
   return spec;
+}
+
+// Merge only after checking the candidate's quotes. Omission is not a user edit.
+export function mergeTaskSpec(previous: TaskSpecV1 | undefined, current: TaskSpecV1, evidenceMessages: EvidenceMessage[],
+  latestMessage: string, latestMessageId?: string): TaskSpecV1 {
+  const pending = new Map(current.items.map(item => [item.id, item]));
+  if (current.retired?.some(entry => pending.has(entry.id))) throw new Error("同一要求不能同时保留和撤销");
+  if (!previous) return current;
+  const latest = evidenceMessages.findLast(entry => entry.role === "user" && entry.content === latestMessage
+    && (latestMessageId === undefined || entry.id === latestMessageId));
+  const citesLatest = (refs: EvidenceReference[]) => refs.some(ref => ref.messageId === latest?.id && latestMessage.includes(ref.quote));
+  const confirmed = (item: TaskSpecV1["items"][number]) => item.source.kind === "accepted" || item.source.kind === "user";
+  const history = previous.retired ?? [];
+  const retired = (current.retired ?? []).filter(entry => !history.some(old => old.id === entry.id));
+  const items: TaskSpecV1["items"] = [];
+  for (const old of previous.items) {
+    const replacement = pending.get(old.id);
+    const retirement = retired.find(entry => entry.id === old.id);
+    if (retirement) {
+      if (!citesLatest(retirement.evidence)) throw new Error(`撤销要求 ${old.id} 缺少本轮用户修改依据`);
+      continue;
+    }
+    if (!replacement) {
+      if (old.critical || confirmed(old)) items.push(old);
+      continue;
+    }
+    pending.delete(old.id);
+    if (confirmed(old)) {
+      if (confirmed(replacement) && old.dimension === replacement.dimension && old.content === replacement.content
+        && old.critical === replacement.critical && old.applicability === replacement.applicability) {
+        items.push(old);
+        continue;
+      }
+      if (!confirmed(replacement) || !citesLatest(replacement.source.evidence))
+        throw new Error(`要求 ${old.id} 不能在没有用户修改依据时改写或降级`);
+    }
+    items.push(replacement);
+  }
+  for (const entry of history) {
+    const restored = pending.get(entry.id);
+    if (restored && (!confirmed(restored) || !citesLatest(restored.source.evidence)))
+      throw new Error(`恢复要求 ${entry.id} 缺少本轮用户修改依据`);
+  }
+  return normalizeTaskSpec({ version: 1, items: [...items, ...pending.values()],
+    ...(previous.retired || current.retired ? { retired: [...history.filter(old => !pending.has(old.id)), ...retired] } : {}) });
 }
 
 export function validateTaskSpecTransition(previous: unknown, current: unknown, evidenceMessages: EvidenceMessage[], latestMessage: string) {

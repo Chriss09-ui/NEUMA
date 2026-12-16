@@ -48,7 +48,10 @@ const TASK_SPEC_PROMPT = `当前启用通用任务要求记录 taskSpec={version
 dimension 只选 input_scale（输入与规模）、processing（粒度覆盖和质量）、delivery（交付标准）、workflow（步骤人工确认恢复）、data_lifecycle（保存追加历史共享）、external_conditions（服务权限运行成本）。applicability 为 applies/not_applicable/unknown，critical 为是否会改变交付承诺的布尔值。
 source.kind 为 user/accepted/measured/inferred/unknown。user 引用用户原文。accepted 每条只记录一项具体建议，分别引用建议和用户接受该项的原话，不能合并多项。measured 只引用系统实际测量记录。inferred 引用原文并解释直接推导理由。unknown 不编造依据。quote 必须逐字存在于对应 messageId。保留未改变条目的稳定 id。
 已有关键要求的删除、降级或从适用改为不适用或未知，须引用本轮用户修改原话。用户明确取消要求时，taskSpec 可增加 retired:[{id,reason,evidence:[{messageId,quote}]}]；仍有效的条目继续保留。未知关键项必须澄清或依据用户修改退休，不能仅为进入确认而移除。
-六个维度按适用性记录，避免逐项盘问。不能按行业关键词、固定字数推定规模、工作次数或历史需要。input_scale 中已明确的输入与未知的量级分开记录。量级待确认时用 applicability=unknown、source.kind=unknown、critical=true。符合按次处理条件且规模未约定时，该未知项 critical=false，另在确认摘要可见的草稿字段写清使用边界，避免把建议的上限写成用户要求。
+六个维度按适用性记录，避免逐项盘问。不能按行业关键词、固定字数推定规模、工作次数或历史需要。input_scale 分开记录资料内容、提供方式、数量、篇幅或大小、特殊限制。量级待确认时用 applicability=unknown、source.kind=unknown、critical=true。按次处理且规模不影响承诺时，该未知项 critical=false，在确认摘要可见字段说明使用边界。
+顶层另交 changes 和 proposedTopic。changes 只列本轮变化，每个条目一次，格式 [{"itemId":"对应的taskSpec条目id","topic":"method","status":"accepted"}]。没有变化用 []。topic 对应 input_scale 的 material、method、quantity、size、restriction，或 processing/workflow 的 task、delivery 的 deliverable、data_lifecycle 的 boundary。外部操作独立核对，不通过 changes 授权。
+结合上一问和本轮完整原话判断每一项，可同时回答多个点。明确陈述用 stated（来源 user），明确接受上一问列出的选项用 accepted（来源 accepted，content 逐项摘录原选项，引用上一问和完整本轮答复）。全选只接纳列出的项目，部分选择逐项区分。明确排除用 rejected（user、not_applicable），附条件用 conditional（user，保留条件原文），待澄清用 unclear、冲突用 conflict（unknown、critical=true），可暂缓用 deferred（unknown、critical=false）。不得把语气含糊或未提及的选项写成同意。确有争议时写 alternative。
+consultation.answers 是已核验的条目状态。未被修改的决定继续有效。proposedTopic 标明下一问具体主题，不涉及上述主题时留空。仅追问仍影响交付的内容。若同一主题有新的关键问题，单列新的关键 unknown 条目，说明缺少什么。已明确交给方式时不可再泛问来源。
 interaction.operations 只记录需要专门实现并反复调用的后台能力；使用平台已有文件工具生成、保存、下载或导出普通文档，本身不是专属后台操作，不因此新增代码操作。用户明确要求可重复执行的计算、状态管理或外部程序调用时，保留实际功能契约，不因已有文件工具就删除这些要求。
 taskSpec 记录用户要做什么、限制与合格标准，不把“平台是否已经实现某能力”写成用户未决定的关键 unknown；平台事实未知进入 consultation 的 system 问题。系统核实回执是 measurement 证据，只证明回执明确的技术范围，不能当用户接受了业务方案。
 平台能力 platform 和 consultation 的预评估问题是内部参考。解释当前最影响实现或验收的一个问题；技术核实由系统负责，运行时才出现的输入问题设计运行时检查。纯进度询问不修改业务要求，不给草稿新增unresolved或boundary；核实只在本轮请求内执行。用户已回答的问题保留，相关条件改变才重新打开。结果名称明确不等于质量明确；必要时用范围、样例或提纲校准。不能让用户输入密码或密钥。`;
@@ -820,6 +823,7 @@ function draftConsultationContext(consultation: Consultation | null | undefined)
     ...(value.resolution ? { resolution: select(value.resolution, ["status", "owner", "stage", "reason", "evidence"]) } : {}) });
   const latest = consultation.assessments?.at(-1);
   return { revision: consultation.revision, issues: (consultation.issues ?? []).map(issue),
+    ...(consultation.answers?.length ? { answers: consultation.answers } : {}),
     ...(consultation.notes?.length ? { notes: consultation.notes.map((note) => select(note, ["id", "kind", "issueId", "sourceRequirementHash", "assessmentId", "text"])) } : {}),
     ...(latest ? { lastAssessment: select(latest, ["verdict", "direction", "adequacy", "failure"]) } : {}),
     ...(consultation.handoff ? { handoff: { ...select(consultation.handoff, ["id", "resolved"]),

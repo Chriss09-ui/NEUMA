@@ -563,6 +563,143 @@ test("只有当前模式的完整确认词可以触发确认，模型不能代�
   }
 });
 
+function inputChoices(message: string) {
+  const previous = completeDraft();
+  previous.inputSource.value = "用户提供的论文";
+  previous.successCriteria = { value: "讲解通俗易懂", source: "inferred" };
+  previous.unresolved = ["source"];
+  previous.taskSpec = emptyTaskSpec();
+  const lastQuestion = decideNext(previous).question!;
+  const options = ["粘贴", "上传文件", "发链接", "从指定位置读取"];
+  const input = { message, lastQuestion, draft: previous, evidenceMessages: [
+    { id: "options", role: "assistant" as const, content: lastQuestion }, { id: "reply", role: "user" as const, content: message },
+  ] };
+  const draft = structuredClone(previous);
+  draft.unresolved = [];
+  draft.inputSource.value += "，" + options.join("、");
+  draft.interaction = { defaultEntry: "conversation", page: false, operations: [], inputs: draft.inputSource.value, results: "", persistentData: "" };
+  draft.taskSpec = { version: 1, items: options.map((content, index) => ({ id: "method_" + index,
+    dimension: "input_scale", content, critical: true, applicability: "applies",
+    source: { kind: "accepted", evidence: [{ messageId: "options", quote: content }, { messageId: "reply", quote: message }] } })) };
+  return { input, draft, options };
+}
+
+test("资料交给方式全部采纳时，有其他缺口也不能撤销已回答的四项", async () => {
+  const { input, draft, options } = inputChoices("都会有");
+  const result = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source", proposedGap: "none" }) });
+  assert.equal(result.diagnostic.decision.selectedGap, "boundary");
+  assert.deepEqual(result.draft.taskSpec!.items, draft.taskSpec!.items);
+  for (const option of options) assert.ok(result.draft.inputSource.value.includes(option));
+  assert.deepEqual(result.draft.unresolved, []);
+  assert.equal(result.jev.used, false);
+  const next = await processTurn({ message: "能把思路讲清楚就行", draft: result.draft, lastQuestion: result.question,
+    consultation: result.consultation }, withPreflight({ generateDraft: async () => ({
+      draft: { ...result.draft, successCriteria: { value: "能把思路讲清楚", source: "user" } }, answeredPoint: "boundary",
+    }) }));
+  assert.equal(next.status, "ready");
+  assert.deepEqual(next.draft.taskSpec, result.draft.taskSpec);
+});
+
+test("资料交给方式允许引用整问并带上已确认的材料名称", async () => {
+  const { input, draft } = inputChoices("都会有");
+  const methods = ["在对话中粘贴论文内容", "上传论文文件", "提供论文链接", "从用户指定位置读取论文"];
+  draft.inputSource.value = "上传论文、粘贴论文内容、提供链接或指定位置读取，通常每次一篇";
+  draft.taskSpec!.items.forEach((item, i) => {
+    item.content = methods[i]!;
+    item.source.evidence[0]!.quote = input.lastQuestion;
+  });
+  const result = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source" }) });
+  assert.equal(result.diagnostic.decision.selectedGap, "boundary");
+  assert.deepEqual(result.draft.taskSpec, draft.taskSpec);
+  assert.deepEqual(result.draft.inputSource, draft.inputSource);
+});
+
+test("资料交给方式已明确但模型沿用旧缺口和原问时，保留资料内容并继续下一问", async () => {
+  const { input, draft, options } = inputChoices("都有吧");
+  draft.inputSource = input.draft.inputSource;
+  draft.taskSpec = emptyTaskSpec();
+  draft.unresolved = ["source"];
+  draft.interaction!.inputs += "，并公开分享";
+  const result = await processTurn(input, { generateDraft: async () => ({
+    draft, answeredPoint: "source", proposedGap: "source", question: input.lastQuestion,
+  }) });
+  assert.equal(result.diagnostic.decision.selectedGap, "boundary");
+  assert.ok(result.draft.inputSource.value.includes("论文"));
+  for (const option of options) assert.ok(result.draft.inputSource.value.includes(option));
+  assert.doesNotMatch(result.draft.inputSource.value, /公开分享/);
+  assert.deepEqual(result.draft.unresolved, []);
+});
+
+test("模型返回空变更和原问时，固定的资料选项仍能接受“都会有”", async () => {
+  const { input, draft, options } = inputChoices("都会有");
+  draft.inputSource = input.draft.inputSource;
+  draft.taskSpec = emptyTaskSpec();
+  draft.unresolved = ["source"];
+  const result = await processTurn(input, { generateDraft: async () => ({
+    draft, changes: [], answeredPoint: "source", proposedGap: "source", question: input.lastQuestion,
+  }) });
+  assert.equal(result.diagnostic.decision.selectedGap, "boundary");
+  for (const option of options) assert.ok(result.draft.inputSource.value.includes(option));
+});
+
+test("资料交给方式只采纳上一问列出的三种，不跳过同属来源的数量问题", async () => {
+  const { input, draft } = inputChoices("都有吧。");
+  input.lastQuestion = input.evidenceMessages[0]!.content = "你通常会把论文上传到对话、粘贴论文内容，还是提供公开的论文链接？";
+  const methods = ["上传到对话", "粘贴论文内容", "提供公开的论文链接"];
+  draft.inputSource.value = "用户提供的论文，可" + methods.join("、");
+  draft.taskSpec!.items = methods.map((content, i) => {
+    const item = draft.taskSpec!.items[i]!;
+    item.source.evidence[0]!.quote = input.lastQuestion;
+    return { ...item, content };
+  });
+  draft.unresolved = ["source"];
+  const question = "通常每次会提供一篇还是多篇论文？";
+  const result = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source", proposedGap: "source", question }) });
+  assert.equal(result.question, question);
+  assert.deepEqual(result.draft.taskSpec!.items.map(item => item.content), methods);
+  assert.equal(result.draft.inputSource.value, draft.inputSource.value);
+});
+
+test("资料交给方式已选全，仍只问缺少的资料内容或关键规模", async () => {
+  for (const scale of [false, true]) {
+    const { input, draft } = inputChoices("都会有");
+    draft.unresolved = ["source"];
+    if (scale) draft.taskSpec!.items.push({ id: "scale", dimension: "input_scale", content: "数量待定",
+      applicability: "unknown", critical: true, source: { kind: "unknown", evidence: [] } });
+    else input.draft.inputSource = draft.inputSource = { value: "", source: "unknown" };
+    const result = await processTurn(input, { generateDraft: async () => ({
+      draft, answeredPoint: "source", proposedGap: "source", question: input.lastQuestion,
+    }) });
+    assert.equal(result.diagnostic.decision.selectedGap, "source");
+    assert.match(result.question!, scale ? /多少/ : /什么内容/);
+    assert.doesNotMatch(result.question!, /粘贴|上传|链接/);
+    assert.deepEqual(result.draft.taskSpec!.items, draft.taskSpec!.items);
+  }
+});
+
+test("资料交给方式的否定、限定或含糊回答不能视为全选", async () => {
+  for (const message of ["不会都有", "都会有，但不发链接", "都行", "都会有？", "只上传文件"]) {
+    const { input, draft } = inputChoices(message);
+    const result = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source" }) });
+    assert.ok(!result.draft.taskSpec!.items.some(item => item.content === "发链接"), message);
+    assert.equal(result.status, "needs_input");
+  }
+});
+
+test("资料交给方式全选不能顺带确认数量、分享或对外发送", async () => {
+  for (const content of ["上传文件并公开分享", "一次上传500份"]) {
+    const { input, draft } = inputChoices("都会有");
+    input.lastQuestion = input.evidenceMessages[0]!.content = `粘贴、上传文件、发链接、从指定位置读取，还是${content}？`;
+    draft.taskSpec!.items.push({ id: "extra", dimension: "input_scale", content, critical: true, applicability: "applies",
+      source: { kind: "accepted", evidence: [{ messageId: "options", quote: content }, { messageId: "reply", quote: input.message }] } });
+    draft.externalAction = { mode: "requested", operation: "发送", target: "他人", scope: "论文", trigger: "立即", source: "user" };
+    const result = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source" }) });
+    assert.ok(!result.draft.taskSpec!.items.some(item => item.id === "extra"));
+    assert.notEqual(result.draft.externalAction.mode, "requested");
+    assert.ok(result.draft.unresolved.includes("source"));
+  }
+});
+
 function suggested(message: string, lastQuestion: string, items: string[]) {
   const draft = completeDraft();
   draft.deliverable.value = items.join("、");
@@ -574,6 +711,181 @@ function suggested(message: string, lastQuestion: string, items: string[]) {
   ] };
   return { input, generateDraft: async () => ({ draft, answeredPoint: "deliverable" }) };
 }
+
+test("有其他业务缺口或关键未知时仍核验当前争议，已接受的建议不回滚", async () => {
+  const { input, generateDraft } = suggested("加这一项应该不错", "建议增加图表", ["图表"]);
+  const { draft } = await generateDraft();
+  draft.unresolved = ["scenario"];
+  draft.taskSpec!.items.push({ id: "scale", dimension: "input_scale", content: "资料数量",
+    critical: true, applicability: "unknown", source: { kind: "unknown", evidence: [] } });
+  let calls = 0;
+  const result = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "deliverable" }),
+    judgeJev: async () => {
+      calls++;
+      return { answers: { suggestion_adoption: { type: "choice", choice: "accepted",
+        probabilities: { accepted: 1, rejected: 0, conditional: 0, unclear: 0 } } } };
+    } }, { enforceConsultation: true });
+  assert.equal(calls, 1);
+  assert.equal(result.draft.deliverable.value, "图表");
+  assert.equal(result.diagnostic.decision.selectedGap, "scenario");
+  assert.deepEqual(result.draft.unresolved, ["scenario"]);
+});
+
+test("结构化采纳依据覆盖多种说法，保留多项并避免重新询问已选的提供方式", async () => {
+  const replies = ["这几种我平时都会用到", "要看当时手里的资料，列出来的我都用过", "没固定渠道，列的都用",
+    "你提到的几种我都有可能用", "这些途径全部保留", "四个选项都算上", "一个也别落下", "都可以提供",
+    "在不同场合这四种都会出现", "All four of those work for me."];
+  for (const message of replies) {
+    const { input, draft } = inputChoices(message);
+    draft.unresolved = ["source"];
+    let calls = 0;
+    const result = await processTurn(input, { generateDraft: async () => ({
+      draft, answeredPoint: "source", changes: draft.taskSpec!.items.map(item => ({ itemId: item.id, topic: "method", status: "accepted" })),
+      proposedGap: "source", proposedTopic: "method", question: "你准备用哪种方式把材料交给我？",
+    }), judgeJev: async () => { calls++; } });
+    assert.equal(calls, 0, message);
+    assert.deepEqual(result.draft.taskSpec, draft.taskSpec, message);
+    assert.equal(result.diagnostic.decision.selectedGap, "boundary", message);
+    assert.deepEqual(result.draft.unresolved, []);
+  }
+});
+
+test("一轮同时采纳输入和交付，后续漏写或换问法不能重开原问题", async () => {
+  const { input, draft } = inputChoices("附件和提纲正是我想要的");
+  input.lastQuestion = input.evidenceMessages[0]!.content = "建议以附件提供资料，输出提纲，可以吗？";
+  draft.taskSpec!.items = ["附件", "提纲"].map((content, i) => ({ id: "choice_" + i, content, critical: true,
+    dimension: i ? "delivery" : "input_scale", applicability: "applies",
+    source: { kind: "accepted", evidence: [{ messageId: "options", quote: content }, { messageId: "reply", quote: input.message }] } }));
+  draft.inputSource.value = "用户提供的论文附件";
+  draft.deliverable.value = "提纲";
+  draft.unresolved = ["source", "deliverable"];
+  const first = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source",
+    changes: [{ itemId: "choice_0", topic: "method", status: "accepted" }, { itemId: "choice_1", topic: "deliverable", status: "accepted" }] }) });
+  assert.equal(first.diagnostic.decision.selectedGap, "boundary");
+  const omitted = structuredClone(first.draft);
+  omitted.inputSource = omitted.deliverable = { value: "", source: "unknown" };
+  omitted.successCriteria = { value: "简洁", source: "user" };
+  omitted.taskSpec = emptyTaskSpec();
+  omitted.unresolved = ["source"];
+  const next = await processTurn({ draft: first.draft, lastQuestion: first.question, message: "简洁",
+    consultation: structuredClone(first.consultation) }, withPreflight({ generateDraft: async () => ({
+      draft: omitted, answeredPoint: "boundary", proposedGap: "source", proposedTopic: "method", question: "通过什么渠道发来？",
+    }) }));
+  assert.equal(next.status, "ready");
+  assert.deepEqual(next.draft.inputSource, first.draft.inputSource);
+  assert.deepEqual(next.draft.deliverable, first.draft.deliverable);
+  assert.deepEqual(next.draft.taskSpec, first.draft.taskSpec);
+});
+
+test("模型误报全选时，限定和拒绝仍优先，笼统附和不接受组合建议", async () => {
+  for (const message of ["只要摘要", "摘要，不需要报告", "可以", "都行", "报告可以吗？"]) {
+    const { input, generateDraft } = suggested(message, "摘要还是报告？", ["摘要", "报告"]);
+    const result = await processTurn(input, withPreflight({ generateDraft: async () => ({
+      ...await generateDraft(), changes: ["output_0", "output_1"].map(itemId => ({ itemId, topic: "deliverable", status: "accepted" })),
+    }) }), { enforceConsultation: true });
+    assert.ok(!result.draft.taskSpec!.items.some(item => item.content === "报告"), message);
+    assert.ok(!result.consultation!.answers?.some(item => item.itemId === "output_1"), message);
+    if (message.startsWith("只要")) assert.equal(result.draft.deliverable.value, "摘要");
+  }
+});
+
+test("模型漏写一条既有限制时保留用户禁止项，不影响新增限制", async () => {
+  const previous = completeDraft();
+  previous.constraints = [{ text: "不得对外发送", source: "user" }, { text: "不得留存", source: "user" }];
+  previous.taskSpec = emptyTaskSpec();
+  const draft = structuredClone(previous);
+  draft.constraints = [{ text: "不得留存", source: "user" }, { text: "只用中文", source: "user" }];
+  const result = await processTurn({ draft: previous, message: "只用中文" }, withPreflight({ generateDraft: async () => ({ draft }) }));
+  assert.deepEqual(new Set(result.draft.constraints.map(rule => rule.text)), new Set(["不得对外发送", "不得留存", "只用中文"]));
+});
+
+test("已选方式与未决篇幅分开处理，只追问仍影响承诺的具体事项", async () => {
+  const { input, draft } = inputChoices("这几种我都用得上");
+  draft.taskSpec!.items.push({ id: "length", dimension: "input_scale", content: "未确认每篇长度",
+    applicability: "unknown", critical: true, source: { kind: "unknown", evidence: [] } });
+  draft.unresolved = ["source"];
+  const result = await processTurn(input, { generateDraft: async () => ({
+    draft, answeredPoint: "source", proposedTopic: "method", proposedGap: "source", question: input.lastQuestion,
+    changes: draft.taskSpec!.items.map(item => item.id === "length" ? { itemId: item.id, topic: "size", status: "unclear" }
+      : { itemId: item.id, topic: "method", status: "accepted" }),
+  }) });
+  assert.match(result.question!, /篇幅|长度|大小/);
+  assert.doesNotMatch(result.question!, /上传|粘贴|多少份/);
+  assert.equal(result.status, "needs_input");
+});
+
+test("用户改口时只更新对应条目，已拒绝的选项不能被旧字段补回", async () => {
+  const { input, draft } = inputChoices("我平时都会用到这几种");
+  const first = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source",
+    changes: draft.taskSpec!.items.map(item => ({ itemId: item.id, topic: "method", status: "accepted" })) }) });
+  const message = "以后不发链接了", changed = structuredClone(first.draft);
+  const link = changed.taskSpec!.items.find(item => item.content === "发链接")!;
+  link.applicability = "not_applicable";
+  link.source = { kind: "user", evidence: [{ messageId: "revise", quote: message }] };
+  changed.inputSource.value = "用户提供的论文，粘贴、上传文件、从指定位置读取";
+  const next = await processTurn({ draft: first.draft, consultation: first.consultation, message, lastQuestion: first.question,
+    evidenceMessages: [{ id: "revise", role: "user", content: message }] }, { generateDraft: async () => ({
+      draft: changed, answeredPoint: "source", changes: [{ itemId: link.id, topic: "method", status: "rejected" }],
+    }) });
+  assert.doesNotMatch(next.draft.inputSource.value, /链接/);
+  assert.deepEqual(next.consultation!.answers?.map(answer => answer.status), ["accepted", "accepted", "rejected", "accepted"]);
+  assert.equal(first.consultation!.answers?.[2]?.status, "accepted");
+});
+
+test("提供方式写回正式输入，后续摘要添加数量时仍保留已选方式", async () => {
+  const { input, draft, options } = inputChoices("这些渠道全都用得上");
+  draft.inputSource = input.draft.inputSource;
+  draft.unresolved = ["source"];
+  const first = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source",
+    changes: draft.taskSpec!.items.map(item => ({ itemId: item.id, topic: "method", status: "accepted" })),
+    proposedGap: "source", question: input.lastQuestion }) });
+  for (const option of options) assert.ok(first.draft.inputSource.value.includes(option));
+  assert.equal(first.diagnostic.decision.selectedGap, "boundary");
+  const updated = structuredClone(first.draft);
+  updated.inputSource.value = "用户提供的论文，每次两篇";
+  const next = await processTurn({ draft: first.draft, consultation: first.consultation, message: "每次两篇", lastQuestion: first.question },
+    { generateDraft: async () => ({ draft: updated, answeredPoint: "source", changes: [] }) });
+  assert.match(next.draft.inputSource.value, /每次两篇/);
+  for (const option of options) assert.ok(next.draft.inputSource.value.includes(option));
+});
+
+test("只改摘要却漏改旧条目时，明确点名取消的方式不会被补回", async () => {
+  const { input, draft } = inputChoices("这些渠道全都用得上");
+  const first = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source",
+    changes: draft.taskSpec!.items.map(item => ({ itemId: item.id, topic: "method", status: "accepted" })) }) });
+  const updated = structuredClone(first.draft);
+  updated.inputSource.value = "用户提供的论文，粘贴、发链接、从指定位置读取";
+  const next = await processTurn({ draft: first.draft, consultation: first.consultation, message: "不要上传文件", lastQuestion: first.question },
+    { generateDraft: async () => ({ draft: updated, answeredPoint: "source", changes: [] }) });
+  assert.doesNotMatch(next.draft.inputSource.value, /上传/);
+  assert.equal(next.draft.taskSpec!.items[1]!.applicability, "not_applicable");
+  assert.equal(next.consultation!.answers?.[1]?.status, "rejected");
+  assert.equal(first.draft.taskSpec!.items[1]!.applicability, "applies");
+});
+
+test("转折和否定不能因模型误报全选跳过核验", async () => {
+  for (const message of ["都可以，但链接就别发了", "不会都有", "都会有，但不发链接"]) {
+    const { input, draft } = inputChoices(message);
+    const result = await processTurn(input, { generateDraft: async () => ({ draft, answeredPoint: "source",
+      changes: draft.taskSpec!.items.map(item => ({ itemId: item.id, topic: "method", status: "accepted" })) }) });
+    assert.ok(!result.draft.taskSpec!.items.some(item => item.content === "发链接"), message);
+    assert.ok(!result.consultation!.answers?.some(item => item.itemId === "method_2"), message);
+  }
+});
+
+test("已有资料决定被含糊修改且核验失败，保留旧决定和本轮其他明确修改", async () => {
+  const previous = completeDraft(), draft = completeDraft();
+  draft.inputSource.value = "录音";
+  draft.deliverable.value = "单页摘要";
+  const result = await processTurn({ draft: previous, message: "录音也许可以，输出改成单页摘要", lastQuestion: "要改用录音吗？" }, {
+    generateDraft: async () => ({ draft, answeredPoint: "source", alternative: "保留会议转写" }),
+    judgeJev: async () => { throw new Error("unavailable"); },
+  });
+  assert.deepEqual(result.draft.inputSource, previous.inputSource);
+  assert.equal(result.draft.deliverable.value, "单页摘要");
+  assert.ok(result.draft.unresolved.includes("source"));
+  assert.equal(result.jev.reason, "unavailable");
+});
 
 test("选中第二项时剔除错误采纳的第一项，保留原文和编号", async () => {
   const { input, generateDraft } = suggested("第二项", "1）摘要 2）详细报告", ["摘要", "详细报告"]);

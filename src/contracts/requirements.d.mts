@@ -3,6 +3,11 @@ export interface EvidenceMessage { id: string; role: "user" | "assistant" | "mea
 export interface EvidenceMessageInput { id?: string; role: string; content: string }
 export type RequirementSource = "user" | "inferred" | "default" | "unknown";
 export interface RequirementField { value: string; source: RequirementSource }
+export interface RequirementAnswer {
+  itemId: string;
+  topic: "material" | "method" | "quantity" | "size" | "restriction" | "task" | "deliverable" | "boundary";
+  status: "stated" | "accepted" | "rejected" | "conditional" | "unclear" | "deferred" | "conflict";
+}
 export interface RequirementDraft {
   name: RequirementField; agentType: RequirementField; goal: RequirementField; scenario: RequirementField;
   inputSource: RequirementField; task: RequirementField; deliverable: RequirementField; successCriteria: RequirementField; routingCondition: RequirementField;
@@ -36,6 +41,7 @@ export interface SavedAssessment extends Partial<PreflightAssessment> { id: stri
   deferredIssues?: DeferredIssue[]; derivations?: RequirementDerivation[]; diagnostic?: unknown; systemProgress?: SystemProgress[] }
 export interface DeferredIssue extends RequirementIssue { stageDecision: { stage: string; reason: string; checks: string[]; assessmentId?: string; derivationIds?: string[] }; verification: SystemCheck[] }
 export interface Consultation { version: number; revision: number; evidenceMessages: EvidenceMessage[]; assessments: SavedAssessment[]; issues: RequirementIssue[]; receipts: RequirementReceipt[];
+  answers?: RequirementAnswer[];
   handoff?: ConsultationHandoff; notes?: RequirementNote[]; displayedHash?: string; displayedReviewHash?: string }
 export type CalculationFormula = { ref: string } | { value: string } | { op: string; args: CalculationFormula[] };
 export interface CalculationRequest { issueId: string; requirementIds: string[]; premises: { id: string; value: string; unit: string; source: { kind: "requirement" | "platform"; reference: string; detail: string } }[];

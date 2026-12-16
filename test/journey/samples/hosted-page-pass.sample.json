@@ -3,7 +3,7 @@
   "metadata": {
     "name": "经营看板桌面旅程",
     "redaction": "仅保存请求匹配摘要、白名单响应头和脱敏正文。",
-    "recordedOn": "2026-12-15",
+    "recordedOn": "2026-12-16",
     "model": {
       "family": "compatible",
       "jev": false
@@ -150,7 +150,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "c9dbc7524f02c8359528c89dbe57304192a88e49f82b579370ee82c4d5847e98"
+        "sha256": "6c13fdd487ca83d6c0ca393d116a1c827975425f3d486ecea4910c1149041fd0"
       },
       "response": {
         "status": 200,
@@ -250,7 +250,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "20001bb18f1e76ebc14e40f60c0d37aeea65d5de716d68cfb99e4058908f9d5c"
+        "sha256": "fd15a80391954c3bb7296d0684b47dcdfc30c6022f24a82f87328c4c09029a07"
       },
       "response": {
         "status": 200,

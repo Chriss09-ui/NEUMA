@@ -2,6 +2,7 @@ import type { Consultation } from "../contracts/requirements.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import { InputError } from "./core.mjs";
 import { isRecord } from "../runtime/type-boundary.mjs";
+import { isAnswerList } from "./answer-state.mjs";
 
 type Check = (value: unknown) => boolean;
 const string: Check = value => typeof value === "string";
@@ -58,7 +59,7 @@ const assessment: Check = value => fields(value, { id: string, requirementHash: 
 /** Checks stored field shapes without normalizing, upgrading, or modifying the saved history. Semantic gates still run on use. */
 export function checkedConsultation(value: unknown): Consultation {
   const valid = fields(value, { version: integer, revision: integer, evidenceMessages: array(message), assessments: array(assessment), issues: array(issue), receipts: array(receipt) }, {
-    displayedHash: string, displayedReviewHash: string,
+    displayedHash: string, displayedReviewHash: string, answers: isAnswerList,
     notes: array(value => fields(value, { id: string, kind: value => value === "system_unresolved", issueId: string, sourceRequirementHash: string, assessmentId: string, text: string })),
     handoff: value => fields(value, { id: string, requirementHash: string, architectureVersion: integer, issues: array(issue) }, { resolved: boolean }),
   });

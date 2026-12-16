@@ -69,6 +69,78 @@ test("关键未知项不能被删除或降级绕过确认，退休需本轮用�
   assert.doesNotThrow(() => validateTaskSpecTransition(active, excluded, evidence, evidence[0]!.content));
 });
 
+function priorTask() {
+  const previous = draft(), evidenceMessages = mergeEvidence([], [
+    { id: "upload", role: "user", content: "我上传资料，不用目录" },
+    { id: "suggestion", role: "assistant", content: "清单里附上页码吗？" },
+    { id: "yes", role: "user", content: "可以" },
+  ]);
+  previous.taskSpec = { version: 1, items: [
+    { id: "input", dimension: "input_scale", content: "上传资料", critical: true, applicability: "applies",
+      source: { kind: "user", evidence: [{ messageId: "upload", quote: "我上传资料" }] } },
+    { id: "page", dimension: "delivery", content: "附上页码", critical: false, applicability: "applies",
+      source: { kind: "accepted", evidence: [{ messageId: "suggestion", quote: "附上页码" }, { messageId: "yes", quote: "可以" }] } },
+  ], retired: [{ id: "catalog", reason: "用户取消目录", evidence: [{ messageId: "upload", quote: "不用目录" }] }] };
+  return { draft: previous, evidenceMessages };
+}
+
+test("跨轮遗漏保留已确认条目、原始证据和关键未知项，新条目排在其后", async () => {
+  const prior = priorTask(), next = draft(), message = "清单按时间排序";
+  prior.draft.taskSpec.items.push({ id: "scale", dimension: "input_scale", content: "批量大小待定", critical: true,
+    applicability: "unknown", source: { kind: "unknown", evidence: [] } });
+  prior.evidenceMessages.push({ id: "order", role: "user", content: message });
+  next.taskSpec.items.push(
+    { id: "order", dimension: "processing", content: message, critical: true, applicability: "applies",
+      source: { kind: "user", evidence: [{ messageId: "order", quote: message }] } },
+    { ...prior.draft.taskSpec.items[0]!, source: { kind: "user", evidence: [{ messageId: "upload", quote: "资料" }] } });
+  const result = await processTurn({ ...prior, message }, providers(next), strict);
+  assert.deepEqual(result.draft.taskSpec, { ...prior.draft.taskSpec, items: [...prior.draft.taskSpec.items, next.taskSpec.items[0]] });
+  assert.equal(result.status, "needs_input");
+  assert.equal(result.confirmationQuestion, null);
+});
+
+test("跨轮可按本轮原话修改和撤销要求，旧失效记录不丢失", async () => {
+  const prior = priorTask(), next = draft(), message = "改成粘贴资料，取消页码";
+  prior.evidenceMessages.push({ id: "revision", role: "user", content: message });
+  next.taskSpec.items.push({ ...prior.draft.taskSpec.items[0]!, content: "粘贴资料",
+    source: { kind: "user", evidence: [{ messageId: "revision", quote: "粘贴资料" }] } });
+  next.taskSpec.retired = [{ id: "page", reason: "用户取消页码", evidence: [{ messageId: "revision", quote: "取消页码" }] }];
+  const result = await processTurn({ ...prior, message }, providers(next), strict);
+  assert.deepEqual(result.draft.taskSpec!.items, next.taskSpec.items);
+  assert.deepEqual(result.draft.taskSpec!.retired, [...prior.draft.taskSpec.retired!, ...next.taskSpec.retired]);
+});
+
+test("跨轮不能用历史答复修改或撤销非关键的已采纳项，也不以合并掩盖错误引文", async () => {
+  const prior = priorTask();
+  for (const change of ["retire", "edit", "repeated", "forged"]) {
+    const message = change === "repeated" ? "可以" : "按时间排序";
+    const evidenceMessages = mergeEvidence(prior.evidenceMessages, [{ id: "latest", role: "user", content: message }]);
+    const next = structuredClone(prior.draft), evidence = [{ messageId: "yes", quote: "可以" }];
+    if (change === "retire" || change === "repeated") {
+      next.taskSpec.items.pop();
+      next.taskSpec.retired = [{ id: "page", reason: "取消页码", evidence }];
+    } else if (change === "edit") {
+      next.taskSpec.items[1]!.content = "增加目录";
+      next.taskSpec.items[1]!.source = { kind: "user", evidence };
+    } else next.taskSpec.items[0]!.source.evidence[0]!.quote = "编造的依据";
+    await assert.rejects(processTurn({ ...prior, evidenceMessages, message }, providers(next), strict), change === "forged" ? /无法核对/ : /修改依据/);
+  }
+});
+
+test("跨轮恢复已撤销要求须有本轮原话，不能在同一候选中保留和撤销同一项", async () => {
+  const prior = priorTask(), next = draft(), message = "现在需要目录";
+  prior.evidenceMessages.push({ id: "restore", role: "user", content: message });
+  next.taskSpec.items.push({ id: "catalog", dimension: "delivery", content: "需要目录", critical: false,
+    applicability: "applies", source: { kind: "user", evidence: [{ messageId: "yes", quote: "可以" }] } });
+  await assert.rejects(processTurn({ ...prior, message }, providers(next), strict), /修改依据/);
+  next.taskSpec.items[0]!.source.evidence = [{ messageId: "restore", quote: message }];
+  const result = await processTurn({ ...prior, message }, providers(next), strict);
+  assert.deepEqual(result.draft.taskSpec!.items.at(-1), next.taskSpec.items[0]);
+  assert.ok(!result.draft.taskSpec!.retired?.some(entry => entry.id === "catalog"));
+  next.taskSpec.retired = prior.draft.taskSpec.retired!;
+  await assert.rejects(processTurn({ ...prior, message }, providers(next), strict), /同时/);
+});
+
 test("明确任务经过独立预评估才能确认；确认凭据不可通过 JSON 伪造", async () => {
   const ready = await processTurn(input(), providers(), strict);
   assert.equal(ready.status, "ready"); assert.equal(ready.confirmed, false);
