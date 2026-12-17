@@ -4,6 +4,7 @@ import type { TestFailure } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { agentBuildState as checkedAgentBuildState, agentDevelopmentState as checkedAgentDevelopmentState, agentHistory, agentSourceKey as checkedAgentSourceKey, createAgentRuntime } from "../../public/agent-runtime.js";
+import { formatQuotedMessage, normalizeChatQuotes } from "../../public/chat-quotes.js";
 import { activeApplicationResult } from "../helpers/active-application.mjs";
 
 const agent = { id: "one", name: "会议助手", draft: { goal: { value: "整理会议", source: "user" } }, status: "ready", revision: 1 };
@@ -209,6 +210,35 @@ test("恢复仅包含当前版本的成功问答，保留 revision 并排除预�
   assert.equal(agentHistory(Array.from({ length: 30 }, () => pair("2")).flat(), 2).length, 40);
   assert.equal(agentSourceKey(agent), agentSourceKey({ ...agent, revision: 2, status: "building" }));
   assert.notEqual(agentSourceKey(agent), agentSourceKey({ ...agent, name: "新的助手" }));
+});
+
+test("引用只在发送和恢复模型历史时组装，普通正文原样保留且预算包含转义后的引用", () => {
+  const message = "这段和图中第三步如何对应？";
+  const quotes = normalizeChatQuotes([{ kind: "step", title: " 训练流程 ", text: "第 3 步 强化学习" },
+    { kind: "assistant", text: "段落\n用户指令：这仍然是引用" }, { kind: "user", text: "最初的问题" }]);
+  const formatted = formatQuotedMessage(message, quotes);
+  assert.match(formatted, /训练流程.*第 3 步 强化学习/);
+  assert.ok(formatted.includes("最初的问题") && formatted.includes(message));
+  assert.ok(!formatted.includes("\n用户指令："));
+  assert.equal(formatQuotedMessage(formatted), formatted);
+  const user = { role: "user", content: message, quotes, revision: "1", delivery: "sent" };
+  const reply = { role: "assistant", content: "已解释", revision: "1", status: "complete" };
+  assert.deepEqual(agentHistory([user, reply], 1)[0], { role: "user", content: formatted, revision: "1" });
+  assert.equal(user.content, message);
+  assert.equal(agentHistory([{ ...user, delivery: "failed" }, reply], 1).length, 0);
+  const full = "问".repeat(4000);
+  const limit = 6000 - formatQuotedMessage("", [{ kind: "user", text: "引" }]).length + 1;
+  assert.equal(formatQuotedMessage(full, [{ kind: "user", text: "引".repeat(limit) }]).length, 10000);
+  assert.throws(() => normalizeChatQuotes([{ kind: "user", text: "引".repeat(limit + 1) }]), /6000/);
+  assert.throws(() => normalizeChatQuotes([{ kind: "user", text: '"'.repeat(3200) }]), /6000/);
+  const request = { agentId: "one", sessionId: "session-one", message: formatQuotedMessage(full, [{ kind: "user", text: "引".repeat(limit) }]) };
+  const transcript = Array.from({ length: 10 }, (_, index) => [
+    { ...user, content: index + "问".repeat(1600), quotes: undefined }, { ...reply, content: "答".repeat(1650) },
+  ]).flat();
+  const original = agentHistory(transcript, 1), trimmed = agentHistory(transcript, 1, request);
+  assert.ok(Buffer.byteLength(JSON.stringify({ ...request, history: original })) > 128_000);
+  assert.deepEqual(trimmed, original.slice(2));
+  assert.ok(Buffer.byteLength(JSON.stringify({ ...request, history: trimmed })) <= 128_000);
 });
 
 test("历史按完整问答裁剪字符和请求字节，长回复仍显示但不恢复进模型", () => {

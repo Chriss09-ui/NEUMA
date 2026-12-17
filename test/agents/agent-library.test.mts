@@ -305,6 +305,34 @@ test("attachment references persist without file payloads, validate ownership an
   assert.deepEqual(Object.keys(objectFields(objectFields(objectFields(objectFields(objectFields(stored).messages)[0]).attachments)[0])), ["id"]);
 });
 
+test("私聊引用仅属于第四版用户消息，旧客户端不能删除已保存的引用", async t => {
+  const { dataDir, library } = await fixture(t);
+  await library.saveRequirement("weekly", input());
+  const quotes = [{ kind: "step", title: "流程", text: "第 1 步 采样" }, { kind: "assistant", text: "结果" }];
+  const user = { role: "user", content: "为什么？", delivery: "sent", quotes };
+  const request = { schemaVersion: 4, mutationId: "save-one", expectedVersion: 0, messages: [user] };
+  const saved = await library.saveConversationRecord("weekly", "legacy-saved", request);
+  assert.deepEqual(saved.conversation!.messages, [user]);
+  const restored = new AgentLibrary({ dataDir });
+  assert.deepEqual(await restored.getConversationRecord("weekly", "legacy-saved"), saved);
+  assert.equal((await restored.getConversation("weekly")).conversation!.schemaVersion, 4);
+  assert.deepEqual(await restored.saveConversationRecord("weekly", "legacy-saved", request), saved);
+  for (const schemaVersion of [3, 4]) {
+    await assert.rejects(restored.saveConversationRecord("weekly", "legacy-saved", { ...request, schemaVersion,
+      expectedVersion: 1, mutationId: "strip-quotes", messages: [{ role: "user", content: user.content, delivery: "sent" }] }),
+    { reason: "conversation_schema_upgrade_required" });
+  }
+  await assert.rejects(restored.saveConversation("weekly", snapshot()), { reason: "conversation_schema_upgrade_required" });
+  const updated = await restored.saveConversationRecord("weekly", "legacy-saved", {
+    ...request, expectedVersion: 1, mutationId: "save-next", messages: [user, { role: "assistant", content: "因为…", status: "complete" }] });
+  assert.equal(updated.conversation!.saveVersion, 2);
+  assert.throws(() => library.saveConversationRecord("weekly", "other", { ...request, schemaVersion: 3 }), InputError);
+  for (const invalid of [{ ...user, role: "assistant" }, { ...user, quotes: null }, { ...user, quotes: Array(9).fill(quotes[0]) },
+    ...[{ kind: "step", text: "缺少标题" }, { kind: "assistant", text: "  " }, { kind: "system", text: "不支持的角色" },
+      { kind: "user", text: "越界字段", path: "file" }, { kind: "user", text: "字".repeat(6000) }].map(quote => ({ ...user, quotes: [quote] }))])
+    assert.throws(() => library.saveConversationRecord("weekly", "other", { ...request, messages: [invalid] }), InputError);
+});
+
 test("attachment validation fails closed and rejects malformed, duplicate and oversized reference lists", async (t) => {
   const { library } = await fixture(t); await library.saveRequirement("weekly", input());
   await assert.rejects(library.saveConversationRecord("weekly", "chat", attached()), /归属校验/);

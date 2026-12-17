@@ -131,6 +131,7 @@ test("本机 MCP 委派给纯对话 Agent，REST 取回独立产物，重启后�
     const { taskId, conversationId } = JSON.parse(toolText(call));
     const result = await finished(taskId);
     assert.equal(result.status, "completed"); assert.equal(result.result.reply, "这是周报。");
+    assert.ok(!records.at(-1)!.options.customTools!.some(tool => tool.name === "draw_flowchart"));
     assert.deepEqual(materialNames, ["本周.md"]);
     assert.deepEqual(result.artifacts.map((file: { name: string }) => file.name), ["summary.md"]);
     const page = await client.callTool({ name: "read_artifact", arguments: { taskId, artifactIndex: 0, deliveryVersion: version } });
@@ -274,7 +275,7 @@ test("运行会话隔离，成功历史仅首次恢复，流式进度不暴露�
   const runtime = records[2];
   assert.match(runtime!.prompts![0]!, /之前的材料.*之前的周报/s);
   assert.doesNotMatch(runtime!.prompts![0]!, /失败材料|已停止材料|偷偷替换|旧版本材料|旧版本指令/);
-  assert.deepEqual(runtime!.options!.customTools!.map((tool: { name: unknown; }) => tool.name), ["list_workspace_files", "read_workspace_file", "write_workspace_file", "list_materials", "read_material", "read_material_image", "web_search", "web_fetch"]);
+  assert.deepEqual(runtime!.options!.customTools!.map((tool: { name: unknown; }) => tool.name), ["list_workspace_files", "read_workspace_file", "write_workspace_file", "list_materials", "read_material", "read_material_image", "web_search", "web_fetch", "draw_flowchart"]);
   assert.equal(runtime!.options!.manager, undefined); assert.match(runtime!.options!.cwd, /agents\/weekly\/workspace$/);
   assert.equal(progress.some((event) => event.type === "text-delta" && event.delta === "这是周报。"), true);
   assert.doesNotMatch(JSON.stringify(progress), /private-/);
@@ -697,7 +698,7 @@ test("NEUMA 运行时 独立设计与评估后调用专属文件工具，回复�
     const body = JSON.parse(String(Buffer.concat(chunks))); requests.push(body);
     const names = body.tools.map((tool: { function: { name: unknown; }; }) => tool.function.name), builder = names.includes("submit_architecture"), reviewer = names.includes("submit_architecture_review");
     const expectedTools = builder ? ["delegate_module", "read_architecture_file", "read_model_context", "request_requirements", "revise_architecture_submission", "search_technical_sources", "submit_architecture", "submit_architecture_draft", "web_fetch", "web_search"]
-      : reviewer ? ["read_architecture_file", "read_model_context", "request_requirements", "revise_architecture_submission", "submit_architecture_draft", "submit_architecture_review"] : ["list_materials", "list_workspace_files", "read_material", "read_material_image", "read_workspace_file", "web_fetch", "web_search", "write_workspace_file"];
+      : reviewer ? ["read_architecture_file", "read_model_context", "request_requirements", "revise_architecture_submission", "submit_architecture_draft", "submit_architecture_review"] : ["draw_flowchart", "list_materials", "list_workspace_files", "read_material", "read_material_image", "read_workspace_file", "web_fetch", "web_search", "write_workspace_file"];
     assert.deepEqual(names.sort(), expectedTools);
     response.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = (delta: { role?: string; tool_calls?: { index: number; id: string; type: string; function: { name: string; arguments: string; }; }[]; content?: string; }, finish_reason: string | null = null) => response.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture-model",

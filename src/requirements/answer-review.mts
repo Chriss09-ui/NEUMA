@@ -3,6 +3,7 @@ import type { TaskSpecV1 } from "../contracts/versions.mjs";
 import type { Adoption, JudgeInput, JevResult } from "./requirement-provider-port.mjs";
 import { isRecord } from "../runtime/type-boundary.mjs";
 import { points } from "./answer-state.mjs";
+import { inputMethodFor, type InputMethod } from "./input-methods.mjs";
 
 const choices: Adoption[] = ["accepted", "rejected", "conditional", "unclear"];
 const probability = (p: unknown): p is number => typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 1;
@@ -42,38 +43,6 @@ const refuses = /^(?:不|否|不要|不用|拒绝|不接受|不需要|都不要|
 const agrees = /^(?:可以|同意|好|好的|是|是的|确定|就这样|都要|全部接受|没问题|按(?:这个|你的)?建议(?:来|就行)?)$/u;
 const multiple = /还是|或者|[12一二][.)）、]|并且|同时|另外|以及|再加|[、；;]/u;
 
-// A collective answer selects input methods only. Any object named in an option
-// must already be part of the user's material, not a new quantity or operation.
-const inputMethods = [
-  { label: "粘贴", word: "粘贴", form: /^(?:在对话[中里]|直接)?粘贴(.*?)(?:内容|文本)?$/u },
-  { label: "上传文件", word: "上传", form: /^上传(.*?)(?:文件|到对话)?$/u },
-  { label: "发链接", word: "链接", form: /^(?:发|提供|发送)?(?:公开的?)?(.*?)链接$/u },
-  { label: "从指定位置读取", word: "指定位置读取", form: /^从?(?:用户)?指定的?位置读取(.*)$/u },
-];
-type InputMethod = typeof inputMethods[number];
-
-function inputMethodFor(option: string, material: string) {
-  return inputMethods.find(method => {
-    const object = method.form.exec(option)?.[1];
-    return object !== undefined && (!object || material.includes(object));
-  });
-}
-
-export function legacyInputMethods(message: string, question: string, material: string) {
-  if (!/^(?:都(?:会)?有|全都有|都有的|都要|都需要|都会用到|全部都要)吧?$/u.test(compact(message))
-    || /不|除外|仅|禁止|如果|[?？]./u.test(question)) return [];
-  const options = question.replace(/[?？]$/u, "").split(/、|，?(?:还是|或者)/u);
-  const listed = new Set<InputMethod>();
-  for (const [index, option] of options.entries()) {
-    const start = index === 0 ? option.search(/粘贴|上传|发链接|提供链接|指定位置读取/u) : 0;
-    if (start < 0) return [];
-    const method = inputMethodFor(option.slice(start).trim(), material);
-    if (!method) return [];
-    listed.add(method);
-  }
-  return listed.size > 1 ? [...listed] : [];
-}
-
 function selectedOption(message: string, lastQuestion: string) {
   const choice = /^(?:只)?(?:选|用|就选|就用)?(?:第?([一二三四五六七八九1-9])(?:个|项|种|条|个方案)?|(前者|后者))$/u.exec(compact(message));
   if (!choice || !lastQuestion) return;
@@ -109,7 +78,10 @@ export function withdrawNamedMethods(draft: RequirementDraft, answers: Requireme
   for (const answer of answers) {
     if (answer.topic !== "method" || answer.status !== "accepted" || changes.has(answer.itemId)) continue;
     const item = draft.taskSpec.items.find(entry => entry.id === answer.itemId);
-    if (!item || item.source.kind !== "accepted" || item.dimension !== "input_scale" || !rejectsItem(message, item.content)) continue;
+    if (!item || item.source.kind !== "accepted" || item.dimension !== "input_scale") continue;
+    const method = inputMethodFor(item.content, draft.inputSource.value);
+    const revision = message.replace(/^以后/u, "").replace(/了[。！!]?$/u, "");
+    if (!rejectsItem(message, item.content) && !(method && rejectsItem(revision, method.label))) continue;
     item.applicability = "not_applicable";
     item.source = { kind: "user", evidence: [{ messageId: userId, quote: message }] };
     changes.set(item.id, { ...answer, status: "rejected" });
@@ -208,7 +180,7 @@ export function answerChecks({ draft, previous, message, lastQuestion, answeredP
     if (!direct && explicitlyIncludes(message, item.content)) continue;
     if (!direct && methods.length && item.dimension === "input_scale") {
       const method = inputMethodFor(item.content, pointValue(previous, "source"));
-      if (method && methods.includes(method) && suggestion?.includes(method.word)) continue;
+      if (method && methods.some(listed => listed.word === method.word) && suggestion?.includes(method.word)) continue;
     }
     if (!direct && suggestion?.includes(item.content)) {
       if (option === "selected") { selectionKept = true; continue; }

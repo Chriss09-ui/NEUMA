@@ -2,6 +2,10 @@ import type { AttachmentRef, FrontendError, Material, Message, ReplyResult, Stre
 export interface ReplyOptions<T extends ReplyResult = ReplyResult> { incompleteMessage?: string | undefined; isComplete?: ((result: T | undefined) => boolean) | undefined }
 import { node } from "./project-view.js";
 import { renderRichText } from "./rich-text.js";
+import { splitFlowchartReply } from "./flowchart-data.js";
+import { createFlowchart } from "./flowchart.js";
+import type { ChatQuote } from "./chat-quotes.js";
+import { chatQuoteGroup } from "./chat-quote-view.js";
 
 const attachmentTypes: Record<string, [string, string, string]> = {
   pdf: ["PDF", "PDF 文档", "pdf"], doc: ["DOC", "Word 文档", "document"], docx: ["DOCX", "Word 文档", "document"],
@@ -47,16 +51,18 @@ export function mountWelcome<T>(container:{append(child:T):unknown},welcome:T, h
   if (!hasMessages) container.append(welcome);
 }
 
-export function addUserMessage(messages: Message[], content: string, attachments: AttachmentRef[] = []) {
+export function addUserMessage(messages: Message[], content: string, attachments: AttachmentRef[] = [], quotes: ChatQuote[] = []) {
   const last = messages.at(-1);
   const previous = last?.role === "assistant" && ["error", "stopped"].includes(last.status!) ? messages.at(-2) : last;
   if (previous?.role === "user" && ["failed", "stopped"].includes(previous.delivery!) && previous.content === content
-    && JSON.stringify(previous.attachments || []) === JSON.stringify(attachments)) {
+    && JSON.stringify(previous.attachments || []) === JSON.stringify(attachments)
+    && JSON.stringify(previous.quotes || []) === JSON.stringify(quotes)) {
     if (last !== previous) messages.pop();
     previous.delivery = "pending";
     return previous;
   }
   const message: Message = { role: "user", content, delivery: "pending", ...(attachments.length ? { attachments: attachments.map(({ id }) => ({ id })) } : {}) };
+  if (quotes.length) message.quotes = structuredClone(quotes);
   messages.push(message);
   return message;
 }
@@ -85,6 +91,7 @@ export function renderUserMessage(message: Message, input: RecoveryInput, { atta
     }
     row.append(files);
   }
+  if (message.quotes?.length) row.append(chatQuoteGroup(message.quotes));
   if (message.content) row.append(node("div", "bubble", message.content));
   if (["failed", "stopped"].includes(message.delivery!)) {
     const footer = node("div", "message-recovery");
@@ -96,7 +103,7 @@ export function renderUserMessage(message: Message, input: RecoveryInput, { atta
   return row;
 }
 
-export function createReplyView(label: string) {
+export function createReplyView(label: string, onPrompt?: (prompt: string | ChatQuote) => boolean) {
   const row = node("div", "message assistant");
   row.setAttribute("role", "group");
   row.setAttribute("aria-label", `${label}的回复`);
@@ -108,12 +115,23 @@ export function createReplyView(label: string) {
   activity.append(indicator, caption);
   row.append(bubble, activity, error);
   let previousContent: string | undefined;
+  let diagram: HTMLElement | undefined;
+  let settled = false;
   return {
     row,
     update(message: Pick<Message, "content"> & Partial<Message>) {
       const content = message.content || "";
-      if (previousContent !== content) {
-        renderRichText(bubble, content);
+      const complete = message.status === "complete";
+      if (previousContent !== content || settled !== complete) {
+        const { body, chart } = complete && onPrompt ? splitFlowchartReply(content) : { body: content, chart: undefined };
+        renderRichText(bubble, body);
+        diagram?.remove();
+        diagram = undefined;
+        if (chart !== undefined && onPrompt) {
+          diagram = chart ? createFlowchart(chart, onPrompt) : node("div", "reply-error", "流程图数据不完整，请让助手重新绘制。");
+          bubble.append(diagram);
+        }
+        settled = complete;
         previousContent = content;
       }
       bubble.hidden = !message.content;

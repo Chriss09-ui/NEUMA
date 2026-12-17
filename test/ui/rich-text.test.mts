@@ -4,10 +4,28 @@ function richNode(value:unknown,document:ReturnType<typeof richTextDocument>):Ri
 import test from "node:test";
 import assert from "node:assert/strict";
 import { renderRichText, safeRichTextLink } from "../../public/rich-text.js";
+import { splitFlowchartReply } from "../../public/flowchart-data.js";
+import { agentHistorySnapshot } from "../../public/state.js";
 import { messageRow, renderMessages } from "../../public/group-view.js";
 import { descendants, formulas, richTextDocument, tagged } from "../helpers/rich-text-dom.mjs";
 
 const message = (t: test.TestContext, source: string) => { const node = richTextDocument(t).createElement("div"); renderRichText(node, source); return node; };
+
+test("私聊流程图随原消息恢复，异常图示不吞掉正文或普通代码示例", () => {
+  const chart = { title: "测试图", nodes: [{ id: "a", label: "<script>只是文字</script>" },
+    { id: "b", label: "发布", steps: ["检查", "保存"] }], edges: [{ from: "a", to: "b" }] };
+  const body = "实验**步骤**\n\n```json\n{}\n```";
+  const attach = (value: unknown) => body + "\n\n```neuma-flowchart\n" + JSON.stringify(value) + "\n```";
+  const content = attach(chart);
+  const history = agentHistorySnapshot([{ role: "user", content: "画图", delivery: "sent", revision: "1" },
+    { role: "assistant", content, status: "complete", revision: "1" }]);
+  assert.deepEqual(splitFlowchartReply(history.messages[1]!.content), { body, chart });
+  assert.deepEqual(splitFlowchartReply(content + "\n示例结束"), { body: content + "\n示例结束" });
+  for (const invalid of [{ ...chart, edges: [{ from: "a", to: "x" }] }, { ...chart, nodes: [...chart.nodes, chart.nodes[0]] },
+    { ...chart, onclick: "x" }, { ...chart, title: "超".repeat(81) }, { ...chart, direction: "diagonal" }]) {
+    assert.deepEqual(splitFlowchartReply(attach(invalid)), { body, chart: null });
+  }
+});
 
 test("数学助手原回复展示加粗、列表与公式，而不是 Markdown 标记", (t) => {
   const node = message(t, "您好！我是**微积分可视化学习助手**。\n\n您可以这样开始：\n\n- **直接给出公式**，例如 `f(x)=x^2` 在 `[a,b]` 上的定积分、`f(x)=x^2` 在 `x=1` 处的导数；\n- **只说知识点**（极限 / 导数 / 定积分）；\n- **想换公式或换知识点**，随时告诉我。");

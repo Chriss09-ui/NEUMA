@@ -4,6 +4,7 @@ import type { AgentRuntime } from "./ui-api-types.js";
 import type { ActiveRuntime, AgentDefinition, ArchitectureView, BuildPresentation, DevelopmentView, FrontendError, Message, RequestOptions, RuntimeResult, RuntimeState, StreamOptions } from "./ui-types.js";
 import type { ReplyOptions } from "./chat-ui.js";
 import { readReply } from "./chat-ui.js";
+import { formatQuotedMessage } from "./chat-quotes.js";
 import { agentAttachmentRefs } from "./state.js";
 
 export function agentSourceKey(agent: { name?: string | undefined; draft?: unknown }) {
@@ -140,7 +141,7 @@ function candidateBuildState(agent: { id: string; name?: string | undefined; dra
   return { status: "blocked", label: "旧原型已停用，请重新设计与检查后运行。" };
 }
 
-export function agentHistory(messages: Message[], revision: string | number) {
+export function agentHistory(messages: Message[], revision: string | number, quotedTurn?: Parameters<AgentRuntime["turn"]>[0]) {
   const history: Message[] = [];
   for (let index = 0; index < messages.length - 1; index++) {
     const user = messages[index]!, reply = messages[index + 1]!;
@@ -148,15 +149,21 @@ export function agentHistory(messages: Message[], revision: string | number) {
       || reply.role !== "assistant" || reply.status !== "complete" || reply.revision !== String(revision)
       || [user, reply].some((entry) => typeof entry.content !== "string" || entry.content.length > 12_000)
       || (!user.content.trim() && !user.attachments?.length) || !reply.content.trim()) continue;
-    let attachments;
-    try { attachments = agentAttachmentRefs(user.attachments); } catch { continue; }
-    history.push({ role: "user", content: user.content, revision: String(revision), ...(attachments.length ? { attachments } : {}) },
+    let attachments, content;
+    try {
+      attachments = agentAttachmentRefs(user.attachments);
+      content = formatQuotedMessage(user.content, user.quotes);
+    } catch { continue; }
+    if (content.length > 12_000) continue;
+    history.push({ role: "user", content, revision: String(revision), ...(attachments.length ? { attachments } : {}) },
       { role: "assistant", content: reply.content, revision: String(revision) });
     index++;
   }
   const selected = history.slice(-40), encoder = new TextEncoder();
+  // 引用与正文共用 /api/agents/turn 的 128 KB 请求预算，超出时只移除最早的完整问答。
+  const byteLimit = quotedTurn ? Math.min(100_000, 128_000 - encoder.encode(JSON.stringify({ ...quotedTurn, history: [] })).length + 2) : 100_000;
   while (selected.length && (selected.reduce((total, entry) => total + entry.content.length, 0) > 48_000
-    || encoder.encode(JSON.stringify(selected)).length > 100_000)) selected.splice(0, 2);
+    || encoder.encode(JSON.stringify(selected)).length > byteLimit)) selected.splice(0, 2);
   return selected;
 }
 

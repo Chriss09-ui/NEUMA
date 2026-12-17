@@ -84,6 +84,37 @@ function cache(storage: Pick<Storage,"getItem"|"setItem"|"removeItem">|null|unde
   saveActiveAgentConversation(storage, record.agentId, record.id);
 }
 
+test("引用草稿只随本机对话恢复，已发送的引用与正文、附件分别保存", async t => {
+  const remote = server(), storage = memoryStorage(), history = historyFor(t, remote.api, storage);
+  const item = history.blank("one");
+  item.quoteDraft = [{ kind: "assistant", text: "待追问的段落" }];
+  assert.ok(history.saveInput("one", item, ""));
+  history.blank("one");
+  assert.ok(history.isDraft("one", item));
+  await history.select("one", item.id);
+  const restored = historyFor(t, remote.api, storage);
+  await restored.load({ id: "one", persisted: true });
+  const current = restored.current("one");
+  assert.deepEqual(current.quoteDraft, item.quoteDraft);
+  assert.equal(current.inputDraft, "");
+  assert.equal(remote.writes.length, 0);
+
+  current.messages = messages();
+  current.messages[0]!.quotes = [{ kind: "step", title: "方法", text: "第 1 步 采样" }];
+  current.messages[0]!.attachments = [{ id: "material-one" }];
+  await restored.changed("one", current, { immediate: true });
+  assert.deepEqual(remote.writes[0]!.request.messages, current.messages);
+  assert.ok(!JSON.stringify(remote.writes[0]!.request).includes("待追问的段落"));
+  current.quoteDraft = [{ kind: "user", text: "新引用" }];
+  restored.checkpoint();
+  const saved = historyFor(t, remote.api, storage).current("one");
+  assert.deepEqual(saved.quoteDraft, current.quoteDraft);
+  assert.deepEqual(saved.messages, current.messages);
+  current.quoteDraft = [];
+  assert.ok(restored.saveInput("one", current, ""));
+  assert.equal(loadAgentConversationBackups(storage, "one")[0]!.quoteDraft, undefined);
+});
+
 test("保存按同一对话串行执行，请求期间继续回复最终保存最新完整内容", async (t) => {
   const remote = server(), first = deferred(), requests: ConversationRequest[] = [];
   let active = 0, peak = 0;

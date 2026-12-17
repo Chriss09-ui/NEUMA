@@ -229,6 +229,26 @@ export async function startUnifiedWorkspaceFixture({ port = 4372 } = {}) {
       } else {
         const task = payload.raw || "用户任务";
         if (/慢速|停止/.test(task)) { slow = true; reply = "正在进行智能体停止测试，点击停止即可中断本轮。"; }
+        else if (names.includes("draw_flowchart") && /流程图/.test(task)) {
+          const turn = body.messages.slice(body.messages.findLastIndex(message => message.role === "user"));
+          if (turn.some(message => message.tool_calls?.some(call => call.function.name === "draw_flowchart"))) {
+            reply = "两组用同一个模型，回答同一套题。**唯一的区别**是回答前能否查阅原文。";
+          } else {
+            name = "draw_flowchart";
+            args = {
+              title: "先查原文，回答会更准吗？",
+              nodes: [
+                { id: "questions", kind: "start", label: "准备同一套问题", note: "100 道题 · 同一个模型", detail: "每组都回答全部问题，避免两组题目难度不同。" },
+                { id: "base", group: "对照组", label: "直接回答", note: "只提供问题", detail: "模型根据已有知识作答。" },
+                { id: "search", group: "实验组", kind: "highlight", label: "先查原文再答", note: "额外提供相关段落", detail: "先检索与问题相关的段落，再交给同一模型作答。", steps: ["提取关键词", "检索段落", "结合问题作答"] },
+                { id: "grade", label: "对照原文评分", note: "统一参考答案", detail: "按相同的评分规则逐题核对。" },
+                { id: "result", kind: "end", label: "比较两组正确率", note: "模拟数据 · 72% 和 84%", detail: "实验组多答对了 12 题。" },
+              ],
+              edges: [{ from: "questions", to: "base" }, { from: "questions", to: "search" }, { from: "base", to: "grade" },
+                { from: "search", to: "grade" }, { from: "grade", to: "result" }],
+            };
+          }
+        }
         else reply = "已依据你本轮提供的材料完成整理；缺失信息会明确标注。";
       }
       const record = { role, tool: name, memberId: payload.memberId, message: payload.currentUserMessage }; records.push(record);

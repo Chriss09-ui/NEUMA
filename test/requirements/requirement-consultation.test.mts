@@ -813,6 +813,66 @@ const referenceIds = (context: SourceContext, ...messageIds: (string|undefined)[
 const sourcePatch = (context: SourceContext) => ({ items: [{ id: "ts-delivery-shapes", evidenceRefIds: referenceIds(context, "original") }], retired: [] });
 const sourcePatchResponse = (request: unknown) => sourcePatch(sourceContext(request));
 
+test("增量草稿只修复本轮引用，合并旧条目并保留未改字段和外部操作校验", async () => {
+  const prior = priorTask(), before = structuredClone(prior.draft), message = sourceEvidence[0]!.content;
+  const deliverable = { value: message, source: "user" };
+  const real = scriptedPreflight([{ incremental: true, draft: {
+    deliverable, taskSpec: generatedWithReference("输出CSV必须使用UTF8").draft.taskSpec,
+    externalAction: { mode: "requested", operation: "发送", target: "他人", scope: "清单", trigger: "立即", source: "user" },
+  }, changes: [{ itemId: "ts-delivery-shapes", topic: "deliverable", status: "stated" }] }, sourcePatchResponse]);
+  const result = await processTurn({ draft: prior.draft, message, evidenceMessages: [...prior.evidenceMessages, ...sourceEvidence] }, real, strict);
+  assert.equal(real.requests.length, 2);
+  assert.deepEqual(result.draft.taskSpec, { ...before.taskSpec,
+    items: [...before.taskSpec.items, ...generatedWithReference(message).draft.taskSpec.items] });
+  assert.deepEqual(result.draft.deliverable, deliverable);
+  assert.deepEqual(result.draft.inputSource, before.inputSource);
+  assert.notEqual(result.draft.externalAction.mode, "requested");
+  assert.equal(result.confirmed, false);
+  assert.deepEqual(prior.draft, before);
+});
+
+test("增量草稿只补充论文数量时，保留已选方式并清除沿用的来源缺口", async () => {
+  const previous: RequirementDraft = draft();
+  previous.inputSource = { value: "用户提供的论文", source: "user" };
+  previous.successCriteria = { value: "讲解清楚", source: "inferred" };
+  previous.unresolved = ["source"];
+  const lastQuestion = "你会把什么资料交给助手，打算在对话里粘贴、上传文件、发链接，还是从指定位置读取？";
+  const question = "每次要处理多少篇论文？";
+  const first = await processTurn({ message: "都会有", draft: previous, lastQuestion }, scriptedPreflight([{
+    incremental: true, draft: {}, answeredPoint: "source", proposedGap: "source", proposedTopic: "quantity", question,
+  }]), strict);
+  assert.equal(first.question, question);
+  const inputSource = { value: first.draft.inputSource.value + "，每次一篇", source: "user" };
+  const next = await processTurn({ message: "每次一篇", draft: first.draft, consultation: first.consultation,
+    lastQuestion: first.question }, scriptedPreflight([{
+      incremental: true, draft: { inputSource }, changes: [], answeredPoint: "source", proposedGap: "none", question: "",
+    }]), strict);
+  assert.equal(next.diagnostic.decision.selectedGap, "boundary");
+  assert.ok(!next.draft.unresolved.includes("source"));
+  for (const text of ["粘贴", "上传文件", "发链接", "从指定位置读取", "每次一篇"])
+    assert.ok(next.draft.inputSource.value.includes(text), text);
+});
+
+test("增量草稿未交任务条目时保留原记录，未声明增量的残缺草稿仍被拒绝", async () => {
+  const prior = priorTask(), message = "改名为核对助手", name = { value: "核对助手", source: "user" };
+  const real = scriptedPreflight([{ incremental: true, draft: { name } }, { draft: { name } }]);
+  const result = await real.generateDraft!({ message, previousDraft: prior.draft, taskSpecVersion: 1, evidenceMessages: prior.evidenceMessages });
+  assert.deepEqual(result.draft, { ...prior.draft, name });
+  await assert.rejects(processTurn({ ...prior, message }, real, strict), /缺少字段/);
+});
+
+test("无版本化旧稿、未知字段和不完整字段不能作为增量草稿推进", async () => {
+  const args = { message: "按时间排序", previousDraft: draft(), taskSpecVersion: 1 };
+  for (const patch of [null, [], { unexpected: true }, { usage: { mode: "on_demand" } },
+    { externalAction: { mode: "none" } }, { deliverable: { value: "报告" } }]) {
+    const real = scriptedPreflight([{ incremental: true, draft: patch }]);
+    await assert.rejects(real.generateDraft!(args), /增量/);
+  }
+  const real = scriptedPreflight([{ incremental: true, draft: { unresolved: [] } }]);
+  await assert.rejects(real.generateDraft!({ ...args, previousDraft: validDraft() }), /增量/);
+  await assert.rejects(real.generateDraft!({ previousDraft: args.previousDraft, message: args.message }), /增量/);
+});
+
 test("真实需求生成器对错字引用只修复一次，只应用来源补丁并保留初始候选业务字段", async () => {
   const incorrect = generatedWithReference("输出CSV必须使用UTF8"), repaired = generatedWithReference(sourceEvidence[0]!.content);
   const real = scriptedPreflight([incorrect, sourcePatchResponse]);

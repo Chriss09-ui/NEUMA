@@ -583,6 +583,58 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .rich-text .katex { font-size: 1.05em; }
 .rich-text .katex-display { max-width: 100%; margin: 12px 0; overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 .rich-text .katex-display > .katex { display: block; text-align: center; }
+
+.message.assistant:has(.chat-flowchart) { width: min(100%, 660px); grid-template-columns: minmax(0, 1fr); }
+.chat-flowchart { margin: 14px 0 3px; min-width: 0; line-height: 1.55; }
+.flowchart-panel {
+  display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+  border: 1px solid var(--reply-border); border-radius: var(--radius); background: var(--surface);
+}
+.flowchart-toolbar, .flowchart-reader-title { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; }
+.flowchart-title { flex: 1 1 160px; min-width: 0; }
+.flowchart-modes, .flowchart-actions { display: inline-flex; gap: 2px; align-items: center; }
+.flowchart-modes { padding: 3px; border-radius: 9px; background: var(--surface-2); }
+.flowchart-panel button {
+  flex: none; padding: 5px 9px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text-2); font-size: 12px; line-height: 18px;
+}
+.flowchart-panel button:hover:not(:disabled) { color: var(--accent-hover); background: var(--accent-soft); }
+.flowchart-modes button { padding: 3px 10px; }
+.flowchart-modes button[aria-pressed="true"] { font-weight: 550; color: var(--text); background: var(--surface); box-shadow: 0 1px 3px #00000016; }
+.flowchart-canvas {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-items: safe center; overflow: auto;
+  min-height: 0; max-height: clamp(404px, 58dvh, 490px); border-top: 1px solid var(--border);
+}
+.flowchart-canvas svg { display: block; margin: 0 auto; }
+.flowchart-node { cursor: pointer; }
+.flowchart-node[aria-pressed="true"]:focus-visible { outline: none; }
+.flowchart-node[aria-pressed="false"]:is(:hover, :focus-visible) > :first-child { stroke: var(--accent); }
+.flowchart-footer { border-top: 1px solid var(--border); padding: 8px 12px; }
+.flowchart-footer .flowchart-actions:last-child { margin-left: auto; }
+.flowchart-footer span { font-size: 12px; padding: 0 4px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.flowchart-panel .flowchart-guide { color: var(--accent-hover); background: var(--accent-soft); font-weight: 500; }
+.flowchart-panel .flowchart-guide:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--accent-ring); }
+.flowchart-reader { border-top: 1px solid var(--border); padding: 10px 14px 13px; background: var(--reply-surface); }
+.flowchart-reader-title { justify-content: space-between; padding: 0; }
+.flowchart-reader-title button { color: var(--accent-hover); }
+.flowchart-detail { color: var(--text-2); white-space: pre-line; font-size: 13px; line-height: 1.7; }
+.flowchart-reader details { margin-top: 8px; font-size: 13px; }
+.flowchart-reader summary { cursor: pointer; color: var(--accent-hover); width: fit-content; }
+.flowchart-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; margin-top: 10px; }
+.flowchart-steps span { position: relative; padding: 5px 9px; background: var(--surface); border: 1px solid var(--reply-border); border-radius: 8px; }
+.flowchart-steps span:not(:last-child)::after { content: "→"; position: absolute; left: calc(100% + 6px); color: var(--muted); }
+.flowchart-panel .reply-error { padding: 6px 12px; }
+.flowchart-dialog {
+  width: min(1152px, calc(100vw - 80px)); max-height: calc(100dvh - 72px); padding: 0;
+  border: none; border-radius: var(--radius); color: var(--text); background: var(--surface); box-shadow: var(--shadow);
+}
+.flowchart-dialog::backdrop { background: #20202045; }
+.flowchart-dialog .flowchart-panel { height: calc(100dvh - 72px); }
+.flowchart-zoom-hint { color: var(--muted); font-size: 12px; margin: 0 6px; }
+.flowchart-dialog .flowchart-canvas { flex: 1; max-height: none; overflow-anchor: none; user-select: none; }
+.flowchart-dialog .flowchart-canvas.can-pan { cursor: grab; }
+.flowchart-dialog .flowchart-canvas.is-panning, .flowchart-dialog .is-panning .flowchart-node { cursor: grabbing; }
+.flowchart-dialog .flowchart-reader { overflow: auto; max-height: 35dvh; }
 .reply-activity { display: flex; align-items: center; gap: 10px; padding: 4px 0; color: var(--muted); font-size: 13px; min-height: 28px; }
 .thinking-indicator { width: 14px; height: 14px; flex-shrink: 0; border: 1.5px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: thinking-turn 1s linear infinite; }
 .thinking-label { animation: thinking-breathe 1.8s ease-in-out infinite; }
@@ -1114,6 +1166,41 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   mask-image: linear-gradient(to bottom, transparent, #000 100%); -webkit-mask-image: linear-gradient(to bottom, transparent, #000 100%);
 }
 .agent-compose-row { display: flex; align-items: flex-end; gap: 10px; min-width: 0; }
+.chat-quote-action {
+  position: fixed; z-index: 100; display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+  color: var(--text); box-shadow: 0 3px 14px #0002, 0 1px 3px #0001; font-size: 13px; line-height: 20px; font-weight: 500;
+}
+.chat-quote-action:hover { background: var(--surface-2); }
+.chat-quote-action::before, .chat-quote-count::before {
+  content: ""; width: 12px; height: 12px; flex: none; background: currentColor;
+  clip-path: polygon(0 58%, 0 44%, 34% 10%, 44% 20%, 21% 43%, 69% 43%, 85% 48%, 95% 60%, 100% 76%, 100% 99%, 86% 99%, 86% 76%, 82% 65%, 70% 57%, 21% 57%, 44% 80%, 34% 90%);
+}
+.chat-quotes {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px;
+  min-width: 0; font-size: 13px; line-height: 20px; color: var(--text-2);
+}
+#agent-chat-form .chat-quotes { background: var(--surface-2); margin: 0 0 8px; padding: 6px 8px 6px 12px; border-radius: 15px; }
+.chat-quote-count { display: inline-flex; align-items: center; gap: 6px; padding: 3px 0; color: var(--accent-hover); font-size: 12px; font-weight: 500; }
+.chat-quote-list { min-width: 0; overflow-y: auto; max-height: min(180px, 23dvh); overscroll-behavior: contain; }
+.chat-quote-row { display: flex; align-items: start; gap: 5px; }
+.chat-quote-row + .chat-quote-row { border-top: 1px solid var(--border); }
+.chat-quote-row details { min-width: 0; flex: 1; }
+.chat-quote-row summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; padding: 3px 4px; }
+.chat-quote-row summary::-webkit-details-marker { display: none; }
+.chat-quote-row summary:hover { color: var(--text); }
+.chat-quote-row summary::after { content: ""; flex: none; width: 5px; height: 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); }
+.chat-quote-row details[open] summary::after { transform: translateY(1px) rotate(225deg); }
+.chat-quote-source { flex: none; font-size: 12px; color: var(--muted); }
+.chat-quote-preview { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-quote-title, .chat-quote-text { margin: 4px 4px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-quote-title { font-size: 12px; color: var(--muted); }
+.chat-quote-remove { flex: none; width: 26px; height: 26px; border: none; border-radius: 50%; padding: 0; background: transparent; color: var(--muted); font-size: 18px; }
+.chat-quote-remove:hover { background: var(--surface-3); color: var(--text); }
+.message.user .chat-quotes { max-width: 100%; border-left: 2px solid var(--border-strong); padding-left: 10px; }
+.message.user:has(.chat-quotes) { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.application-assistant-compact #agent-chat-form .chat-quotes { display: block; margin: 0 6px 0 0; padding: 0; white-space: nowrap; background: transparent; }
+.application-assistant-compact .chat-quote-list { display: none; }
 .agent-composer-tools { position: relative; flex-shrink: 0; }
 :is(#main-chat-form, #agent-chat-form, #group-chat-form) .agent-composer-add { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--surface-2); color: var(--text); font-size: 22px; line-height: 1; }
 :is(#main-chat-form, #agent-chat-form, #group-chat-form) .agent-composer-add:hover:not(:disabled), :is(#main-chat-form, #agent-chat-form, #group-chat-form) .agent-composer-add[aria-expanded="true"] { background: var(--surface-3); color: var(--text); }

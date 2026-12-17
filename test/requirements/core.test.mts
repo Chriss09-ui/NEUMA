@@ -642,9 +642,66 @@ test("模型返回空变更和原问时，固定的资料选项仍能接受“�
   for (const option of options) assert.ok(result.draft.inputSource.value.includes(option));
 });
 
+const paperMethodsQuestion = "你通常会把论文上传到对话、粘贴论文内容，还是提供公开的论文链接？";
+const paperQuantityQuestion = "通常每次会提供一篇还是多篇论文？如果是多篇，大约有多少篇、每篇多长，这会影响逐篇完整讲解的安排。";
+
+test("已确认的提供方式不会因原问错标为资料内容而重问", async () => {
+  const { input } = inputChoices("都会有");
+  const result = await processTurn(input, { generateDraft: async () => ({
+    draft: input.draft, changes: [], answeredPoint: "source", proposedGap: "source",
+    proposedTopic: "material", question: input.lastQuestion,
+  }) });
+  assert.equal(result.consultation?.answers?.filter(answer => answer.topic === "method").length, 4);
+  assert.equal(result.diagnostic.decision.selectedGap, "boundary");
+  assert.deepEqual(result.draft.unresolved, []);
+});
+
+test("缺少主题的换问法不能重开提供方式，但保留具体的新问题", async () => {
+  const { input } = inputChoices("都会有");
+  const ask = (question: string) => processTurn(input, { generateDraft: async () => ({
+    draft: input.draft, changes: [], answeredPoint: "source", proposedGap: "source", question,
+  }) });
+  for (const question of ["你打算通过什么方式提供论文？", "准备用哪种渠道把材料交给我？", "论文会怎么发给我？"]) {
+    const result = await ask(question);
+    assert.equal(result.diagnostic.decision.selectedGap, "boundary", question);
+    assert.ok(!result.draft.unresolved.includes("source"));
+  }
+  for (const question of ["你会通过这些方式提供什么内容的资料？", "通过这些方式每次会提供多少篇论文？",
+    "上传的论文每篇多长？", "通过哪种方式提供的资料需要脱敏？"]) {
+    assert.equal((await ask(question)).question, question);
+  }
+});
+
+test("模型把数量问题误标为方式时仍问数量，用户没答时也不退回四选原问", async () => {
+  const { input } = inputChoices("都会有");
+  const question = "上传的论文每次大约有多少篇？";
+  const first = await processTurn(input, { generateDraft: async () => ({
+    draft: input.draft, answeredPoint: "source", proposedGap: "source", proposedTopic: "method", question,
+  }) });
+  assert.equal(first.question, question);
+  const next = await processTurn({ draft: first.draft, consultation: first.consultation, lastQuestion: question, message: "还没定" },
+    { generateDraft: async () => ({ draft: first.draft, answeredPoint: "none", proposedGap: "none" }) });
+  assert.ok(next.draft.unresolved.includes("source"));
+  assert.match(next.question!, /多少/);
+  assert.doesNotMatch(next.question!, /粘贴|上传|链接/);
+});
+
+test("只更新其他字段时，不把未答的数量问题当成新的提供方式问题", async () => {
+  const { input } = inputChoices("都会有");
+  const first = await processTurn(input, { generateDraft: async () => ({
+    draft: input.draft, proposedGap: "source", proposedTopic: "quantity", question: "每次要处理多少篇论文？",
+  }) });
+  const next = await processTurn({ draft: first.draft, consultation: first.consultation, lastQuestion: first.question, message: "输出中文讲解" },
+    { generateDraft: async () => ({ draft: { ...first.draft, deliverable: { source: "user", value: "中文讲解" } },
+      answeredPoint: "deliverable", proposedGap: "none" }) });
+  assert.ok(next.draft.unresolved.includes("source"));
+  assert.match(next.question!, /多少/);
+  assert.doesNotMatch(next.question!, /粘贴|上传|链接/);
+});
+
 test("资料交给方式只采纳上一问列出的三种，不跳过同属来源的数量问题", async () => {
   const { input, draft } = inputChoices("都有吧。");
-  input.lastQuestion = input.evidenceMessages[0]!.content = "你通常会把论文上传到对话、粘贴论文内容，还是提供公开的论文链接？";
+  input.lastQuestion = input.evidenceMessages[0]!.content = paperMethodsQuestion;
   const methods = ["上传到对话", "粘贴论文内容", "提供公开的论文链接"];
   draft.inputSource.value = "用户提供的论文，可" + methods.join("、");
   draft.taskSpec!.items = methods.map((content, i) => {
@@ -658,6 +715,110 @@ test("资料交给方式只采纳上一问列出的三种，不跳过同属来�
   assert.equal(result.question, question);
   assert.deepEqual(result.draft.taskSpec!.items.map(item => item.content), methods);
   assert.equal(result.draft.inputSource.value, draft.inputSource.value);
+});
+
+function assertPaperMethods(value: string) {
+  for (const word of ["论文", "上传", "粘贴", "链接"]) assert.ok(value.includes(word), value);
+  assert.doesNotMatch(value, /指定位置/);
+}
+
+test("论文三种提供方式在草稿漏记时跨轮保留，只追问数量", async () => {
+  const { input } = inputChoices("都有吧");
+  input.lastQuestion = input.evidenceMessages[0]!.content = paperMethodsQuestion;
+  const first = await processTurn(input, { generateDraft: async () => ({
+    draft: structuredClone(input.draft), answeredPoint: "source", proposedGap: "source", question: paperQuantityQuestion,
+  }) });
+  assert.equal(first.question, paperQuantityQuestion);
+  assertPaperMethods(first.draft.inputSource.value);
+
+  const omitted = structuredClone(input.draft);
+  omitted.inputSource.value = "用户提供的论文，通常每次一篇";
+  const next = await processTurn({ message: "主要是一篇就行", draft: first.draft,
+    consultation: first.consultation, lastQuestion: first.question }, { generateDraft: async () => ({
+      draft: omitted, changes: [], answeredPoint: "source", proposedGap: "source", proposedTopic: "method",
+      question: "你会通过哪种途径发来论文？",
+    }) });
+  assertPaperMethods(next.draft.inputSource.value);
+  assert.match(next.draft.inputSource.value, /一篇/);
+  assert.equal(next.diagnostic.decision.selectedGap, "boundary");
+  const stale = await processTurn({ message: "各个部分都讲一讲", draft: next.draft,
+    consultation: structuredClone(next.consultation), lastQuestion: next.question }, { generateDraft: async () => ({
+      draft: omitted, proposedGap: "none", answeredPoint: "task",
+    }) });
+  assertPaperMethods(stale.draft.inputSource.value);
+  assert.equal(stale.diagnostic.decision.selectedGap, "boundary");
+});
+
+test("全选原问中的三项，模型添加的第四项不能进入摘要和正式条目", async () => {
+  const { input, draft } = inputChoices("这三种情况都会有");
+  input.lastQuestion = input.evidenceMessages[0]!.content = paperMethodsQuestion;
+  for (const item of draft.taskSpec!.items) item.source.evidence[0]!.quote = paperMethodsQuestion;
+  const result = await processTurn(input, { generateDraft: async () => ({
+    draft, answeredPoint: "source", changes: draft.taskSpec!.items.map(item => ({ itemId: item.id, topic: "method", status: "accepted" })),
+  }) });
+  assertPaperMethods(result.draft.inputSource.value);
+  assert.equal(result.draft.taskSpec!.items.length, 3);
+  assert.equal(result.consultation?.answers?.length, 3);
+  assert.doesNotMatch(result.draft.interaction?.inputs ?? "", /指定位置/);
+});
+
+test("论文旧会话按已展示的三种方式恢复，不把后来的四选项全记为采纳", async () => {
+  const { input } = inputChoices("这三种情况都会有");
+  input.draft.inputSource.value = "用户提供的论文，通常每次一篇";
+  const prior = await processTurn({ message: "帮我讲解论文" }, withPreflight({ generateDraft: async () => ({
+    draft: input.draft, proposedGap: "source", question: paperMethodsQuestion,
+  }) }), { enforceConsultation: true });
+  const consultation = prior.consultation!;
+  delete consultation.answers;
+  consultation.evidenceMessages = [
+    { id: "methods", role: "assistant", content: "我目前理解：讲解论文\n\n" + paperMethodsQuestion }, { id: "all", role: "user", content: "都有吧" },
+    { id: "quantity", role: "assistant", content: paperQuantityQuestion }, { id: "one", role: "user", content: "主要是一篇就行" },
+    { id: "depth", role: "assistant", content: "你希望怎么讲？" }, { id: "plain", role: "user", content: "各部分都讲，但不要说得特别详细" },
+    { id: "retry", role: "assistant", content: input.lastQuestion }, { id: "again", role: "user", content: "都会有" },
+    { id: "repeat", role: "assistant", content: input.lastQuestion }, { id: "confused", role: "user", content: "你干啥呢" },
+  ];
+  const result = await processTurn({ ...input, consultation }, { generateDraft: async () => ({
+    draft: structuredClone(input.draft), answeredPoint: "source", proposedGap: "source", question: input.lastQuestion,
+  }) });
+  assertPaperMethods(result.draft.inputSource.value);
+  assert.match(result.draft.inputSource.value, /一篇/);
+  assert.equal(result.diagnostic.decision.selectedGap, "boundary");
+  consultation.evidenceMessages.push({ id: "last", role: "assistant", content: input.lastQuestion },
+    { id: "count", role: "user", content: input.message });
+  const continued = await processTurn({ draft: input.draft, lastQuestion: input.lastQuestion, message: "继续", consultation },
+    { generateDraft: async ({ previousDraft }) => {
+      assertPaperMethods(previousDraft.inputSource.value);
+      return { draft: input.draft, proposedGap: "none" };
+    } });
+  assertPaperMethods(continued.draft.inputSource.value);
+  assert.equal(continued.consultation!.answers?.filter(answer => answer.topic === "method").length, 3);
+  assert.equal(continued.diagnostic.decision.selectedGap, "boundary");
+  const repeat = await processTurn({ ...input, consultation }, { generateDraft: async () => ({
+    draft: input.draft, proposedGap: "source", question: input.lastQuestion,
+  }) });
+  assert.match(repeat.draft.inputSource.value, /公开的论文链接/);
+  assert.equal(repeat.diagnostic.decision.selectedGap, "boundary");
+  const revised = await processTurn({ draft: continued.draft, lastQuestion: continued.question, message: "以后不发链接了",
+    consultation: structuredClone(continued.consultation) }, { generateDraft: async () => ({ draft: continued.draft }) });
+  assert.doesNotMatch(revised.draft.inputSource.value, /链接/);
+  assert.match(revised.draft.inputSource.value, /上传.*粘贴/);
+  assert.equal(revised.consultation!.answers?.filter(answer => answer.status === "rejected").length, 1);
+  assert.match(continued.draft.inputSource.value, /公开的论文链接/);
+});
+
+test("论文提供方式数量不符或回答有限定时不能猜选项", async () => {
+  const { input } = inputChoices("这三种情况都会有");
+  const ambiguous = await processTurn(input, { generateDraft: async () => assert.fail("选项数量不同，不能猜测用户选了哪三种") });
+  assert.equal(ambiguous.diagnostic.decision.selectedGap, "source");
+  assert.notEqual(ambiguous.question, input.lastQuestion);
+  assert.doesNotMatch(ambiguous.draft.inputSource.value, /上传|粘贴|链接|指定位置/);
+
+  const limited = inputChoices("都会有，但不发链接").input;
+  limited.lastQuestion = limited.evidenceMessages[0]!.content = paperMethodsQuestion;
+  const partial = await processTurn(limited, { generateDraft: async () => ({
+    draft: limited.draft, answeredPoint: "source", changes: [],
+  }) });
+  assert.doesNotMatch(partial.draft.inputSource.value, /链接|指定位置/);
 });
 
 test("资料交给方式已选全，仍只问缺少的资料内容或关键规模", async () => {

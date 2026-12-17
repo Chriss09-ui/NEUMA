@@ -172,17 +172,24 @@ test("主 Agent 可信禁网约束工作工具，复用会话不缓存权限且�
   assert.equal(requests, 1, "摘要没有禁网原话时仍在工具调用前拒绝");
   allowSearch = true;
   await agents.prompt(turn(), undefined, { ...source, taskAllowNetwork: true });
-  assert.equal(records.length, 1); assert.equal(requests, 2);
+  assert.equal(records.length, 2, "切换到主聊委派时释放私聊工具，后续委派仍复用会话");
+  assert.ok(records[0]!.tools.draw_flowchart);
+  assert.equal(records[1]!.tools.draw_flowchart, undefined);
+  assert.equal(requests, 2);
   allowSearch = false;
   await agents.prompt({ ...turn("alpha", "不要联网，仅整理资料"), taskAllowNetwork: true }, undefined,
     { ...source, taskAllowNetwork: true });
   assert.equal(requests, 2, "可信允许值也不能放宽本轮文字的禁网要求");
-  assert.deepEqual(records[0]!.prompts.map(prompt => prompt.includes("本轮禁止网页检索和外部业务请求")), [false, true, false, true]);
-  assert.deepEqual(records[0]!.prompts.map(prompt => prompt.includes("本轮允许公开网页检索")), [true, false, true, false]);
-  assert.doesNotMatch(records[0]!.options.systemPrompt!, /用户给出网址时先读取网页/);
-  assert.deepEqual(records[0]!.prompts.map(prompt => prompt.includes("用户给出网址时先读取网页")), [true, false, true, false]);
-  for (const tool of records[0]!.options.customTools!.filter(tool => tool.name.startsWith("web_")))
-    assert.match(tool.description, /本轮允许联网/);
+  assert.deepEqual(records.map(record => record.prompts.length), [1, 3]);
+  const prompts = records.flatMap(record => record.prompts);
+  assert.deepEqual(prompts.map(prompt => prompt.includes("本轮禁止网页检索和外部业务请求")), [false, true, false, true]);
+  assert.deepEqual(prompts.map(prompt => prompt.includes("本轮允许公开网页检索")), [true, false, true, false]);
+  assert.deepEqual(prompts.map(prompt => prompt.includes("用户给出网址时先读取网页")), [true, false, true, false]);
+  for (const record of records) {
+    assert.doesNotMatch(record.options.systemPrompt!, /用户给出网址时先读取网页/);
+    for (const tool of record.options.customTools!.filter(tool => tool.name.startsWith("web_")))
+      assert.match(tool.description, /本轮允许联网/);
+  }
   await assert.rejects(agents.prompt(turn(), undefined, { taskAllowNetwork: false }), /可信任务联网策略/);
   await assert.rejects(callFixture(agents.prompt, agents, [turn(), undefined, { ...source, taskAllowNetwork: "false" }]), /可信任务联网策略/);
   assert.equal(requests, 2);

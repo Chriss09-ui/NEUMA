@@ -11,7 +11,9 @@ import { errorInfo } from "./ui-types.js";
 import { agentDisplayDescription, agentDisplayName, deleteAgentPreview } from "./state.js";
 import { AgentConversationHistory } from "./agent-conversations.js";
 import { AgentAttachments, createAgentAttachmentView } from "./agent-attachments.js";
-import { addUserMessage, createReplyView, renderUserMessage } from "./chat-ui.js";
+import { addUserMessage, createReplyView, recoverInput, renderUserMessage } from "./chat-ui.js";
+import { formatQuotedMessage, normalizeChatQuotes, type ChatQuote } from "./chat-quotes.js";
+import { chatQuoteGroup, installChatSelection } from "./chat-quote-view.js";
 import { agentBuildState, agentDevelopmentState, agentHistory, agentSourceKey, createAgentRuntime, developmentPhases } from "./agent-runtime.js";
 import { createDevelopmentView } from "./agent-details-view.js";
 import type { AgentMakingView } from "./agent-build-view.js";
@@ -376,7 +378,50 @@ function renderConversationDate(item: HistoryItem) {
 
 const messageView: { item: HistoryItem | null; reply: ReturnType<typeof createReplyView> | null; userRow: HTMLElement | null } =
   { item: null, reply: null, userRow: null };
+const dismissQuote = installChatSelection(byId("agent-messages"), quote => {
+  if (messageView.item) addQuotes(messageView.item, [quote]);
+});
+let quoteView: { quotes: ChatQuote[]; group: HTMLElement } | undefined;
+
+function renderQuoteDraft(agent: AgentRequirement, item: HistoryItem) {
+  const quotes = item.quoteDraft;
+  input.placeholder = quotes?.length ? "输入问题，或直接发送让助手解释引用内容…" : `给 ${agentDisplayName(agent)} 发消息…`;
+  if (quoteView?.quotes === quotes || (!quoteView && !quotes?.length)) return;
+  const messages = byId("agent-messages");
+  const atEnd = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 32;
+  quoteView?.group.remove();
+  quoteView = undefined;
+  if (!quotes?.length) return;
+  const group = chatQuoteGroup(quotes, index => {
+    if (!visible(agent.id, item) || item.quoteDraft !== quotes) return;
+    item.quoteDraft = quotes.filter((_, i) => index !== i);
+    rememberInput(agent.id, item, input.value);
+    renderQuoteDraft(agent, item);
+    input.focus({ preventScroll: true });
+  });
+  quoteView = { quotes, group };
+  byId("agent-chat-form").prepend(group);
+  if (atEnd) messages.scrollTop = messages.scrollHeight;
+}
+
+function addQuotes(item: HistoryItem, additions: ChatQuote[]) {
+  const agent = current();
+  if (!agent || !visible(agent.id, item) || input.disabled || item.deleting) return false;
+  const quotes = [...(item.quoteDraft || [])];
+  for (const entry of additions) {
+    if (!quotes.some(other => other.kind === entry.kind && other.text === entry.text
+      && (entry.kind !== "step" || (other.kind === "step" && other.title === entry.title)))) quotes.push(entry);
+  }
+  try { item.quoteDraft = normalizeChatQuotes(quotes); }
+  catch (error) { showError(errorInfo(error).message); return false; }
+  rememberInput(agent.id, item, input.value);
+  renderQuoteDraft(agent, item);
+  input.focus({ preventScroll: true });
+  return true;
+}
+
 function clearMessageView() {
+  dismissQuote();
   byId("agent-messages").replaceChildren();
   messageView.item = null;
   messageView.reply = null;
@@ -406,7 +451,14 @@ function renderMessages(agent: AgentRequirement) {
       container.append(lastUserRow);
     }
     else {
-      const view = createReplyView(agentDisplayName(agent));
+      const view = createReplyView(agentDisplayName(agent), prompt => {
+        if (!visible(agent.id, item) || input.disabled) return false;
+        if (typeof prompt !== "string") return addQuotes(item, [prompt]);
+        if (input.value.trim() && input.value.trim() !== prompt && input.value.length + 2 + prompt.length > input.maxLength) return false;
+        recoverInput(input, prompt);
+        input.setSelectionRange(input.value.length, input.value.length);
+        return true;
+      });
       view.update(message);
       container.append(view.row);
       if (message === item.turn?.reply) { messageView.reply = view; messageView.userRow = lastUserRow; }
@@ -420,7 +472,11 @@ function userRow(id: string, item: HistoryItem, message: Message) {
     attachmentLabel: (ref) => attachments.material(id, ref.id)?.name || "已保存的附件",
     attachmentInfo: (ref) => attachments.material(id, ref.id),
     onAttachment: (ref) => { if (visible(id, item)) return attachmentView.showPreview(id, ref.id); },
-    onRecover: (user) => { if (visible(id, item)) attachments.restore(id, item.id, user.attachments); },
+    onRecover: (user) => {
+      if (!visible(id, item)) return;
+      attachments.restore(id, item.id, user.attachments);
+      if (user.quotes?.length) addQuotes(item, user.quotes);
+    },
   });
 }
 
@@ -448,6 +504,7 @@ function renderControls(agent: AgentRequirement) {
     ? agentMakingState(agent, state).actionLabel : state.definition ? "重新生成智能体" : "生成智能体";
   byId("agent-send").hidden = Boolean(operation);
   byId("agent-send").disabled = state.status !== "ready" || busy || attachments.blocked(agent.id, item.id);
+  renderQuoteDraft(agent, item);
   attachmentView.setContext({ agentId: agent.id, conversationId: item.id, disabled: state.status !== "ready" || busy });
   byId("agent-cancel-reply").hidden = !operation || Boolean(operation.kind?.startsWith("development") || operation.development);
   byId("agent-cancel-reply").disabled = Boolean(operation?.controller.signal.aborted);
@@ -647,7 +704,6 @@ function renderWorkspace({ renderConversation = true } = {}) {
   byId("agent-conversation-title").textContent = conversation(agent.id).messages.length || conversation(agent.id).saveVersion
     ? conversation(agent.id).title : agentDisplayName(agent);
   byId("agent-message-label").textContent = `给 ${agentDisplayName(agent)} 的任务`;
-  input.placeholder = `给 ${agentDisplayName(agent)} 发消息…`;
   byId("agent-save-entry").disabled = mainBusy || (agent.persisted && !agent.dirty);
   byId("agent-save-entry").textContent = agent.persisted && !agent.dirty ? "需求已保存" : "保存智能体需求";
   const brief = byId("agent-brief");
@@ -1011,16 +1067,21 @@ async function stopMaking(id: string) {
 }
 
 async function sendMessage() {
-  const agent = current(), message = input.value.trim();
+  const agent = current(), draft = input.value.trim();
   if (!agent) return;
   const state = runtime(agent), item = conversation(agent.id);
+  const quotes = item.quoteDraft || [];
+  const message = draft || (quotes.length ? "请解释引用的内容。" : "");
   const attachmentRefs = attachments.refs(agent.id, item.id);
   if ((!message && !attachmentRefs.length) || attachments.blocked(agent.id, item.id)) return;
   if (state.status !== "ready" || conversationBusy(agent, state, item)) return;
   if (message.length > 4000) return showError("任务输入需为 1～4000 字。");
   const applicationContext = getApplicationContext(agent.id);
-  const turnHistory = agentHistory(item.messages, state.definition!.revision);
-  const user = addUserMessage(item.messages, message, attachmentRefs);
+  const task = { agentId: agent.id, sessionId: item.sessionId, message: formatQuotedMessage(message, quotes),
+    ...(applicationContext ? { applicationContext } : {}),
+    ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}) };
+  const turnHistory = agentHistory(item.messages, state.definition!.revision, quotes.length ? task : undefined);
+  const user = addUserMessage(item.messages, message, attachmentRefs, quotes);
   user.revision = String(state.definition!.revision);
   const reply: Message = { role: "assistant", content: "", status: "thinking", label: "正在处理任务…", revision: user.revision };
   const operation = { controller: new AbortController(), reply, avatarActivity: "thinking" };
@@ -1031,15 +1092,14 @@ async function sendMessage() {
   item.saved = false;
   item.error = "";
   attachments.consume(agent.id, item.id);
+  item.quoteDraft = [];
   input.value = "";
   inputs.delete(item.id);
   input.dispatchEvent(new Event("input"));
   renderWorkspace();
   void history.changed(agent.id, item, { immediate: true });
   try {
-    const result = await api.turn({ agentId: agent.id, sessionId: item.sessionId, message, history: turnHistory,
-      ...(applicationContext ? { applicationContext } : {}),
-      ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}) }, {
+    const result = await api.turn({ ...task, history: turnHistory }, {
       signal: operation.controller.signal, onProgress(progress) {
         if (operation.controller.signal.aborted) return;
         if (progress.type === "text-start") { reply.content = ""; reply.status = "thinking"; operation.avatarActivity = "thinking"; }
@@ -1065,9 +1125,13 @@ async function sendMessage() {
     item.error = stopped ? item.error : reply.error;
     if (item.turn === operation && history.states.get(agent.id)?.items.get(item.id) === item)
       attachments.restore(agent.id, item.id, attachmentRefs);
-    if (!stopped && conversations.get(agent.id) === item) {
-      if (visible(agent.id, item) && !input.value.trim()) { input.value = message; input.dispatchEvent(new Event("input")); }
-      else if (!visible(agent.id, item) && !savedInput(agent.id, item.id).trim()) rememberInput(agent.id, item, message);
+    if (!stopped && conversations.get(agent.id) === item && !item.quoteDraft?.length) {
+      const here = visible(agent.id, item);
+      if (!(here ? input.value : savedInput(agent.id, item.id)).trim()) {
+        item.quoteDraft = quotes;
+        if (here) { input.value = draft; input.dispatchEvent(new Event("input")); }
+        else rememberInput(agent.id, item, draft);
+      }
     }
   } finally {
     if (visible(agent.id, item)) {
@@ -1117,6 +1181,7 @@ document.addEventListener("neuma:agents-changed", (event) => {
   if (route.page === "agent" && current()) return Promise.all([inspectAgent(current()!), loadConversation(current()!)]);
 });
 document.addEventListener("neuma:route", (event) => {
+  dismissQuote();
   clearInspectionTimer();
   attachmentView.close();
   closeHistoryMenu();

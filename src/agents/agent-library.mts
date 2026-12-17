@@ -5,6 +5,7 @@ import type { AgentStoragePort } from "../runtime/storage-port.mjs";
 import { objectFields, isArray, isInteger, errorField } from "../runtime/type-boundary.mjs";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { normalizeChatQuotes } from "../../public/chat-quotes.js";
 import { InputError } from "../requirements/core.mjs";
 import { AgentStorage, agentId } from "./agent-storage.mjs";
 import { textWithinLimit } from "../runtime/text-length.mjs";
@@ -34,13 +35,15 @@ export function normalizeAttachmentRefs(value: unknown = []): AttachmentRef[] {
   });
 }
 
-const hasAttachments = (record: StoredConversation | ConversationSnapshot | null) => record?.messages?.some((item) => (item.attachments?.length ?? 0) > 0);
-const compatibilitySnapshot = (record: ConversationSnapshot) => ({ schemaVersion: hasAttachments(record) ? CONVERSATION_SCHEMA_VERSION : 2,
+const needsCurrentSchema = (record: StoredConversation | ConversationSnapshot | null) => record?.messages?.some((item) => item.attachments?.length || item.quotes?.length);
+const compatibilitySnapshot = (record: ConversationSnapshot) => ({ schemaVersion: needsCurrentSchema(record) ? CONVERSATION_SCHEMA_VERSION : 2,
   messages: record.messages });
 
-function rejectLegacyAttachmentOverwrite(input: UnknownRecord, previous: StoredConversation | null) {
-  if ((input.schemaVersion as number) < CONVERSATION_SCHEMA_VERSION && hasAttachments(previous)) {
-    const error = new InputError("旧版对话格式不能覆盖包含附件的记录，请刷新后重试");
+function rejectLegacyOverwrite(input: UnknownRecord, previous: StoredConversation | null, next: ConversationSnapshot) {
+  // 引用上线前已有第四版客户端，这些客户端续写时会丢弃旧消息中的引用。
+  if ((input.schemaVersion as number) < CONVERSATION_SCHEMA_VERSION && needsCurrentSchema(previous)
+    || previous?.messages?.some((item, index) => item.quotes?.length && !next.messages[index]?.quotes?.length)) {
+    const error = new InputError("旧版对话格式不能覆盖包含附件或引用的记录，请刷新后重试");
     Object.assign(error, { reason: "conversation_schema_upgrade_required" });
     throw error;
   }
@@ -87,6 +90,13 @@ function conversation(input: unknown, legacy = true): ConversationSnapshot {
       throw new InputError("保存对话内容无效");
     const result: ConversationMessage = { role: item.role as "user" | "assistant", content: item.content };
     if (attachments.length) result.attachments = attachments;
+    if (item.quotes !== undefined) {
+      if (item.role !== "user" || value.schemaVersion !== CONVERSATION_SCHEMA_VERSION) throw new InputError("只能在新版用户消息中保存引用");
+      try {
+        const quotes = normalizeChatQuotes(item.quotes);
+        if (quotes.length) result.quotes = quotes;
+      } catch (error) { throw new InputError(error instanceof Error ? error.message : "消息引用格式无效"); }
+    }
     if (typeof item.revision === "string" && item.revision.length <= 120) result.revision = item.revision;
     if (item.role === "user" && ["sent", "failed", "stopped", "pending"].includes(item.delivery as string))
       result.delivery = item.delivery === "pending" ? "stopped" : item.delivery as "sent" | "failed" | "stopped";
@@ -214,7 +224,7 @@ export class AgentLibrary {
         throw conversationFailure("conversation_deleted");
       }
       if (input.importOnly && previous) return { conversation: compatibilitySnapshot(previous) };
-      rejectLegacyAttachmentOverwrite(input, previous);
+      rejectLegacyOverwrite(input, previous, value);
       const next = this.newConversationRecord(id, LEGACY_CONVERSATION, value.messages, previous, randomUUID());
       const oldSource = await readStoredObject(this.storage, id, "conversations/saved.json");
       await this.storage.writeJson(id, "conversations/saved.json", value);
@@ -293,7 +303,7 @@ export class AgentLibrary {
         throw conversationFailure("conversation_deleted");
       }
       if (input.importOnly && previous) return { conversation: previous };
-      rejectLegacyAttachmentOverwrite(input, previous);
+      rejectLegacyOverwrite(input, previous, value);
       if (previous && previous.mutationId === input.mutationId) {
         if (JSON.stringify(previous.messages) !== JSON.stringify(value.messages)) throw conversationFailure("conversation_conflict");
         return { conversation: previous };

@@ -13,6 +13,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
+import { dispatchTools } from "../../src/runtime/tool-dispatch.mjs";
 import { LEGACY_CAPABILITIES } from "../../src/architecture/architecture-contract.mjs";
 import { ProviderError } from "../../src/requirements/core.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
@@ -53,13 +54,72 @@ test("只声明对话的正式 Agent 继承公共材料工具，纯图片附件�
   const result = await agents.prompt({ ...turn(), attachments: [{ id: attachment.id }] });
   assert.equal(result.status, "complete");
   const { options, prompts } = records[0]!;
-  assert.deepEqual(options.customTools!.map((tool: { name: unknown; }) => tool.name), ["list_materials", "read_material", "read_material_image", "web_search", "web_fetch"]);
+  assert.deepEqual(options.customTools!.map((tool: { name: unknown; }) => tool.name), ["list_materials", "read_material", "read_material_image", "web_search", "web_fetch", "draw_flowchart"]);
   assert.equal(prompts[0]!.promptOptions!.images!.length, 1);
   assert.equal(prompts[0]!.promptOptions!.images![0]!.mimeType, "image/png");
   assert.ok(Buffer.from(prompts[0]!.promptOptions!.images![0]!.data, "base64").subarray(0, 8).equals(png.subarray(0, 8)));
   assert.match(prompts[0]!.text, /图表\.png/); assert.ok(prompts[0]!.text.includes(attachment.id));
   assert.doesNotMatch(prompts[0]!.text, /base64|private-thought/);
   assert.equal((await agents.files("paper")).files.length, 0);
+});
+
+test("私聊绘图校验失败可纠正，每轮只展示一张并能保存和恢复，主聊委派不继承绘图权限", async (t) => {
+  const chart = { title: "实验对比", direction: "TB",
+    nodes: [{ id: "a", label: "实验", note: "记录 ``` 数据", steps: ["选题", "答题"] }, { id: "b", label: "评估", kind: "decision", detail: "按同一标准评分" }],
+    edges: [{ from: "a", to: "b" }, { from: "b", to: "a", label: "未通过" }] };
+  const receipts: SessionMessage[] = [];
+  const { agents, records } = await fixture(t, async ({ options, prompts }) => {
+    if (!prompts.at(-1)!.text.endsWith("请画图")) return;
+    const calls = [{ ...chart, edges: [{ from: "a", to: "missing" }] }, chart, { ...chart, title: "重复绘图" }];
+    await dispatchTools({ role: "assistant", content: calls.map((args, index) => ({
+      type: "toolCall", id: "chart-" + index, name: "draw_flowchart", arguments: args })) },
+    options.customTools!, options, new AbortController().signal, () => {}, receipt => receipts.push(receipt));
+  }, { capabilities: [{ id: "conversation", status: "available", reason: "按原文讲解" },
+    { id: "draw_flowchart", status: "available", reason: "图示实验步骤" }] });
+  const active = await agents.getActiveRuntime("paper");
+  assert.equal(active?.architecture.design?.profile, "light");
+  assert.equal(active?.development, null);
+  assert.deepEqual((await agents.get("paper"))?.toolIds, ["draw_flowchart"]);
+  const group = (await agents.capabilityCards({ agentIds: ["paper"] })).agents[0]!;
+  assert.equal(group.capabilities.find(item => item.id === "draw_flowchart")?.availability, "unavailable");
+  const user = turn("请画图");
+  const result = await agents.prompt(user);
+  assert.deepEqual(receipts.map(receipt => receipt.isError), [true, false, true]);
+  const parts = result.reply.split("\n");
+  assert.equal(parts.length, 5);
+  assert.deepEqual(parts.slice(0, 3), ["已基于材料回答。", "", "```neuma-flowchart"]);
+  assert.doesNotMatch(parts[3]!, /`/);
+  assert.deepEqual(JSON.parse(parts[3]!), chart);
+  assert.equal(parts[4], "```");
+  assert.deepEqual((await agents.files("paper")).files, []);
+  const messages = [{ role: "user", content: user.message, revision: "1", delivery: "sent" },
+    { role: "assistant", content: result.reply, revision: "1", status: "complete" }];
+  await agents.saveConversationRecord("paper", "diagram-chat", { schemaVersion: 4, messages, expectedVersion: 0, mutationId: "diagram-save" });
+  const saved = await agents.getConversationRecord("paper", "diagram-chat");
+  assert.equal(saved.conversation!.messages![1]!.content, result.reply);
+  const textOnly = await agents.prompt(turn("解释一下"));
+  assert.equal(textOnly.reply, "已基于材料回答。");
+  assert.equal(records.length, 1);
+  await agents.prompt(turn("主聊转交"), undefined, { activityScope: { kind: "main", conversationId: "main-delegation" } });
+  assert.equal(records[1]!.options.customTools!.some(tool => tool.name === "draw_flowchart"), false);
+  await agents.prompt({ ...turn("继续"), history: saved.conversation!.messages });
+  assert.ok(records[2]!.options.customTools!.some(tool => tool.name === "draw_flowchart"));
+  assert.match(records[2]!.prompts[0]!.text, /实验对比/);
+});
+
+test("绘图工具收到停止信号时不登记图示，下一轮仍可绘图", async (t) => {
+  let wasAborted = false;
+  const { agents } = await fixture(t, async ({ options, prompts }) => {
+    const tool = fixtureTools(options.customTools).draw_flowchart!;
+    const value = { title: "研究步骤", nodes: [{ id: "a", label: "设计" }, { id: "b", label: "验证" }], edges: [{ from: "a", to: "b" }] };
+    if (prompts.length === 1) {
+      try { await tool.execute("stop", value, AbortSignal.abort()); }
+      catch (error) { wasAborted = error instanceof Error && error.name === "AbortError"; }
+    } else await tool.execute("new", value);
+  });
+  assert.equal((await agents.prompt(turn("先停下"))).reply, "已基于材料回答。");
+  assert.equal(wasAborted, true);
+  assert.match((await agents.prompt(turn("重新绘图"))).reply, /研究步骤/);
 });
 
 test("附件归属、重复引用与十份限制在调用模型前执行", async (t) => {
@@ -101,7 +161,8 @@ test("冻结 v1 目录的旧正式定义可运行，不改原指令或业务工�
   await agents.prompt(turn("继续"));
   assert.equal((await agents.get("paper"))!.instructions!, definition!.instructions!);
   assert.deepEqual((await agents.get("paper"))!.architectureRef!, definition!.architectureRef!);
-  assert.equal(records[0]!.options.customTools!.length, 5);
+  assert.ok(records[0]!.options.customTools!.some(tool => tool.name === "draw_flowchart"));
+  assert.equal(records[0]!.options.customTools!.length, 6);
   agents.agents!.get("paper")!.mode = "prototype";
   await assert.rejects(agents.prompt({ ...turn("不能跳过评估"), sessionId: "old-prototype-session" }), /尚未生成/);
 });

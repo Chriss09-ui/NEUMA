@@ -8,6 +8,7 @@ import { runBrowserPage } from "../../src/verification/browser-page.mjs";
 import { assertRenderedVisibility, isRenderedVisible } from "../../src/verification/browser-visibility.mjs";
 import { testBrowser, browserPageResult } from "../helpers/browser.mjs";
 import { listeningAddress } from "../helpers/m7-test-boundaries.mjs";
+import { startUnifiedWorkspaceFixture } from "../helpers/unified-workspace-fixture.mjs";
 
 async function serve(t: test.TestContext, handler: RequestListener) {
   const server = createServer(handler);
@@ -16,6 +17,171 @@ async function serve(t: test.TestContext, handler: RequestListener) {
   return `http://127.0.0.1:${listeningAddress(server).port}`;
 }
 const head = '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">';
+
+test("工作助手私聊可查看流程、切换讲解、保存图和继续追问", { timeout: 55_000 }, async t => {
+  const browser = await testBrowser(t);
+  if (!browser) return;
+  const fixture = await startUnifiedWorkspaceFixture({ port: 0 });
+  t.after(() => fixture.close());
+  const report = await runBrowserPage(fixture.url + "/#agent/researcher", {
+    browser, viewport: { width: 1280, height: 720 }, timeoutMs: 30_000,
+  }, async page => {
+    page.setDefaultTimeout(6000);
+    const input = page.locator("#agent-message");
+    await input.fill("帮我画实验流程图");
+    await page.locator("#agent-send").click();
+    const figure = page.locator("#agent-messages figure");
+    const control = (name: string) => figure.getByRole("button", { name, exact: true });
+    await control("逐步讲解").waitFor();
+    t.diagnostic("已取得真实私聊绘图回执");
+    const fits = () => figure.locator("svg").evaluate(svg => svg.parentElement!.scrollHeight <= svg.parentElement!.clientHeight + 1);
+    assert.ok(await fits(), "短桌面应能直接看到整张示例图");
+    await control("逐步讲解").click();
+    await control("下一步").click();
+    await control("标准图").click();
+    assert.equal(await figure.getByText("只提供问题").count(), 0);
+    assert.ok(await figure.getByText("模型根据已有知识作答。").isVisible());
+    await control("讲解图").click();
+    await figure.getByRole("button", { name: /先查原文再答/ }).press("Enter");
+    await figure.locator("summary").click();
+    assert.ok(await figure.getByText("提取关键词").isVisible());
+    assert.ok(await page.locator("#agent-messages").evaluate(el => el.scrollWidth <= el.clientWidth));
+    await control("放大").click();
+    assert.ok(await figure.getByText("提取关键词").isVisible());
+    assert.ok(await fits(), "放大时应先适配可见高度");
+    const graph = figure.locator("svg");
+    const bounds = () => graph.evaluate(svg => {
+      const { x, y, width, height } = svg.getBoundingClientRect();
+      return { x, y, width, height };
+    });
+    const original = await bounds();
+    const x = Math.round(original.x + original.width / 2), y = Math.round(original.y + original.height * .35);
+    const wheel = async (delta: number) => {
+      const before = await bounds();
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(0, delta);
+      await page.waitForFunction(({ width, delta }) => {
+        const now = document.querySelector("dialog[open] svg")!.getBoundingClientRect().width;
+        return delta < 0 ? now > width : now < width;
+      }, { width: before.width, delta });
+      return bounds();
+    };
+    const enlarged = await wheel(-120);
+    const focus = (y - original.y) / original.height;
+    assert.ok(Math.abs(enlarged.y + enlarged.height * focus - y) < 2, "滚轮缩放时应保持指针下的图形位置");
+    await page.mouse.down();
+    await page.mouse.move(x, y - 18, { steps: 4 });
+    await page.mouse.up();
+    assert.ok((await bounds()).y < enlarged.y - 12, "放大后可以拖动画布");
+    await wheel(120);
+    assert.ok(await figure.getByText("提取关键词").isVisible(), "缩放和拖动应保留当前步骤及已展开的讲解");
+    await control("放大流程图").click();
+    assert.ok((await bounds()).width > original.width);
+    await figure.getByRole("button", { name: /直接回答/ }).click();
+    assert.ok(await figure.getByText("模型根据已有知识作答。").isVisible(), "可拖动时仍能单击节点");
+    await figure.getByRole("button", { name: /先查原文再答/ }).click();
+    const zoomLimit = (deltaY: number) => graph.evaluate((svg: SVGSVGElement, point) => {
+      for (let i = 0; i < 16; i++) svg.dispatchEvent(new WheelEvent("wheel", {
+        bubbles: true, cancelable: true, deltaMode: WheelEvent.DOM_DELTA_LINE, ...point,
+      }));
+      return svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+    }, { clientX: x, clientY: y, deltaY });
+    assert.equal(await zoomLimit(-5), 3);
+    assert.ok(await control("放大流程图").isDisabled());
+    assert.equal(await zoomLimit(5), .25);
+    assert.ok(await control("缩小流程图").isDisabled());
+    await figure.getByTitle("适应窗口").click();
+    assert.ok(await fits());
+    assert.ok(await figure.getByRole("dialog").isVisible());
+    await page.keyboard.press("Escape");
+    await figure.getByRole("dialog").waitFor({ state: "hidden" });
+    assert.ok(await graph.evaluate(svg => svg.dispatchEvent(new WheelEvent("wheel", {
+      bubbles: true, cancelable: true, deltaY: 120,
+    }))), "关闭放大视图后不应拦截聊天区滚轮");
+    t.diagnostic("图示、节点和放大交互已验证");
+    for (const type of ["PNG", "SVG"]) {
+      const [file] = await Promise.all([page.waitForEvent("download"), control(type).click()]);
+      t.diagnostic(type + " 已开始下载");
+      const path = join(fixture.root, "export." + type.toLowerCase());
+      await file.saveAs(path);
+      const bytes = await readFile(path);
+      if (type === "PNG") assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+      else { assert.match(bytes.toString(), /先查原文再答/); assert.doesNotMatch(bytes.toString(), /<script|aria-pressed/); }
+    }
+    await control("改图").click();
+    assert.match(await input.inputValue(), /重绘流程图/);
+    await input.fill("已有草稿");
+    const messages = page.locator("#agent-messages");
+    await messages.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await control("追问这一步").click();
+    assert.equal(await input.inputValue(), "已有草稿", "追问节点不应改写用户输入");
+    assert.ok(await messages.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight < 2), "增加引用条后仍应看得到底部讲解");
+    assert.ok(await input.evaluate(el => document.activeElement === el));
+    const pending = page.locator("#agent-chat-form").getByRole("group", { name: "待发送引用" });
+    assert.match(await pending.innerText(), /已引用 1 条/);
+    assert.match(await pending.innerText(), /先查原文再答/);
+    const users = page.locator("#agent-messages .user");
+    assert.equal(await users.count(), 1, "点击追问不能自动发送");
+    const fragment = page.locator("#agent-messages .assistant .bubble").getByText("唯一的区别", { exact: true });
+    const quote = page.getByRole("button", { name: "引用", exact: true });
+    const selectText = async (acrossMessages = false) => {
+      await fragment.scrollIntoViewIfNeeded();
+      await fragment.evaluate((end, across) => {
+        const start = across ? document.querySelector("#agent-messages .user .bubble")! : end;
+        window.getSelection()!.setBaseAndExtent(start, 0, end, end.childNodes.length);
+      }, acrossMessages);
+      await quote.waitFor({ state: acrossMessages ? "hidden" : "visible" });
+    };
+    await selectText();
+    await input.selectText();
+    await quote.waitFor({ state: "hidden" });
+    await selectText();
+    await selectText(true);
+    await selectText();
+    const readingPosition = await messages.evaluate(el => el.scrollTop);
+    await quote.click();
+    assert.ok(Math.abs(await messages.evaluate(el => el.scrollTop) - readingPosition) < 2, "引用前文时保留阅读位置");
+    assert.match(await pending.innerText(), /已引用 2 条/);
+    await pending.getByRole("button", { name: "移除第 1 条引用" }).click();
+    assert.match(await pending.innerText(), /唯一的区别/);
+    assert.doesNotMatch(await pending.innerText(), /先查原文再答/);
+    await control("追问这一步").click();
+    assert.equal(await input.inputValue(), "已有草稿");
+    t.diagnostic("导出、节点追问和框选引用已验证");
+    await page.reload();
+    await control("逐步讲解").waitFor();
+    assert.equal(await figure.getByRole("button", { name: /先查原文再答/ }).count(), 1);
+    assert.equal(fixture.records.filter(row => row.tool === "draw_flowchart").length, 1);
+    assert.equal(await users.count(), 1);
+    assert.equal(await input.inputValue(), "已有草稿");
+    assert.match(await pending.innerText(), /已引用 2 条/);
+    await page.locator("#agent-send").click();
+    await page.locator("#agent-messages .assistant .bubble").nth(1).waitFor();
+    await page.locator("#agent-send").waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await pending.isVisible(), false);
+    const followUp = users.nth(1);
+    const checkSent = async () => {
+      assert.equal(await followUp.locator(".bubble").innerText(), "已有草稿");
+      const sent = followUp.getByRole("group", { name: "已发送引用" });
+      assert.match(await sent.innerText(), /唯一的区别/);
+      assert.match(await sent.innerText(), /先查原文再答/);
+    };
+    await checkSent();
+    await page.reload();
+    await checkSent();
+    const ownMessage = users.first().locator(".bubble");
+    await ownMessage.scrollIntoViewIfNeeded();
+    await ownMessage.evaluate(el => window.getSelection()!.selectAllChildren(el));
+    await quote.click();
+    assert.match(await pending.innerText(), /帮我画实验流程图/);
+    assert.equal(await input.inputValue(), "");
+    await pending.getByRole("button", { name: "移除第 1 条引用" }).click();
+    assert.equal(await pending.isVisible(), false);
+    t.diagnostic("引用草稿与已发送引用均随原对话恢复");
+  });
+  assert.ok(report.ok, JSON.stringify(report));
+});
 
 test("真实驱动回收 PATH 中握手失败的候选并继续运行页面", { timeout: 30_000 }, async t => {
   if (process.env.NEUMA_REQUIRE_BROWSER_TESTS !== "1" || process.env.NEUMA_TEST_BROWSER) {

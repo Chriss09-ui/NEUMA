@@ -24,6 +24,7 @@ export interface ActivationTransaction { status: string; direction?: string; pri
 export interface DeliveryHistoryEntry { browserVerified?: boolean; browserEvidenceId?: string; browser?: import("../verification/browser-discovery.mjs").BrowserSelection | null; deliveryVersion: string; agent: AgentDefinition; connectionProfile?: string; stateVersion: number; dataVersion: number; language: string; host: string }
 export interface BuildContext { controller: AbortController; cancelled: boolean; done: Promise<void>; finish(): void; session?: ExecutionSession | null; failed?: boolean }
 export interface PrototypeSession { agentId: string; revision: number; connectionVersion?: number; session: ExecutionSession | null; busy: boolean;
+  source?: "private" | "main" | "gateway"; flowchart?: string;
   usedAt: number; controller: AbortController; cancelled?: boolean; failed?: boolean; failure?: { message: string; reason: string } | null;
   retries?: number; turns: number; applicationContext?: ApplicationContext | null; allowNetwork: boolean; connectionSnapshot: ConnectionSnapshot;
   refreshWeb?: boolean; hasImages?: boolean; runtimeEvidence: UnknownRecord[]; done: Promise<void>; finish(): void }

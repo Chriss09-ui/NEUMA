@@ -11,7 +11,8 @@ interface TurnResult { draft: RequirementDraft; status: string; question: string
   diagnostic: { model: UnknownRecord; jev: { policy?: 2; verdict?: string; point?: string; itemId?: string; used: boolean; durationMs: number | null; answers: JevResult["answers"] | null; failure: ProviderDiagnostic | null }; review?: ReaskReview;
     decision: Omit<NextDecision, "status" | "question"> & { skipOptionalBoundary?: boolean; needsConfirmationClarification?: boolean } };
   consultation?: Consultation; confirmationGate?: ReturnType<typeof consultationGate>; confirmation?: RequirementReceipt }
-import { answerChecks, answerVerdict, explicitAnswer, guardExternalAction, legacyInputMethods, pointValue, validJevAnswers, withdrawNamedMethods, withholdAnswer } from "./answer-review.mjs";
+import { answerChecks, answerVerdict, explicitAnswer, guardExternalAction, pointValue, validJevAnswers, withdrawNamedMethods, withholdAnswer } from "./answer-review.mjs";
+import { constrainMethodSelection, inputQuestionTopic, methodSelection, recordMethods, recoverPriorSelection } from "./input-methods.mjs";
 import { contentHash, emptyTaskSpec, mergeEvidence, mergeTaskSpec, normalizeTaskSpec, substantiveRequirementHash, validateTaskEvidence, validateTaskSpecTransition } from "./task-spec.mjs";
 import { currentAnswers, reconcileAnswers, retainKnownFields, sourceQuestion } from "./answer-state.mjs";
 import { isAssessmentContinuation, isAssessmentStatusQuestion } from "./requirement-progress.mjs";
@@ -470,12 +471,12 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
         { ...(messageId ? { id: messageId } : {}), role: "user", content: message }]);
   }
   const userId = consultation?.evidenceMessages.findLast(entry => entry.role === "user" && entry.content === message)?.id;
-  const validateEvidence = (draft: RequirementDraft, merge = false) => {
+  const validateEvidence = (draft: RequirementDraft, merge = false, incremental = false) => {
     if (!consultation) return;
     draft.taskSpec ??= emptyTaskSpec();
     try {
       validateTaskEvidence(draft.taskSpec, consultation.evidenceMessages);
-      if (merge) draft.taskSpec = mergeTaskSpec(previousDraft.taskSpec, draft.taskSpec, consultation.evidenceMessages, message, userId);
+      if (merge) draft.taskSpec = mergeTaskSpec(previousDraft.taskSpec, draft.taskSpec, consultation.evidenceMessages, message, userId, incremental);
       validateTaskSpecTransition(previousDraft.taskSpec, draft.taskSpec, consultation.evidenceMessages, message);
     } catch (error) { throw new ProviderError(String(objectFields(error).message), { stage: "llm", reason: "invalid_evidence" }); }
   };
@@ -564,13 +565,32 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     result.diagnostic.decision.questionSource = followUp.question ? "assessment" : "none";
     return finish(result);
   }
+  // A resumed conversation can predate item-level answers. Rebuild only from
+  // the stored turn, before exposing the draft to the next model request.
+  const prior = request.consultation && previousDraft.taskSpec && recoverPriorSelection(previousDraft, request.consultation, lastQuestion);
+  if (consultation && prior) {
+    const recovered = recordMethods(prior, previousDraft);
+    reconcileAnswers(previousDraft, previousDraft, consultation, recovered, { proposedGap: "none" }, new Set());
+    validateEvidence(previousDraft);
+    assertRequirementDraftSize(previousDraft);
+  }
+  const { selection, mismatch } = methodSelection(previousDraft, consultation, lastQuestion, message, userId);
+  if (mismatch) {
+    addGap(previousDraft.unresolved, "source");
+    const result = confirmationOnly(previousDraft, false, `你说的 ${mismatch} 种提供方式具体是哪几种？`, "choice_count_mismatch");
+    result.diagnostic.decision = { selectedGap: "source", gaps: ["source"], ruleGaps: ["source"], jevAddedGaps: [],
+      selectedBy: "choice_count_mismatch", questionSource: "fallback" };
+    result.jev.appliedGap = "source";
+    return finish(result);
+  }
   const modelStartedAt = Date.now();
   const modelResult = await generateDraft!({ message, previousDraft, lastQuestion, userMessages, signal,
     ...(enforceConsultation ? { evidenceMessages: consultation?.evidenceMessages, consultation, platform, taskSpecVersion: 1 } : {}) });
   signal?.throwIfAborted();
   const modelMs = Date.now() - modelStartedAt;
   const draft = requireModelDraft(modelResult?.draft);
-  validateEvidence(draft, true);
+  validateEvidence(draft, true, modelResult.incremental === true);
+  if (selection) constrainMethodSelection(selection, draft, previousDraft);
   const changes = currentAnswers(modelResult.changes, draft, userId);
   withdrawNamedMethods(draft, consultation?.answers, changes, message, userId);
   retainKnownFields(previousDraft, draft, consultation, message);
@@ -582,20 +602,8 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   const alternative = cleanText(modelResult.alternative, 200);
   const suggestedDelivery = previousDraft.deliverable.value && lastQuestion === questionForGap("deliverable", previousDraft)
     && lastQuestion.includes(previousDraft.deliverable.value) ? previousDraft.deliverable.value : undefined;
-  const noChanges = modelResult.changes === undefined || Array.isArray(modelResult.changes) && !modelResult.changes.length;
-  const methods = noChanges && !alternative && (lastQuestion === SOURCE_QUESTION || answeredPoint === "source")
-    ? legacyInputMethods(message, lastQuestion, pointValue(previousDraft, "source")) : [];
+  const methods = !alternative && selection ? selection.methods : [];
   const proposedQuestion = cleanText(modelResult.question, 500);
-  const sameSourceQuestion = modelResult.proposedGap === "source" && (!proposedQuestion || proposedQuestion === lastQuestion);
-  if (methods.length && pointValue(draft, "source")) {
-    const missing = methods.filter(method => !draft.inputSource.value.includes(method.word));
-    const value = draft.inputSource.value + (missing.length ? "，提供方式包括" + missing.map(method => method.label).join("、") : "");
-    if (textWithinLimit(value, 1200)) {
-      draft.inputSource.value = value;
-      if (!pendingScale(draft) && (modelResult.proposedGap !== "source" || sameSourceQuestion))
-        draft.unresolved = draft.unresolved.filter(gap => gap !== "source");
-    } else addGap(draft.unresolved, "source");
-  }
   const duplicate = answeredPoint !== "none" && modelResult.proposedGap === answeredPoint
     && lastQuestion && proposedQuestion === lastQuestion && !alternative
     && explicitAnswer(message, lastQuestion, pointValue(draft, answeredPoint), answeredPoint === "deliverable" ? suggestedDelivery : undefined);
@@ -664,9 +672,14 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     }
   }
   if (checks.length) guardExternalAction(draft, previousDraft, message);
-  const proposedTopic = modelResult.proposedTopic || (sameSourceQuestion && lastQuestion === SOURCE_QUESTION ? "method" : undefined);
-  const settled = reconcileAnswers(draft, previousDraft, consultation, changes, modelResult.proposedGap, proposedTopic, protectedGaps);
-  const suggestion = settled || duplicate || methods.length && sameSourceQuestion ? {} : modelResult;
+  if (selection && !alternative && !protectedGaps.has("source")) recordMethods(selection, draft, changes);
+  else if (prior && !protectedGaps.has("source")) recordMethods(prior, draft, changes);
+  const proposedGap = modelResult.proposedGap;
+  const proposedTopic = proposedGap === "source"
+    ? inputQuestionTopic(proposedQuestion, pointValue(draft, "source")) ?? (modelResult.proposedTopic || (!proposedQuestion ? "method" : undefined))
+    : modelResult.proposedTopic;
+  const settled = reconcileAnswers(draft, previousDraft, consultation, changes, { proposedGap, proposedTopic, answeredPoint }, protectedGaps);
+  const suggestion = settled || duplicate ? {} : modelResult;
   assertRequirementDraftSize(draft);
   const guarded = decideNext(draft, suggestion, null, { skipOptionalBoundary });
   const decision = review.reask && check && !["conflict", "external_boundary"].includes(guarded.selectedGap)
@@ -682,7 +695,7 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     : methods.length && decision.question === SOURCE_QUESTION && !pointValue(draft, "source")
       ? "你会通过这些方式提供什么内容的资料？"
       : decision.selectedGap === "source" && decision.questionSource === "fallback" && decision.question
-        ? sourceQuestion(draft, consultation, decision.question) : decision.question;
+        ? sourceQuestion(draft, consultation, decision.question, lastQuestion) : decision.question;
   return finish({
     draft,
     status,

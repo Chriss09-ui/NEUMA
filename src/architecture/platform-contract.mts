@@ -27,7 +27,7 @@ function versionOneSnapshot(allowNetwork: boolean) {
     policy: "deliverable_first",
     architectureSchemaVersion: 2,
     capabilityCatalogVersion: CAPABILITY_CATALOG_VERSION,
-    publicCapabilityVersion: PUBLIC_CAPABILITY_VERSION,
+    publicCapabilityVersion: 1,
     businessCapabilities: structuredClone(CAPABILITIES),
     publicTools: ["web_search", "web_fetch", ...PUBLIC_TOOL_IDS],
     network: { allowNetwork, scope: "public_http_https", privateAddresses: "denied", searchKeyRequired: false,
@@ -81,8 +81,18 @@ export function createPlatformSnapshot({ allowNetwork = true, version = PLATFORM
   if (version === 1) return freeze(versionOneSnapshot(allowNetwork));
   if (version === 2) return freeze(versionTwoSnapshot(allowNetwork));
   if (version === 3) return versionThreeSnapshot(allowNetwork);
+  return versionFourSnapshot(allowNetwork, PUBLIC_CAPABILITY_VERSION);
+}
+
+function versionFourSnapshot(allowNetwork: boolean, publicCapabilityVersion: number) {
   const previous = versionThreeSnapshot(allowNetwork);
+  const publicCapabilities = [...previous.publicCapabilities];
+  if (publicCapabilityVersion === 2) publicCapabilities.push({
+    id: "draw_flowchart", version: 1, status: "available", implementation: "runtime_tool", configuration: "not_required", verification: "per_call",
+    scope: "仅在工作助手桌面私聊回复中绘制一张流程图，支持分支、回环、分组、节点讲解与逐步查看。可用轻量对话交付，无需托管页面或专属代码。"
+  });
   return freeze({ ...previous, version: PLATFORM_CONTRACT_VERSION as 4, policy: "sufficient_before_minimal",
+    publicCapabilityVersion, publicCapabilities, publicTools: publicCapabilities.map(({ id }) => id),
     architectureSchemaVersion: CURRENT_ARCHITECTURE_VERSION,
     connections: { ...previous.connections, protocols: ["http", "mcp"],
       businessProtocol: "versioned_adapter", businessPaths: "declared_origin_and_parameter_mapping",
@@ -107,7 +117,7 @@ function validateSnapshot(snapshot: unknown): PlatformSnapshot {
   const expected = snapshot.version === 1 ? versionOneSnapshot(snapshot.network.allowNetwork)
     : snapshot.version === 2 ? versionTwoSnapshot(snapshot.network.allowNetwork)
       : snapshot.version === 3 ? versionThreeSnapshot(snapshot.network.allowNetwork)
-      : createPlatformSnapshot({ allowNetwork: snapshot.network.allowNetwork });
+      : versionFourSnapshot(snapshot.network.allowNetwork, snapshot.publicCapabilityVersion === 1 ? 1 : PUBLIC_CAPABILITY_VERSION);
   if (designHash(snapshot) !== designHash(expected))
     fail("平台快照不符合声明版本的事实范围");
   return snapshot as PlatformSnapshot;

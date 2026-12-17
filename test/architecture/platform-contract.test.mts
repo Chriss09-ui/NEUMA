@@ -42,7 +42,7 @@ test("平台事实保留业务快照并单独声明公共工具与可交付路�
   assert.equal(snapshot.publicCapabilityVersion, PUBLIC_CAPABILITY_VERSION);
   assert.deepEqual(snapshot.businessCapabilities, CAPABILITIES);
   assert.notEqual(snapshot.businessCapabilities[0], CAPABILITIES[0]);
-  assert.deepEqual(snapshot.publicTools, ["web_search", "web_fetch", ...PUBLIC_TOOL_IDS]);
+  assert.deepEqual(snapshot.publicTools, ["web_search", "web_fetch", ...PUBLIC_TOOL_IDS, "draw_flowchart"]);
   assert.equal(snapshot.deliveryRoutes.downloadableFiles.profile, "light");
   assert.equal(snapshot.deliveryRoutes.downloadableFiles.developmentRequired, false);
   assert.equal(snapshot.deliveryRoutes.downloadableFiles.browserResult, "unverified");
@@ -151,15 +151,34 @@ test("平台快照是可序列化且深度冻结的独立事实，不收集配�
   assert.equal(CAPABILITIES.length, snapshot.businessCapabilities.length);
 });
 
+function originalV4(allowNetwork: boolean) {
+  const { publicCapabilityVersion, publicTools, publicCapabilities } = fixturePlatform({ version: 3, allowNetwork });
+  return { ...fixturePlatform({ allowNetwork }), publicCapabilityVersion, publicTools, publicCapabilities };
+}
+
+test("流程图按私聊工具提供，离线可用，旧公共能力快照依旧校验且不回填", () => {
+  for (const allowNetwork of [true, false]) {
+    const current = fixturePlatform({ allowNetwork }), old = originalV4(allowNetwork);
+    assert.equal(validatePlatformMetadata(record({ platformSnapshot: old })), true);
+    assert.ok(!platformCapabilityCatalog(old).some(tool => tool.id === "draw_flowchart"));
+    assert.ok(platformCapabilityCatalog(current).some(tool => tool.id === "draw_flowchart" && tool.status === "available"));
+    assert.match(renderRequirementDeliveryFacts(current), /draw_flowchart.*桌面私聊/);
+    assert.match(renderPlatformRules(current), /draw_flowchart.*轻量对话/);
+    assert.doesNotMatch(renderPlatformRules(old), /draw_flowchart/);
+    assert.throws(() => platformCapabilityCatalog({ ...old, publicCapabilities: current.publicCapabilities }), InputError);
+    assert.throws(() => platformCapabilityCatalog({ ...current, publicCapabilityVersion: 1 }), InputError);
+  }
+});
+
 test("共享规则和同源证据明确文件、托管应用、连接就绪与浏览器验证边界", () => {
   const snapshot = fixturePlatform();
   const rules = renderPlatformRules(snapshot);
   const evidence = platformEvidence(snapshot);
   assert.equal(evidence.id, `neuma-runtime-v${snapshot.version}`);
   assert.equal(evidence.title, "本轮平台事实与交付边界");
-  assert.match(evidence.versionScope, new RegExp(`platform v${snapshot.version}.*schema 3.*public capability v1.*catalog v2`));
+  assert.match(evidence.versionScope, new RegExp(`platform v${snapshot.version}.*schema 3.*public capability v${PUBLIC_CAPABILITY_VERSION}.*catalog v2`));
   assert.doesNotMatch(`${rules}\n${evidence.title}\n${evidence.versionScope}`, /NEUMA/);
-  assert.equal(designHash(platformEvidence(snapshot, { legacy: true })), "98cdadce0b768aadf7fb5759a95b6d3e4b7620f9354890b18ee14a40caac8f9d");
+  assert.equal(designHash(platformEvidence(originalV4(true), { legacy: true })), "98cdadce0b768aadf7fb5759a95b6d3e4b7620f9354890b18ee14a40caac8f9d");
   assert.match(evidence.versionScope, /delivery guidance v2/);
   assert.match(evidence.excerpt, /超出宿主能力.*业务取舍/);
   assert.ok(evidence.excerpt.includes(HOSTED_PAGE_VERIFICATION));
@@ -205,7 +224,7 @@ test("禁止联网是本轮固定范围，同源规则不授予公开网页或�
   const rules = renderPlatformRules(snapshot);
   assert.match(rules, /禁止网页及外部业务请求，不能借 MCP、Python 或 Docker 绕过/);
   assert.doesNotMatch(rules, /本轮允许公开/);
-  assert.equal(designHash(platformEvidence(snapshot, { legacy: true })), "f101120d3058060611492f7c89b02d81fb802020194adff7e8c9be6cae69887e");
+  assert.equal(designHash(platformEvidence(originalV4(false), { legacy: true })), "f101120d3058060611492f7c89b02d81fb802020194adff7e8c9be6cae69887e");
   assert.match(platformEvidence(snapshot).excerpt, /本轮禁止网页检索和外部业务请求/);
   assert.notEqual(designHash(snapshot), designHash(fixturePlatform()));
   assert.throws(() => callFixture(createPlatformSnapshot, undefined, [{ allowNetwork: "false" }]), InputError);
@@ -303,6 +322,8 @@ test("v2 能力兼容核对冻结公共目录，v1 和无平台记录仍使用�
   };
   const online = bind(make(fixturePlatform()));
   assert.equal(platformCapabilitySnapshotCompatible(online), true);
+  assert.equal(platformCapabilitySnapshotCompatible(bind(make(fixturePlatform({ allowNetwork: false }), "draw_flowchart"))), true);
+  assert.equal(platformCapabilitySnapshotCompatible(bind(make(originalV4(true), "draw_flowchart"))), false);
   assert.equal(platformCapabilitySnapshotCompatible(bind(make(fixturePlatform({ allowNetwork: false })))), false);
   assert.equal(platformCapabilitySnapshotCompatible(bind(make(fixturePlatform(), "invented_browser"))), false);
   const oldSnapshot = JSON.parse(String(await readFile(new URL("../helpers/platform-v1-fixture.json", import.meta.url), "utf8")));
@@ -400,9 +421,10 @@ test("三层的交付、数据周期、执行、替身和验收边界与冻结�
     ["09652d2241c16e1b04d08263e55532417b94fcdd27de3952cbbb8ca4f0392227", "2db5c8f901e54b0aec177f2c223dca456ada721bb9c86007c3c10c741252638a"],
     ["46055e669e6279d74e02e3e9f72a6d52f3b76a088a81c800500da121aa38e93f", "fac2f59697d7e2725cf1a6e9071da537fb9bab0bd06144cd1dd991bffb58e164"],
   ];
+  const original = (version: number, allowNetwork: boolean) => version === 4 ? originalV4(allowNetwork) : createPlatformSnapshot({ version, allowNetwork });
   for (const [i, expected] of digests.entries())
-    assert.deepEqual([true, false].map(allowNetwork => designHash(createPlatformSnapshot({ version: i + 1, allowNetwork }))), expected);
-  const snapshots = [1, 2, 3, 4].flatMap(version => [true, false].map(allowNetwork => createPlatformSnapshot({ version, allowNetwork })));
+    assert.deepEqual([true, false].map(allowNetwork => designHash(original(i + 1, allowNetwork))), expected);
+  const snapshots = [1, 2, 3, 4].flatMap(version => [true, false].map(allowNetwork => original(version, allowNetwork)));
   assert.equal(createHash("sha256").update(JSON.stringify(snapshots)).digest("hex"), "464903b032bcc73944a641fab1759aa0f839deb9807e5605bebfac781e8d4a06");
   assert.equal(runtimeCapabilityContract().hash, "517aa3cc236aed4e4af07d1b0cf5c9479e965247400dbacf8056e0d73b428943");
   assert.equal(createHash("sha256").update(FAILURE_ACCEPTANCE_GUIDE).digest("hex"), "c76c1a6596aa9ef928d624555bb40d13817d100424905298d24024e5675d9447");

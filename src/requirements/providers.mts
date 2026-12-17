@@ -11,7 +11,8 @@ interface SourceReference { referenceId: string; messageId: string; role: string
 type Fact = ReturnType<typeof projectRequirementFacts>[number];
 type ProofScope = ReturnType<typeof requirementProofScope>;
 type SystemBasis = ReturnType<typeof systemAssessmentBasis>;
-import { InputError, ProviderError } from "./core.mjs";
+import { emptyDraft, InputError, ProviderError } from "./core.mjs";
+import { checkedStoredDraft } from "./consultation-storage.mjs";
 import { preflightRejection, safePreflightDiagnostic } from "./preflight-diagnostics.mjs";
 import timers from "node:timers/promises";
 import { readModelReply } from "./requirement-stream.mjs";
@@ -43,15 +44,15 @@ verdict关系：sufficient不允许任何blocking=true；needs_input至少有一
 const INPUT_SCALE_RULES = `用户提供资料时，资料内容、来源和交给方式必须有用户依据。保留已说明的数量、篇幅、大小、频率、精度与时限。批量、全量覆盖、限时完成、有容量约束，或规模会改变交付质量及可行路径时，须先明确相关量级。用户已给足范围时由系统核实承载条件。
 只有明确按次处理、未承诺固定规模、现有入口可在使用时说明处理边界且不影响交付时，才可保留“规模未约定”。例如按次校对粘贴的文案，超出单次处理范围先提示。不得默认小规模、无限处理、截断或抽样。不能证明无影响时，缺业务范围向用户澄清，缺平台事实由系统核实。`;
 
-const TASK_SPEC_PROMPT = `当前启用通用任务要求记录 taskSpec={version:1,items:[]}。每项格式：{id,dimension,content,applicability,critical,source:{kind,evidence:[{messageId,quote}],reason?}}。
+const TASK_SPEC_PROMPT = `启用 draft.taskSpec={version:1,items:[]}。currentDraft 尚无 taskSpec 时提交完整 draft。已有 version:1 时优先在顶层写 "incremental":true，draft 只交本轮变更字段。每个变更字段须完整替换，列表含仍有效的内容；唯独 taskSpec.items 只交新增或修改的条目。省略即沿用。未声明增量时须提交完整 draft。
 本轮taskSpecSchema给出完整结构、必填项、枚举和长度边界，严格按它生成；taskSpecEvidence列出真实消息编号及来源角色规则，不把问题编号、平台路径或候选字段当作messageId。结构通过不代表逐字引用、语义支持或需求已经确认，这些仍由独立检查判断。
 dimension 只选 input_scale（输入与规模）、processing（粒度覆盖和质量）、delivery（交付标准）、workflow（步骤人工确认恢复）、data_lifecycle（保存追加历史共享）、external_conditions（服务权限运行成本）。applicability 为 applies/not_applicable/unknown，critical 为是否会改变交付承诺的布尔值。
 source.kind 为 user/accepted/measured/inferred/unknown。user 引用用户原文。accepted 每条只记录一项具体建议，分别引用建议和用户接受该项的原话，不能合并多项。measured 只引用系统实际测量记录。inferred 引用原文并解释直接推导理由。unknown 不编造依据。quote 必须逐字存在于对应 messageId。保留未改变条目的稳定 id。
-已有关键要求的删除、降级或从适用改为不适用或未知，须引用本轮用户修改原话。用户明确取消要求时，taskSpec 可增加 retired:[{id,reason,evidence:[{messageId,quote}]}]；仍有效的条目继续保留。未知关键项必须澄清或依据用户修改退休，不能仅为进入确认而移除。
+修改已确认项须沿用 id 并引用本轮用户修改原话。明确撤销时用 taskSpec.retired:[{id,reason,evidence:[{messageId,quote}]}]。不得为进入确认而删除或降级关键未知项。
 六个维度按适用性记录，避免逐项盘问。不能按行业关键词、固定字数推定规模、工作次数或历史需要。input_scale 分开记录资料内容、提供方式、数量、篇幅或大小、特殊限制。量级待确认时用 applicability=unknown、source.kind=unknown、critical=true。按次处理且规模不影响承诺时，该未知项 critical=false，在确认摘要可见字段说明使用边界。
 顶层另交 changes 和 proposedTopic。changes 只列本轮变化，每个条目一次，格式 [{"itemId":"对应的taskSpec条目id","topic":"method","status":"accepted"}]。没有变化用 []。topic 对应 input_scale 的 material、method、quantity、size、restriction，或 processing/workflow 的 task、delivery 的 deliverable、data_lifecycle 的 boundary。外部操作独立核对，不通过 changes 授权。
-结合上一问和本轮完整原话判断每一项，可同时回答多个点。明确陈述用 stated（来源 user），明确接受上一问列出的选项用 accepted（来源 accepted，content 逐项摘录原选项，引用上一问和完整本轮答复）。全选只接纳列出的项目，部分选择逐项区分。明确排除用 rejected（user、not_applicable），附条件用 conditional（user，保留条件原文），待澄清用 unclear、冲突用 conflict（unknown、critical=true），可暂缓用 deferred（unknown、critical=false）。不得把语气含糊或未提及的选项写成同意。确有争议时写 alternative。
-consultation.answers 是已核验的条目状态。未被修改的决定继续有效。proposedTopic 标明下一问具体主题，不涉及上述主题时留空。仅追问仍影响交付的内容。若同一主题有新的关键问题，单列新的关键 unknown 条目，说明缺少什么。已明确交给方式时不可再泛问来源。
+对照用户实际看到的上一问和完整答复，逐项记录 stated（user）或 accepted（逐项摘录选项，引用该问和完整答复）。全选只涵盖展示过的选项。若上问列出四项而用户说“这三种”，保留已有依据，不能把四项全选或猜选三项。排除用 rejected（user、not_applicable），有条件用 conditional（user，写清条件），不明用 unclear、冲突用 conflict（unknown、critical=true），可缓用 deferred（unknown、critical=false）。确有争议时写 alternative。
+沿用 consultation.answers 中未修改的决定。proposedTopic 标明下一问具体主题，无对应主题时留空。只问影响交付且尚未解决的具体问题。同一主题有新缺口时单列关键 unknown 条目。例如提供方式已定但数量影响交付，只问数量。
 interaction.operations 只记录需要专门实现并反复调用的后台能力；使用平台已有文件工具生成、保存、下载或导出普通文档，本身不是专属后台操作，不因此新增代码操作。用户明确要求可重复执行的计算、状态管理或外部程序调用时，保留实际功能契约，不因已有文件工具就删除这些要求。
 taskSpec 记录用户要做什么、限制与合格标准，不把“平台是否已经实现某能力”写成用户未决定的关键 unknown；平台事实未知进入 consultation 的 system 问题。系统核实回执是 measurement 证据，只证明回执明确的技术范围，不能当用户接受了业务方案。
 平台能力 platform 和 consultation 的预评估问题是内部参考。解释当前最影响实现或验收的一个问题；技术核实由系统负责，运行时才出现的输入问题设计运行时检查。纯进度询问不修改业务要求，不给草稿新增unresolved或boundary；核实只在本轮请求内执行。用户已回答的问题保留，相关条件改变才重新打开。结果名称明确不等于质量明确；必要时用范围、样例或提纲校准。不能让用户输入密码或密钥。`;
@@ -282,7 +283,7 @@ ${INPUT_SCALE_RULES}
 - proposedGap 只能取 goal、scenario、source、task、deliverable、boundary、conflict、external_boundary、trigger、none。选择最值得追问的一项；question 只写对应的一句自然语言问题，可在一句中给出选项。若没有阻塞缺口，question 为空。
 - answeredPoint 只能取 goal、scenario、source、task、deliverable、boundary、conflict、external_boundary、trigger、none。它记录本轮用户原话对上的那一项，不是下一问，也不表示该项已经通过。
 - 本轮确有两种会改变交付的解释且已有一个拟采纳的业务结论时，可在顶层 alternative 写另一种具体理解，限 200 字。不得用它代替已知业务缺口的 proposedGap。没有歧义时省略。
-- 每轮返回完整 draft，保留未修改的有效内容。只输出 JSON，不输出 Markdown、解释或代码块。`;
+- 只输出 JSON，不输出 Markdown、解释或代码块。`;
 
 function requirementDeliveryFacts(platform: unknown) {
   return objectFields(platform).deliveryRoutes ? "\n" + renderRequirementDeliveryFacts(platform) : "";
@@ -841,6 +842,20 @@ export function requirementMessageContext({ message, lastQuestion, userMessages,
     messageSource: "本轮消息与上一追问按ID读取evidenceMessages原文；同一句不再复制到多个历史字段。未收录的补充仍在原字段。" };
 }
 
+function expandDraft(response: UnknownRecord, previous: RequirementDraft, version?: number): UnknownRecord {
+  if (response.incremental === undefined || response.incremental === false) return response;
+  const patch = response.draft;
+  const invalid = () => new ProviderError("需求模型的增量草稿格式无效，已有草稿已保留", { stage: "llm", reason: "invalid_draft" });
+  const fields = new Set([...Object.keys(emptyDraft()), "interaction", "connections", "taskSpec"]);
+  if (response.incremental !== true || version !== 1 || previous?.taskSpec?.version !== 1 || !isRecord(patch)
+    || Object.keys(patch).some(key => !fields.has(key))) throw invalid();
+  const draft = { ...structuredClone(previous), ...patch };
+  // Validate whole-field replacements. New task items follow the same evidence repair and controller merge as full drafts.
+  try { checkedStoredDraft({ ...draft, taskSpec: previous.taskSpec }); }
+  catch { throw invalid(); }
+  return { ...response, draft };
+}
+
 export function makeProviders(config: Partial<ProviderConfig> = getProviderConfig(), fetchImpl: FetchPort<ModelResponseTransport> = fetch, integrations: ProviderIntegrations = {}): Providers {
   fetchImpl = config.modelFetch ?? fetchImpl;
   const authorize = config.modelFetch ? undefined : vertexRequestAuthorization(config);
@@ -865,7 +880,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
     const body: ChatBody = {
       model: config.model!, ...chatOptions(8192),
       messages: [
-        { role: "system", content: REQUIREMENT_SYSTEM_PROMPT + (taskSpecVersion ? "\n" + TASK_SPEC_PROMPT : "")
+        { role: "system", content: REQUIREMENT_SYSTEM_PROMPT + (taskSpecVersion ? "\n" + TASK_SPEC_PROMPT : "\n每轮返回完整 draft，保留未修改的有效内容。")
           + (requirementDeliveryFacts(platform) || (platform == null ? "\n" + renderPlatformBoundaries() : "")) },
         { role: "user", content: JSON.stringify({ currentDraft: previousDraft,
           ...requirementMessageContext({ message, lastQuestion, userMessages, evidenceMessages: taskSpecVersion ? evidenceMessages : undefined }),
@@ -882,7 +897,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
           } : {}) }) },
       ],
     };
-    const initial = await requestModelJson(body, signal);
+    const initial = expandDraft(await requestModelJson(body, signal), previousDraft, taskSpecVersion);
     if (!taskSpecVersion || objectFields(initial.draft).taskSpec === undefined) return initial;
     let initialSpec;
     try { initialSpec = normalizeTaskSpec(objectFields(initial.draft).taskSpec); }

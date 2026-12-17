@@ -1,9 +1,10 @@
 import type { UnknownRecord } from "./json.mjs";
+import type { ChatQuote } from "../../public/chat-quotes.js";
 export interface RequirementDraft extends UnknownRecord { goal: { value: string; [key: string]: unknown } }
 export interface SavedRequirement extends UnknownRecord { id: string; name: string; draft: RequirementDraft; updatedAt: string; profile?: unknown }
 export interface AttachmentRef { id: string }
 export interface ConversationMessage {
-  role: "user" | "assistant"; content: string; attachments?: AttachmentRef[]; revision?: string;
+  role: "user" | "assistant"; content: string; attachments?: AttachmentRef[]; quotes?: ChatQuote[]; revision?: string;
   delivery?: "sent" | "failed" | "stopped"; status?: "complete" | "error" | "stopped"; error?: string;
 }
 export interface ConversationSnapshot { schemaVersion: number; messages: ConversationMessage[] }

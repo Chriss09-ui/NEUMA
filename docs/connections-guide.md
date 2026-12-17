@@ -108,6 +108,12 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 网关对话使用托管动作时，NEUMA 按会话启动进程。每个 NEUMA 后台最多保留四个空闲进程，空闲两分钟后回收。后续追问按需启动进程，跨轮业务数据通过原会话范围的 `ctx.state` 或工作文件读取。
 
+## 工作台私聊引用
+
+工作台通过 `GET /api/agents/<智能体编号>/conversations/<对话编号>` 读取私聊，通过同一路径的 `POST` 保存。第四版记录的用户消息可带 `quotes`，续写时保留原消息的引用。旧客户端若丢弃已有引用，服务端会返回 `conversation_schema_upgrade_required`。刷新工作台并重新读取对话后再保存。引用草稿只保存在本机浏览器中。
+
+工作台调用 `POST /api/agents/turn` 时，将引用与本轮问题一并组装到 `message`。外部服务网关和 MCP 的参数保持不变。详见[私聊引用字段](node-flow-and-fields.md#工作助手私聊引用说明)。
+
 ## 工作台需求与制作回执
 
 主聊展示需求后，澄清和确认请求都带上当前 `context.agentId` 和 `context.version`，对应字段为 `expectedRequirementAgentId` 和 `expectedRequirementVersion`。当前助手或版本不匹配、待确认时缺少整组版本信息，后台提交接口会在受理前返回 HTTP 409 和 `conversation_conflict`。若只提供一个字段或值无效，请先修正请求。重新读取原对话，展示最新差异，等用户核对后再发送新请求。若另一对话已保存不同的正式需求或返需选择，主聊会展示冲突并暂停制作。

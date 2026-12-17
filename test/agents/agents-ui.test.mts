@@ -1,4 +1,9 @@
 import { observeOperation } from "../../public/operation-view.js";
+import { layoutFlowchart } from "../../public/flowchart-layout.js";
+import { splitFlowchartReply } from "../../public/flowchart-data.js";
+import { createFlowchart } from "../../public/flowchart.js";
+import { formatQuotedMessage, normalizeChatQuotes } from "../../public/chat-quotes.js";
+import type { Flowchart } from "../../public/flowchart-data.js";
 import { operationApiFixture } from "../helpers/operation-api-fixture.mjs";
 import { pageElement } from "../../public/page-elements.js";
 import { errorInfo, objectFields } from "../../public/ui-types.js";
@@ -47,7 +52,7 @@ import { activateApplicationContext, setApplicationContext, releaseApplicationCo
 import { activeApplicationResult } from "../helpers/active-application.mjs";
 import type { DisplayAgent } from "../../public/ui-types.js";
 
-const source = (await Promise.all(["chat-ui.js", "agent-runtime.js", "agent-details-view.js", "agent-build-view.js", "agent-conversations.js", "agent-attachments.js", "agents.js"].map((file) =>
+const source = (await Promise.all(["chat-quote-view.js", "chat-ui.js", "agent-runtime.js", "agent-details-view.js", "agent-build-view.js", "agent-conversations.js", "agent-attachments.js", "agents.js"].map((file) =>
   readFile(new URL(`../../public/${file}`, import.meta.url), "utf8")))).map((text) =>
   text.replace(/^import [\s\S]*?;\n/gm, "").replace(/^export /gm, "")).join("\n");
 const settle = () => new Promise(setImmediate);
@@ -465,7 +470,8 @@ declare type: string; constructor(type: string, fields = {}) { this.type = type;
     agent: definition(id), architecture: architecture({ status: "cancelled", delivery: "blocked" }), development: null })
     : cancelDevelopment?.(`/api/agents/${id}/development/cancel`) ?? Response.json({ cancelled: true }));
   const context = vm.createContext({ ...state, document, Date: Clock, AbortController, TextDecoder, TextEncoder, structuredClone, Event, CustomEvent: Event,
-    observeOperation, pageElement, errorInfo, objectFields, conversationDate, createSidebarHistory, getApplicationContext,
+    formatQuotedMessage, normalizeChatQuotes,
+    observeOperation, pageElement, errorInfo, objectFields, conversationDate, createSidebarHistory, getApplicationContext, splitFlowchartReply, createFlowchart,
     renderRichText: (container: { textContent: string; }, content: unknown) => { container.textContent = String(content || ""); },
     renderAgentAvatar: (target: Element, agent: DisplayAgent | null | undefined, options?: { motion?: boolean; activity?: string }) => renderAgentAvatar(target, agent, { ...options, document }), avatarColors, resolveAgentAvatar, installAvatarMotion, setAgentAvatarActivity,
     setTimeout: (callback:()=>unknown) => { timers.set(++timerId, callback); return timerId; },
@@ -1385,6 +1391,29 @@ test("断流保留部分内容与失败标记，恢复输入后重试不复制�
   assert.equal(ui.item().messages[0]!.delivery, "sent");
 });
 
+test("失败重试恢复问题和引用，切换助手不带出引用，成功后再问不重复附加", async () => {
+  let calls = 0;
+  const ui = await setup({ turn: body => ++calls === 1
+    ? Response.json({ error: "暂时不可用" }, { status: 502 }) : Response.json(completed(body)) });
+  ui.item().quoteDraft = [{ kind: "assistant", text: "对照组使用同一模型" }];
+  await ui.submit("为什么？");
+  assert.equal(ui.get("agent-message").value, "为什么？");
+  assert.match(treeText(ui.get("agent-chat-form")), /对照组使用同一模型/);
+  await ui.route("two");
+  assert.doesNotMatch(treeText(ui.get("agent-chat-form")), /对照组使用同一模型/);
+  await ui.route("one");
+  await ui.submit("为什么？");
+  assert.equal(ui.item().messages.length, 2);
+  assert.equal(ui.item().messages[0]!.content, "为什么？");
+  assert.equal(ui.item().messages[0]!.quotes?.length, 1);
+  await ui.submit("继续");
+  const turns = ui.requests.filter(request => request.path.endsWith("/turn")).map(request => request.body);
+  assert.match(turns[0]!.message, /对照组使用同一模型/);
+  assert.equal(turns[0]!.message, turns[1]!.message);
+  assert.equal(turns[2]!.message, "继续");
+  assert.equal(turns[2]!.history[0]!.content, turns[0]!.message);
+});
+
 test("切换智能体保留各自输入，运行和回复不串到其他智能体", async () => {
   const partial = stream(), ui = await setup({ turn: (body) => body.agentId === "one" ? partial.response : Response.json(completed(body, "日报已完成")) });
   const pending = ui.submit("整理会议"); await settle();
@@ -2285,4 +2314,62 @@ test("已验收但缺连接的应用保留工作区与设置产物入口，不�
   await ui.emit("neuma:agents-changed", { items: updated, busy: false });
   assert.equal(ui.runtime().application, null);
   assert.equal(ui.get("agent-making-panel").hidden, false);
+});
+
+test("聊天流程图把并行步骤放在同层，标注换行，横纵布局都为跨层和循环路径让出空间", () => {
+  const chart: Flowchart = {
+    title: "实验设计",
+    nodes: [
+      { id: "start", label: "准备相同的问题", kind: "start" },
+      { id: "a", label: "直接回答", group: "对照组" },
+      { id: "b", label: "从论文中检索与问题相关的段落并附在问题之后", group: "实验组", kind: "highlight",
+        note: "保持其他条件相同，只改变模型可以看到的原文材料" },
+      { id: "check", label: "符合原文吗", kind: "decision" },
+      { id: "end", label: "统计正确率", kind: "end" },
+    ],
+    edges: [
+      { from: "start", to: "a" }, { from: "start", to: "b" },
+      { from: "a", to: "check" }, { from: "b", to: "check" },
+      { from: "check", to: "end", label: "是" }, { from: "check", to: "b", label: "重新检索" },
+      { from: "start", to: "end", label: "跳过已完成的题目" }, { from: "a", to: "a", label: "重试" },
+    ],
+  };
+  for (const direction of ["TB", "LR"] as const) {
+    const graph = layoutFlowchart({ ...chart, direction }, true);
+    const [start, a, b, check, end] = graph.nodes;
+    const axis = direction === "TB" ? "y" : "x";
+    assert.equal(a![axis], b![axis]);
+    assert.ok(start![axis] < a![axis] && b![axis] < check![axis] && check![axis] < end![axis]);
+    assert.equal(b!.title.join(""), chart.nodes[2]!.label);
+    assert.equal(b!.notes.join(""), chart.nodes[2]!.note);
+    assert.ok(b!.title.length > 1 && b!.notes.length > 1);
+    assert.equal(layoutFlowchart(chart, false).nodes[2]!.notes.length, 0);
+    assert.equal(graph.edges.length, chart.edges.length);
+    for (const { points, label } of graph.edges) {
+      if (label) {
+        assert.ok(label.x - label.width / 2 >= 0 && label.x + label.width / 2 <= graph.width);
+        assert.ok(label.y - label.height / 2 >= 0 && label.y + label.height / 2 <= graph.height);
+      }
+      for (const [i, p] of points.entries()) {
+        assert.ok(p.x >= 0 && p.x <= graph.width && p.y >= 0 && p.y <= graph.height);
+        if (!i) continue;
+        const q = points[i - 1]!;
+        for (const node of graph.nodes) {
+          assert.ok(Math.max(p.x, q.x) <= node.x - node.width / 2 || Math.min(p.x, q.x) >= node.x + node.width / 2
+            || Math.max(p.y, q.y) <= node.y - node.height / 2 || Math.min(p.y, q.y) >= node.y + node.height / 2,
+          `连线不应穿过节点 ${node.node.label}`);
+        }
+      }
+    }
+  }
+});
+
+test("横向图的粘贴文本包含多次换行时，连线说明仍完整显示在导出范围内", () => {
+  const graph = layoutFlowchart({ title: "批次", direction: "LR",
+    nodes: [{ id: "a", label: "样本" }, { id: "b", label: "汇总" }],
+    edges: [{ from: "a", to: "b", label: "第\n一\n组\n和\n第\n二\n组" }],
+  }, true);
+  const label = graph.edges[0]!.label!;
+  assert.equal(label.lines.join("").replace(/\s/g, ""), "第一组和第二组");
+  assert.ok(label.y >= label.height / 2 && label.y + label.height / 2 <= graph.height);
 });

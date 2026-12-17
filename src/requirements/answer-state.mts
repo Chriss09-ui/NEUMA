@@ -1,8 +1,10 @@
 import type { Consultation, RequirementAnswer, RequirementDraft } from "../contracts/requirements.mjs";
 import type { TaskSpecV1 } from "../contracts/versions.mjs";
+import type { GeneratedDraft } from "./requirement-provider-port.mjs";
 import { isRecord } from "../runtime/type-boundary.mjs";
 import { textWithinLimit } from "../runtime/text-length.mjs";
 import { TASK_SPEC_LIMITS } from "./requirement-limits.mjs";
+import { inputMethodFor, inputQuestionTopic } from "./input-methods.mjs";
 
 type Topic = RequirementAnswer["topic"];
 type Item = TaskSpecV1["items"][number];
@@ -83,8 +85,10 @@ export function retainKnownFields(previous: RequirementDraft, draft: Requirement
 
 // A question about the number of inputs remains valid after the delivery method is settled.
 export function reconcileAnswers(draft: RequirementDraft, previous: RequirementDraft, consultation: Consultation | null,
-  current: Map<string, RequirementAnswer>, proposedGap: unknown, proposedTopic: unknown, protectedGaps: Set<string>) {
+  current: Map<string, RequirementAnswer>, proposal: Pick<GeneratedDraft, "proposedGap" | "proposedTopic" | "answeredPoint">,
+  protectedGaps: Set<string>) {
   if (!consultation || !draft.taskSpec) return false;
+  const { proposedGap, proposedTopic, answeredPoint } = proposal;
   const answers: RequirementAnswer[] = [];
   for (const item of draft.taskSpec.items) {
     const before = previous.taskSpec?.items.find(old => old.id === item.id);
@@ -97,24 +101,46 @@ export function reconcileAnswers(draft: RequirementDraft, previous: RequirementD
   // A delivery method alone cannot identify the material. Keep a new quantity
   // or other detail in the synopsis when adding back omitted confirmed methods.
   const input = draft.inputSource;
+  // An incremental reply can replace just the input synopsis and inherit the
+  // old source gap. Compare before restoring methods so a repair is not a reply.
+  const updatedSource = answeredPoint === "source" && previous.unresolved.includes("source")
+    && input.source === "user" && input.value !== previous.inputSource.value;
+  let restoredMethods = false;
   if (input.source === "user" && input.value) {
-    const methods = answers.filter(answer => answer.topic === "method" && answer.status === "accepted");
+    for (const answer of answers) {
+      if (answer.topic !== "method" || answer.status !== "rejected") continue;
+      const item = draft.taskSpec.items.find(entry => entry.id === answer.itemId)!;
+      // The model may echo the old generated list after a single option was withdrawn.
+      const content = previous.taskSpec?.items.find(entry => entry.id === item.id)?.content ?? item.content;
+      input.value = input.value.replace(/，提供方式包括([^，。；\n]+)/gu, (_match, list: string) => {
+        const kept = list.split("、").filter(value => value !== content);
+        return kept.length ? "，提供方式包括" + kept.join("、") : "";
+      });
+    }
+    const methods = answers.filter(answer => answer.topic === "method" && (answer.status === "accepted" || answer.status === "stated"));
     const missing = draft.taskSpec.items.filter(item => methods.some(answer => answer.itemId === item.id)
-      && !input.value.includes(item.content)).map(item => item.content);
+      && !input.value.includes(inputMethodFor(item.content, input.value)?.word ?? item.content)).map(item => item.content);
     if (missing.length) {
       const value = input.value + "，提供方式包括" + missing.join("、");
-      if (textWithinLimit(value, 1200)) input.value = value;
+      if (textWithinLimit(value, 1200)) {
+        input.value = value;
+        restoredMethods = true;
+      }
     }
   }
   const pending = draft.taskSpec.items.filter(item => item.critical && (item.applicability === "unknown" || item.source.kind === "unknown"));
   const settled = (answer: RequirementAnswer) => answer.status !== "unclear" && answer.status !== "conflict";
   const resolved = new Set(answers.filter(settled).map(answer => answer.topic));
   for (const answer of answers) if (!settled(answer)) resolved.delete(answer.topic);
+  const knownMethods = resolved.has("method") && input.source === "user" && input.value
+    && answers.some(answer => answer.topic === "method" && ["accepted", "stated", "conditional"].includes(answer.status));
+  if (!knownMethods) resolved.delete("method");
   const skipQuestion = isTopic(proposedTopic) && topics[proposedTopic] === proposedGap && resolved.has(proposedTopic)
     && !protectedGaps.has(proposedGap);
   draft.unresolved = draft.unresolved.filter(gap => {
     if (protectedGaps.has(gap) || gap === proposedGap && !skipQuestion) return true;
     if (pending.some(item => points[item.dimension] === gap)) return true;
+    if (gap === "source" && knownMethods && (updatedSource || restoredMethods) && proposedGap === "none") return false;
     return !(skipQuestion && gap === proposedGap || answers.some(answer => current.has(answer.itemId)
       && resolved.has(answer.topic) && topics[answer.topic] === gap));
   });
@@ -129,12 +155,15 @@ const sourceQuestions: Partial<Record<Topic, string>> = {
   restriction: "处理这些资料时，需要遵守什么特殊限制？",
 };
 
-export function sourceQuestion(draft: RequirementDraft, consultation: Consultation | null, fallback: string) {
+export function sourceQuestion(draft: RequirementDraft, consultation: Consultation | null, fallback: string, lastQuestion = "") {
   const answers = consultation?.answers;
   if (!answers?.length) return fallback;
   const pending = answers.find(answer => topics[answer.topic] === "source" && answer.status === "unclear");
   if (pending) return sourceQuestions[pending.topic] ?? fallback;
-  if (draft.inputSource.source !== "user" && answers.some(answer => answer.topic === "method"
-    && ["accepted", "stated", "conditional"].includes(answer.status))) return sourceQuestions.material ?? fallback;
+  if (answers.some(answer => answer.topic === "method" && ["accepted", "stated", "conditional"].includes(answer.status))) {
+    if (draft.inputSource.source !== "user") return sourceQuestions.material ?? fallback;
+    const topic = inputQuestionTopic(lastQuestion, draft.inputSource.value);
+    if (topic && topic !== "method") return sourceQuestions[topic] ?? fallback;
+  }
   return fallback;
 }

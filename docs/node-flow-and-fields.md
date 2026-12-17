@@ -40,11 +40,15 @@
 
 [单项判断](../src/requirements/answer-review.mts)按本轮原话、上一问、拟采纳的变化和引用挑选至多一个影响交付的疑点。整理模型的 `answeredPoint` 指明本轮主要回答点，可选 `alternative` 说明另一种解释。其他字段待补时也可核对当前疑点。明确选择、明确拒绝、放弃可选标准和正式确认不追加 JEV 判断。争议修改未核实时保留原决定和其他明确修改。
 
-再由 `decideNext` 处理冲突、对外操作、必需字段、`unresolved` 和有效的 `proposedGap`。用 `proposedTopic` 区分同一字段下的具体问题，排除已解决的追问，保留关键未知项和仍需核对的争议。例如 `unresolved=["task"]` 时先问业务问题，`confirmationGate.allowed=false`。
+再由 `decideNext` 处理冲突、对外操作、必需字段、`unresolved` 和有效的 `proposedGap`。用 `proposedTopic` 区分同一字段下的具体问题，排除已解决的追问，保留关键未知项和仍需核对的争议。对于资料来源，程序还核对候选问题实际在问什么。即使模型漏标或错标主题，已确认的提供方式也不会因为原问被再次提交或换了常见说法而重开。问题中的措辞只能用于识别追问主题，不能作为用户接受选项的依据。
 
 回答“第二项”时，按上一问中的选项定位内容。即使引文覆盖整个问题，也只采纳能唯一对应的内容。若只提取了错项，保留待澄清的问题。程序只推荐一项交付时，“按建议”可以采纳该项。明确拒绝时，句中出现的候选词不能作为同意依据。对外动作结合动作所在的原句判断。“请不要帮我发送周报”排除发送，“我确认后把邮件草稿发送给主管”可记为有条件的发送需求。既有禁止又有发送要求而范围未明确时先追问。
 
-上一问列出多种资料提供方式时，单独回答“都会有”“都有吧”可以选中列出的方式。程序按上一问和本轮原话核对 `input_scale` 条目，保留已有的资料名称，将选中的方式补入 `inputSource`。其他事项仍待确认时也保留这些选择。资料内容已知且没有关键规模缺口时，清除重复的 `source` 标记。若还缺资料内容或数量，只问缺少的部分。带条件或否定的回答不按全选处理，选择提供方式也不会授权对外操作。
+[资料提供方式](../src/requirements/input-methods.mts)以会话保存的 `lastQuestion` 和消息原文为依据。上一问明确列出多种交付资料的方式时，“都有吧”只选中当时列出的方式。即使整理模型遗漏条目，程序也会为能核实的选项逐项保留 `input_scale` 条目、建议与答复引文以及 `method` 状态。摘要 `inputSource` 可据此恢复漏写的方式，同时保留新数量。改口只撤销对应选项。条件、否定和对外授权另行核对。缺少资料内容、关键数量或篇幅时仍需追问对应事项。
+
+提供方式明确后，若上一问还在核对数量，用户只修改交付要求时仍保留数量问题。用户答“每次一篇”后，若模型只更新了用户说明的 `inputSource`、标明回答点是 `source` 且没有新问题，程序会清除增量草稿沿用的旧 `source` 标记。有关键未知项或核验争议时仍保留缺口。见[增量草稿回归](../test/requirements/requirement-consultation.test.mts)。
+
+旧会话下一次澄清时，若仍在重复问提供方式且缺少逐项状态，程序可从原问和紧接的明确回答恢复。例如后来列了四项，用户说“这三种情况都会有”，可沿用先前明确选中的上传、粘贴和提供公开链接。缺少唯一依据或存在改选时，只问用户指的是哪几种。恢复沿用正常的草稿保存和确认流程，不替用户确认制作。该场景由[连续对话回归](../test/requirements/core.test.mts)用模拟模型返回值验证。
 
 | 判断对象 | 返回 | 控制器处理 |
 | --- | --- | --- |
@@ -74,6 +78,8 @@
 当前 v4 的 `platform.deliveryRoutes.hostedApplication` 同时返回 `platform.applicationExperience`。页面用 `assistant.setContext` 提供快照。浮窗或仍持有快照的私聊调用已验收动作后，同实例页面可订阅 `tasks.changed`，检查版本及过期标记，再按任务编号读取结果并绘制。单独的聊天回复只进入对话。没有页面绑定的私聊任务，以及旧实例的任务，都不会向新实例发送当前视图事件；页面可主动选取本助手的私人任务。文档重载会清快照，关闭实例会释放当前视图。已提交的任务仍绑定原实例，可继续执行；任务与对话记录可以跨会话保留。宿主没有打开即投递一次、用后自动清理的机制。
 
 ### 1.2 输出（最全形态）
+
+整理模型在没有版本化任务规格时返回完整 `draft`。已有 `taskSpec.version=1` 且启用该协议后，可在顶层声明 `incremental:true`。例如仅改名可交 `{"incremental":true,"draft":{"name":{"value":"论文讲解助手","source":"user"}},"changes":[]}`。程序沿用省略的字段，逐个校验提交的完整字段。普通列表整项替换，`taskSpec.items` 只需提交新增或修改的条目，撤销仍需 `retired` 和本轮用户依据。完整提交继续使用原校验，未声明增量的残缺草稿不能通过。两种方式均须核对引用、授权和确认版本。
 
 整理模型在草稿外返回本轮 `changes` 和下一问的 `proposedTopic`。例如，接受上传文件后仍缺数量时，可提交 `{"changes":[{"itemId":"upload","topic":"method","status":"accepted"}],"proposedGap":"source","proposedTopic":"quantity"}`。`upload` 对应的任务条目同时引用上一问中的建议和用户接受它的原话。
 
@@ -178,7 +184,7 @@
 | `requirements[]` | `{id,text}` | 已确认正式需求 | `[{ id:"req-001", text:"单次最多 20 份合同…" }]` |
 | `draft.taskSpec` | `TaskSpecV1` | 任务规格 | 见节点 1 |
 | `deferredObligations[]`（存在时） | 冻结义务摘要 | `stage="development"` 要求蓝图选择研发路径。冲突反馈指出 `blueprint.global.profile` 和原义务位置 | `{requirementId:"verification_…",stage:"development",…}` |
-| `platformSnapshot` | 平台快照 v4 | 公共工具、能力目录、验收适配器指南 | `platformHash:"9f86d081…0a08"` |
+| `platformSnapshot` | 平台快照 v4 | 公共工具（公共能力目录 v2 新增私聊流程图）、能力目录、验收适配器指南 | `platformHash:"9f86d081…0a08"` |
 | `designModelBudget` | 管线请求用量与本责任节点的退回计数 | 启用 `submissionPolicy` 时，`used` 记录模型请求，`rejections` 和 `formatRejections` 分别记录内容退回和连续格式退回 | `{policy:"task_rejections",limit:null,used:0,remaining:null,stageLimit:null,rejectionLimit:5,rejections:0,formatRejectionLimit:3,formatRejections:0}` |
 | `blueprintProtocol` / `pipelineStage` | 标识 | 协议与阶段标识 | `"module-handoff-v3"` / `"blueprint"` |
 
@@ -952,6 +958,17 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 私聊在当轮消息中更新联网政策，复用会话也要重新判断。群成员分别核对本轮业务权限和联网许可。禁网不妨碍获准的本地处理。用户打开已交付页面后，`runtime/conversation` 观察实际对话与当前选择是否一致，以及滑块等控件的操作手感。
 
+**工作助手私聊中的流程图。** 平台快照 v4 的公共能力目录 v2 向设计和评审提供 `draw_flowchart`。仅需在对话中展示流程或分支对比时可以走轻量交付。已冻结的旧目录仍按原版本核对。新旧工作助手在私聊中均可调用，主聊委派、群组和服务网关没有这个工具。即使会话编号相同，切换私聊、主聊委派或服务网关时也会重新装配工具。既有助手的工作指令不会被改写。
+
+助手提交 `title`、按讲解顺序排列的 `nodes`、`edges`，可选方向 `TB` 或 `LR`。每图 2–30 个节点、1–60 条连线，节点可带标注 `note`、讲解 `detail`、组名 `group`、类型 `kind` 和有序子步骤 `steps`。工具校验编号和引用，转义后的图数据最多 8,000 字符。无效输入返回错误，可在本轮纠正。每轮最多成功一次，成功回执告知助手图将随正文展示。完成时服务端在 `reply` 末尾追加 `neuma-flowchart` 围栏及单行 JSON，取消或失败的轮次不沿用到下一轮。
+
+工作台从完整私聊回复中重新校验图数据，按文本绘制标签。标准图、讲解图、节点详情、子步骤、缩放和 PNG/SVG 导出在本机完成。「改图」预填修改要求。「追问这一步」把图名、步骤序号、节点名、讲解和可选子步骤加入待发送引用。两种操作都要等用户发送后才开始新一轮。核对可视化要求时应检查实际显示的图、步骤关系和标注，单凭文字描述、源码或工具成功回执不能证明图已显示。
+
+<a id="工作助手私聊引用说明"></a>
+**工作助手私聊引用。** 在一条已显示的消息中选中文字并点「引用」，与流程图追问共用独立于正文的引用列表。未发送的 `quoteDraft` 仅随当前对话的本机备份保存。发送后，第四版对话的用户消息用 `content` 保存问题，`quotes` 保存引用数组。每项有 `kind`（`user`、`assistant` 或 `step`）和 `text`，步骤另有 `title`。未填问题直接发送时使用「请解释引用的内容」。普通消息不解析为引用，材料仍用独立的 `attachments` 字段。
+
+工作台在提交本轮任务和重建模型历史时都调用[引用组装](../public/chat-quotes.ts)，把引用逐条标记为上下文，再附用户问题。最多 8 条，来源、标记和转义后的引用合计不超过 6000 个 UTF-16 代码单元，输入框正文仍可单独填写 4000 个。带引用的请求按剩余字节预算保留最近的完整问答。引用不会触发新工具授权。见[桌面交互测试](../test/ui/browser-page.test.mts)和[历史恢复测试](../test/agents/agent-conversations.test.mts)。
+
 > 收：任务请求 `ApplicationTaskInput` → 出：`ApplicationTask`（result + artifacts）。符合上述无代码轻量条件的助手直接生成工作指令，随后进入工作对话。
 
 ### 输入（最全形态）`ApplicationTaskInput`（`src/contracts/application.d.mts:23`）
@@ -1006,7 +1023,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 | 节点 | 输入 | 输出 | 持久化 |
 | --- | --- | --- | --- |
-| 1 需求澄清与确认 | 本轮原话、上一问、所见草稿版本和证据 → 按条目合并 `changes`、按需单项判断、选择未决问题、六维预评估 | 待选问题、系统复查或确认摘要，明确确认后签发 `RequirementReceipt` | 会话 `consultation` 及可选的 `answers[]`、迭代时的 `baselineReviewHash`、已保存的 `requirements.json` 和独立的制作回执 |
+| 1 需求澄清与确认 | 本轮原话、上一问、所见草稿版本和证据 → 展开增量或接收完整稿、按条目合并 `changes`、按需单项判断、选择未决问题、六维预评估 | 待选问题、系统复查或确认摘要，明确确认后签发 `RequirementReceipt` | 会话 `consultation` 及可选的 `answers[]`、迭代时的 `baselineReviewHash`、已保存的 `requirements.json` 和独立的制作回执 |
 | 构建入口 | 已确认需求 + 活动定义 + 最新架构的冻结义务与验收 | 可直接复用的原版本，或交架构处理的构建请求 | `definition.json`、`architecture.json` |
 | 2.1 蓝图 | requirements + taskSpec + 冻结验证义务（如有） + 平台快照 + 预算 | `ArchitectureBlueprint` | `architecture.json`→checkpoint.blueprint |
 | 2.2 模块（最多同时 3 个） | assignment + blueprint + dependencyInterfaces + requirements | `ArchitectureModule` | →checkpoint.modules[] |

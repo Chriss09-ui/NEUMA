@@ -81,6 +81,7 @@ export function platformCatalogBrief(snapshot: unknown, allowNetwork = true) {
   const managed = hosts.length && typeof runtime.pythonVersion === "string" && /^\d+\.\d+$/u.test(runtime.pythonVersion)
     ? `当前受管运行通道适配 ${hosts.join("、")}，Python ${runtime.pythonVersion}。直接受管须锁定纯 JavaScript 包或兼容 wheel，Docker 另需本机引擎和锁定镜像。` : "";
   return [ids.length ? "本轮工作助手可选工具编号包括 " + [...new Set(ids)].join("、") + "。是否装配按实际交付和本轮许可核对。" : "",
+    ids.includes("draw_flowchart") ? "draw_flowchart 可直接在工作助手的桌面私聊回复里展示流程图并逐步讲解，无需托管页面或专属代码。验收看实际图示，纯文字或源码不能替代用户要求的图。" : "",
     managed, "公开网页工具拒绝私网。业务请求只走已声明和授权的连接，凭据由宿主管理。材料只按获准编号读取，搜索摘要不证明已取得全文。"].filter(Boolean).join("\n");
 }
 

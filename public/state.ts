@@ -1,4 +1,5 @@
 import type { AgentRequirement, DisplayAgent, RequirementDraft, RequirementSession, Message, AttachmentRef, ConversationRecord, ConversationRequest } from "./ui-types.js";
+import { normalizeChatQuotes } from "./chat-quotes.js";
 export type StoragePort = Partial<Pick<Storage, "getItem" | "setItem" | "removeItem">> | null | undefined;
 type RequirementInput = { id?: unknown; name?: unknown; draft?: unknown; updatedAt?: unknown; requirementSessionId?: unknown; pendingSync?: unknown; profile?: unknown };
 interface RequirementListInput { id: string; persisted?: boolean | undefined; pendingSync?: boolean | undefined; profile?: unknown }
@@ -233,6 +234,11 @@ function conversationMessages(messages: Message[], { complete = false } = {}): M
       const attachments = agentAttachmentRefs(item.attachments);
       if (attachments.length) result.attachments = attachments;
     }
+    if (complete && item.quotes !== undefined) {
+      if (item.role !== "user") throw new Error("只能在用户消息中保存引用。");
+      const quotes = normalizeChatQuotes(item.quotes);
+      if (quotes.length) result.quotes = quotes;
+    }
     if (typeof item.revision === "string" && item.revision.length <= 120) result.revision = item.revision;
     if (item.role === "user" && ["sent", "failed", "stopped", "pending"].includes(item.delivery!)) {
       result.delivery = item.delivery === "pending" ? "stopped" : item.delivery;
@@ -277,6 +283,8 @@ function agentConversationBackup(agentId: string, record: Omit<ConversationRecor
     if (typeof record.inputDraft !== "string" || record.inputDraft.length > 4000 || record.inputDraft.includes("\0")) throw new Error("输入草稿格式无效。");
     if (record.inputDraft) value.inputDraft = record.inputDraft;
   }
+  const quoteDraft = normalizeChatQuotes(record.quoteDraft);
+  if (quoteDraft.length) value.quoteDraft = quoteDraft;
   if (new TextEncoder().encode(JSON.stringify(value)).length > AGENT_HISTORY_MAX_BYTES) {
     throw new Error("单条对话超过 8 MiB，完整内容未保存。");
   }

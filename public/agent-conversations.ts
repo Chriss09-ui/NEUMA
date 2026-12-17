@@ -7,6 +7,7 @@ export interface HistoryItem extends Omit<ConversationRecord, "createdAt" | "upd
 interface HistoryLoading extends Saving { selection: number; active: HistoryItem; items: Map<string, { item: HistoryItem; sequence: number; saveVersion: number }> }
 interface HistoryState { items: Map<string, HistoryItem>; loaded: boolean; loading: HistoryLoading | null; error: string; selection: number }
 import { errorInfo } from "./ui-types.js";
+import { normalizeChatQuotes } from "./chat-quotes.js";
 import { agentHistorySnapshot, loadAgentConversationBackups, saveAgentConversationBackup,
   deleteAgentConversationBackup, loadActiveAgentConversation, saveActiveAgentConversation } from "./state.js";
 
@@ -39,7 +40,8 @@ export class AgentConversationHistory {
       mutationId: record.mutationId || crypto.randomUUID(),
       saved: Boolean(record.saveVersion && !record.pendingSync), pendingSync: Boolean(record.pendingSync),
       localBackup: Boolean(record.messages), loaded: Array.isArray(record.messages), loading: null, saving: null,
-      inputDraft: typeof record.inputDraft === "string" ? record.inputDraft : "", restoredInputDraft: Boolean(record.inputDraft),
+      inputDraft: typeof record.inputDraft === "string" ? record.inputDraft : "", quoteDraft: normalizeChatQuotes(record.quoteDraft),
+      restoredInputDraft: Boolean(record.inputDraft || record.quoteDraft?.length),
       sessionId: crypto.randomUUID(), turn: null, error: "", storageError: "", sequence: 0,
       saveTimer: null, retryRequest: record.retryRequest || null, conflict: false, deleting: false };
   }
@@ -63,7 +65,7 @@ export class AgentConversationHistory {
   current(id: string) { this.state(id); return this.active.get(id)!; }
 
   isDraft(id: string, item: HistoryItem) {
-    return !item.deleted && !item.messages.length && !item.saveVersion && Boolean(item.inputDraft || this.hasLocalDraft(id, item.id));
+    return !item.deleted && !item.messages.length && !item.saveVersion && Boolean(item.inputDraft || item.quoteDraft?.length || this.hasLocalDraft(id, item.id));
   }
 
   pruneEmpty(id: string, item: HistoryItem) {
@@ -92,6 +94,7 @@ export class AgentConversationHistory {
         createdAt: item.createdAt || now, updatedAt: item.updatedAt || now, saveVersion: item.saveVersion,
         messages: agentHistorySnapshot(item.messages).messages,
         ...(item.inputDraft ? { inputDraft: item.inputDraft } : {}),
+        ...(item.quoteDraft?.length ? { quoteDraft: item.quoteDraft } : {}),
         ...(item.retryRequest ? { retryRequest: item.retryRequest } : {}) };
       item.localBackup = saveAgentConversationBackup(this.storage, id, record, {
         pendingSync: item.pendingSync, expectedVersion: item.retryRequest?.expectedVersion ?? item.saveVersion,
@@ -105,9 +108,10 @@ export class AgentConversationHistory {
     if (typeof value !== "string" || value.length > 4000 || value.includes("\0")) return false;
     item.inputDraft = value;
     const state = this.state(id);
-    if (value || item.messages.length || item.saveVersion) this.backup(id, item);
+    const hasDraft = Boolean(value || item.quoteDraft?.length);
+    if (hasDraft || item.messages.length || item.saveVersion) this.backup(id, item);
     else item.localBackup = deleteAgentConversationBackup(this.storage, id, item.id);
-    if (value && this.current(id) === item && (state.loaded || state.selection > 0 || item.restoredInputDraft))
+    if (hasDraft && this.current(id) === item && (state.loaded || state.selection > 0 || item.restoredInputDraft))
       saveActiveAgentConversation(this.storage, id, item.id);
     return item.localBackup;
   }
@@ -362,6 +366,6 @@ export class AgentConversationHistory {
 
   checkpoint() {
     for (const [id, state] of this.states) for (const item of state.items.values())
-      if ((item.pendingSync || item.inputDraft) && !item.deleted && !item.deleting) this.backup(id, item);
+      if ((item.pendingSync || item.inputDraft || item.quoteDraft?.length) && !item.deleted && !item.deleting) this.backup(id, item);
   }
 }

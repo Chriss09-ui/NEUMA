@@ -190,7 +190,7 @@ export function validateTaskEvidence(taskSpec: unknown, evidenceMessages: Eviden
 
 // Merge only after checking the candidate's quotes. Omission is not a user edit.
 export function mergeTaskSpec(previous: TaskSpecV1 | undefined, current: TaskSpecV1, evidenceMessages: EvidenceMessage[],
-  latestMessage: string, latestMessageId?: string): TaskSpecV1 {
+  latestMessage: string, latestMessageId?: string, incremental = false): TaskSpecV1 {
   const pending = new Map(current.items.map(item => [item.id, item]));
   if (current.retired?.some(entry => pending.has(entry.id))) throw new Error("同一要求不能同时保留和撤销");
   if (!previous) return current;
@@ -209,7 +209,7 @@ export function mergeTaskSpec(previous: TaskSpecV1 | undefined, current: TaskSpe
       continue;
     }
     if (!replacement) {
-      if (old.critical || confirmed(old)) items.push(old);
+      if (incremental || old.critical || confirmed(old)) items.push(old);
       continue;
     }
     pending.delete(old.id);
