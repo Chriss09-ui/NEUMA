@@ -198,6 +198,27 @@ test("正式架构返需绑定需求版本；重复领取不会增加版本或�
   assert.throws(() => callFixture(claimRequirementHandoff, undefined, [requirement, { ...handoff, requirementHash: contentHash("other") }]), /过期/);
 });
 
+test("双向沟通需求模型能看到上轮讨论，纯答疑不修复误附的草稿、不评估、不虚报执行", async () => {
+  const dialogue = { discussing: true, recent: [{ user: "我想练面试", reply: "可以模拟一轮面试。" }] };
+  const answer = "模拟面试时我会扮演面试官，逐题问你，再对你的回答给反馈。";
+  const calls: string[] = [];
+  const real = makeProviders({ llmConfigured: true, chatUrl: "https://model.invalid/chat", model: "fake", apiKey: "test" },
+    async (_url, options) => {
+      calls.push(String(options?.body));
+      const content = JSON.stringify({ dialogue: { mode: "discuss", answer }, incremental: true, draft: { invalid: true } });
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+  const input = { message: "模拟一轮是怎么个练法", draft: draft(), dialogue };
+  const result = await processTurn(input, real);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0]!.includes(dialogue.recent[0]!.reply));
+  assert.equal(result.dialogue?.answer, answer);
+  assert.equal(result.confirmed, false);
+  await assert.rejects(processTurn(input, { generateDraft: async () => ({
+    dialogue: { mode: "discuss", answer: "已开始制作。" },
+  }) }), /对话内容无效/);
+});
+
 test("真实预评估 provider 的修复和资料核实共享六回合与两次预算", async () => {
   let modelCalls = 0, researchCalls = 0;
   const real = makeProviders({ llmConfigured: true, chatUrl: "https://model.invalid/chat", model: "fake", apiKey: "test" },

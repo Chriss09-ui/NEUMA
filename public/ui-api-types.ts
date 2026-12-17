@@ -134,7 +134,8 @@ export interface GroupTaskView { id: string; conversationId?: string | undefined
 export interface GroupConversationView extends GroupTaskView { taskId: string; tasks: GroupTaskView[]; order: number }
 export interface MainPanelContext { type: string; agentId?: string | undefined; groupId?: string | undefined; taskId?: string | undefined; draft?: import("./ui-types.js").RequirementDraft | undefined; requirement?: AgentRequirement | undefined; confirmed?: boolean | undefined; status?: string | undefined; lastQuestion?: string | undefined; name?: string | undefined; buildStatus?: string | undefined; buildState?: { status: string; handoff?: import("./ui-types.js").RequirementHandoff | undefined; updateStatus?: import("./ui-types.js").BuildPresentation | null | undefined } | undefined;
   version?: number; systemReviewPending?: boolean; buildSubmission?: { operationId: string; submitted: boolean };
-  changes?: string[]; pendingPreference?: { text: string; messageId: string } }
+  changes?: string[]; pendingPreference?: { text: string; messageId: string };
+  discussing?: boolean; displayFields?: { task?: string; deliverable?: string } }
 export interface MainConversation { id: string; title: string; version: number; iterationAgentId?: string | undefined; messages?: GroupMessageView[] | undefined; context?: MainPanelContext | null | undefined; requests?: { mutationId: string; assistantId: string; status: string }[] }
 export interface MainOperationSnapshot { reply: string; reason?: string | undefined; inputRejected?: boolean; error: string | null; sources: MainUiSource[]; actions: MainUiAction[]; conversation: MainConversation; status: string; context: MainPanelContext | null }
 export interface MainUiAction { type: string; agentId?: string | undefined; requirement?: AgentRequirement | undefined }

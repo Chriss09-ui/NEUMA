@@ -44,7 +44,7 @@ const agrees = /^(?:可以|同意|好|好的|是|是的|确定|就这样|都要|
 const multiple = /还是|或者|[12一二][.)）、]|并且|同时|另外|以及|再加|[、；;]/u;
 
 function selectedOption(message: string, lastQuestion: string) {
-  const choice = /^(?:只)?(?:选|用|就选|就用)?(?:第?([一二三四五六七八九1-9])(?:个|项|种|条|个方案)?|(前者|后者))$/u.exec(compact(message));
+  const choice = /^(?:那)?(?:只)?(?:选|用|就选|就用|就)?(?:第?([一二三四五六七八九1-9])(?:个|项|种|条|个方案)?|(前者|后者))$/u.exec(compact(message));
   if (!choice || !lastQuestion) return;
   const index = choice[1] ? Number(choice[1]) || "一二三四五六七八九".indexOf(choice[1]) + 1 : choice[2] === "前者" ? 1 : 2;
   const markers = [...lastQuestion.matchAll(/[（(]?([1-9一二三四五六七八九])[.)）、]/gu)];
@@ -153,8 +153,9 @@ export function pointValue(draft: RequirementDraft, point: string): string {
 
 export interface AnswerCheck extends JudgeInput { item?: Item; direct?: "rejected" | "unclear" }
 
-export function answerChecks({ draft, previous, message, lastQuestion, answeredPoint, alternative, evidence, suggestedDelivery, methods, changes, userId }: {
+export function answerChecks({ draft, previous, message, lastQuestion, offerId, answeredPoint, alternative, evidence, suggestedDelivery, methods, changes, userId }: {
   draft: RequirementDraft; previous: RequirementDraft; message: string; lastQuestion: string;
+  offerId?: string | undefined;
   answeredPoint: string; alternative: string; evidence: EvidenceMessage[]; suggestedDelivery: string | undefined;
   methods: InputMethod[];
   changes: Map<string, RequirementAnswer>; userId: string | undefined;
@@ -170,7 +171,8 @@ export function answerChecks({ draft, previous, message, lastQuestion, answeredP
     if (before?.source.kind === "accepted" && before.content === item.content && before.dimension === item.dimension
       && before.applicability === item.applicability && before.critical === item.critical) continue;
     const refs = item.source.evidence;
-    const suggestions = refs.filter(ref => messages.get(ref.messageId)?.role === "assistant" && lastQuestion.includes(ref.quote));
+    const suggestions = refs.filter(ref => (!offerId || ref.messageId === offerId)
+      && messages.get(ref.messageId)?.role === "assistant" && lastQuestion.includes(ref.quote));
     const suggestion = (suggestions.find(ref => ref.quote.includes(item.content)) ?? suggestions[0])?.quote;
     const currentUser = refs.some(ref => ref.messageId === userId && messages.get(ref.messageId)?.content === message);
     const point = points[item.dimension];

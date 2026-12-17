@@ -18,6 +18,7 @@ function acceptance() {
   return { promise, resolve, reject };
 }
 interface MainTurn {
+  requirementDialogue?: MainRequest["requirementDialogue"];
   conversationId: string; message: string; mutationId: string; fingerprint: string; attachmentIds: string[]; attachments: MainAttachment[];
   expectedReplyId?: string | undefined;
   visibleAttachmentIds: Set<string>; onProgress: Progress; controller: AbortController; reply: string; sources: MainSource[]; actions: MainAction[]; operations: Map<string, unknown>;
@@ -67,7 +68,11 @@ const sourceSummary = ({ type, agentId, groupId, taskId, sessionId, conversation
 function requirementEvidence(record: MainRecord, mutationId: string) {
   const eligible = new Set<string>(), excluded = new Set<string>();
   for (const request of record.requests) {
-    if (request.status === "complete") { eligible.add(request.userId); eligible.add(request.assistantId); }
+    if (request.status === "complete") {
+      // Discussion history is supplied separately. Only actual choices are eligible as formal evidence.
+      if (request.requirementDialogue !== "discuss") eligible.add(request.userId);
+      if (!request.requirementDialogue) eligible.add(request.assistantId);
+    }
     else if (request.status === "running" && request.mutationId === mutationId) eligible.add(request.userId);
     else { excluded.add(request.userId); excluded.add(request.assistantId); }
   }
@@ -297,6 +302,7 @@ export class MainAgent {
       const effective = status === "complete" && ctx.controller.signal.aborted ? "cancelled" : status;
       Object.assign(assistant, { content: ctx.reply, sources: structuredClone(ctx.sources), actions: structuredClone(ctx.actions.filter((action) => effective === "complete" || action.type !== "build_agent")), status: effective, updatedAt: new Date().toISOString() });
       if (ctx.pendingRequirement && effective === "complete") {
+        if (ctx.requirementDialogue) request.requirementDialogue = ctx.requirementDialogue;
         ctx.requirementBefore ??= { requirement: structuredClone(record.requirement ?? null), requirements: structuredClone(record.requirements ?? []), context: structuredClone(record.context ?? null) };
         rememberRequirement(record, ctx.pendingRequirement);
         const submitted = assistant.actions.find(action => action.type === "open_agent" && action.agentId === ctx.pendingRequirement!.agentId);
@@ -561,6 +567,7 @@ export class MainAgent {
     let result;
     try { result = await advanceRequirement(current, ctx.message, await this.getRequirementProviders(), {
       signal, onProgress: ctx.onProgress, agents: this.agents, requestId: ctx.mutationId,
+      replyId: record.requests.find(request => request.mutationId === ctx.mutationId)?.assistantId,
       evidenceMessages: [...evidence.messages, ...measurements],
       research: async ({ query, url }, { signal: researchSignal }: { signal?: AbortSignal | undefined } = {}) => {
         this.guard(ctx, researchSignal);
@@ -573,6 +580,7 @@ export class MainAgent {
     if (result.action) ctx.actions.push(result.action);
     if (result.source) ctx.sources.push(result.source);
     ctx.pendingRequirement = result.requirement;
+    ctx.requirementDialogue = result.dialogueMode;
     ctx.forcedReply = result.reply; ctx.session?.setAutoCompactionEnabled?.(false);
     ctx.context = result.context; ctx.contextChanged = true;
     ctx.onProgress({ type: "context", context: structuredClone(result.context) });

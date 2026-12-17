@@ -31,6 +31,39 @@ async function invoke(handler: RequestHandler, method: string, url: string, body
   return { status, body: JSON.parse(String(text)) };
 }
 
+test("双向沟通独立入口支持插问、重启、按序号采纳，讨论不会变成用户决定", async t => {
+  const dataDir = await folder(t);
+  const first = new RequirementSessions({ dataDir });
+  const base = { requirementSessionId: "chat", requestId: "offer", message: "有哪些输出形式？先比较一下" };
+  const choices = ["简短周报", "详细图表"];
+  const offer = await first.turn(base, { generateDraft: async () => ({
+    dialogue: { mode: "discuss", answer: "第一种适合快速浏览，第二种更方便比较变化。", options: choices },
+  }) });
+  const shown = String(objectFields(offer).reply);
+  assert.ok(shown.indexOf(choices[0]!) >= 0 && shown.indexOf(choices[1]!) > shown.indexOf(choices[0]!));
+  const restarted = new RequirementSessions({ dataDir });
+  const ask = { ...base, requestId: "why", requirementVersion: offer.requirementVersion, message: "第二种是啥意思" };
+  const answer = "比如可以对比每周完成的任务数。";
+  const explain = await restarted.turn(ask, { generateDraft: async () => ({ dialogue: { mode: "discuss", answer } }) });
+  assert.equal(objectFields(explain).reply, answer);
+  assert.deepEqual(await restarted.turn(ask, {}), explain);
+  const chosen = await new RequirementSessions({ dataDir }).turn({ ...base, requestId: "adopt", message: "那就第二种",
+    requirementVersion: explain.requirementVersion }, withPreflight<Providers>({ generateDraft: async ({ evidenceMessages, message }) => {
+      assert.ok(!evidenceMessages!.some(e => e.content === ask.message));
+      const suggestion = evidenceMessages!.find(e => e.role === "assistant" && e.content.includes(choices[1]!))!;
+      const user = evidenceMessages!.find(e => e.role === "user" && e.content === message)!;
+      const draft = validDraft();
+      draft.deliverable.value = choices[1]!;
+      draft.taskSpec = { version: 1, items: [{ id: "output", content: choices[1]!, applicability: "applies", critical: true,
+        dimension: "delivery", source: { kind: "accepted", evidence: [{ messageId: suggestion.id, quote: choices[1]! },
+          { messageId: user.id, quote: message }] } }] };
+      return { draft, changes: [{ itemId: "output", topic: "deliverable", status: "accepted" }], proposedGap: "none" };
+    } }));
+  assert.equal(chosen.status, "ready");
+  assert.equal(chosen.confirmed, false);
+  assert.equal(objectFields(objectFields(chosen.draft).deliverable).value, choices[1]);
+});
+
 test("旧接口不能通过提交已确认草稿和伪造评估直接确认", async (t) => {
   const sessions = new RequirementSessions({ dataDir: await folder(t) });
   const result = await sessions.turn({ requirementSessionId: "s", requestId: "first", message: "确认",

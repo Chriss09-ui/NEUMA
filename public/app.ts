@@ -1,7 +1,8 @@
 import type { AgentProfile, AgentRequirement, Message, RequirementDraft, RequirementSession, ReplyResult } from "./ui-types.js";
 import type { UiRoute } from "./browser-events.js";
 interface LocalAgent extends AgentRequirement { localBackup?: boolean | undefined }
-interface RequirementReply extends ReplyResult { draft: RequirementDraft; status: string; requirementSessionId: string; requirementVersion: number; confirmed: boolean; systemReviewPending?: boolean; question?: string | undefined; confirmationQuestion?: string | undefined; jev: RequirementSession["jev"]; summary: string }
+interface RequirementReply extends ReplyResult { draft: RequirementDraft; status: string; requirementSessionId: string; requirementVersion: number; confirmed: boolean; systemReviewPending?: boolean; question?: string | undefined; confirmationQuestion?: string | undefined; jev: RequirementSession["jev"]; summary: string;
+  displayFields?: RequirementSession["displayFields"] }
 import { pageElement, type PageElements } from "./page-elements.js";
 import { errorInfo } from "./ui-types.js";
 import { agentDisplayDescription, agentDisplayName, blankSession, clearSession, deleteAgentConversationBackups, deleteAgentPreview, deleteRequirement, initializeSession, loadSavedRequirements,
@@ -164,7 +165,7 @@ function renderDraft() {
   statusEl.className = `status ${session.status}`;
   statusEl.textContent = session.confirmed ? "需求已确认"
     : session.status === "ready" ? (session.lastQuestion ? "等你确认" : "等待修改")
-    : session.status === "needs_input" ? (session.systemReviewPending ? "系统待复查" : "等你选择") : "等待描述";
+    : session.status === "needs_input" ? (session.systemReviewPending ? "系统待复查" : session.lastQuestion ? "等你选择" : "讨论中") : "等待描述";
   exportEl.disabled = !draft || busy;
   const currentStep = session.confirmed ? "preview" : session.status === "ready" ? "confirm" : "describe";
   for (const step of ["describe", "confirm", "preview"]) {
@@ -188,8 +189,8 @@ function renderDraft() {
   appendField("核心目标", draft.goal?.value, draft.goal?.source);
   appendField("使用场景", draft.scenario?.value, draft.scenario?.source);
   appendField("每次输入", draft.inputSource?.value, draft.inputSource?.source);
-  appendField("核心任务与处理方式", draft.task?.value, draft.task?.source);
-  appendField("输出结果", draft.deliverable?.value, draft.deliverable?.source);
+  appendField("核心任务与处理方式", session.displayFields?.task ?? draft.task?.value, session.displayFields?.task ? "user" : draft.task?.source);
+  appendField("输出结果", session.displayFields?.deliverable ?? draft.deliverable?.value, session.displayFields?.deliverable ? "user" : draft.deliverable?.source);
   appendField("完成标准", draft.successCriteria?.value, draft.successCriteria?.source, "暂无额外标准");
   appendField("工作限制", draft.constraints?.map((item) => item.text).join("；"));
   appendField("建议调用场景", draft.routingCondition?.value, draft.routingCondition?.source);
@@ -607,6 +608,7 @@ pageElement(document, "chat-form").addEventListener("submit", async (event) => {
     if (!response.ok) throw new Error(payload.error || "需求整理失败，请重试");
     stage = "update_session";
     session.draft = payload.draft;
+    session.displayFields = payload.displayFields;
     session.requirementSessionId = payload.requirementSessionId;
     session.requirementVersion = payload.requirementVersion;
     delete session.pendingRequest;
@@ -645,7 +647,7 @@ pageElement(document, "chat-form").addEventListener("submit", async (event) => {
         const response = await fetch(`/api/requirements/sessions/${encodeURIComponent(session.requirementSessionId)}`);
         const latest = await response.json();
         if (response.ok) {
-          Object.assign(session, { draft: latest.draft, status: latest.status, confirmed: latest.confirmed, systemReviewPending: latest.systemReviewPending === true, jev: latest.jev,
+          Object.assign(session, { draft: latest.draft, displayFields: latest.displayFields, status: latest.status, confirmed: latest.confirmed, systemReviewPending: latest.systemReviewPending === true, jev: latest.jev,
             lastQuestion: latest.question || latest.confirmationQuestion || "", requirementVersion: latest.requirementVersion });
           currentSummary = ["已载入最新需求，请重新核对。", latest.summary, session.lastQuestion].filter(Boolean).join("\n\n");
           delete session.pendingRequest; saveSession(browserStorage, session);

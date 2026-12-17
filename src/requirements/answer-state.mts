@@ -85,7 +85,7 @@ export function retainKnownFields(previous: RequirementDraft, draft: Requirement
 
 // A question about the number of inputs remains valid after the delivery method is settled.
 export function reconcileAnswers(draft: RequirementDraft, previous: RequirementDraft, consultation: Consultation | null,
-  current: Map<string, RequirementAnswer>, proposal: Pick<GeneratedDraft, "proposedGap" | "proposedTopic" | "answeredPoint">,
+  current: Map<string, RequirementAnswer>, proposal: Pick<GeneratedDraft, "proposedGap" | "proposedTopic" | "answeredPoint" | "proposedItemId">,
   protectedGaps: Set<string>) {
   if (!consultation || !draft.taskSpec) return false;
   const { proposedGap, proposedTopic, answeredPoint } = proposal;
@@ -135,8 +135,16 @@ export function reconcileAnswers(draft: RequirementDraft, previous: RequirementD
   const knownMethods = resolved.has("method") && input.source === "user" && input.value
     && answers.some(answer => answer.topic === "method" && ["accepted", "stated", "conditional"].includes(answer.status));
   if (!knownMethods) resolved.delete("method");
-  const skipQuestion = isTopic(proposedTopic) && topics[proposedTopic] === proposedGap && resolved.has(proposedTopic)
-    && !protectedGaps.has(proposedGap);
+  // A decision about one output (e.g. what the graph shows) cannot settle another (how to interact with it).
+  // A bad target discards the suggested wording, never the unresolved decision itself.
+  const target = proposal.proposedItemId;
+  const specific = target !== undefined && target !== "" && target !== null;
+  const openTarget = pending.some(item => item.id === target && points[item.dimension] === proposedGap)
+    || consultation.issues.some(issue => issue.id === target && issue.current && issue.blocking
+      && issue.owner === "user" && issue.status !== "resolved");
+  const pendingPeer = proposedGap !== "source" && pending.some(item => points[item.dimension] === proposedGap);
+  const skipQuestion = !openTarget && !pendingPeer && isTopic(proposedTopic) && topics[proposedTopic] === proposedGap
+    && resolved.has(proposedTopic) && !protectedGaps.has(proposedGap);
   draft.unresolved = draft.unresolved.filter(gap => {
     if (protectedGaps.has(gap) || gap === proposedGap && !skipQuestion) return true;
     if (pending.some(item => points[item.dimension] === gap)) return true;
@@ -144,7 +152,7 @@ export function reconcileAnswers(draft: RequirementDraft, previous: RequirementD
     return !(skipQuestion && gap === proposedGap || answers.some(answer => current.has(answer.itemId)
       && resolved.has(answer.topic) && topics[answer.topic] === gap));
   });
-  return skipQuestion;
+  return specific ? !openTarget : skipQuestion;
 }
 
 const sourceQuestions: Partial<Record<Topic, string>> = {

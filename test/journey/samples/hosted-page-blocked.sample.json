@@ -125,7 +125,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "238d60656601b79c957b72d3521d1c3df1d23efa9b539fe38d174f29bbed3e7e"
+        "sha256": "066a421fde6a804a4f28bbc3ef3c55e6a94d98cdbf7c83168b6c9d8b14875fb6"
       },
       "response": {
         "status": 200,
@@ -225,7 +225,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "5260ea5e67d8ffddc62ac5710dc73a08823788c9262f42289c1a7302bd0e8b75"
+        "sha256": "43be6b2f6e763c188ac24c2b672bbace9bdb18670da80f50c12027bb7d304c56"
       },
       "response": {
         "status": 200,

@@ -301,6 +301,11 @@ test("需求面板区分业务待选、系统复查和制作回执，未知提�
   const status = () => ui.get("main-context-requirement-status").textContent;
   ui.panel.set(input, { reveal: true });
   assert.equal(status(), "等你选择");
+  ui.panel.set({ ...input, discussing: true, lastQuestion: "选哪一种呈现形式？",
+    displayFields: { task: "按口述公式画图" } });
+  assert.equal(status(), "讨论中");
+  assert.match(ui.text("main-context-content"), /按口述公式画图/);
+  assert.doesNotMatch(ui.text("main-context-content"), /选哪一种呈现形式/);
   ui.panel.set({ ...input, systemReviewPending: true, lastQuestion: "系统尚未完成核实" });
   assert.equal(status(), "系统待复查");
   ui.button("重试核实").click();

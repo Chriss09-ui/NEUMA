@@ -419,6 +419,22 @@ function requirementStream(handler: RequestHandler, body: unknown = { message: "
   return { response, pending: handler(input, response), events: () => response.text.trim().split("\n").filter(Boolean).map((text) => JSON.parse(text)) };
 }
 
+test("双向沟通独立接口的普通回复、流式文本和完成事件展示同一段解释", async () => {
+  const answer = "比如拖动曲线上的点，旁边的切线会跟着转，能看到斜率怎样变化。";
+  const handler = createRequestHandler({ config: {}, providers: {
+    generateDraft: async () => ({ dialogue: { mode: "discuss", answer } }),
+  } });
+  const body = { message: "具体呈现形式是啥意思" };
+  const result = await invoke(handler, "POST", "/api/requirements/turn", body);
+  assert.equal(JSON.parse(String(result.text)).reply, answer);
+  const stream = requirementStream(handler, body);
+  await stream.pending;
+  const events = stream.events();
+  assert.equal(events.filter(e => e.type === "text-delta").map(e => e.delta).join(""), answer);
+  assert.equal(events.at(-1).result.reply, answer);
+  assert.equal(events.at(-1).result.question, null);
+});
+
 test("独立需求会话直接流式返回校验后的摘要与问题，已知缺口不再评分或润色", async () => {
   let checks = 0, replies = 0;
   const handler = createRequestHandler({ config: {}, providers: {

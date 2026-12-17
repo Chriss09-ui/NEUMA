@@ -1,6 +1,12 @@
 import type { TaskSpecV1 } from "./versions.mjs";
 export interface EvidenceMessage { id: string; role: "user" | "assistant" | "measurement"; content: string }
 export interface EvidenceMessageInput { id?: string; role: string; content: string }
+/** Session-local conversation, separate from the evidence for a formal review. */
+export interface RequirementDialogue {
+  recent: { user: string; reply: string }[];
+  offer?: { messageId: string; text: string; itemId?: string; ambiguous?: boolean };
+  discussing: boolean;
+}
 export type RequirementSource = "user" | "inferred" | "default" | "unknown";
 export interface RequirementField { value: string; source: RequirementSource }
 export interface RequirementAnswer {

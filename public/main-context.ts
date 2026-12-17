@@ -38,7 +38,8 @@ export function createMainContext({ api, current, submit, edit, build }: { api: 
     const target = byId("main-context-content"), draft: Partial<RequirementDraft> = context!.draft || {};
     const fields = [["name", "Agent 名称"], ["agentType", "初步类型", "待判断"], ["goal", "核心目标"], ["scenario", "使用场景"],
       ["inputSource", "每次输入"], ["task", "核心任务与处理方式"], ["deliverable", "输出结果"], ["successCriteria", "完成标准", "暂无额外标准"]] as const;
-    const valueOf = (key: RequirementFieldKey) => typeof draft[key] === "string" ? draft[key] : draft[key]?.value;
+    const valueOf = (key: RequirementFieldKey) => (key === "task" || key === "deliverable" ? context!.displayFields?.[key] : undefined)
+      ?? (typeof draft[key] === "string" ? draft[key] : draft[key]?.value);
     const hasDraft = fields.some(([key]) => valueOf(key)) || valueOf("routingCondition") || draft.constraints?.length || draft.unresolved?.length;
     const changes = context!.changes, pending = context!.pendingPreference, submission = context!.buildSubmission;
     const checking = context!.systemReviewPending === true && context!.status === "needs_input";
@@ -48,7 +49,7 @@ export function createMainContext({ api, current, submit, edit, build }: { api: 
     status.textContent = pending ? "待保存偏好" : checking ? "系统待复查"
       : context!.confirmed ? (handoff ? "等你选择" : submission ? (submission.submitted ? "已提交" : "已保存待核对") : "需求已确认")
       : context!.status === "ready" ? (changes?.length === 0 ? "等待修改" : "等你确认")
-      : hasDraft ? "等你选择" : "等待描述";
+      : context!.discussing ? "讨论中" : hasDraft ? "等你选择" : "等待描述";
     if (changes) {
       if (pending) target.append(node("p", "muted-note", pending.text));
       else if (changes.length) {
@@ -80,7 +81,10 @@ export function createMainContext({ api, current, submit, edit, build }: { api: 
         if (sourceLabels[source!]) heading.append(node("span", "source", source === "inferred" && choiceFields.has(label) ? "建议，待核对" : sourceLabels[source!]));
         row.append(heading, node("div", `field-value${value ? "" : " empty"}`, value || emptyLabel)); content.append(row);
       };
-      for (const [key, label, emptyLabel] of fields) appendField(label, key === "agentType" ? typeLabels[valueOf(key)!] || valueOf(key) : valueOf(key), draft[key]?.source, emptyLabel);
+      for (const [key, label, emptyLabel] of fields) {
+        const resolved = (key === "task" || key === "deliverable") && context!.displayFields?.[key];
+        appendField(label, key === "agentType" ? typeLabels[valueOf(key)!] || valueOf(key) : valueOf(key), resolved ? "user" : draft[key]?.source, emptyLabel);
+      }
       appendField("工作限制", draft.constraints?.map((item) => item.text || item).join("；"));
       appendField("建议调用场景", valueOf("routingCondition"), draft.routingCondition?.source);
       appendField("使用方式", draft.usage?.detail, draft.usage?.source);
@@ -93,7 +97,7 @@ export function createMainContext({ api, current, submit, edit, build }: { api: 
       appendField("未解决事项", draft.unresolved?.join("；"), "", "暂无");
     }
     if (changes) disclosure("查看完整需求").append(content); else target.append(content);
-    if (!pending && hasDraft && !context!.confirmed && context!.lastQuestion) {
+    if (!pending && hasDraft && !context!.confirmed && context!.lastQuestion && !context!.discussing) {
       const question = node("div", "main-context-question");
       question.append(node("h3", "", checking ? "核实进度" : context!.status === "ready" ? "确认制作" : "当前问题"), node("p", "", context!.lastQuestion));
       target.append(question);

@@ -42,6 +42,7 @@ test("刷新从空白开始，手动保存记录只有显式加载才进入当�
   const session: LegacySessionFixture = blankSession();
   session.messages.push({ role: "user", content: "做一个周报助手" });
   session.draft = { goal: { value: "写周报", source: "user" } };
+  session.displayFields = { task: "从记录中提取本周进展" };
   session.status = "needs_input";
   session.lastQuestion = "资料从哪里来？";
   assert.equal(hasSavedSession(local), false);

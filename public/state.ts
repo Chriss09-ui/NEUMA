@@ -79,6 +79,9 @@ function readSession(storage: StoragePort, key: string): RequirementSession {
       messages: value.messages.filter((item) => item && ["user", "assistant"].includes(item.role)
         && typeof item.content === "string").slice(-80),
       draft: value.draft && typeof value.draft === "object" ? value.draft : null,
+      ...(value.displayFields && typeof value.displayFields === "object"
+        && [value.displayFields.task, value.displayFields.deliverable].every(text => text === undefined || typeof text === "string")
+        ? { displayFields: value.displayFields } : {}),
       status,
       ...(status === "needs_input" && value.systemReviewPending === true ? { systemReviewPending: true } : {}),
       confirmed: status === "ready" && value.confirmed === true,

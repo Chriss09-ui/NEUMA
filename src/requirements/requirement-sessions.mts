@@ -1,4 +1,6 @@
 import { checkedConsultation } from "./consultation-storage.mjs";
+import type { RequirementDialogue } from "../contracts/requirements.mjs";
+import { dialogueReply, displayFields, isDialogueState, rememberDialogue } from "./dialogue.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { JsonStoragePort } from "../runtime/storage-port.mjs";
 import { readStoredObject } from "../runtime/storage-port.mjs";
@@ -12,6 +14,7 @@ import { contentHash, savedRequirementHash } from "./task-spec.mjs";
 import { issueConfirmation, newConsultation } from "./consultation.mjs";
 import { assertRequirementDraftSize, REQUIREMENT_CONVERSATION_MAX_BYTES } from "./requirement-limits.mjs";
 interface RequirementRecord extends UnknownRecord {
+  dialogue?: RequirementDialogue | undefined;
   schemaVersion: 1; id: string; version: number; draft: unknown; lastQuestion: unknown; consultation: unknown;
   requests: { id: string; inputHash: string; result: UnknownRecord }[];
   baseRequirementHash?: string | null; baselineReviewHash?: string | null; boundAgentId?: string; confirmed?: boolean; confirmedRequestId?: string | null;
@@ -51,6 +54,7 @@ export class RequirementSessions {
     id(sessionId, "需求会话");
     const value = await readStoredObject(this.storage, sessionId, "session.json", { maxBytes: REQUIREMENT_CONVERSATION_MAX_BYTES });
     if (value && (value.schemaVersion !== 1 || value.id !== sessionId || !isInteger(value.version)
+      || value.dialogue !== undefined && !isDialogueState(value.dialogue)
       || value.baseRequirementHash != null && (typeof value.baseRequirementHash !== "string" || !/^[a-f0-9]{64}$/.test(value.baseRequirementHash))
       || value.baselineReviewHash != null && (typeof value.baselineReviewHash !== "string" || !/^[a-f0-9]{64}$/.test(value.baselineReviewHash))
       || !isArray(value.requests) || !value.consultation || value.requests.some((raw) => {
@@ -109,13 +113,15 @@ export class RequirementSessions {
       const turnOptions = { signal, onProgress, enforceConsultation: true, requestId,
         ...(record.boundAgentId ? { verificationContext: { agentId: record.boundAgentId } } : {}) };
       const result = await processTurn({ message: input.message, change: Boolean(record.boundAgentId), draft: record.draft, lastQuestion: record.lastQuestion,
+        dialogue: record.dialogue,
         consultation: prior, userMessages: [], evidenceMessages: [{
           id: `request_user_${contentHash({ sessionId, requestId }).slice(0, 32)}`,
           role: "user", content: typeof input.message === "string" ? input.message.trim() : "",
         }] }, providers,
       turnOptions);
       signal?.throwIfAborted();
-      if (record.boundAgentId && baseline && result.status === "ready") {
+      const discussing = result.dialogue?.mode === "discuss";
+      if (record.boundAgentId && baseline && result.status === "ready" && !discussing) {
         const changes = requirementChanges(baseline.draft, result.draft,
           { baselineReviewHash: record.baselineReviewHash ?? null, consultation: result.consultation });
         if (!changes.length) {
@@ -128,10 +134,20 @@ export class RequirementSessions {
         }
         record.baseRequirementHash = latestHash;
       }
-      const { confirmation, consultation, ...publicResult } = result;
+      const { confirmation, consultation, dialogue, ...publicResult } = result;
       const version = record.version + 1;
-      const response = { ...publicResult, systemReviewPending: systemReviewPending(result.confirmationGate), requirementSessionId: sessionId, requirementVersion: version };
-      const next = { ...record, version, draft: result.draft, lastQuestion: result.question ?? result.confirmationQuestion ?? "",
+      const review = `我整理出的需求是：\n${result.summary}`;
+      const reply = result.confirmed ? `需求已确认。保存成功后将提交制作。\n${result.summary}`
+        : dialogue ? dialogueReply(dialogue, result.status, review, result.question ?? result.confirmationQuestion,
+          discussing ? [] : requirementChanges(record.draft, result.draft))
+        : [result.status === "ready" ? review : result.summary, result.question ?? result.confirmationQuestion].filter(Boolean).join("\n\n");
+      const state = rememberDialogue(record.dialogue, dialogue, String(input.message), reply,
+        `request_assistant_${contentHash({ sessionId, requestId }).slice(0, 32)}`, Boolean(result.question || result.confirmationQuestion));
+      const fields = displayFields(result.draft);
+      const response = { ...publicResult, reply, ...(Object.keys(fields).length ? { displayFields: fields } : {}),
+        systemReviewPending: discussing ? record.requests.at(-1)?.result.systemReviewPending === true
+        : systemReviewPending(result.confirmationGate), requirementSessionId: sessionId, requirementVersion: version };
+      const next = { ...record, version, dialogue: state, draft: result.draft, lastQuestion: discussing ? record.lastQuestion : result.question ?? result.confirmationQuestion ?? "",
         consultation, confirmed: result.confirmed, confirmedRequestId: result.confirmed ? requestId : null,
         requests: [...record.requests, { id: requestId, inputHash, result: response }].slice(-100), updatedAt: new Date().toISOString() };
       checkRecordSize(next);

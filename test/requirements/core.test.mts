@@ -19,6 +19,34 @@ function completeDraft() {
   return draft;
 }
 
+test("双向沟通按具体事项区分已知的几何含义和仍待决定的操作方式", async () => {
+  const draft = completeDraft(), message = "我想把公式画出来看它的几何含义";
+  draft.task.value = "辅助学习，具体任务待明确";
+  draft.deliverable.value = "展示几何含义，具体呈现形式待明确";
+  draft.unresolved = ["deliverable"];
+  draft.taskSpec = { version: 1, items: [
+    { id: "meaning", dimension: "delivery", content: "展示几何含义", critical: true, applicability: "applies",
+      source: { kind: "user", evidence: [{ messageId: "m", quote: "几何含义" }] } },
+    { id: "plot", dimension: "processing", content: "把公式画出来", critical: true, applicability: "applies",
+      source: { kind: "user", evidence: [{ messageId: "m", quote: "把公式画出来" }] } },
+    { id: "format", dimension: "delivery", content: "是否需要操作图形", critical: true, applicability: "unknown",
+      source: { kind: "unknown", evidence: [] } },
+  ] };
+  const question = "想看标好切线的图，还是想自己拖动切点？";
+  for (const proposedItemId of ["format", undefined, "meaning", "nonexistent"]) {
+    const result = await processTurn({ draft, message, evidenceMessages: [{ id: "m", role: "user", content: message }] }, {
+      generateDraft: async () => ({ draft, proposedGap: "deliverable", proposedTopic: "deliverable", proposedItemId, question,
+        changes: [{ itemId: "meaning", topic: "deliverable", status: "stated" }] }),
+    });
+    assert.equal(result.status, "needs_input");
+    if (!proposedItemId || proposedItemId === "format") assert.equal(result.question, question);
+    else assert.notEqual(result.question, question);
+    assert.doesNotMatch(result.question!, /待明确|按建议/);
+    assert.match(result.summary, /把公式画出来/);
+    assert.doesNotMatch(result.summary, /任务待明确/);
+  }
+});
+
 function jevAnswers({ score = 2, confidence = 1, probabilities = { "0": 0, "1": 0, "2": 1 } } = {}) {
   return {
     model: "jev-1.14.0",
@@ -721,6 +749,21 @@ function assertPaperMethods(value: string) {
   for (const word of ["论文", "上传", "粘贴", "链接"]) assert.ok(value.includes(word), value);
   assert.doesNotMatch(value, /指定位置/);
 }
+
+test("双向沟通只按实际展示的编号采纳论文输入方式，不用旧问题中的第四项", async () => {
+  const { input } = inputChoices("这三种都要");
+  const offer = { messageId: "paper_choices", text: "1）上传文件\n2）粘贴\n3）发链接" };
+  const result = await processTurn({ ...input, dialogue: { recent: [], discussing: true, offer } }, {
+    generateDraft: async () => ({ draft: structuredClone(input.draft), answeredPoint: "source", proposedGap: "source",
+      dialogue: { mode: "update", answer: "一次一篇可以精读，多篇可以对照研究方法。" } }),
+    preflight: async () => assert.fail("有待定事项时不能因为没有下一问而开始评估"),
+  });
+  assertPaperMethods(result.draft.inputSource.value);
+  assert.equal(result.consultation?.answers?.length, 3);
+  assert.ok(result.draft.taskSpec!.items.every(item => item.source.evidence.some(ref => ref.messageId === offer.messageId)));
+  assert.equal(result.status, "needs_input");
+  assert.equal(result.question, null);
+});
 
 test("论文三种提供方式在草稿漏记时跨轮保留，只追问数量", async () => {
   const { input } = inputChoices("都有吧");

@@ -987,6 +987,34 @@ test("切换群和普通聊天不误确认旧需求，草稿保留且相关工�
   assert.equal(chat.conversation.requirement!.confirmed, false);
 });
 
+test("双向沟通主聊保留真实选项编号，多组指代先澄清，插问不回流到需求依据", async t => {
+  const f = await fixture(t, async () => assert.fail("讨论需求不能调用业务主模型"));
+  const initial = await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "practice" });
+  const seen: TurnInput[] = [];
+  f.providers.generateDraft = async input => {
+    seen.push(input);
+    if (seen.length === 1) return { dialogue: { mode: "discuss", answer: "可以按场景练习。", options: ["技术面试", "管理面试"] } };
+    if (seen.length === 2) return { dialogue: { mode: "discuss", answer: "也可以选择反馈的时机。", options: ["逐题点评", "最后总结"] } };
+    return { dialogue: { mode: "pause", answer: "所有题目答完后，会一起总结需要改进的地方。" }, draft: validDraft("面试最后总结") };
+  };
+  await f.main.prompt(f.input("怎么练面试", "practice_modes"));
+  const followup = "能怎么给我反馈";
+  const choices = await f.main.prompt(f.input(followup, "feedback_modes"));
+  const unclear = await f.main.prompt(f.input("那就第二种", "which_second"));
+  assert.equal(seen.length, 2);
+  assert.match(unclear.reply, /哪|指/);
+  assert.deepEqual(unclear.context?.draft, initial.context?.draft);
+  const decided = await f.main.prompt(f.input("最后总结就行，先记下来", "summary_only"));
+  const input = seen[2]!, offer = input.dialogue!.offer!;
+  assert.equal(offer.messageId, choices.conversation.messages.at(-1)!.id);
+  assert.ok(choices.reply.includes(offer.text));
+  assert.ok(input.evidenceMessages!.some(e => e.id === offer.messageId && e.content === offer.text));
+  assert.ok(!input.evidenceMessages!.some(e => e.content === followup || e.content === "那就第二种"));
+  assert.equal(decided.context?.agentId, initial.context?.agentId);
+  assert.deepEqual(decided.actions, []);
+  assert.equal(f.records.length, 0);
+});
+
 test("需求追问的祈使句直接继续同一草稿，不启动业务主模型执行将来的任务", async (t) => {
   const routes: { message:string;requirement: { agentId: unknown; }; }[] = [], providerMessages: string[] = [];
   const f = await fixture(t, async () => assert.fail("补充需求不能启动可执行任务的主模型"), {

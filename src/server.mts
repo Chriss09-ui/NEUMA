@@ -199,6 +199,7 @@ async function streamProjectSetup(response: HttpResponse, action: (options: { si
 }
 
 function requirementReply(result: RequirementTurnResult) {
+  if (typeof result.reply === "string" && result.reply) return result.reply;
   if (result.confirmed) return `需求已确认。保存成功后将提交制作。\n${result.summary}`;
   if (result.status === "ready") return `我整理出的需求是：\n${result.summary}\n\n${result.confirmationQuestion}`;
   return `${result.summary}\n\n${result.question}`;

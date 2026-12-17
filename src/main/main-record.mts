@@ -1,5 +1,6 @@
 import { InputError } from "../requirements/core.mjs";
 import { checkedConsultation } from "../requirements/consultation-storage.mjs";
+import { isDialogueState } from "../requirements/dialogue.mjs";
 import { normalizeTaskSpec } from "../requirements/task-spec.mjs";
 import { string, number, boolean, optional, nullable, array, object, oneOf } from "../runtime/record-shape.mjs";
 import type { MainRecord } from "../contracts/main.mjs";
@@ -18,6 +19,7 @@ const draft = object({ ...Object.fromEntries(["name", "agentType", "goal", "scen
 const saved = object({ id: string, name: string, draft: object({ goal: object({ value: string }) }), updatedAt: maybeString });
 const receipt = object({ version: oneOf(1), requestId: string, requirementHash: string, platformHash: string, assessmentId: string, draftHash: string, confirmedAt: string });
 const requirement = object({ agentId: string, mode: string, draft, status: string, confirmed: boolean, version: number,
+  dialogue: optional(isDialogueState),
   question: nullable(string), lastQuestion: nullable(string), confirmationQuestion: nullable(string), summary: string, userMessages: strings,
   consultation: optional((value) => { try { checkedConsultation(value); return true; } catch { return false; } }),
   savedRequirement: optional(saved), baselineReviewHash: optional(nullable(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))),
@@ -30,7 +32,8 @@ const record = object({ schemaVersion: oneOf(1), id: string, title: string, vers
       conversationId: maybeString, sourceLink: maybeString, status: maybeString, operation: maybeString, name: maybeString, reply: maybeString, message: maybeString })),
     actions: array(object({ type: string })), createdAt: string, updatedAt: string,
     attachments: optional(array(object({ id: string, name: string }))), diagnostic: optional(diagnostic) })),
-  requests: array(object({ mutationId: string, hash: string, userId: string, assistantId: string, status: string, diagnostic: optional(diagnostic) })),
+  requests: array(object({ mutationId: string, hash: string, userId: string, assistantId: string, status: string, diagnostic: optional(diagnostic),
+    requirementDialogue: optional(oneOf("discuss", "update", "pause")) })),
   iterationAgentId: maybeString, creationMutationId: maybeString, iterationOpenIds: optional(strings), deletedAt: maybeString, deletionMutationId: maybeString, deletionExpectedVersion: optional(number),
   requirements: optional(array(requirement)), requirement: optional(nullable(requirement)), context: optional(nullable(context)),
   requirementActivations: optional(array(object({ mutationId: string, agentId: nullable(string), context: nullable(context) }))) });

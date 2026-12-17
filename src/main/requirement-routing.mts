@@ -115,7 +115,7 @@ function completeClause(message: string, quote: string) {
   return false;
 }
 
-export async function classifyRequirementInput({ config, cwd, dataDir, sessionFactory, message, requirement, allowMemory = false, signal, onProgress = () => {} }: { config: ModelConfig; cwd: string; dataDir: string; sessionFactory: SessionFactory; message: string; requirement: { agentId: unknown; status: unknown; lastQuestion: unknown; draft: unknown }; allowMemory?: boolean; signal?: AbortSignal; onProgress?: Progress }): Promise<Route> {
+export async function classifyRequirementInput({ config, cwd, dataDir, sessionFactory, message, requirement, allowMemory = false, signal, onProgress = () => {} }: { config: ModelConfig; cwd: string; dataDir: string; sessionFactory: SessionFactory; message: string; requirement: { agentId: unknown; status: unknown; lastQuestion: unknown; draft: unknown; dialogue?: MainRequirement["dialogue"] }; allowMemory?: boolean; signal?: AbortSignal; onProgress?: Progress }): Promise<Route> {
   signal?.throwIfAborted();
   let decision: Route | undefined;
   let turns = 0, session: ExecutionSession | undefined, unsubscribe = () => {}, failure: string | undefined;
@@ -147,7 +147,8 @@ export async function classifyRequirementInput({ config, cwd, dataDir, sessionFa
     }) ?? (() => {});
     onProgress({ type: "status", phase: "routing", label: "正在核对这条消息与当前需求的关系…" });
     await session.prompt(JSON.stringify({ currentUserMessage: message, currentRequirement: {
-      agentId: requirement.agentId, status: requirement.status, lastQuestion: requirement.lastQuestion,
+      agentId: requirement.agentId, status: requirement.status, lastQuestion: requirement.dialogue?.offer?.text ?? requirement.lastQuestion,
+      ...(requirement.dialogue ? { recentDialogue: requirement.dialogue.recent.at(-1) } : {}),
       draft: requirement.draft,
     } }));
     signal?.throwIfAborted();

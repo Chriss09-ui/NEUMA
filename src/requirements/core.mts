@@ -1,12 +1,14 @@
-import type { RequirementDraft, RequirementField, RequirementSource, Consultation, EvidenceMessage, ProviderDiagnostic, RequirementReceipt } from "../contracts/requirements.mjs";
-import type { Providers, JevResult, ReaskReview } from "./requirement-provider-port.mjs";
+import type { RequirementDraft, RequirementField, RequirementSource, RequirementDialogue, Consultation, EvidenceMessage, ProviderDiagnostic, RequirementReceipt } from "../contracts/requirements.mjs";
+import { displayFields, placeholder, readDialogueTurn, type DialogueTurn } from "./dialogue.mjs";
+import type { Providers, JevResult, ReaskReview, GeneratedDraft } from "./requirement-provider-port.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 const member = (values: Set<string>, value: unknown): value is string => typeof value === "string" && values.has(value);
 type DraftFieldKey = "name" | "agentType" | "goal" | "scenario" | "inputSource" | "task" | "deliverable" | "successCriteria" | "routingCondition";
-interface TurnRequest { message: unknown; change?: boolean; draft?: unknown; lastQuestion?: unknown; userMessages?: unknown; consultation?: Consultation | undefined; evidenceMessages?: EvidenceMessage[] | undefined }
+interface TurnRequest { message: unknown; change?: boolean; draft?: unknown; lastQuestion?: unknown; userMessages?: unknown; consultation?: Consultation | undefined; evidenceMessages?: EvidenceMessage[] | undefined; dialogue?: RequirementDialogue | undefined }
 interface NextDecision { status: string; question: string | null; selectedGap: string; gaps: string[]; ruleGaps: string[]; jevAddedGaps: string[]; selectedBy: string; questionSource: string }
 interface TurnResult { draft: RequirementDraft; status: string; question: string | null; summary: string; confirmed: boolean; confirmationQuestion: string | null;
+  dialogue?: DialogueTurn | undefined;
   jev: { used: boolean; reason: string; selectedGap: string | null; model: string | null; appliedGap: string };
   diagnostic: { model: UnknownRecord; jev: { policy?: 2; verdict?: string; point?: string; itemId?: string; used: boolean; durationMs: number | null; answers: JevResult["answers"] | null; failure: ProviderDiagnostic | null }; review?: ReaskReview;
     decision: Omit<NextDecision, "status" | "question"> & { skipOptionalBoundary?: boolean; needsConfirmationClarification?: boolean } };
@@ -301,7 +303,8 @@ export function decideNext(draft: RequirementDraft, modelSuggestion: { proposedG
     ?? (gaps.includes("goal") && !["task", "scenario"].includes(proposedGap ?? "") ? "goal" : undefined);
   const selectedGap = priority ?? (proposedGap && ordered.includes(proposedGap) ? proposedGap : ordered[0] ?? "none");
   const selectedBy = selectedGap !== "none" && selectedGap === proposedGap ? "model" : "gap_order";
-  const suggestedQuestion = cleanText(modelSuggestion.question, 500);
+  const suggested = cleanText(modelSuggestion.question, 500);
+  const suggestedQuestion = placeholder.test(suggested) && /建议|同意|接受|按这个/u.test(suggested) ? "" : suggested;
   const questionSource = selectedGap === "none" ? "none"
     : modelSuggestion.proposedGap === selectedGap && suggestedQuestion ? "model" : "fallback";
   const question = selectedGap === "none" ? null
@@ -323,9 +326,15 @@ function questionForGap(gap: string, draft: RequirementDraft) {
       ? "为了确认能否按你的要求处理，这批资料通常有多少份或多长？"
       : SOURCE_QUESTION;
     case "task": return "做这件事时，你最容易卡在哪一步？可以只说一个困难；还没想好也可以，我会给你几个选择。";
-    case "deliverable": return draft.deliverable.value
-      ? `我暂时建议交付“${cleanText(draft.deliverable.value, 180)}”。你希望按这个建议，还是换一种内容或形式？可以只说“按建议”或一个要调整的点。`
-      : "完成后，你更希望拿到简短要点、详细解释，还是一份可直接使用的成品？可以只选一种。";
+    case "deliverable": {
+      const pending = draft.taskSpec?.items.find(item => item.dimension === "delivery" && item.critical
+        && (item.applicability === "unknown" || item.source.kind === "unknown"));
+      if (pending?.content && !placeholder.test(pending.content))
+        return `关于“${cleanText(pending.content, 160)}”，你希望使用时能做些什么？`;
+      if (!pending && draft.deliverable.source === "inferred" && draft.deliverable.value && !placeholder.test(draft.deliverable.value))
+        return `我建议交付“${cleanText(draft.deliverable.value, 180)}”。这样合适吗？`;
+      return "你希望拿到结果后能直接做什么？也可以先让我举例，看看几种做法的区别。";
+    }
     case "boundary": return BOUNDARY_QUESTION;
     case "conflict": return draft.conflict
       ? `“${draft.conflict.left}”和“${draft.conflict.right}”如何取舍？请告诉我哪一项优先。`
@@ -337,9 +346,11 @@ function questionForGap(gap: string, draft: RequirementDraft) {
 }
 
 function summaryFor(draft: RequirementDraft, status: string) {
+  const fields = displayFields(draft);
   if (status !== "ready") {
-    const known = [draft.goal.value, draft.task.source === "user" && draft.task.value
-      && `主要工作：${draft.task.value}`].filter(Boolean);
+    const task = fields.task ?? draft.task.value;
+    const known = [draft.goal.value, (fields.task || draft.task.source === "user") && task && !placeholder.test(task)
+      && `主要工作：${task}`].filter(Boolean);
     return known.length ? `我目前理解：${known.join("；")}` : "我先确认你最想解决的事。";
   }
   const boundary = [draft.successCriteria.value && `完成标准：${draft.successCriteria.value}`,
@@ -360,8 +371,8 @@ function summaryFor(draft: RequirementDraft, status: string) {
     `Agent 要解决的问题：${draft.goal.value || "待明确"}`,
     `核心使用场景：${draft.scenario.value || "待明确"}`,
     `输入：${draft.inputSource.value || "待明确"}`,
-    `核心任务与处理方式：${draft.task.value || "待明确"}`,
-    `输出：${draft.deliverable.value || "待明确"}`,
+    `核心任务与处理方式：${fields.task ?? (draft.task.value || "待明确")}`,
+    `输出：${fields.deliverable ?? (draft.deliverable.value || "待明确")}`,
     ...taskDetails,
     ...(draft.interaction ? [`打开方式：${draft.interaction.defaultEntry === "application" ? "以交互页面为主" : "以对话为主"}`,
       ...(draft.interaction.page ? [`页面 AI 助手：${draft.interaction.assistant?.enabled
@@ -458,16 +469,42 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   const message = request.message.trim();
   if (!message) throw new InputError("请输入你希望 Agent 做什么，或说明要修改的内容");
   const previousDraft = normalizeDraft(request.draft);
-  const lastQuestion = cleanText(request.lastQuestion, 500);
+  const controlQuestion = cleanText(request.lastQuestion, 500);
+  const offer = request.dialogue?.offer;
+  const lastQuestion = offer?.text ?? controlQuestion;
   const userMessages = userMessagesForTurn(request.userMessages);
-  const change = request.change ?? [CHANGE_CONFIRMATION_QUESTION, OLD_CHANGE_QUESTION].includes(lastQuestion);
+  const change = request.change ?? [CHANGE_CONFIRMATION_QUESTION, OLD_CHANGE_QUESTION].includes(controlQuestion);
   const confirmationQuestion = change ? CHANGE_CONFIRMATION_QUESTION : CONFIRMATION_QUESTION;
-  const awaitingConfirmation = isConfirmationPrompt(lastQuestion);
+  const awaitingConfirmation = isConfirmationPrompt(controlQuestion);
+  // A discussion can leave a real decision open without asking another question.
+  // Do not run finish(): it records evidence, invalidates previews and may start an assessment.
+  const discuss = (dialogue: DialogueTurn, startedAt?: number, rejectedChange?: string): TurnResult => {
+    const draft = normalizeDraft(request.draft);
+    const result = confirmationOnly(draft, false, null, "discussion");
+    if (request.consultation) result.consultation = structuredClone(request.consultation);
+    if (awaitingConfirmation && request.consultation?.displayedReviewHash && consultationGate(draft, request.consultation, platform).allowed) {
+      result.status = "ready";
+      result.confirmationQuestion = confirmationQuestion;
+      result.summary = summaryFor(draft, "ready");
+    }
+    result.diagnostic.decision = { gaps: [], ruleGaps: [], jevAddedGaps: [], selectedGap: "none", selectedBy: "discussion", questionSource: "none" };
+    if (startedAt !== undefined) Object.assign(result.diagnostic.model, { used: true, durationMs: Date.now() - startedAt,
+      ...(rejectedChange ? { rejectedChange } : {}) });
+    result.jev.appliedGap = "none";
+    result.dialogue = dialogue;
+    return result;
+  };
+  if (awaitingConfirmation && isRequirementConfirmationReply(message) && /[?？]/u.test(message))
+    return discuss({ mode: "discuss", answer: "明确确认后，NEUMA 会保存当前展示的方案并提交制作。这次只是询问，还没有开始制作。你可以继续问，也可以直接说要改哪里。" });
+  if (offer?.ambiguous && /^(?:那)?(?:就)?(?:只)?(?:选|用)?(?:第?[一二三四1-4](?:种|个|项|条|个方案)?|前者|后者|按(?:你的)?建议|都要|可以|好的?)[！!。]?$/u.test(message))
+    return discuss({ mode: "discuss", answer: "前面讨论过几组选项。你指的是哪一个做法？说一下它的名字就可以。" });
+  if (offer?.text.includes("\n") && /^(?:好的?|同意|可以|确定|就这样|按(?:你的)?建议|没问题)[！!。]?$/u.test(message))
+    return discuss({ mode: "discuss", answer: "前面有几种做法，你想采用哪一种？可以说编号，也可以说具体名称。" });
   const consultation: Consultation | null = enforceConsultation ? structuredClone(request.consultation ?? newConsultation()) : null;
   if (consultation) {
     const messageId = request.evidenceMessages?.findLast((entry) => entry.role === "user" && entry.content === message)?.id;
     consultation.evidenceMessages = mergeEvidence(consultation.evidenceMessages,
-      [...(request.evidenceMessages ?? []), ...(lastQuestion ? [{ role: "assistant", content: lastQuestion }] : []),
+      [...(request.evidenceMessages ?? []), ...(lastQuestion ? [{ ...(offer ? { id: offer.messageId } : {}), role: "assistant", content: lastQuestion }] : []),
         { ...(messageId ? { id: messageId } : {}), role: "user", content: message }]);
   }
   const userId = consultation?.evidenceMessages.findLast(entry => entry.role === "user" && entry.content === message)?.id;
@@ -485,9 +522,19 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     validateEvidence(result.draft);
     delete consultation.displayedReviewHash;
     const gap = result.diagnostic.decision.selectedGap;
-    if (result.status === "needs_input" && result.question && (gap !== "none" && GAP_SET.has(gap) || result.diagnostic.decision.selectedBy === "assessment_status")) {
+    if (result.dialogue?.mode === "pause") {
       result.consultation = consultation;
-      result.confirmationGate = { allowed: false, reason: "needs_input", message: result.question };
+      result.status = "needs_input";
+      result.summary = summaryFor(result.draft, result.status);
+      result.confirmed = false;
+      result.question = result.confirmationQuestion = null;
+      result.confirmationGate = { allowed: false, reason: "needs_input", message: "按你的要求先暂停，可以继续讨论。" };
+      return result;
+    }
+    if (result.status === "needs_input" && (result.question || result.dialogue?.answer || result.dialogue?.options)
+      && (gap !== "none" && GAP_SET.has(gap) || result.diagnostic.decision.selectedBy === "assessment_status")) {
+      result.consultation = consultation;
+      result.confirmationGate = { allowed: false, reason: "needs_input", message: result.question ?? "仍有待讨论的事项。" };
       result.confirmed = false;
       result.confirmationQuestion = null;
       return result;
@@ -532,7 +579,7 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     }
     return result;
   };
-  if (awaitingConfirmation && isRejection(message)) {
+  if (awaitingConfirmation && !offer && isRejection(message)) {
     if (lastQuestion === LEGACY_CONFIRMATION_QUESTION && shortReply(message) === "没有") {
       return finish(confirmationOnly(previousDraft, false, CONFIRMATION_CLARIFICATION_QUESTION,
         "confirmation_unclear_or_rejected"));
@@ -546,10 +593,10 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     return finish(result);
   }
   if (awaitingConfirmation && decideNext(previousDraft).status === "ready") {
-    if (isRequirementApproval(message, change)) {
+    if (isRequirementApproval(message, change) && !offer) {
       return finish(confirmationOnly(previousDraft, true, null, "explicit_approval"));
     }
-    if (isRequirementConfirmationReply(message)) {
+    if (isRequirementConfirmationReply(message) && (!offer || isRequirementApproval(message, change))) {
       const result = confirmationOnly(previousDraft, false, null, "approval_required");
       result.status = "ready"; result.summary = summaryFor(previousDraft, "ready");
       result.confirmationQuestion = confirmationQuestion;
@@ -584,12 +631,27 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     return finish(result);
   }
   const modelStartedAt = Date.now();
-  const modelResult = await generateDraft!({ message, previousDraft, lastQuestion, userMessages, signal,
-    ...(enforceConsultation ? { evidenceMessages: consultation?.evidenceMessages, consultation, platform, taskSpecVersion: 1 } : {}) });
-  signal?.throwIfAborted();
+  let modelResult: GeneratedDraft, dialogue: DialogueTurn | null = null, draft: RequirementDraft;
+  try {
+    modelResult = await generateDraft!({ message, previousDraft, lastQuestion, userMessages, signal,
+      ...(request.dialogue ? { dialogue: request.dialogue } : {}),
+      ...(enforceConsultation ? { evidenceMessages: consultation?.evidenceMessages, consultation, platform, taskSpecVersion: 1 } : {}) });
+    signal?.throwIfAborted();
+    dialogue = readDialogueTurn(modelResult?.dialogue);
+    if (modelResult?.dialogue !== undefined && !dialogue)
+      throw new ProviderError("本轮对话内容无效，原草稿已保留。", { stage: "llm", reason: "invalid_dialogue" });
+    if (dialogue?.mode === "discuss") return discuss(dialogue, modelStartedAt);
+    draft = requireModelDraft(modelResult?.draft);
+    validateEvidence(draft, true, modelResult.incremental === true);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!(error instanceof ProviderError) || !["invalid_draft", "invalid_task_spec", "invalid_evidence"].includes(error.diagnostic.reason)) throw error;
+    const explanation = dialogue ?? readDialogueTurn(error.dialogue);
+    if (!explanation?.answer) throw error;
+    return discuss({ mode: "discuss", answer: explanation.answer + "\n\n这次修改没有通过核对，未生效。原草稿已保留，你可以直接说要改哪一项。" },
+      modelStartedAt, error.diagnostic.reason);
+  }
   const modelMs = Date.now() - modelStartedAt;
-  const draft = requireModelDraft(modelResult?.draft);
-  validateEvidence(draft, true, modelResult.incremental === true);
   if (selection) constrainMethodSelection(selection, draft, previousDraft);
   const changes = currentAnswers(modelResult.changes, draft, userId);
   withdrawNamedMethods(draft, consultation?.answers, changes, message, userId);
@@ -607,7 +669,7 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   const duplicate = answeredPoint !== "none" && modelResult.proposedGap === answeredPoint
     && lastQuestion && proposedQuestion === lastQuestion && !alternative
     && explicitAnswer(message, lastQuestion, pointValue(draft, answeredPoint), answeredPoint === "deliverable" ? suggestedDelivery : undefined);
-  const checks = answerChecks({ draft, previous: previousDraft, message, lastQuestion,
+  const checks = answerChecks({ draft, previous: previousDraft, message, lastQuestion, offerId: offer?.messageId,
     answeredPoint, alternative, evidence: consultation?.evidenceMessages ?? [], suggestedDelivery, methods, changes, userId });
   const check = !skipOptionalBoundary && !isAssessmentContinuation(message)
     ? checks.find(item => !item.direct && item.answeredPoint !== "external_boundary" && item.item?.critical !== false) : undefined;
@@ -678,7 +740,9 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   const proposedTopic = proposedGap === "source"
     ? inputQuestionTopic(proposedQuestion, pointValue(draft, "source")) ?? (modelResult.proposedTopic || (!proposedQuestion ? "method" : undefined))
     : modelResult.proposedTopic;
-  const settled = reconcileAnswers(draft, previousDraft, consultation, changes, { proposedGap, proposedTopic, answeredPoint }, protectedGaps);
+  const settled = reconcileAnswers(draft, previousDraft, consultation, changes, {
+    proposedGap, proposedTopic, answeredPoint, proposedItemId: modelResult.proposedItemId,
+  }, protectedGaps);
   const suggestion = settled || duplicate ? {} : modelResult;
   assertRequirementDraftSize(draft);
   const guarded = decideNext(draft, suggestion, null, { skipOptionalBoundary });
@@ -691,13 +755,24 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   const draftChanged = JSON.stringify(draft) !== JSON.stringify(previousDraft);
   const needsConfirmationClarification = decision.status === "ready" && awaitingConfirmation && !draftChanged;
   const status = needsConfirmationClarification ? "needs_input" : decision.status;
-  const question = needsConfirmationClarification ? CONFIRMATION_OPTIONS_QUESTION
+  const requiredQuestion = ["conflict", "external_boundary"].includes(decision.selectedGap) || decision.selectedBy === "reask";
+  if (dialogue?.options) {
+    if (requiredQuestion || settled || duplicate || dialogue.mode === "update" && (status === "ready" || needsConfirmationClarification))
+      delete dialogue.options;
+    else if (consultation && draft.taskSpec && typeof modelResult.proposedItemId === "string" && modelResult.proposedItemId)
+      dialogue.itemId = modelResult.proposedItemId;
+  }
+  // A missing decision can remain open without attaching the generic fallback to an answer.
+  const deferQuestion = (dialogue?.answer || dialogue?.options) && !requiredQuestion && !needsConfirmationClarification
+    && (decision.questionSource === "fallback" || decision.question === controlQuestion);
+  const question = deferQuestion ? null : needsConfirmationClarification ? CONFIRMATION_OPTIONS_QUESTION
     : methods.length && decision.question === SOURCE_QUESTION && !pointValue(draft, "source")
       ? "你会通过这些方式提供什么内容的资料？"
       : decision.selectedGap === "source" && decision.questionSource === "fallback" && decision.question
         ? sourceQuestion(draft, consultation, decision.question, lastQuestion) : decision.question;
   return finish({
     draft,
+    ...(dialogue ? { dialogue } : {}),
     status,
     question,
     summary: summaryFor(draft, status),
@@ -715,7 +790,7 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
       review,
       decision: { gaps: decision.gaps, ruleGaps: decision.ruleGaps,
         jevAddedGaps: decision.jevAddedGaps, selectedGap: decision.selectedGap,
-        selectedBy: decision.selectedBy, questionSource: decision.questionSource,
+        selectedBy: decision.selectedBy, questionSource: deferQuestion ? "none" : decision.questionSource,
         skipOptionalBoundary, needsConfirmationClarification },
     },
   });

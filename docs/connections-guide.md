@@ -118,7 +118,9 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 主聊展示需求后，澄清和确认请求都带上当前 `context.agentId` 和 `context.version`，对应字段为 `expectedRequirementAgentId` 和 `expectedRequirementVersion`。当前助手或版本不匹配、待确认时缺少整组版本信息，后台提交接口会在受理前返回 HTTP 409 和 `conversation_conflict`。若只提供一个字段或值无效，请先修正请求。重新读取原对话，展示最新差异，等用户核对后再发送新请求。若另一对话已保存不同的正式需求或返需选择，主聊会展示冲突并暂停制作。
 
-独立会话 `POST /api/requirements/turn` 沿用服务端的 `requirementSessionId` 与 `requirementVersion`。返回 `systemReviewPending=true` 表示系统仍需核实。流式回复直接传递经检查的摘要和问题。
+独立会话 `POST /api/requirements/turn` 沿用服务端的 `requirementSessionId` 与 `requirementVersion`。普通响应的 `reply`、NDJSON 的 `text-delta` 拼接结果和 `done.result.reply` 展示同一份答复。保留 `draft`、`summary`、`question`、`confirmationQuestion` 和 `status` 等字段，旧记录缺少 `reply` 时仍可按原方式展示。`systemReviewPending=true` 表示系统仍需核实。纯答疑可以只有解释，`question=null` 不表示已确认。每轮成功后沿用最新会话版本，重试同一请求复用原 `requestId`。
+
+主聊的 `context.discussing=true` 表示当前可继续讨论，面板暂时隐藏此前的追问。两个入口可用 `displayFields.task` 和 `displayFields.deliverable` 展示已核实的具体内容。确认、保存和版本校验仍使用原 `draft`。近期对话、候选选项和证据由服务端维护，客户端无需回填。
 
 主聊后台确认时先保存，再提交制作。若上下文 `buildSubmission.submitted=false`，用对应的 `operationId` 读取原操作回执。核对所属助手、操作编号和代次后再显示已提交。确认需求、提交制作、验收通过是三个不同结果。[需求与交接规则](node-flow-and-fields.md#二节点-1需求澄清与确认srcrequirements)
 

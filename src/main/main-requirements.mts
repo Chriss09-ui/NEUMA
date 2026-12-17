@@ -1,4 +1,5 @@
 import { checkedConsultation } from "../requirements/consultation-storage.mjs";
+import { dialogueReply, displayFields, rememberDialogue } from "../requirements/dialogue.mjs";
 import type { MainRequirement, MainRecord, MainSavedRequirement } from "../contracts/main.mjs";
 import type { Providers } from "../requirements/requirement-provider-port.mjs";
 import type { Consultation, RequirementHandoff } from "../contracts/requirements.mjs";
@@ -10,7 +11,7 @@ export interface MainRequirementAgents {
   saveRequirements?(agentId: string, input: unknown, options?: { confirmation?: unknown; requestId?: unknown; consultation?: unknown; expectedDraft?: unknown; expectedRequirementHash?: string | null }): Promise<{ requirement?: MainSavedRequirement | null; [key: string]: unknown }>;
 }
 type TurnOptions = NonNullable<Parameters<typeof processTurn>[2]>;
-type AdvanceOptions = Pick<TurnOptions, "signal" | "onProgress" | "requestId" | "platform" | "research"> & { agents?: MainRequirementAgents; evidenceMessages?: Parameters<typeof processTurn>[0]["evidenceMessages"] };
+type AdvanceOptions = Pick<TurnOptions, "signal" | "onProgress" | "requestId" | "platform" | "research"> & { agents?: MainRequirementAgents; replyId?: string | undefined; evidenceMessages?: Parameters<typeof processTurn>[0]["evidenceMessages"] };
 import { createHash } from "node:crypto";
 import { CHANGE_CONFIRMATION_QUESTION, CONFIRMATION_QUESTION, InputError, ProviderError, decideNext, emptyDraft, isRequirementApproval, isRequirementConfirmationReply, normalizeDraft, processTurn, systemReviewPending } from "../requirements/core.mjs";
 import { requirementChanges, requirementReview, requirementReviewHash } from "./main-requirement-changes.mjs";
@@ -45,7 +46,10 @@ export function requirementContext(requirement: MainRequirement | null | undefin
   const pending = gate && !gate.allowed && gate.message === question && systemReviewPending(gate)
     || handoff && !handoff.resolved && !requirement.consultation?.assessments.length
       && !handoff.issues.some(issue => issue.owner === "user" && issue.blocking);
+  const fields = displayFields(draft);
   return { type: "requirements", agentId, mode, draft: structuredClone(draft), name: savedRequirement?.name ?? draft.name?.value ?? "",
+    ...(Object.keys(fields).length ? { displayFields: fields } : {}),
+    ...(requirement.dialogue?.discussing && status === "needs_input" && !pending ? { discussing: true } : {}),
     status, confirmed, summary: changes ? changeSummary : summary, question, version, needsBuild: status === "needs_build",
     ...(pending ? { systemReviewPending: true } : {}),
     lastQuestion: confirmChange === undefined ? lastQuestion : confirmChange,
@@ -81,13 +85,15 @@ export async function prepareRequirement({ record, conversationId, mutationId, a
     if (restored.status === "ready") {
       const decision = decideNext(restored.draft), gate = consultationGate(restored.draft, restored.consultation);
       if (decision.question || !gate.allowed) {
+        delete restored.dialogue;
         restored.status = "needs_input"; restored.confirmationQuestion = null;
         restored.question = restored.lastQuestion = decision.question ?? gate.message!;
       }
     }
     const handoff = await agents.getRequirementHandoff?.(restored.agentId);
-    return handoff && restored.consultation.handoff?.id !== handoff.id
-      ? claimRequirementHandoff(restored, handoff) : restored;
+    if (!handoff || restored.consultation.handoff?.id === handoff.id) return restored;
+    delete restored.dialogue;
+    return claimRequirementHandoff(restored, handoff);
   }
   const targetId = agentId ?? (refresh ? existing.agentId : undefined);
   let draft = emptyDraft(), savedRequirement: MainSavedRequirement | undefined;
@@ -118,13 +124,13 @@ export async function prepareRequirement({ record, conversationId, mutationId, a
   return handoff ? claimRequirementHandoff(requirement, handoff) : requirement;
 }
 
-export async function advanceRequirement(requirement: MainRequirement, message: string, providers: Providers, { signal, onProgress, agents, requestId, evidenceMessages, platform, research }: AdvanceOptions = {}) {
+export async function advanceRequirement(requirement: MainRequirement, message: string, providers: Providers, { signal, onProgress, agents, requestId, replyId, evidenceMessages, platform, research }: AdvanceOptions = {}) {
   signal?.throwIfAborted();
   if (isMainConfirmation(message) && requirement.status !== "ready")
     throw Object.assign(new InputError("草稿已保存，仍有待澄清或核实的事项，本次确认未生效。"), { reason: "requirement_not_ready" });
   const change = requirement.mode === "edit";
   let { lastQuestion, consultation } = requirement;
-  if (change && requirement.status === "ready" && isRequirementConfirmationReply(message)) {
+  if (change && requirement.status === "ready" && isRequirementConfirmationReply(message) && !requirement.dialogue?.offer && !/[?？]/u.test(message)) {
     const context = requirementContext(requirement)!;
     if (context.changes?.length === 0) {
       platform ??= await providers.getPlatform?.({ draft: requirement.draft, message }) ?? {};
@@ -138,11 +144,20 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
     }
   }
   const userMessages = recentMessages([...(requirement.userMessages ?? []), message]);
-  const result = await processTurn({ message, change, draft: requirement.draft, lastQuestion, userMessages,
+  const result = await processTurn({ message, change, draft: requirement.draft, lastQuestion, userMessages, dialogue: requirement.dialogue,
     consultation, evidenceMessages }, providers, { signal, onProgress, enforceConsultation: true,
     requestId: requestId ?? `req_${requirement.agentId}_${requirement.version}`, platform, research,
     verificationContext: { agentId: requirement.agentId } });
   signal?.throwIfAborted();
+  const assistantId = replyId ?? `reply_${requirement.agentId}_${requirement.version}`;
+  if (result.dialogue?.mode === "discuss") {
+    const reply = dialogueReply(result.dialogue, result.status, "", null, []);
+    const next = { ...requirement, version: requirement.version + 1, updatedAt: new Date().toISOString(),
+      summary: !change && requirement.status === "needs_input" ? result.summary : requirement.summary,
+      dialogue: rememberDialogue(requirement.dialogue, result.dialogue, message, reply, assistantId, false) };
+    return { requirement: next, context: requirementContext(next)!, reply, dialogueMode: result.dialogue.mode,
+      action: undefined, source: undefined };
+  }
   const next: MainRequirement = { ...structuredClone(requirement), draft: result.draft, status: result.confirmed ? "needs_build" : result.status,
     confirmed: result.confirmed, lastQuestion: result.question ?? result.confirmationQuestion ?? "", question: result.question,
     confirmationQuestion: result.confirmationQuestion, summary: result.summary, userMessages, consultation: result.consultation, version: requirement.version + 1,
@@ -174,11 +189,17 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
     try { signal?.throwIfAborted(); }
     catch (error) { if (error && typeof error === "object") Object.assign(error, { mainRequirementSource: source }); throw error; }
   }
+  delete next.dialogue;
   const context = requirementContext(next)!;
   next.summary = context.summary; next.lastQuestion = context.lastQuestion; next.confirmationQuestion = context.confirmationQuestion;
   const reply = next.confirmed
     ? "需求已确认并保存。请在智能体工作区核对制作进度。"
+    : result.dialogue ? dialogueReply(result.dialogue, next.status, next.summary, next.question ?? next.confirmationQuestion,
+      requirementChanges(requirement.draft, next.draft), versionNotice)
     : ["system_retry", "assessment_status"].includes(result.diagnostic.decision.selectedBy) && next.question ? next.question
     : [versionNotice, next.summary, next.question ?? next.confirmationQuestion].filter(Boolean).join("\n\n");
-  return { requirement: next, context, reply, action, source };
+  const dialogue = rememberDialogue(requirement.dialogue, result.dialogue, message, reply, assistantId,
+    Boolean(next.question || next.confirmationQuestion));
+  if (dialogue) next.dialogue = dialogue;
+  return { requirement: next, context: next.dialogue ? requirementContext(next)! : context, reply, action, source, dialogueMode: result.dialogue?.mode };
 }

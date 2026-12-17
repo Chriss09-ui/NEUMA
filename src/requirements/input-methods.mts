@@ -20,10 +20,13 @@ export function inputMethodFor(option: string, material: string) {
 
 export function listedMethods(question: string, material: string) {
   if (/不|除外|仅|禁止|如果|[?？].|发送给|分享|删除|授权/u.test(question)) return [];
-  const options = question.replace(/[?？]$/u, "").split(/、|，?(?:还是|或者)/u);
+  const lines = question.split("\n");
+  const numbered = lines.length > 1 && lines.every((line, index) => line.startsWith(`${index + 1}）`));
+  const options = numbered ? lines.map(line => line.slice(line.indexOf("）") + 1))
+    : question.replace(/[?？]$/u, "").split(/、|，?(?:还是|或者)/u);
   const listed: (InputMethod & { quote: string })[] = [];
   for (const [index, option] of options.entries()) {
-    const start = index === 0 ? option.search(/粘贴|上传|发链接|提供链接|指定位置读取/u) : 0;
+    const start = !numbered && index === 0 ? option.search(/粘贴|上传|发链接|提供链接|指定位置读取/u) : 0;
     if (start < 0) return [];
     const quote = option.slice(start).trim();
     const method = inputMethodFor(quote, material);

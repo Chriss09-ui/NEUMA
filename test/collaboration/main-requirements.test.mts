@@ -17,6 +17,79 @@ const agents = { getRequirements: async () => ({ requirements: [{ id: "existing"
   getRequirementConsultation: async () => existing.consultation,
   saveRequirements: async (id: string, input: unknown) => ({ requirement: { id, ...objectFields(input), name: fixtureText(objectFields(input).name), draft: objectFields(input).draft, updatedAt: "2026-10-11T00:00:00Z" } }) };
 
+test("双向沟通可只解释、讨论和比较，原稿和确认凭据不变，不能擅自制作", async () => {
+  const base = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "demo", mode: "new" }, agents);
+  const ready = await advanceRequirement(base, "整理会议记录", providers, { agents });
+  const answer = "这里的清单会逐项列出待办人和截止时间。";
+  const reply = await advanceRequirement(ready.requirement, "清单是什么意思？先别定", {
+    generateDraft: async () => ({ dialogue: { mode: "discuss", answer }, draft: validDraft("替我发送"), confirmed: true }),
+    preflight: async () => assert.fail("讨论不应重跑预评估"),
+  }, { agents });
+  assert.equal(reply.reply, answer);
+  assert.equal(reply.action, undefined);
+  assert.deepEqual(reply.requirement.draft, ready.requirement.draft);
+  assert.deepEqual(reply.requirement.consultation, ready.requirement.consultation);
+  assert.equal(reply.requirement.status, "ready");
+  const unsure = await advanceRequirement(reply.requirement, "确认？", {}, { agents });
+  assert.equal(unsure.action, undefined);
+  assert.match(unsure.reply, /还没有开始制作/);
+  assert.deepEqual(unsure.requirement.consultation, ready.requirement.consultation);
+  const confirmed = await advanceRequirement(unsure.requirement, "确认", {}, { agents });
+  assert.equal(confirmed.action?.type, "build_agent");
+});
+
+test("双向沟通从旧草稿插问时修正面板和会话摘要，保留原任务与待定问题", async () => {
+  const base = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "legacy", mode: "new" }, agents);
+  const task = "把口述公式画成图";
+  base.summary = "具体任务待明确";
+  base.draft.task = { value: base.summary, source: "inferred" };
+  base.draft.taskSpec = { version: 1, items: [{ id: "plot", dimension: "processing", content: task,
+    applicability: "applies", critical: true, source: { kind: "user", evidence: [{ messageId: "spoken", quote: task }] } }] };
+  base.consultation!.evidenceMessages = [{ id: "spoken", role: "user", content: task }];
+  base.question = base.lastQuestion = "想看静态图还是交互图？";
+  const reply = await advanceRequirement(base, "交互是啥意思", {
+    generateDraft: async () => ({ dialogue: { mode: "discuss", answer: "比如你拖动一个点，就能看到切线跟着转动。" } }),
+  });
+  assert.equal(objectFields(reply.context.displayFields).task, task);
+  assert.ok(reply.requirement.summary.includes(task));
+  assert.equal(reply.context.summary, reply.requirement.summary);
+  assert.equal(reply.requirement.lastQuestion, base.lastQuestion);
+  assert.deepEqual(reply.requirement.draft, base.draft);
+});
+
+test("双向沟通解释可以独立保留，依据不成立的修改不能留下或触发预评估", async () => {
+  const base = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "bad_change", mode: "new" }, agents);
+  const answer = "拖动切点时，切线的角度会随着位置改变。";
+  const reply = await advanceRequirement(base, "拖动是什么意思？我只要静态图", {
+    generateDraft: async () => ({ dialogue: { mode: "update", answer },
+      draft: { ...validDraft("自动播放"), taskSpec: { version: 1, items: [{ id: "play", dimension: "delivery",
+        content: "自动播放", applicability: "applies", critical: true,
+        source: { kind: "user", evidence: [{ messageId: "absent", quote: "自动播放" }] } }] } } }),
+    preflight: async () => assert.fail("无依据的变更不能评估"),
+  }, { agents });
+  assert.ok(reply.reply.startsWith(answer));
+  assert.match(reply.reply, /未生效/);
+  assert.deepEqual(reply.requirement.draft, base.draft);
+  assert.deepEqual(reply.requirement.consultation, base.consultation);
+  assert.equal(reply.action, undefined);
+});
+
+test("双向沟通在迭代时先回答再采纳明确限制，用户要求暂停时不抢先评估", async () => {
+  const base = await prepareRequirement({ record: {}, conversationId: "one", mutationId: "edit", agentId: "existing", mode: "edit" }, agents);
+  const answer = "粘贴正文就能读到内容，不需要上传。", message = "为什么要上传？只允许粘贴，先别继续";
+  const mixed = await advanceRequirement(base, message, {
+    generateDraft: async ({previousDraft}) => ({ draft: { ...previousDraft, inputSource: { value: "只允许粘贴", source: "user" } },
+      dialogue: { mode: "pause", answer }, answeredPoint: "source", proposedGap: "none" }),
+    preflight: async () => assert.fail("暂停时不跑预评估"),
+  }, { agents });
+  assert.ok(mixed.reply.startsWith(answer));
+  assert.match(mixed.reply, /只允许粘贴/);
+  assert.equal(mixed.requirement.draft.inputSource.value, "只允许粘贴");
+  assert.equal(mixed.requirement.status, "needs_input");
+  assert.equal(mixed.requirement.confirmationQuestion, null);
+  assert.equal(mixed.action, undefined);
+});
+
 test("草稿身份按对话和幂等请求生成，明确新建不会覆盖先前 Agent", async () => {
   const input = { record: {}, conversationId: "one", mutationId: "activation", mode: "new" };
   const one = await prepareRequirement(input, agents), same = await prepareRequirement(input, agents);
