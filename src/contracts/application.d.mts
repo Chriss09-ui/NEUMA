@@ -23,7 +23,9 @@ export type BrowserCheck = BrowserAssertion
   | { kind: "action"; actionId: string; input: JsonValue };
 export type AssistantCheck = { prompt: string; expectAction?: never; expectPageChecks?: never }
   | { prompt: string; expectAction: string; expectPageChecks: BrowserAssertion[] };
-export interface ApplicationPage { entrypoint: string; resources: { path: string; sha256: string }[]; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck }
+/** Only a planning input. The host replaces it with the sealed output manifest before delivery. */
+export interface PageBuild { module: string; lockRef: string; packages: { name: string; version: string }[] }
+export interface ApplicationPage { entrypoint: string; resources: { path: string; sha256: string }[]; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck; build?: PageBuild }
 /** Service payload is checked by its M5 runtime validator. */
 export interface ApplicationManifestBase extends UnknownRecord { entrypoint: string; page: ApplicationPage | null; actions: ApplicationAction[]; stateVersion: number; evidenceIds: string[] }
 export type ApplicationManifest = ApplicationManifestBase & ({ protocolVersion: 2; runtime: "node-action"; service?: never } | { protocolVersion: 3; runtime: "managed-service"; service: ServiceManifest });

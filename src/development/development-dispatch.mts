@@ -23,7 +23,7 @@ export type DevelopmentWorkCheckpoint = { version: 1; bindingHash: string; dispa
 export interface DevelopmentPart<T, Budget = undefined> { id: string; role: DevelopmentRole; instruction: string; schema: ToolSchema;
   payload: UnknownRecord; tools?: RegisteredTool[]; allowBlocker?: boolean; validate(value: unknown, budget?: Budget): T;
   liveInstruction?: string; page?: boolean;
-  delivery?: UnknownRecord; diagnose?(value: unknown, error: unknown): SubmissionIssue[] }
+  delivery?: UnknownRecord; checkSubmission?(result: T): Promise<void>; diagnose?(value: unknown, error: unknown): SubmissionIssue[] }
 
 export function readDevelopmentWorkCheckpoint(value: unknown, sessions?: Record<string, DevelopmentSessionReference>): DevelopmentWorkCheckpoint {
   const raw = objectFields(value);
@@ -236,6 +236,7 @@ export async function runDevelopmentParts<T, Budget = undefined>(controller: Dev
         ...(part.diagnose ? { diagnose: part.diagnose } : {}),
         validate: async value => {
           const checked = part.validate(value);
+          await part.checkSubmission?.(checked);
           await worker.submit({ baseHash: worker.baseHash, issueIds: worker.group.issueIds, summary: `已提交${part.id}，仍需程序合并检查`,
             updates: [{ path: `/parts/${part.id}`, value: checked }] });
           return checked;

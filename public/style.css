@@ -1566,6 +1566,10 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .development-actions { position: sticky; bottom: -16px; display: flex; justify-content: flex-end; gap: 8px; padding: 8px 0; background: var(--surface); }
 .development-actions:not(:empty) { margin-top: 12px; }
 .development-actions button { min-height: 36px; }
+.development-library { display: grid; gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.development-library p, .development-library li, .environment-details { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.development-library .development-actions { align-items: center; flex-wrap: wrap; background: inherit; }
+.development-library .development-summary { margin-right: auto; }
 .agent-chat-layout .welcome { gap: 16px; max-width: 560px; }
 .agent-chat-layout .welcome > strong { font-size: 22px; line-height: 1.6; font-weight: 550; }
 .agent-chat-layout .welcome > p { max-width: 440px; font-size: 13px; }

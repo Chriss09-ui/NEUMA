@@ -128,8 +128,8 @@ neuma --data-dir <同一目标目录>
 | `npm test` | 先构建，再执行全量回归。外部浏览器和托管 Python 用例按环境开关运行 |
 | `npm run package:prepare` | 同步 shrinkwrap 并生成编译 stage |
 | `npm run package:pack` | 使用已准备的随包浏览器，构建安装包到 `dist/npm/` |
-| `npm run test:package:smoke` | 解包实际 `.tgz`，复用仓库 `node_modules`，验证包内浏览器打开工作台 |
-| `npm run test:package:install` | 独立安装实际 `.tgz` 的生产依赖，核对发布锁与依赖树均无 Pi 包，用包内模块验证模拟模型的工具往返、Skill 解析及随包浏览器启动 |
+| `npm run test:package:smoke` | 解包实际 `.tgz`，复用仓库 `node_modules`，验证页面构建与包内浏览器打开工作台 |
+| `npm run test:package:install` | 独立安装实际 `.tgz` 的生产依赖，核对发布锁与依赖树均无 Pi 包，用包内模块验证模拟模型的工具往返、Skill 解析、隔离页面构建及随包浏览器启动 |
 | `npm run release:preview:check` | 验证源码、编译产物、版本、发布标签、系统和处理器，Windows 还检查两份原生程序 |
 
 测试按领域放在 `test/` 子目录，由 [scripts/run-tests.mts](../scripts/run-tests.mts) 显式登记并递归发现。新增或移动测试时更新源码的 `TEST_LAYERS`，条目使用相对 `test/` 的编译后路径。运行器为 Node 测试进程开启 `--expose-gc`，让内存释放用例可执行，文件并发为 1。构建失败、源码变化或产物摘要不匹配会阻止运行器使用过期产物。
@@ -155,6 +155,17 @@ node --expose-gc --test --test-concurrency=1 dist/ts-build/package/test/services
 浏览器驱动使用生产依赖 `playwright-core`。安装包默认启动随包浏览器，使用独立会话，报告中的候选来源为 `bundled`。启动失败会拦住激活并给出原因。源码版可运行 `npm run test:browser`，默认先探测 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。每个候选限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。同一进程在相同选择条件下复用成功结果。显式指定 `NEUMA_TEST_BROWSER` 时只尝试该可执行文件。源码版候选全部不可用时，可运行 `npx playwright-core install chromium --only-shell` 安装缓存浏览器。
 
 默认视口为 1440 × 900。报告包含实际路径、来源、探活耗时和逐项跳过原因。桌面夹具遇到宿主或子帧的未捕获异常、控制台错误、请求失败或 HTTP 4xx/5xx 即失败。控制台警告单独记录，截图只写入调用方指定的位置。
+
+<a id="agent-build-environment"></a>
+### 托管页面构建与按需运行环境
+
+2026-12-18 的本地源码新增[按需选库和环境交付](node-flow-and-fields.md#agent-environments)。第 1 节记录的旧版 npm 发行包不含这项更新。工作台安装时只带构建所需的 `esbuild@0.28.2`、`parse5@8.1.1`、`resolve.exports@2.0.3` 和[页面库目录](../src/services/page-libraries.json)等平台依赖。目录只含元数据，业务包在获准的制作阶段按实际选择准备。升级工具链需同步两份锁和[构建配置](../src/applications/page-bundle.mts)。
+
+- 打包目标的 esbuild 原生可执行文件来自平台可选依赖。安装时保留对应目标的可选包，不能复制其他平台的 `node_modules`。从本机运行 `npm run package:pack`、`npm run test:package:smoke`、`npm run test:package:install`，核对只读安装目录、目录元数据、真实 JS 与 CSS 构建以及随包浏览器。独立安装检查在禁用安装脚本的条件下运行。
+- [构建器](../src/applications/page-compiler.mts)在受限的 Node 子进程接收已批准的虚拟文件，清空业务环境变量，调用固定的 esbuild。宿主先从安装目录解析三个工具的真实文件入口，子进程在读取页面输入前完成加载。通过链接复用工具时也不授予整个依赖目录的读取权限。Mac 另加系统沙箱。只允许单个浏览器 ESM 入口和静态可解析的导入，连同本地 CSS、图片和字体生成相对路径。禁用第三方构建插件、安装钩子、远端脚本和动态加载。构建超时或隔离不可用时停止。
+- 源码和生成的页面文件分别按 200 项、单项 2 MiB、总计 10 MiB 计量。环境回执另限 2 MiB。[资源宿主](../src/applications/application-resources.mts)对同一宿主内的并发页面资源共限 96 MiB。交付后只按封存清单提供页面，打开和回滚时不重新打包。
+- 依赖准备只按制作授权访问官方 npm 源、PyPI 元数据及 `files.pythonhosted.org` 的兼容 wheel。Apple 芯片 Mac 的受管 Python 3.13.16 使用[固定发布文件和校验值](../src/services/service-runtime.mts)，从 GitHub 及获准的发布资源域下载。Docker 需要事先具备引擎，基础镜像按官方来源与摘要核对。明确禁止联网时只核验已有本地工件，缺失即报告，工作 Agent 不继承下载权限。
+- [原始包缓存](../src/services/dependency-cache.mts)、平台与运行时对应的依赖目录、[封存交付](../src/development/development-release.mts)分开管理。恢复先核对摘要，不按最新版本替换。保留活动版、历史版、待验候选和研发检查点所引用的文件。首次打开缓存时只清理超过 24 小时且原进程已退出的下载暂存文件。已发布的完整工件不按时长删除。搬迁时按第 4 节处理完整数据目录。
 
 ### 完整桌面用户旅程
 

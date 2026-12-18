@@ -55,6 +55,26 @@ test("同一数组的末尾和整数组授权跨波追加，重放已收补丁�
     run: async () => assert.fail("已提交的组应直接重放") }), result);
 });
 
+test("缺包申请和代码补丁互斥，分组回放保留申请与计数且不修改源码",async()=>{
+  const base={files:{"plot.js":"const x=2;"}}, binding="plot";
+  let checkpoint=createDevelopmentTaskCheckpoint(binding,base,[issue("plot","/files/plot.js")]);
+  const dependencyRequest={target:"browser",module:"plot.js",packages:[{name:"d3-scale"}],reason:"绘图缺少坐标换算"};
+  const patch={baseHash:repairHash(base),issueIds:["plot"],summary:"补充比例尺",dependencyRequest,updates:[]};
+  const group=checkpoint.groups[0]!;
+  assert.throws(()=>validateRepairResult({...patch,updates:[{path:"/files/plot.js",value:""}]},group,base));
+  const plan={cases:[]};
+  assert.throws(()=>validateRepairResult({...patch,baseHash:repairHash(plan)},group,plan));
+  const options={binding,base,save:async (value:typeof checkpoint)=>{checkpoint=readDevelopmentTaskCheckpoint(value);}};
+  const original=await runDevelopmentTaskSchedule({...options,checkpoint,run:async worker=>{
+    await worker.onSession("plot.jsonl");
+    await worker.onCall();
+    await worker.submit(patch);
+  }});
+  assert.deepEqual(original,base);
+  assert.deepEqual(checkpoint.groups[0]!.result?.dependencyRequest,dependencyRequest);
+  assert.deepEqual(await runDevelopmentTaskSchedule({...options,checkpoint,run:async()=>assert.fail("已收到申请")}),base);
+  assert.equal(checkpoint.calls,1);
+});
 test("无限请求调度在结果已提交后明确拒绝续请求，不误报额度也不增加用量", async () => {
   const base = { value: null }, binding = "submitted-result";
   let checkpoint = createDevelopmentTaskCheckpoint(binding, base, [issue("value", "/value")]);

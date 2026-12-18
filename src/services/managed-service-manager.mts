@@ -194,20 +194,21 @@ export class ManagedServiceManager {
     const python = await this.runtimeStore.environment("python").catch((error) => ({ available: false, reason: String(errorField(error, "reason") ?? "python_invalid") }));
     return { managed: { available: this.platform === "darwin" && this.arch === "arm64", platform: this.platform, arch: this.arch, javascript: await this.runtimeStore.environment("javascript"), python }, docker: await this.docker.probe() };
   }
-  async prepareEnvironment({ language = "javascript", host = "managed", signal, onProgress = this.onProgress }: ProgressOptions & { language?: string; host?: string }) {
+  async prepareEnvironment({ language = "javascript", host = "managed", signal, onProgress = this.onProgress, ...policy }: ProgressOptions & { language?: string; host?: string }) {
     if (this.closed) throw new ServiceError("service_manager_closed"); signal = signal ? AbortSignal.any([signal, this.lifecycle.signal]) : this.lifecycle.signal;
     if (host === "docker") return this.docker.probe({ signal });
-    const environment = await this.runtimeStore.prepare(language, { signal, onProgress });
+    const environment = await this.runtimeStore.prepare(language, { signal, onProgress, ...policy });
     return { ...environment, isolation: await this.probe({ language, signal }) };
   }
-  async resolveDependencies({ language, host = "managed", packages, signal }: { language: string; host?: string; packages: unknown; signal?: AbortSignal | undefined }) {
+  async resolveDependencies({ language, host = "managed", packages, signal, ...policy }: ProgressOptions & { language: string; host?: string; packages: unknown }) {
     if (this.closed) throw new ServiceError("service_manager_closed"); signal = signal ? AbortSignal.any([signal, this.lifecycle.signal]) : this.lifecycle.signal;
-    return language === "javascript" ? resolveNodeDependencies(packages, { signal, host, fetchImpl: this.fetchImpl })
-      : language === "python" ? resolvePythonDependencies(packages, { host, signal, runtimeStore: this.runtimeStore, fetchImpl: this.fetchImpl }) : Promise.reject(new ServiceError("unsupported_service_runtime"));
+    const options = { ...policy, signal, host, fetchImpl: this.fetchImpl, artifacts: this.runtimeStore.cache };
+    return language === "javascript" ? resolveNodeDependencies(packages, options)
+      : language === "python" ? resolvePythonDependencies(packages, { ...options, runtimeStore: this.runtimeStore }) : Promise.reject(new ServiceError("unsupported_service_runtime"));
   }
-  async resolveDockerImage({ image, signal }: { image: unknown; signal?: AbortSignal | undefined }) {
+  async resolveDockerImage({ image, signal, ...policy }: ProgressOptions & { image: unknown }) {
     if (this.closed) throw new ServiceError("service_manager_closed");
-    return resolveDockerImage({ image, signal: signal ? AbortSignal.any([signal, this.lifecycle.signal]) : this.lifecycle.signal, fetchImpl: this.fetchImpl });
+    return resolveDockerImage({ image,...policy, signal: signal ? AbortSignal.any([signal, this.lifecycle.signal]) : this.lifecycle.signal, fetchImpl: this.fetchImpl });
   }
   async probe({ language = "javascript", host = "managed", signal }: { language?: string; host?: string; signal?: AbortSignal | undefined } = {}): Promise<IsolationProbe> {
     if (host === "docker") return this.docker.probe({ signal });
@@ -241,7 +242,7 @@ export class ManagedServiceManager {
     const pending = this.prepareDelivery(options); this.preparing.set(key, pending);
     try { return await pending; } finally { this.preparing.delete(key); }
   }
-  async prepareDelivery({ agentId, deliveryVersion, manifest: inputManifest, codeDir, signal, onProgress = this.onProgress }: ServicePrepareOptions): Promise<DeliveryRecord> {
+  async prepareDelivery({ agentId, deliveryVersion, manifest: inputManifest, codeDir, signal, onProgress = this.onProgress, allowNetwork, beforeDownload }: ServicePrepareOptions): Promise<DeliveryRecord> {
     if (this.closed) throw new ServiceError("service_manager_closed");
     signal?.throwIfAborted(); const manifest = validateServiceManifest(inputManifest);
     const key = deliveryKey({ agentId, deliveryVersion }), source = await inspectDevelopmentCode(codeDir), manifestHash = serviceHash(manifest);
@@ -251,15 +252,17 @@ export class ManagedServiceManager {
       if (existing.sourceHash !== source.hash || existing.manifestHash !== manifestHash) throw new ServiceError("service_delivery_version_conflict");
       await this.checkRecord(existing); return clone(existing);
     }
-    const runtime = manifest.host === "managed" ? await this.runtimeStore.prepare(manifest.language, { signal, onProgress }) : null;
+    const policy = { signal, onProgress, allowNetwork, beforeDownload };
+    const runtime = manifest.host === "managed" ? await this.runtimeStore.prepare(manifest.language, policy) : null;
     const isolation = await this.probe({ language: manifest.language, host: manifest.host, signal }); if (!isolation.available) throw new ServiceError(isolation.reason ?? "managed_isolation_failed");
-    const dependencies = await this.runtimeStore.prepareDependencies(manifest, runtime, { signal, onProgress });
+    const dependencies = await this.runtimeStore.prepareDependencies(manifest, runtime, policy);
     const directory = await privateDirectory(join(this.rootDir, "deliveries", key)), target = await privateDirectory(join(directory, "code"));
     try {
       for (const file of source.files) { signal?.throwIfAborted(); const path = join(target, file.path); await mkdir(dirname(path), { recursive: true, mode: 0o700 }); await writeFile(path, source.contents.get(file.path)!, { mode: 0o400, flag: "wx" }); }
       if (manifest.language === "javascript" && manifest.host === "managed" && manifest.dependencies.packages.length) await symlink(join(dependencies.path, "node_modules"), join(directory, "node_modules"), "dir");
       const record: DeliveryRecord = { schemaVersion: 1, agentId, deliveryVersion, directory, codeDir: target, sourceHash: source.hash, manifestHash, manifest, dependencies, createdAt: new Date().toISOString(), isolation };
-      if (manifest.host === "docker") record.docker = await this.docker.build({ directory, codeDir: target, dependencies, manifest, signal, onProgress });
+      if (runtime) record.runtimeKey = this.runtimeStore.runtimeKey(manifest.language);
+      if (manifest.host === "docker") record.docker = await this.docker.build({ directory, codeDir: target, dependencies, manifest, ...policy });
       signal?.throwIfAborted(); await atomicJSON(join(directory, "delivery.json"), record); await this.updateCatalog((current) => { current.deliveries[key] = record; });
       return clone(record);
     } catch (error) { await rm(directory, { recursive: true, force: true }); throw error; }
@@ -268,7 +271,21 @@ export class ManagedServiceManager {
     if (!record || !inside(await realpath(this.rootDir), record.directory) || !inside(record.directory, record.codeDir)
       || !inside(await realpath(this.runtimeStore.rootDir), record.dependencies.path)) throw new ServiceError("invalid_service_record");
     if (serviceHash(validateServiceManifest(record.manifest, { stored: true })) !== record.manifestHash || (await inspectDevelopmentCode(record.codeDir)).hash !== record.sourceHash) throw new ServiceError("service_delivery_changed");
-    if ((await directoryBytes(record.dependencies.path, { hash: true })).hash !== record.dependencies.treeHash) throw new ServiceError("dependencies_changed");
+    if (record.runtimeKey !== undefined && record.runtimeKey !== this.runtimeStore.runtimeKey(record.manifest.language))
+      throw new ServiceError("service_runtime_changed");
+    const installed = await lstat(record.dependencies.path).catch(error=>{
+      if (errorField(error,"code")!=="ENOENT") throw error;
+      return null;
+    });
+    if (!installed) {
+      const policy = { allowNetwork:false, signal:this.lifecycle.signal };
+      const runtime = record.manifest.host === "managed" ? await this.runtimeStore.prepare(record.manifest.language,policy) : null;
+      const restored = await this.runtimeStore.prepareDependencies(record.manifest,runtime,policy);
+      if (restored.path !== record.dependencies.path || restored.hash !== record.dependencies.hash ||
+        restored.treeHash !== record.dependencies.treeHash) throw new ServiceError("dependencies_changed");
+    } else if (!installed.isDirectory() || installed.isSymbolicLink() || await realpath(record.dependencies.path) !== record.dependencies.path ||
+      (await directoryBytes(record.dependencies.path, { hash: true })).hash !== record.dependencies.treeHash)
+      throw new ServiceError("dependencies_changed");
     return record;
   }
   async getRecord(identity: ServiceIdentity) {
@@ -327,9 +344,8 @@ export class ManagedServiceManager {
     const scratchDir = await privateDirectory(join(this.rootDir, "scratch", key, randomUUID()));
     let command, args, dockerName;
     if (record.manifest.host === "managed") {
+      const runtime = await this.runtimeStore.prepare(record.manifest.language, { signal, allowNetwork: false });
       const isolation = await this.probe({ language: record.manifest.language, signal }); if (!isolation.available) throw new ServiceError(isolation.reason ?? "managed_isolation_failed");
-      const runtime = await this.runtimeStore.environment(record.manifest.language);
-      if (!runtime.available) throw new ServiceError(runtime.reason);
       const profile = managedSandboxProfile({ executable: runtime.executable, runtimeRoot: runtime.runtimeRoot, codeDir: record.codeDir, dependencyDir: record.dependencies.path, workerDir: WORKER_DIR, scratchDir });
       const worker = join(WORKER_DIR, record.manifest.language === "javascript" ? "node-service-worker.mjs" : "python-service-worker.py");
       const runtimeArgs = record.manifest.language === "javascript" ? ["--disable-proto=throw", `--max-old-space-size=${Math.max(16, record.manifest.resources.memoryMiB - 64)}`, worker] : ["-I", "-S", "-B", worker];

@@ -7,7 +7,7 @@ import { cyclicComponents, orderCyclicOwners } from "./repair-dependencies.mjs";
 
 export interface RepairIssue { id: string; description: string; remedy: string; paths: string[]; owner: string; afterOwners?: string[] }
 export interface RepairUpdate { path: string; value: unknown }
-export interface RepairResult { baseHash: string; issueIds: string[]; summary: string; updates: RepairUpdate[] }
+export interface RepairResult { baseHash: string; issueIds: string[]; summary: string; updates: RepairUpdate[]; dependencyRequest?:unknown }
 interface RepairHistory { wave: number; calls: number; sessionFile: string | null; inputHash: string | null;
   result: RepairResult | null; reason: string; submissionReplay?: ReviewSubmissionReplay }
 export interface ReviewSubmissionReplay { version: 1; sourceCheckpointHash: string; sessionHash: string; bindingHash: string;
@@ -70,7 +70,11 @@ export function applyRepairUpdates(base: unknown, updates: RepairUpdate[]): unkn
 
 export function validateRepairResult(input: unknown, group: Pick<RepairGroup, "paths" | "issueIds">, base: unknown): RepairResult {
   const value = objectFields(input);
-  if (Object.keys(value).sort().join() !== "baseHash,issueIds,summary,updates" || value.baseHash !== repairHash(base)
+  const request = Object.hasOwn(value,"dependencyRequest");
+  if (request && (Object.keys(objectFields(base)).join()!=="files" || !Object.keys(objectFields(value.dependencyRequest)).length
+    || !Array.isArray(value.updates) || value.updates.length))
+    fail("只有代码修复组能独立提出依赖申请，不能同时提交补丁。");
+  if (Object.keys(value).sort().join() !== (request ? "baseHash,dependencyRequest,issueIds,summary,updates" : "baseHash,issueIds,summary,updates") || value.baseHash !== repairHash(base)
     || !Array.isArray(value.issueIds) || repairHash([...value.issueIds].sort()) !== repairHash([...group.issueIds].sort())
     || typeof value.summary !== "string" || !value.summary.trim() || value.summary.length > 4000
     || !Array.isArray(value.updates) || value.updates.length > 24) fail("请提交本组全部问题编号、当前基底摘要和最多24处局部修复。");

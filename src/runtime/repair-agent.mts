@@ -33,6 +33,7 @@ ${target === "plan" ? "计划修复保留原义务和固定运行配置。" : "�
 export async function runRepairAgent(options: { worker: RepairWorker<number | null>; context: Record<string, unknown>; binding: unknown;
   config: ModelConfig; cwd: string; dataDir: string; sessionDirectory: string; sessionFactory: SessionFactory;
   maxOutputTokens: number; signal?: AbortSignal | undefined; tools?: NeumaTool[]; taskInstructions?: string; developmentTarget?: "plan" | "code"; checkSource?: () => Promise<void>;
+  dependencyRequestSchema?: ToolSchema;
   prepareMaterials?: (sources: UnknownRecord) => Promise<{ tool: NeumaTool; project: (input: UnknownRecord) => UnknownRecord | Promise<UnknownRecord>;
     transformContext?: (messages: ContextEvent["messages"]) => Promise<ContextEvent["messages"]>; resolvePointer?: ModelContextPointerResolver }> }): Promise<void> {
   const { worker, signal } = options;
@@ -78,7 +79,8 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
   };
   const readable = () => { active(); if (worker.callLimit !== null && calls >= worker.callLimit) throw new InputError("最后一次请求仅用于正式提交，不能继续读取材料。"); };
   const submit = modelSubmissionTool({ name: "submit_repair_patch", label: "提交本组修复", description: "提交本组全部问题的局部补丁，仍须合并和独立验收。",
-    executionMode: "sequential", parameters: singleUpdateSchema({ ...schema, properties: { ...schema.properties, baseHash: { type: "string", const: worker.baseHash },
+    executionMode: "sequential", parameters: singleUpdateSchema({ ...schema, properties: { ...schema.properties,
+      ...(options.dependencyRequestSchema ? {dependencyRequest:options.dependencyRequestSchema} : {}),baseHash: { type: "string", const: worker.baseHash },
       issueIds: { ...schema.properties!.issueIds, items: { type: "string", enum: worker.group.issueIds } } } }), execute: async (_id, value) => {
       active();
       await options.checkSource?.();
@@ -119,7 +121,7 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
   const existingPaths = worker.group.paths.filter(path => !path.endsWith("/-"));
   for (const path of existingPaths) include(baseFields, path, modelContextValue(sources, "base", path));
   preparedContext.baseFields = baseFields;
-  for (const section of ["requirements", "candidateSchema", "task", ...(options.developmentTarget ? ["pageAcceptance", "executionConfig", "roleAccess"] : []), "runtimeCapabilities", "acceptanceAdapterGuide", "rejectedRepair",
+  for (const section of ["requirements", "candidateSchema", "task", ...(options.developmentTarget ? ["pageAcceptance", "pageImports", "executionConfig", "roleAccess"] : []), "runtimeCapabilities", "acceptanceAdapterGuide", "rejectedRepair",
     ...(worker.callLimit === null ? ["unresolvedIssues", "feedback"] : [])])
     include(preparedContext, section, sources[section]);
   const ready = existingPaths.every(path => Object.hasOwn(baseFields, path))

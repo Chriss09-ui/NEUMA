@@ -1,12 +1,12 @@
 interface DevelopmentElement<E> {className:string;textContent:string|null;setAttribute(key:string,value:string):unknown;append(...nodes:E[]):unknown;addEventListener(name:"click",listener:()=>unknown):unknown;type?:string;disabled?:boolean;open?:boolean}
 interface DevelopmentDocument<E> {createElement(tag:string):E}
 import type { agentDevelopmentState } from "./agent-runtime.js";
-import type { FileView } from "./ui-types.js";
+import type { FileView, DevelopmentView } from "./ui-types.js";
 import { developmentPhases } from "./agent-runtime.js";
 
 export const agentIconChoices = [["📚", "书籍"], ["✍️", "写作"], ["🔎", "研究"], ["💼", "工作"], ["🧩", "工具"], ["💡", "灵感"]] as const;
 
-export function createDevelopmentView<E extends DevelopmentElement<E>=HTMLElement>(state: ReturnType<typeof agentDevelopmentState>, { phase, label, busy = false, stopping = false, tasksOpen, onStart, onStop, showActions = true }: { phase?: string | undefined; label?: string | undefined; busy?: boolean | undefined; stopping?: boolean | undefined; tasksOpen?: boolean | undefined; onStart?: (() => unknown) | undefined; onStop?: (() => unknown) | undefined; showActions?: boolean | undefined } = {}, documentRef:DevelopmentDocument<E> = document as DevelopmentDocument<E>) {
+export function createDevelopmentView<E extends DevelopmentElement<E>=HTMLElement>(state: ReturnType<typeof agentDevelopmentState>, { phase, label, busy = false, stopping = false, tasksOpen, onStart, onStop, onLibraryDecision, showActions = true }: { phase?: string | undefined; label?: string | undefined; busy?: boolean | undefined; stopping?: boolean | undefined; tasksOpen?: boolean | undefined; onStart?: (() => unknown) | undefined; onStop?: (() => unknown) | undefined; onLibraryDecision?: (approved:boolean)=>Promise<void>; showActions?: boolean | undefined } = {}, documentRef:DevelopmentDocument<E> = document as DevelopmentDocument<E>) {
   const make = (tag:keyof HTMLElementTagNameMap, className: string, text = "") => {
     const element = documentRef.createElement(tag); element.className = className; element.textContent = text; return element;
   };
@@ -44,6 +44,35 @@ export function createDevelopmentView<E extends DevelopmentElement<E>=HTMLElemen
     }
     details.append(list); root.append(details);
   }
+  const proposal = record?.pageProposal;
+  if (proposal) {
+    const prompt = make("section","development-library");
+    prompt.setAttribute("aria-label","新页面组件确认");
+    prompt.append(make("strong","",`允许本次使用 ${proposal.name} ${proposal.version} 吗？`),
+      make("p","",proposal.purpose),
+      make("p","","此组件来自 npm，已在隔离页面通过导入检查。它会与页面代码共享已授权的动作和页面数据。允许范围仅限本次研发和下列版本。"));
+    const details = make("details","development-tasks");
+    details.append(make("summary","",`查看 ${proposal.packages.length} 个包的来源和许可 · 试打包 ${sizeText(proposal.bytes)}`));
+    const list = make("ul","development-task-list");
+    for (const pkg of proposal.packages) list.append(make("li","",`${pkg.name} ${pkg.version} · ${pkg.license}\n${pkg.source}`));
+    details.append(list); prompt.append(details);
+    const controls = make("div","development-actions"), status = make("span","development-summary");
+    status.setAttribute("role","status");
+    const allow = make("button","primary","仅本次允许"), reject = make("button","secondary","不用这个版本");
+    for (const button of [reject,allow]) {
+      button.type="button"; button.disabled=busy || !onLibraryDecision;
+      button.addEventListener("click",async () => {
+        if (button.disabled || !onLibraryDecision) return;
+        reject.disabled=allow.disabled=true; status.textContent="正在保存…";
+        try { await onLibraryDecision(button === allow); status.textContent="已保存"; }
+        catch (error) {
+          reject.disabled=allow.disabled=false;
+          status.textContent=error instanceof Error ? error.message : "未能保存，请重试。";
+        }
+      });
+    }
+    controls.append(status,reject,allow); prompt.append(controls); root.append(prompt);
+  }
   const actions = make("div", "development-actions");
   let start = null, stop = null;
   if (showActions && (busy || state.active)) {
@@ -53,8 +82,19 @@ export function createDevelopmentView<E extends DevelopmentElement<E>=HTMLElemen
     start = make("button", "primary", state.actionLabel); start.type = "button";
     start.addEventListener("click", onStart!); actions.append(start);
   }
-  root.append(actions);
+  if (start || stop) root.append(actions);
   return { root, start, stop, taskDetails };
+}
+
+function sizeText(bytes:number) {
+  return bytes < 1024 ? bytes+" B" : bytes < 1024*1024 ? (bytes/1024).toFixed(1)+" KiB" : (bytes/1024/1024).toFixed(1)+" MiB";
+}
+
+export function describeEnvironment(env:NonNullable<DevelopmentView["environment"]>) {
+  return [env.runtime ?? (env.compiler ? "" : "受管服务"),
+    env.compiler ? `esbuild ${env.compiler} · ${env.assets} 项本地资源 · ${sizeText(env.bytes)}` : "",
+    ...env.packages.map(pkg => [pkg.target==="browser" ? "页面" : "后台",pkg.name+" "+pkg.version,pkg.purpose,
+      pkg.source,pkg.license,pkg.bytes ? sizeText(pkg.bytes) : "",pkg.cached===undefined ? "" : pkg.cached ? "复用缓存" : "本次下载"].filter(Boolean).join(" · "))].filter(Boolean).join("\n");
 }
 
 export function fileDescription(file: FileView) {

@@ -15,7 +15,7 @@ import { addUserMessage, createReplyView, recoverInput, renderUserMessage } from
 import { formatQuotedMessage, normalizeChatQuotes, type ChatQuote } from "./chat-quotes.js";
 import { chatQuoteGroup, installChatSelection } from "./chat-quote-view.js";
 import { agentBuildState, agentDevelopmentState, agentHistory, agentSourceKey, createAgentRuntime, developmentPhases } from "./agent-runtime.js";
-import { createDevelopmentView } from "./agent-details-view.js";
+import { createDevelopmentView, describeEnvironment } from "./agent-details-view.js";
 import type { AgentMakingView } from "./agent-build-view.js";
 import { agentMakingState, createAgentMakingView, rememberArchitectureThought } from "./agent-build-view.js";
 import { avatarColors, installAvatarMotion, renderAgentAvatar, resolveAgentAvatar, setAgentAvatarActivity } from "./agent-avatar.js";
@@ -597,6 +597,18 @@ function renderDevelopment(agent: AgentRequirement, development = agentDevelopme
     ? document.activeElement === developmentView.start ? "start" : document.activeElement === developmentView.stop ? "stop" : null : null;
   const tasksOpen = developmentView?.agentId === agent.id ? developmentView.taskDetails?.open : undefined;
   developmentView = { ...createDevelopmentView(development, { phase: operation?.phase, label: operation?.label, tasksOpen,
+    onLibraryDecision: async approved => {
+      const record = development.record;
+      if (!record?.pageProposal) return;
+      const result = await api.decidePageLibrary(agent.id,{runId:record.id,digest:record.pageProposal.digest,approved});
+      if (state.development?.id !== record.id || !result.development) return;
+      state.development = result.development;
+      state.label = result.development.summary ?? ""; state.error = state.buildError = "";
+      if (visible(agent.id)) {
+        renderControls(agent);
+        makingView?.start?.focus({preventScroll:true});
+      }
+    },
     busy: Boolean(operation), stopping: Boolean(operation?.stopping || operation?.controller.signal.aborted),
     showActions: false,
     onStart: () => developAgent(agent.id), onStop: () => operation?.kind === "build" ? stopAgent(agent.id) : stopDevelopment(agent.id) }), agentId: agent.id };
@@ -674,6 +686,13 @@ function renderArchitecture(agent: AgentRequirement, brief: HTMLElement) {
     const row = element("div", "draft-field", "");
     row.append(element("div", "field-label", development.label), element("div", "field-value", development.summary));
     details.append(row);
+    const environment = development.record.environment;
+    if (environment) {
+      const section = element("details","agent-requirements-details","");
+      section.append(element("summary","","运行环境与依赖 · "+environment.packages.length+" 个包"),
+        element("div","field-value environment-details",describeEnvironment(environment)));
+      brief.append(section);
+    }
   }
 }
 

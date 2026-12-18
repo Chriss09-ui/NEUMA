@@ -201,7 +201,8 @@ async function unseal(path: string) {
   await chmod(path, 0o700);
   for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await unseal(join(path, entry.name));
 }
-export async function startDashboardApplicationFixture({ page, browserVerifier, serviceFetch }: { page?: DashboardPage; browserVerifier?: BrowserVerifier; serviceFetch?: typeof fetch } = {}) {
+export async function startDashboardApplicationFixture({ page, browserVerifier, serviceFetch, prepare, beforeResume }: { page?: DashboardPage; browserVerifier?: BrowserVerifier;
+  serviceFetch?: typeof fetch; prepare?: (agents: PrototypeAgents) => void; beforeResume?: (agents:PrototypeAgents)=>Promise<void> } = {}) {
   const probe = await new DevelopmentExecutor().probe();
   if (!probe.available) throw Object.assign(new Error(probe.reason), { reason: "isolation_unavailable" });
   const root = await mkdtemp(join(tmpdir(), "neuma-dashboard-fixture-")), dataDir = join(root, "data"), model = await startDashboardApplicationModel(page);
@@ -215,7 +216,12 @@ export async function startDashboardApplicationFixture({ page, browserVerifier, 
     finally { await model.close(); await unseal(root); await rm(root, { recursive: true, force: true }); }
   };
   try {
+    prepare?.(agents);
     const result = await agents.build({ id: DASHBOARD_AGENT_ID, name: "经营数据看板", draft: dashboardApplicationDraft() });
+    if (beforeResume) {
+      await beforeResume(agents);
+      Object.assign(result,await agents.develop(DASHBOARD_AGENT_ID,{resume:true}));
+    }
     if (result.development?.status !== "completed" || result.agent?.execution?.kind !== (serviceFetch ? "managed-service" : "node-action")) throw new Error(`看板夹具未交付：${JSON.stringify({ development: result.development, architecture: result.architecture?.status, errors: model.errors })}`);
     server = createApp({ config: model.config, dataDir, envPath: join(root, "fixture-settings"), prototypeAgents: agents, providers: {},
       projects: { dispose: async () => {}, list: async () => [], failures: async () => [], runtime: async () => ({ checkedAt: new Date().toISOString(),

@@ -71,15 +71,16 @@ export function agentMakingState(agent: MakingAgent, state: MakingState) {
   else if (localPhase === "instruction_scope" || localPhase === "instruction_validation") phase = localPhase;
   const steps = usingInstructionStages ? instructionStages : makingStages;
   const stopped = architecture?.status === "cancelled" || development.record?.status === "cancelled" || state.status === "cancelled";
-  const failed = ["failed", "error", "infeasible", "needs_changes", "needs_evidence", "blocked"].includes(state.status)
-    || ["failed", "blocked", "interrupted"].includes(development.record?.status!);
+  const waitingForLibrary = Boolean(!active && development.record?.pageProposal);
+  const failed = !waitingForLibrary && (["failed", "error", "infeasible", "needs_changes", "needs_evidence", "blocked"].includes(state.status)
+    || ["failed", "blocked", "interrupted"].includes(development.record?.status!));
   const activeHeadline = usingInstructionStages ? "正在更新工作指令" : "正在制作你的 Agent";
   const headline = stopping ? "正在终止生成" : reading ? "正在读取制作进度" : active ? activeHeadline
-    : stopped ? "生成已终止" : failed ? "制作暂未完成" : development.canResume ? "等待继续制作"
+    : waitingForLibrary ? "请确认本次使用的页面组件" : stopped ? "生成已终止" : failed ? "制作暂未完成" : development.canResume ? "等待继续制作"
       : state.status === "needs_connection" ? "等待连接所需能力" : "准备制作你的 Agent";
   const summary = stopping ? "正在停止当前操作并保存进度，请稍候。"
     : reading ? "正在核实这个智能体已保存的状态。"
-      : (!active && state.buildError) || (!active && recovery?.message) || state.error || (active ? operation?.label || state.label : development.visible ? development.summary : state.label)
+      : waitingForLibrary ? development.summary : (!active && state.buildError) || (!active && recovery?.message) || state.error || (active ? operation?.label || state.label : development.visible ? development.summary : state.label)
         || "需求已经确认，可以开始设计与检查。";
   const index = steps.findIndex(([id]) => id === phase);
   const stages = steps.map(([id, title], position) => {
@@ -90,12 +91,12 @@ export function agentMakingState(agent: MakingAgent, state: MakingState) {
     if (id === "delivery" && state.status === "ready") { status = "complete"; label = "已就绪"; }
     else if (!reading && position === index) {
       status = active ? "current" : stopped ? "stopped" : failed ? "blocked" : "waiting";
-      label = stopping ? "正在停止" : active ? "进行中" : stopped ? "已终止" : failed ? "未完成" : "待继续";
+      label = stopping ? "正在停止" : active ? "进行中" : stopped ? "已终止" : waitingForLibrary ? "待确认" : failed ? "未完成" : "待继续";
     }
     return { id, title, status, label };
   });
   return { active, stopping, reading, stopped, failed, phase, headline, summary, stages, development,
-    canRetry: !active && !reading && recovery?.status !== "blocked", actionLabel: development.canStart || development.canResume ? development.actionLabel
+    canRetry: !active && !reading && !waitingForLibrary && recovery?.status !== "blocked", actionLabel: development.canStart || development.canResume ? development.actionLabel
       : architecture?.status === "pending" ? "从架构蓝图开始"
       : recovery?.status === "available" ? recovery.actionLabel || "修复未完成阶段（最多2轮）"
         : recovery?.status === "continuing" ? recovery.actionLabel || "继续修复未完成阶段"

@@ -1,5 +1,7 @@
 import { objectFields, isArray } from "../runtime/type-boundary.mjs";
 import { ServiceError, serviceHash } from "./service-contract.mjs";
+import { checkAcquisition } from "./dependency-cache.mjs";
+import type { ProgressOptions } from "./service-port.mjs";
 
 const ACCEPT = ["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"].join(", ");
 async function limitedJSON(response: Response, limit = 4 * 1024 * 1024) {
@@ -10,7 +12,7 @@ async function limitedJSON(response: Response, limit = 4 * 1024 * 1024) {
 }
 
 /** Resolve an official image tag without installing or starting Docker. */
-export async function resolveDockerImage({ image, signal, fetchImpl = fetch }: { image: unknown; signal?: AbortSignal | undefined; fetchImpl?: typeof fetch }) {
+export async function resolveDockerImage({ image, signal, fetchImpl = fetch, ...policy }: ProgressOptions & { image: unknown; fetchImpl?: typeof fetch }) {
   if (typeof image !== "string" || image.length > 250) throw new ServiceError("invalid_docker_image_reference");
   const reference = image.replace(/^(?:docker\.io\/)?library\//, "");
   const match = /^([a-z0-9]+(?:[._-][a-z0-9]+)*):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$/.exec(reference);
@@ -18,10 +20,12 @@ export async function resolveDockerImage({ image, signal, fetchImpl = fetch }: {
   signal = signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000);
   const [, name, tag] = match;
   const tokenURL = new URL("https://auth.docker.io/token"); tokenURL.search = new URLSearchParams({ service: "registry.docker.io", scope: `repository:library/${name}:pull` }).toString();
+  await checkAcquisition({...policy,signal});
   const auth = await limitedJSON(await fetchImpl(tokenURL, { signal, redirect: "error" }), 64 * 1024);
   const token = auth.value.token ?? auth.value.access_token;
   if (typeof token !== "string" || !token || token.length > 32000) throw new ServiceError("docker_anonymous_auth_failed");
   const manifest = async (ref: string) => {
+    await checkAcquisition({...policy,signal});
     const response = await fetchImpl(`https://registry-1.docker.io/v2/library/${name}/manifests/${encodeURIComponent(ref)}`, { signal, redirect: "error", headers: { accept: ACCEPT, authorization: `Bearer ${token}` } });
     const content = await limitedJSON(response), digest = `sha256:${serviceHash(content.bytes)}`;
     if (ref.startsWith("sha256:") && ref !== digest || response.headers.get("docker-content-digest") && response.headers.get("docker-content-digest") !== digest) throw new ServiceError("docker_manifest_digest_mismatch");

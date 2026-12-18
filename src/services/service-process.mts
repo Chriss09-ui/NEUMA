@@ -34,16 +34,18 @@ export function killProcessGroup(child: ChildProcess | undefined) {
 export async function commandResult(command: string, args: string[], { cwd, env, signal, timeoutMs = 10000, maxBytes = 1024 * 1024, input, spawnImpl = spawn }: CommandOptions = {}): Promise<CommandResult> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    let child: ChildProcessWithoutNullStreams | undefined, timer: NodeJS.Timeout | undefined, output: Buffer = Buffer.alloc(0), errors: Buffer = Buffer.alloc(0), finished = false, failure: Error | undefined;
+    let child: ChildProcessWithoutNullStreams | undefined, timer: NodeJS.Timeout | undefined, size = 0, finished = false, failure: Error | undefined;
+    const output: Buffer[] = [], errors: Buffer[] = [];
     const stop = (reason: string) => { failure ??= new ServiceError(reason); killProcessGroup(child); };
     const abort = () => stop("cancelled");
     const collect = (kind: string, bytes: Buffer) => {
-      if (output.length + errors.length + bytes.length > maxBytes) { stop("command_output_limit"); return; }
-      if (kind === "stdout") output = Buffer.concat([output, bytes]); else errors = Buffer.concat([errors, bytes]);
+      size += bytes.length;
+      if (size > maxBytes) { stop("command_output_limit"); return; }
+      (kind === "stdout" ? output : errors).push(bytes);
     };
     const finish = (code: number | null) => {
       if (finished) return; finished = true; clearTimeout(timer); signal?.removeEventListener("abort", abort);
-      if (failure) reject(failure); else resolve({ code, stdout: output.toString("utf8"), stderr: errors.toString("utf8") });
+      if (failure) reject(failure); else resolve({ code, stdout: Buffer.concat(output).toString("utf8"), stderr: Buffer.concat(errors).toString("utf8") });
     };
     try {
       child = spawnImpl(command, args, { cwd, env, shell: false, detached: true, stdio: ["pipe", "pipe", "pipe"] });

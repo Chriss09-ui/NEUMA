@@ -157,9 +157,10 @@ const KNOWN_RUNTIME_CYCLES: { members: string[]; reason: string }[] = [
 ];
 
 const NON_LITERAL_IMPORT_REGISTRY: { file: string; count: number; reason: string }[] = [
+  { file: "src/applications/page-compiler.mts", count: 3, reason: "隔离构建只从宿主固定解析的 esbuild、resolve.exports 和 parse5 文件入口加载，在读取页面输入前完成" },
   { file: "src/services/node-service-worker.mts", count: 2, reason: "按运行时传入的应用服务入口路径加载用户模块" },
   { file: "scripts/build-core.mts", count: 2, reason: "构建完成后从产物目录动态导入打包与发布检查入口" },
-  { file: "scripts/smoke-package.mts", count: 1, reason: "从临时安装目录加载实际安装包的浏览器、执行和技能入口" },
+  { file: "scripts/smoke-package.mts", count: 1, reason: "从临时安装目录加载实际安装包的浏览器、执行、技能、页面目录和构建入口" },
   { file: "scripts/hygiene-graph.mts", count: 2, reason: "从源码根解析 TypeScript 官方 API 子路径后加载（本检查自身）" },
 ];
 

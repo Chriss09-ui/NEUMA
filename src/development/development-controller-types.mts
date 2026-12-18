@@ -30,11 +30,20 @@ export interface PassedDevelopmentArchitecture extends DevelopmentArchitecture {
 export interface DevelopmentEvidence { browserVerified?: boolean; evidenceMode?: string; id: string; status: string; codeHash: string | null; summary?: string | undefined;
   planHash?: string | null; mode?: string; taskId?: string | null; results: { caseId: string; status: string; [key: string]: unknown }[]; architectureRef?: ArchitectureReference }
 export interface ArchitectureReference { version: number; candidateHash: string }
+export interface PageProposal {
+  digest:string; name:string; version:string; purpose:string; bytes:number;
+  packages:{name:string;version:string;license:string;source:string}[];
+}
+export interface EnvironmentSummary {
+  sourceHash:string; compiler?:string; runtime?:string; bytes:number; assets:number;
+  packages:{name:string;version:string;purpose:string;source:string;target:"browser"|"service";license?:string;bytes?:number;cached?:boolean}[];
+}
 export interface DevelopmentFeedback { passed?: boolean; report?: DevelopmentEvidence | PlanningBlockerReport; review?: DevelopmentReview; rejectedPlan?: DevelopmentPlan; reason?: string; codeHash?: string }
 export interface VerificationFeedback { passed?: boolean; report: DevelopmentEvidence; review: DevelopmentReview }
 export interface TaskProgress extends DevelopmentTask { status: string; attempts: number; repairs: number; turns: number; integration?: boolean; taskHash?: string;
   feedback?: VerificationFeedback; nextAction: string; summary?: string; verifiedCodeHash?: string }
-export interface DevelopmentPackage { id: string; buildId: string; architectureRef: ArchitectureReference; codeHash: string; planHash: string; entrypoint: string;
+export interface ReleaseIdentity { version: 1; sourceHash: string }
+export interface DevelopmentPackage { id: string; buildId: string; architectureRef: ArchitectureReference; codeHash: string; planHash: string; entrypoint: string; release?:ReleaseIdentity;
   runtime: string; snapshot: DevelopmentSnapshot; pageAcceptanceVersion?: 1; protocolVersion?: number; application?: ApplicationManifest; verificationId: string; acceptanceLedger?: AcceptanceLedger }
 export interface DevelopmentDiagnostic extends UnknownRecord { stage: string; phase: string; reason: unknown; role?: string; modelTransport?: Partial<IdleTimeoutDiagnostic> }
 export interface HistoricalReview { sourceRunId: string; reviewedPlanHash: string; review: DevelopmentReview & { subjectVersion?: number }; instruction: string }
@@ -51,9 +60,13 @@ export interface DevelopmentRunRecord extends SubmissionRecord {
   id: string; agentId: string; name: string; version: number; revision: number; createdAt: string; updatedAt: string;
   architectureRef: ArchitectureReference; architecture: PassedDevelopmentArchitecture; status: string; phase: string; delivery: string; summary: string;
   budgets: { corrections: number; planRevisions: number; integrationRepairs: number }; planning: { turns: number }; tasks: TaskProgress[];
+  pageProposal?:PageProposal;
+  libraryDecisions?:{digest:string;name:string;version:string;approved:boolean}[];
+  environment?:EnvironmentSummary;
+  artifactStats?:Record<string,{cached:boolean;bytes:number}>;
   plan: DevelopmentPlan | null; planHash: string | null; planAttempts: { plan: DevelopmentPlan; planHash: string; review: DevelopmentReview & { subjectVersion?: number } }[];
   reviews: SavedDevelopmentReview[]; reports: DevelopmentEvidence[];
-  handoffs: (DevelopmentWork & { selfTestReportId?: string; recheckAfterReportId?: string; taskId: string; codeHash: string; files: DevelopmentSnapshot["files"] })[];
+  handoffs: (DevelopmentWork & { dependencyPlanHash?:string; selfTestReportId?: string; recheckAfterReportId?: string; taskId: string; codeHash: string; files: DevelopmentSnapshot["files"] })[];
   currentTaskId: string | null; snapshot?: DevelopmentSnapshot | null; verifiedSnapshot?: DevelopmentSnapshot | null; package: DevelopmentPackage | null;
   deliveries: { package: DevelopmentPackage; status: string; failureReportId?: string; runtimeCheck?: unknown }[]; feedback: DevelopmentFeedback | null;
   diagnostic?: DevelopmentDiagnostic | null; acceptanceLedger?: AcceptanceLedger; sessions?: Record<string, DevelopmentSessionReference>;
@@ -89,7 +102,7 @@ export interface DevelopmentContext { controller: AbortController; signal: Abort
 export interface DevelopmentDeliveryRecord extends Partial<Omit<DevelopmentRunRecord, "package" | "architecture">> {
   id: string; agentId: string; status: string; delivery: string; planHash: string | null; architectureRef: ArchitectureReference;
   architecture?: unknown;
-  package: { codeHash: string; planHash: string; entrypoint?: string; application: unknown; snapshot: unknown; acceptanceLedger?: AcceptanceLedger };
+  package: { codeHash: string; planHash: string; entrypoint?: string; application: unknown; snapshot: unknown; release?:ReleaseIdentity; acceptanceLedger?: AcceptanceLedger };
 }
 export type DevelopmentSummaryRecord = Omit<DevelopmentDeliveryRecord, "package"> & {
   package?: Pick<DevelopmentDeliveryRecord["package"], "codeHash" | "planHash" | "entrypoint"> | null;

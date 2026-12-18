@@ -153,12 +153,17 @@ test("平台快照是可序列化且深度冻结的独立事实，不收集配�
 
 function originalV4(allowNetwork: boolean) {
   const { publicCapabilityVersion, publicTools, publicCapabilities } = fixturePlatform({ version: 3, allowNetwork });
-  return { ...fixturePlatform({ allowNetwork }), publicCapabilityVersion, publicTools, publicCapabilities };
+  const { environmentVersion: _environment, ...original } = fixturePlatform({ allowNetwork });
+  return { ...original, publicCapabilityVersion, publicTools, publicCapabilities };
 }
 
 test("流程图按私聊工具提供，离线可用，旧公共能力快照依旧校验且不回填", () => {
   for (const allowNetwork of [true, false]) {
     const current = fixturePlatform({ allowNetwork }), old = originalV4(allowNetwork);
+    assert.equal(current.environmentVersion, 1);
+    const { environmentVersion: _environment, ...withoutEnvironment } = current;
+    assert.equal(validatePlatformMetadata(record({ platformSnapshot: withoutEnvironment })), true);
+    assert.ok(!("environmentVersion" in withoutEnvironment));
     assert.equal(validatePlatformMetadata(record({ platformSnapshot: old })), true);
     assert.ok(!platformCapabilityCatalog(old).some(tool => tool.id === "draw_flowchart"));
     assert.ok(platformCapabilityCatalog(current).some(tool => tool.id === "draw_flowchart" && tool.status === "available"));

@@ -120,7 +120,7 @@ export async function withCandidateBrowserHost<T>({ candidate, signal, executor,
   try {
     if (candidate.manifest.runtime === "managed-service") {
       if (!manager) throw new InputError("候选服务运行环境不可用");
-      await manager.prepare({ agentId: id, deliveryVersion: candidate.deliveryVersion, manifest: candidate.manifest.service, codeDir: candidate.snapshot.path, signal });
+      await manager.prepare({ agentId: id, deliveryVersion: candidate.deliveryVersion, manifest: candidate.manifest.service, codeDir: candidate.snapshot.path, signal, allowNetwork: false });
     }
     await new Promise<void>((done, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", done); });
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

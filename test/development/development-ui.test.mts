@@ -3,7 +3,16 @@ import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { agentBuildState as checkedAgentBuildState, agentDevelopmentState as checkedAgentDevelopmentState, createAgentRuntime } from "../../public/agent-runtime.js";
-import { createDevelopmentView } from "../../public/agent-details-view.js";
+import { createDevelopmentView, describeEnvironment } from "../../public/agent-details-view.js";
+
+test("运行环境详情分别展示实际后台、页面构建器和组件缓存", () => {
+  const environment = { sourceHash: "source", compiler: "0.1.0", runtime: "Python 3.13.16 · darwin/arm64", bytes: 1500, assets: 3,
+    packages: [{ target: "browser", purpose: "绘图", name: "curve", version: "2.0.0", source: "registry.npmjs.org", cached: true }] };
+  const text = describeEnvironment(environment);
+  assert.ok(text.includes(environment.runtime));
+  assert.match(text, /esbuild 0\.1\.0/);
+  assert.match(text, /curve 2\.0\.0.*绘图.*复用缓存/);
+});
 
 const agent = { id: "one", name: "资料助手", draft: { goal: { value: "整理资料" } } };
 const architecture = { agentId: agent.id, name: agent.name, draft: agent.draft, status: "passed", delivery: "needs_development",
@@ -76,7 +85,7 @@ test("研发接口沿用NDJSON，传递恢复选项并拒绝缺失终态、错�
   await assert.rejects(api.develop("one", { signal: controller.signal }), { name: "AbortError" });
 });
 
-test("研发进度用文字呈现五阶段、验收数和任务状态，模型文本只作为文本节点", () => {
+test("研发进度用文字呈现五阶段、验收数和任务状态，组件决定独立提交并保留失败反馈", async () => {
   class Element {
     children:Element[]=[];attributes=new Map<string,string>();listeners=new Map<string,()=>unknown>();className="";textContent:string|null="";declare type?:string;declare disabled?:boolean;declare open?:boolean;
     constructor(readonly tag:string){}
@@ -96,6 +105,21 @@ test("研发进度用文字呈现五阶段、验收数和任务状态，模型�
   assert.equal(view.stop!.textContent, "停止研发"); assert.equal(view.start, null);
   const stopped = createDevelopmentView(state, { stopping: true }, document);
   assert.equal(stopped.stop!.disabled, true);
+  const proposal = {name:"chart",version:"1.0.0",digest:"a".repeat(64),bytes:1234,purpose:"<b>绘制曲线</b>",
+    packages:[{name:"chart",version:"1.0.0",source:"https://registry.npmjs.org/chart",license:"MIT"}]};
+  const waiting = agentDevelopmentState(agent,{architecture,development:development({status:"blocked",pageProposal:proposal})});
+  const decisions:boolean[]=[];
+  const panel = createDevelopmentView(waiting,{onLibraryDecision:async approved=>{
+    decisions.push(approved); if (approved) throw new Error("记录已更新");
+  }},document);
+  const elements = (el:Element):Element[]=>[el,...el.children.flatMap(elements)];
+  const buttons = elements(panel.root).filter(item=>item.tag==="button");
+  assert.equal(buttons.length,2);
+  assert.match(text(panel.root),/<b>绘制曲线<\/b>.*MIT.*registry.npmjs.org/s);
+  await buttons[1]!.listeners.get("click")!();
+  assert.match(text(panel.root),/记录已更新/);
+  await buttons[0]!.listeners.get("click")!();
+  assert.deepEqual(decisions,[true,false]); assert.ok(buttons.every(item=>item.disabled));
 });
 
 function agentBuildState(...args:unknown[]){return callFixture(checkedAgentBuildState,undefined,args);}

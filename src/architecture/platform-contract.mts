@@ -81,10 +81,10 @@ export function createPlatformSnapshot({ allowNetwork = true, version = PLATFORM
   if (version === 1) return freeze(versionOneSnapshot(allowNetwork));
   if (version === 2) return freeze(versionTwoSnapshot(allowNetwork));
   if (version === 3) return versionThreeSnapshot(allowNetwork);
-  return versionFourSnapshot(allowNetwork, PUBLIC_CAPABILITY_VERSION);
+  return versionFourSnapshot(allowNetwork, PUBLIC_CAPABILITY_VERSION, true);
 }
 
-function versionFourSnapshot(allowNetwork: boolean, publicCapabilityVersion: number) {
+function versionFourSnapshot(allowNetwork: boolean, publicCapabilityVersion: number, environments = false) {
   const previous = versionThreeSnapshot(allowNetwork);
   const publicCapabilities = [...previous.publicCapabilities];
   if (publicCapabilityVersion === 2) publicCapabilities.push({
@@ -92,6 +92,7 @@ function versionFourSnapshot(allowNetwork: boolean, publicCapabilityVersion: num
     scope: "仅在工作助手桌面私聊回复中绘制一张流程图，支持分支、回环、分组、节点讲解与逐步查看。可用轻量对话交付，无需托管页面或专属代码。"
   });
   return freeze({ ...previous, version: PLATFORM_CONTRACT_VERSION as 4, policy: "sufficient_before_minimal",
+    ...(environments ? { environmentVersion: 1 as const } : {}),
     publicCapabilityVersion, publicCapabilities, publicTools: publicCapabilities.map(({ id }) => id),
     architectureSchemaVersion: CURRENT_ARCHITECTURE_VERSION,
     connections: { ...previous.connections, protocols: ["http", "mcp"],
@@ -117,7 +118,8 @@ function validateSnapshot(snapshot: unknown): PlatformSnapshot {
   const expected = snapshot.version === 1 ? versionOneSnapshot(snapshot.network.allowNetwork)
     : snapshot.version === 2 ? versionTwoSnapshot(snapshot.network.allowNetwork)
       : snapshot.version === 3 ? versionThreeSnapshot(snapshot.network.allowNetwork)
-      : versionFourSnapshot(snapshot.network.allowNetwork, snapshot.publicCapabilityVersion === 1 ? 1 : PUBLIC_CAPABILITY_VERSION);
+      : versionFourSnapshot(snapshot.network.allowNetwork, snapshot.publicCapabilityVersion === 1 ? 1 : PUBLIC_CAPABILITY_VERSION,
+        snapshot.environmentVersion === 1);
   if (designHash(snapshot) !== designHash(expected))
     fail("平台快照不符合声明版本的事实范围");
   return snapshot as PlatformSnapshot;

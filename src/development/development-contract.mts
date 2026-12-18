@@ -16,6 +16,7 @@ import { SCHEMA_PATTERN_MAX_CHARS, schemaPatternMatches, textLength, textWithinL
 
 import { isSafeAssertionPath, normalizeAssertionPath } from "./development-assertion-path.mjs";
 import { developmentExecutionConfig } from "./development-execution-config.mjs";
+import { hasEnvironmentPolicy, isReleasePath, pageBuildSchema, libraryRequests, modulePath } from "../applications/page-build-contract.mjs";
 
 const text = (maxLength = 4000, minLength = 1) => ({ type: "string", minLength, maxLength });
 const identifier = { ...text(80), pattern: "^[A-Za-z][A-Za-z0-9_-]*$" };
@@ -28,7 +29,7 @@ const openObject = { type: "object", properties: {}, required: [], additionalPro
 const valueSchema = { ...openObject, description: VALUE_SCHEMA_DESCRIPTION };
 const applicationPlan = object({
   protocolVersion: { type: "integer", enum: [2, 3] }, runtime: choice("node-action", "managed-service"), entrypoint: text(500),
-  page: { anyOf: [{ type: "null" }, { ...object({ entrypoint: text(500), resources: list(object({ path: text(500), sha256: text(64, 0) }), 1, 200), browserChecks: BROWSER_CHECKS_SCHEMA, assistantCheck: ASSISTANT_CHECK_SCHEMA }), required: ["entrypoint", "resources"] }] },
+  page: { anyOf: [{ type: "null" }, { ...object({ entrypoint: text(500), resources: list(object({ path: text(500), sha256: text(64, 0) }), 1, 200), browserChecks: BROWSER_CHECKS_SCHEMA, assistantCheck: ASSISTANT_CHECK_SCHEMA, build: pageBuildSchema }), required: ["entrypoint", "resources"] }] },
   actions: list(object({ id: identifier, title: text(200), inputSchema: valueSchema, outputSchema: valueSchema, connectionIds: references() }), 0, 80),
   stateVersion: { type: "integer", minimum: 1 }, evidenceIds: list(text(100), 0, 200), service: openObject,
 });
@@ -106,8 +107,11 @@ REVIEW_SCHEMA.properties.issues.items.required = ["id", "blocking", "kind", "des
 export const WORK_SCHEMA = object({
   summary: text(), changedFiles: paths(), knownIssues: list(text()), nextAction: text(4000, 0),
   continue: { type: "boolean" }, caseObjection: object({ caseId: identifier, reason: text(2000) }),
+  dependencyRequest: { ...object({target:choice("browser","service"),module:modulePath,reason:text(1200),
+    packages:{...libraryRequests,minItems:0}}), required:["target","reason","packages"],
+    description:"只申请依赖变更。给出失败证据和变更后的全部直接依赖，空数组表示删除。页面非空时提供现有模块入口，后台包须有精确版本。" },
 });
-WORK_SCHEMA.required = WORK_SCHEMA.required.filter(key => key !== "caseObjection");
+WORK_SCHEMA.required = WORK_SCHEMA.required.filter(key => key !== "caseObjection" && key !== "dependencyRequest");
 
 function fail(message: string, issue?: DevelopmentIssue): never {
   const error = new InputError(`研发契约无效：${message}`);
@@ -451,6 +455,13 @@ function validatePlanValue(input: unknown, { architecture, previousPlan, freshWo
   if (value.application?.page) for (const resource of value.application.page.resources) {
     if (!files.has(safeRelativePath(resource.path))) fail("页面资源必须包含在任务文件清单中");
   }
+  if (hasEnvironmentPolicy(architecture) && [...files].some(file => typeof file === "string" && isReleasePath(file))) fail("neuma-release 是宿主保留的交付目录");
+  if (value.application?.page?.build) {
+    if (value.schemaVersion !== 3 || architecture && (!hasEnvironmentPolicy(architecture) || !architecture.design?.interaction?.page))
+      fail("当前架构未批准托管页面依赖能力。");
+    const checks = new Set(allCases.map(({ test }) => test.entrypoint).filter(Boolean));
+    if (value.application.page.resources.some(item => checks.has(item.path) || isReleasePath(item.path))) fail("页面不能包含验收入口或宿主交付文件");
+  }
   safeRelativePath(value.entrypoint);
   const entryPattern = value.application?.service?.language === "python" ? /\.py$/ : /\.(?:mjs|js|cjs)$/;
   if (!entryPattern.test(value.entrypoint) || !files.has(value.entrypoint)) fail("运行入口必须匹配所选语言并包含在任务文件清单中");
@@ -569,6 +580,14 @@ export function validateWork(input: unknown): DevelopmentWork {
   const value = input as DevelopmentWork;
   value.changedFiles.forEach(safeRelativePath);
   if (value.continue && !value.nextAction.trim()) fail("续接任务必须说明下一步动作");
+  if (value.dependencyRequest) {
+    const {module,reason,target,packages} = value.dependencyRequest;
+    if (value.continue || value.caseObjection || !reason.trim() || packages.some(item => !item.name.trim())
+      || new Set(packages.map(item => item.name)).size !== packages.length
+      || target === "browser" && Boolean(packages.length) !== Boolean(module)
+      || target === "service" && (module !== undefined || packages.some(item => !item.version?.trim())))
+      fail("依赖变更必须独立提交，说明原因、全部直接包和页面入口或后台精确版本。");
+  }
   return structuredClone(value);
 }
 

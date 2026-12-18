@@ -1,6 +1,6 @@
 import type { DependencyLock, ServiceManifest } from "../contracts/service.mjs";
 import type { ProgressOptions, RuntimeEnvironment, ReadyEnvironment, InstalledDependencies } from "./service-port.mjs";
-import { objectFields } from "../runtime/type-boundary.mjs";
+import { errorField, objectFields } from "../runtime/type-boundary.mjs";
 interface RuntimeLock { version: string; url: string; sha256: string; maxBytes?: number; release?: string; platform?: string; arch?: string }
 interface RuntimeOptions { rootDir?: string | undefined; nodePath?: string; platform?: NodeJS.Platform; arch?: string; fetchImpl?: typeof fetch; pythonLock?: RuntimeLock; sandboxPath?: string }
 import { createHash, randomUUID } from "node:crypto";
@@ -10,18 +10,40 @@ import { basename, dirname, join, resolve } from "node:path";
 import { ServiceError, serviceHash } from "./service-contract.mjs";
 import { atomicJSON, directoryBytes, inside, privateDirectory, readJSON } from "./service-files.mjs";
 import { cleanServiceEnvironment, commandResult, managedSandboxProfile } from "./service-process.mjs";
+import { checkAcquisition, DependencyCache } from "./dependency-cache.mjs";
 
 // Pinned upstream release asset, verified against the publisher's GitHub release digest.
 export const MANAGED_PYTHON = Object.freeze({ version: "3.13.16", release: "20261013", platform: "darwin", arch: "arm64",
   url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.13.16%2B20261013-aarch64-apple-darwin-install_only_stripped.tar.gz",
   sha256: "16a5332fb0dcb77f163fc8f8cbccd95be1644cc53e68e5d2a79f50afd6680a0e", maxBytes: 64 * 1024 * 1024 });
 
-async function downloadLocked(lock: Pick<DependencyLock, "url" | "sha256" | "maxBytes">, target: string, { signal, fetchImpl = fetch, onProgress = () => {} }: ProgressOptions & { fetchImpl?: typeof fetch } = {}) {
-  signal = signal ? AbortSignal.any([signal, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000);
+async function downloadLocked(lock: Pick<DependencyLock, "url" | "sha256" | "maxBytes">, target: string, cache:DependencyCache, options:ProgressOptions) {
+  const existing = await cache.read(lock.sha256);
+  if (existing) {
+    options.signal?.throwIfAborted();
+    await writeFile(target,existing,{mode:0o600,flag:"wx"});
+    return;
+  }
+  let { signal,onProgress=()=>{} } = options;
+  const deadline = AbortSignal.timeout(600000);
+  signal = signal ? AbortSignal.any([signal,deadline]) : deadline;
   signal?.throwIfAborted();
-  const response = await fetchImpl(lock.url, { signal, redirect: "follow" });
+  let url = new URL(lock.url), response:Response;
+  for (let hop=0;;hop++) {
+    if (hop>3 || url.protocol!=="https:" || url.port || url.username || url.password || url.hash
+      || (hop===0 ? url.hostname!=="github.com" || !url.pathname.startsWith("/astral-sh/python-build-standalone/releases/download/")
+        : !["release-assets.githubusercontent.com","objects.githubusercontent.com"].includes(url.hostname)))
+      throw new ServiceError("insecure_runtime_download");
+    await checkAcquisition({...options,signal});
+    response = await cache.fetchImpl(url.href,{signal,redirect:"manual"});
+    if (![301,302,303,307,308].includes(response.status)) break;
+    const next = response.headers.get("location");
+    await response.body?.cancel();
+    if (!next) throw new ServiceError("insecure_runtime_download");
+    url = new URL(next,url);
+  }
   if (!response.ok || !response.body) throw new ServiceError("runtime_download_failed");
-  if (response.url && new URL(response.url).protocol !== "https:") throw new ServiceError("insecure_runtime_download");
+  if (response.redirected || response.url && new URL(response.url).origin!==url.origin) throw new ServiceError("insecure_runtime_download");
   const maxBytes = lock.maxBytes ?? 128 * 1024 * 1024, hash = createHash("sha256"), chunks = []; let size = 0;
   for await (const chunk of response.body) {
     signal?.throwIfAborted(); size += chunk.length;
@@ -29,13 +51,29 @@ async function downloadLocked(lock: Pick<DependencyLock, "url" | "sha256" | "max
     hash.update(chunk); chunks.push(chunk); await onProgress({ status: "downloading", bytes: size });
   }
   if (hash.digest("hex") !== lock.sha256) throw new ServiceError("dependency_digest_mismatch");
-  await writeFile(target, Buffer.concat(chunks), { mode: 0o600, flag: "wx" });
+  const bytes = Buffer.concat(chunks);
+  signal.throwIfAborted();
+  await cache.remember(bytes,lock.sha256);
+  await writeFile(target, bytes, { mode: 0o600, flag: "wx" });
+}
+
+async function waitForPreparation(job:Promise<unknown>,signal?:AbortSignal) {
+  signal?.throwIfAborted();
+  let stop:(()=>void)|undefined;
+  try {
+    const done = job.catch(()=>undefined);
+    if (!signal) { await done; return; }
+    await Promise.race([done,new Promise<never>((_,reject)=>{
+      stop=()=>reject(signal.reason); signal.addEventListener("abort",stop,{once:true});
+    })]);
+  } finally { if (stop) signal?.removeEventListener("abort",stop); }
+  signal?.throwIfAborted();
 }
 
 // npm artifacts are extracted as regular files only; archive links and path traversal are refused.
-function packageFiles(bytes: Buffer) {
+function packageFiles(bytes: Buffer, maxOutputLength = 512 * 1024 * 1024) {
   const entries: { name: string; directory: boolean; content: Buffer }[] = [];
-  const archive = gunzipSync(bytes, { maxOutputLength: 512 * 1024 * 1024 }); let offset = 0, count = 0, nextName;
+  const archive = gunzipSync(bytes, { maxOutputLength }); let offset = 0, count = 0, nextName;
   while (offset + 512 <= archive.length) {
     const header = archive.subarray(offset, offset + 512); offset += 512;
     if (header.every((byte) => byte === 0)) break;
@@ -66,8 +104,8 @@ function packageFiles(bytes: Buffer) {
   return entries;
 }
 
-export function managedPackageFiles(bytes: Buffer, pkg: Pick<DependencyLock, "name" | "version">) {
-  const entries = packageFiles(bytes);
+export function managedPackageFiles(bytes: Buffer, pkg: Pick<DependencyLock, "name" | "version">, maxOutputLength?: number) {
+  const entries = packageFiles(bytes, maxOutputLength);
   const manifests = entries.filter(entry => entry.name === "package.json" && !entry.directory);
   if (manifests.length !== 1 || manifests[0]!.content.length > 8 * 1024 * 1024) throw new ServiceError("invalid_dependency_metadata");
   let metadata;
@@ -110,12 +148,18 @@ with zipfile.ZipFile(wheel) as archive:
 print(json.dumps({'installed':True}))`;
 
 export class ServiceRuntimeStore {
+  readonly cache: DependencyCache;
   declare rootDir: string; declare nodePath: string; declare platform: NodeJS.Platform; declare arch: string; declare fetchImpl: typeof fetch; declare pythonLock: RuntimeLock; declare sandboxPath: string;
   pending: Map<string, Promise<ReadyEnvironment | InstalledDependencies>>;
   constructor({ rootDir, nodePath = process.execPath, platform = process.platform, arch = process.arch, fetchImpl = fetch, pythonLock = MANAGED_PYTHON, sandboxPath = "/usr/bin/sandbox-exec" }: RuntimeOptions = {}) {
     if (!rootDir) throw new TypeError("rootDir is required");
+    this.cache = new DependencyCache(resolve(rootDir), fetchImpl);
     Object.assign(this, { rootDir: resolve(rootDir), nodePath, platform, arch, fetchImpl, pythonLock, sandboxPath });
     this.pending = new Map();
+  }
+  runtimeKey(language: string) {
+    const compatibility = language === "python" ? this.pythonLock.sha256 : [process.versions.node.split(".")[0], process.versions.modules];
+    return serviceHash([this.platform, this.arch, language, compatibility]);
   }
   async environment(language: string): Promise<RuntimeEnvironment> {
     if (language === "javascript") return { available: true, language, version: process.version, executable: await realpath(this.nodePath), runtimeRoot: null };
@@ -125,19 +169,28 @@ export class ServiceRuntimeStore {
     if (!inside(await realpath(location), executable) || (await directoryBytes(runtimeRoot, { allowInternalLinks: true, hash: true })).hash !== record.treeHash) throw new ServiceError("python_runtime_changed");
     return { available: true, language, executable, runtimeRoot, version: this.pythonLock.version };
   }
-  async prepare(language: string, { signal, onProgress = () => {} }: ProgressOptions = {}): Promise<ReadyEnvironment> {
+  async prepare(language: string, options: ProgressOptions = {}): Promise<ReadyEnvironment> {
+    const {signal} = options;
+    signal?.throwIfAborted();
     if (this.platform !== "darwin" || this.arch !== "arm64") throw new ServiceError("unsupported_managed_platform", "新托管运行环境目前仅验证 Apple 芯片 Mac");
     const existing = await this.environment(language); if (existing.available) return existing;
     if (language !== "python") throw new ServiceError("unsupported_service_runtime");
-    if (this.pending.has(language)) return this.pending.get(language) as Promise<ReadyEnvironment>;
-    const pending = this.installPython({ signal, onProgress }); this.pending.set(language, pending);
+    if (options.allowNetwork === false && !await this.cache.read(this.pythonLock.sha256))
+      throw new ServiceError("dependency_offline", `本机没有已核验的 Python ${this.pythonLock.version}，制作阶段禁止联网。请准备对应的运行环境。`);
+    const current=this.pending.get(language);
+    if (current) {
+      await waitForPreparation(current,signal);
+      return this.prepare(language,options);
+    }
+    const pending = this.installPython(options); this.pending.set(language, pending);
     try { return await pending; } finally { this.pending.delete(language); }
   }
-  async installPython({ signal, onProgress = () => {} }: ProgressOptions): Promise<ReadyEnvironment> {
+  async installPython(options:ProgressOptions): Promise<ReadyEnvironment> {
+    const {signal,onProgress=()=>{}} = options;
     const parent = await privateDirectory(join(this.rootDir, "python")), final = join(parent, this.pythonLock.sha256), staging = await privateDirectory(join(parent, `install-${randomUUID()}`));
     try {
       const archive = join(staging, "python.tar.gz");
-      await downloadLocked(this.pythonLock, archive, { signal, fetchImpl: this.fetchImpl, onProgress });
+      await downloadLocked(this.pythonLock, archive, this.cache,options);
       // Only this publisher-pinned archive may contain the official internal runtime symlinks.
       const listing = await commandResult("/usr/bin/tar", ["-tzf", archive], { signal, maxBytes: 8 * 1024 * 1024 });
       if (listing.code !== 0 || listing.stdout.split("\n").filter(Boolean).some((name) => !name.startsWith("python/") || name.split("/").includes(".."))) throw new ServiceError("invalid_python_archive");
@@ -151,24 +204,45 @@ export class ServiceRuntimeStore {
       const environment = await this.environment("python"); if (!environment.available) throw new ServiceError(environment.reason); await onProgress({ status: "ready", version: environment.version }); return environment;
     } finally { await rm(staging, { recursive: true, force: true }); }
   }
-  async prepareDependencies(manifest: Pick<ServiceManifest, "language" | "host" | "dependencies">, environment: ReadyEnvironment | null, { signal, onProgress = () => {} }: ProgressOptions = {}): Promise<InstalledDependencies> {
-    const key = serviceHash({ language: manifest.language, host: manifest.host, packages: manifest.dependencies.packages });
+  async prepareDependencies(manifest: Pick<ServiceManifest, "language" | "host" | "dependencies">, environment: ReadyEnvironment | null, options: ProgressOptions = {}): Promise<InstalledDependencies> {
+    options.signal?.throwIfAborted();
+    const key = serviceHash({version:2, language: manifest.language, host: manifest.host,
+      target:manifest.host==="docker" ? "linux/arm64" : [this.platform,this.arch,environment?.version ?? null],
+      packages: manifest.dependencies.packages });
     const parent = await privateDirectory(join(this.rootDir, "dependencies")), final = join(parent, key);
     const stored = await readJSON(join(final, "lock.json")), existing = stored ? objectFields(stored) : null;
+    let restoreHash: string | undefined;
     if (existing) {
-      if (typeof existing.treeHash !== "string" || (await directoryBytes(join(final, "packages"), { hash: true })).hash !== existing.treeHash) throw new ServiceError("dependencies_changed");
-      return { path: join(final, "packages"), hash: key, treeHash: existing.treeHash };
+      if (existing.key!==key || serviceHash(existing.packages)!==serviceHash(manifest.dependencies.packages)
+        || typeof existing.treeHash !== "string" || await realpath(final) !== final)
+        throw new ServiceError("dependencies_changed");
+      const path = join(final,"packages");
+      const info = await lstat(path).catch(error=>{ if (errorField(error,"code")!=="ENOENT") throw error; return null; });
+      if (info) {
+        if (!info.isDirectory() || info.isSymbolicLink() || (await directoryBytes(path, { hash:true })).hash !== existing.treeHash)
+          throw new ServiceError("dependencies_changed");
+        return { path, hash:key, treeHash:existing.treeHash };
+      }
+      restoreHash = existing.treeHash;
     }
-    if (this.pending.has(key)) return this.pending.get(key) as Promise<InstalledDependencies>;
-    const pending = this.installDependencies(manifest, environment, { parent, final, key, signal, onProgress }); this.pending.set(key, pending);
+    const current=this.pending.get(key);
+    if (current) {
+      if (options.allowNetwork===false) for (const pkg of manifest.dependencies.packages)
+        if (!await this.cache.read(pkg.sha256)) throw new ServiceError("dependency_offline");
+      await waitForPreparation(current,options.signal);
+      return this.prepareDependencies(manifest,environment,options);
+    }
+    const pending = this.installDependencies(manifest, environment, { ...options, parent, final, key, restoreHash }); this.pending.set(key, pending);
     try { return await pending; } finally { this.pending.delete(key); }
   }
-  async installDependencies(manifest: Pick<ServiceManifest, "language" | "host" | "dependencies">, environment: ReadyEnvironment | null, { parent, final, key, signal, onProgress }: ProgressOptions & { parent: string; final: string; key: string }): Promise<InstalledDependencies> {
+  async installDependencies(manifest: Pick<ServiceManifest, "language" | "host" | "dependencies">, environment: ReadyEnvironment | null, options: ProgressOptions & { parent: string; final: string; key: string; restoreHash?: string | undefined }): Promise<InstalledDependencies> {
+    const { parent, final, key, signal } = options;
     const stage = await privateDirectory(join(parent, `install-${randomUUID()}`)), packages = await privateDirectory(join(stage, "packages"));
     try {
       for (const pkg of manifest.dependencies.packages) {
         signal?.throwIfAborted(); const artifact = join(stage, pkg.filename);
-        await downloadLocked(pkg, artifact, { signal, fetchImpl: this.fetchImpl, onProgress });
+        const bytes = await this.cache.acquire(pkg.url, pkg, options);
+        await writeFile(artifact, bytes, { flag: "wx", mode: 0o600 });
         if (manifest.host === "docker") {
           // Docker performs the reviewed offline installation inside its build environment.
           await rename(artifact, join(packages, pkg.filename)); continue;
@@ -188,8 +262,15 @@ export class ServiceRuntimeStore {
       }
       if (manifest.language === "javascript" && manifest.host === "managed") await writeFile(join(packages, "package.json"), '{"private":true}', { mode: 0o600 });
       const tree = await directoryBytes(packages, { hash: true });
-      await atomicJSON(join(stage, "lock.json"), { key, packages: manifest.dependencies.packages, treeHash: tree.hash });
-      signal?.throwIfAborted(); await rename(stage, final);
+      if (options.restoreHash !== undefined) {
+        if (tree.hash !== options.restoreHash || await realpath(final)!==final) throw new ServiceError("dependencies_changed");
+        signal?.throwIfAborted();
+        await rename(packages,join(final,"packages"));
+      } else {
+        await atomicJSON(join(stage, "lock.json"), { key, packages: manifest.dependencies.packages, treeHash: tree.hash });
+        signal?.throwIfAborted();
+        await rename(stage, final);
+      }
       return { path: join(final, "packages"), hash: key, treeHash: tree.hash! };
     } finally { await rm(stage, { recursive: true, force: true }); }
   }

@@ -12,7 +12,9 @@ import type { RepairCheckpoint, RepairIssue } from "../runtime/repair-scheduler.
 import { runRepairAgent } from "../runtime/repair-agent.mjs";
 import { developmentModelOutputBudget } from "../runtime/model-limits.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { nextReadyDevelopmentTask, validatePlan } from "./development-contract.mjs";
+import { nextReadyDevelopmentTask, validatePlan, validateWork, WORK_SCHEMA } from "./development-contract.mjs";
+import { hasEnvironmentPolicy } from "../applications/page-build-contract.mjs";
+import { checkDependencyRequest, pageImportGuide, pageResolverTools } from "./development-dependencies.mjs";
 import { hostedPageGuide } from "../runtime/platform-boundaries.mjs";
 import { checkDevelopmentPlatform, developmentPlatformFacts } from "./development-platform.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
@@ -21,6 +23,24 @@ import { repairableDevelopmentResult } from "./development-failures.mjs";
 import { noteDevelopmentRejection, unresolvedDevelopmentIssues, developmentContentLimit } from "./development-policy.mjs";
 
 export interface DevelopmentRepairBatch { checkpoint: RepairCheckpoint<null>; snapshot?: DevelopmentSnapshot; applied: boolean }
+
+function repairFiles(ctx:DevelopmentContext,paths:string[]) {
+  return ctx.record.plan!.tasks.flatMap(task=>task.files).filter(file=>paths.includes("/files/"+repairPointer(file)));
+}
+
+function repairDependency(ctx:DevelopmentContext,paths:string[],input:unknown) {
+  const value=objectFields(input);
+  if (!Object.hasOwn(value,"dependencyRequest")) return;
+  const work=validateWork({summary:value.summary,changedFiles:[],knownIssues:[],nextAction:"等待依赖复评",continue:false,
+    dependencyRequest:value.dependencyRequest});
+  const files=repairFiles(ctx,paths);
+  checkDependencyRequest(ctx.record,{files},work.dependencyRequest!);
+  const app=ctx.record.plan!.application!;
+  const owner=ctx.record.tasks.find(task=>!task.integration && task.files.some(file=>files.includes(file)
+    && (work.dependencyRequest!.target==="service" ? file===app.service?.entrypoint : app.page?.resources.some(row=>row.path===file))));
+  if (!owner) throw new InputError("无法确定提出申请的修复组负责的任务。");
+  return {owner,work};
+}
 type Feedback = { review: DevelopmentReview; report?: VerificationFeedback["report"] };
 
 function ownerDependencies(tasks: DevelopmentPlan["tasks"], assignments: { owner: string; tasks: DevelopmentPlan["tasks"] }[]) {
@@ -166,7 +186,18 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
       const projection = withPageAcceptance({ application }, "reviewer", pageWork);
       const facts = developmentPlatformFacts(architecture, pageWork), executionConfig = developmentExecutionConfig(architecture);
       const requirementIds = new Set(assignedTasks.flatMap(task => task.requirementIds));
-      return runRepairAgent({ worker, binding, config: controller.config, sessionFactory: controller.sessionFactory,
+      const authorized = snapshot ? repairFiles(ctx,worker.group.paths) : [];
+      const mayRequest = snapshot && plan?.schemaVersion===3 && hasEnvironmentPolicy(architecture) &&
+        (pageWork || authorized.includes(plan.application?.service?.entrypoint ?? ""));
+      return runRepairAgent({ worker: {...worker,submit:async value=>{
+        if (Object.hasOwn(objectFields(value),"dependencyRequest")) {
+          if (!mayRequest) throw new InputError("当前修复组无权申请依赖。");
+          repairDependency(ctx,worker.group.paths,value);
+        }
+        return worker.submit(value);
+      }}, binding, config: controller.config, sessionFactory: controller.sessionFactory,
+        ...(mayRequest ? {dependencyRequestSchema:WORK_SCHEMA.properties.dependencyRequest,
+          tools:pageWork ? pageResolverTools(controller,ctx,false) : []} : {}),
         cwd: await controller.workspace.workspacePath(ctx.record.agentId, ctx.record.id),
         dataDir: await controller.storage.directory(ctx.record.agentId, "", { create: true }),
         sessionDirectory: await controller.storage.directory(ctx.record.agentId, `development/repair-sessions/${ctx.record.id}/${key}`, { create: true }),
@@ -175,6 +206,7 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
         taskInstructions: [facts.common, developmentExecutionGuide(executionConfig, false), DEVELOPMENT_SCOPE_RULE,
           "本组没有公开网页检索权限。只用 read_repair_context 补读，按 baseHash 和全部 issueIds 用 submit_repair_patch 交局部修改，不替换固定运行配置。",
           snapshot ? "只修改代码基底中本组授权文件，不改计划或测试。" : "只修正计划基底中本组获准的字段。" + (executionConfig.runtime === "node-json" ? "" : ACTION_CASE_GUIDE),
+          ...(mayRequest ? ["确实缺库时在 submit_repair_patch 内独立给 dependencyRequest 和空 updates，保留基底与问题编号。只申请本组负责部分的全部直接包、入口及原因，交规划复评，不能同时交补丁。"] : []),
           ...(pageWork ? [hostedPageGuide(assistant), snapshot ? pageImplementationGuide(assistant) + PAGE_VISUAL_BASELINE : PAGE_CHECK_GUIDE] : [])
         ].join("\n"),
         context: { requirements: assignedTasks.length ? ctx.record.architecture.requirements.filter(item => requirementIds.has(item.id)) : ctx.record.architecture.requirements,
@@ -186,6 +218,7 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
             platformContractVersion: architecture.platformContractVersion } : {}),
           unresolvedIssues: unresolvedDevelopmentIssues(ctx.record),
           ...(projection?.pageAcceptance ? { pageAcceptance: projection.pageAcceptance } : {}),
+          ...await pageImportGuide(controller,ctx,authorized),
           plan: snapshot && plan ? { ...plan, application: projection.application } : worker.base, task: assignedTasks.length ? { tasks: assignedTasks, allowedPaths: worker.group.paths }
             : ctx.record.tasks.find(task => task.id === ctx.record.currentTaskId) ?? null, feedback } });
     } });
@@ -241,10 +274,25 @@ export async function repairDevelopmentCode(controller: DevelopmentController, c
   const updated = objectFields(candidate.files);
   if (Object.keys(updated).length !== Object.keys(files).length || Object.entries(updated).some(([path, content]) => !Object.hasOwn(files, path) || typeof content !== "string"))
     throw new InputError("修复代码文件集合不合法。");
-  const proposed = new Set(ctx.record.repairBatches![key]!.checkpoint.groups.flatMap(group => group.result?.updates.map(update => update.path) ?? []));
+  const groups = ctx.record.repairBatches![key]!.checkpoint.groups;
+  const proposed = new Set(groups.flatMap(group => group.result?.updates.map(update => update.path) ?? []));
+  const requests = groups.map(group=>repairDependency(ctx,group.paths,group.result)).filter(request=>request!==undefined);
   for (const path of allowedFiles) if (!inspected.contents.has(path) && !proposed.has(`/files/${repairPointer(path)}`)) delete updated[path];
   ctx.record.snapshot = await controller.workspace.applyRepair(ctx.record.agentId, ctx.record.id, snapshot, updated as Record<string, string>, allowedFiles, ctx.signal);
   ctx.record.repairBatches![key]!.applied = true;
+  // One revision per frozen base. All other groups' patches and requests remain in the checkpoint for re-verification.
+  if (requests.length) {
+    const {owner,work}=requests[0]!, code=ctx.record.snapshot;
+    ctx.record.handoffs.push({...work,taskId:owner.id,dependencyPlanHash:ctx.record.planHash!,codeHash:code.hash,files:code.files});
+    ctx.record.needsReplan=true;
+    ctx.record.currentTaskId=null;
+    ctx.record.feedback={reason:work.dependencyRequest!.reason,codeHash:code.hash};
+    owner.status="pending";
+    owner.nextAction="implement";
+    task.status="pending";
+    await controller.save(ctx);
+    return "replan";
+  }
   task.nextAction = "verify";
   await controller.save(ctx);
 }

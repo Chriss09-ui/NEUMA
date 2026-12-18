@@ -36,11 +36,15 @@ export async function resourceBytes(root: string, resource: { path: string; sha2
 
 interface ResourceManifest { page?: Pick<ApplicationPage, "entrypoint" | "resources"> | null }
 interface ResourceOptions<M extends ResourceManifest = ResourceManifest> { agentId: string; deliveryVersion: string; manifest: M; codeDir: string; parentOrigin: string; signal?: AbortSignal | undefined }
-interface ResourceInstance { instanceId: string; agentId: string; deliveryVersion: string; manifest: ResourceManifest; server: Server; origin: string }
+interface ResourceInstance { instanceId: string; agentId: string; deliveryVersion: string; manifest: ResourceManifest; server: Server; origin: string; bytes:number }
 export class ApplicationResources {
   bridgeSource: string | undefined; maxInstances: number; instances: Map<string, ResourceInstance>;
   pending: number; epoch: number; generations: Map<string, number>;
-  constructor({ bridgeSource, maxInstances = 32 }: { bridgeSource?: string | undefined; maxInstances?: number } = {}) {
+  private resourceBytes = 0;
+  readonly maxResourceBytes: number;
+  constructor({ bridgeSource, maxInstances = 32, maxResourceBytes = 96 * 1024 * 1024 }:
+    { bridgeSource?: string | undefined; maxInstances?: number; maxResourceBytes?: number | undefined } = {}) {
+    this.maxResourceBytes = maxResourceBytes;
     this.bridgeSource = bridgeSource; this.maxInstances = maxInstances; this.instances = new Map();
     this.pending = 0; this.epoch = 0; this.generations = new Map();
   }
@@ -48,16 +52,23 @@ export class ApplicationResources {
     if (this.instances.size + this.pending >= this.maxInstances) throw new InputError("打开的应用窗口过多，请先关闭其他应用");
     const epoch = this.epoch, generation = this.generations.get(options.agentId);
     options.signal?.throwIfAborted(); this.pending++;
+    let reserved = 0;
     try {
-      const result = await this.openReserved(options);
+      const result = await this.openReserved(options, bytes => {
+        if (this.resourceBytes + bytes > this.maxResourceBytes) throw new InputError("页面资源预算已满，请先关闭其他应用页面");
+        this.resourceBytes += bytes;
+        reserved += bytes;
+      });
+      reserved = 0; // The registered instance now owns the reservation.
       if (options.signal?.aborted || epoch !== this.epoch || generation !== this.generations.get(options.agentId)) {
         await this.close(options.agentId, result.instanceId);
         throw new InputError("应用打开已取消或交付版本已更新");
       }
       return result;
-    } finally { this.pending--; }
+    } finally { this.resourceBytes -= reserved; this.pending--; }
   }
-  async openReserved<M extends ResourceManifest>({ agentId, deliveryVersion, manifest, codeDir, parentOrigin }: ResourceOptions<M>) {
+  private async openReserved<M extends ResourceManifest>({ agentId, deliveryVersion, manifest, codeDir, parentOrigin }: ResourceOptions<M>,
+    reserve: (bytes:number)=>void) {
     let parent;
     try { parent = new URL(parentOrigin); } catch { throw new InputError("应用宿主来源无效"); }
     if (parent.origin !== parentOrigin || parent.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(parent.hostname)) throw new InputError("应用只能在本机 NEUMA 内打开");
@@ -65,7 +76,10 @@ export class ApplicationResources {
     const resources = new Map<string, Buffer>();
     for (const resource of manifest.page.resources) {
       if (!TYPES.has(extname(resource.path).toLowerCase())) throw new InputError("应用资源类型不受支持");
-      resources.set(resource.path, await resourceBytes(codeDir, resource));
+      if (resources.has(resource.path)) throw new InputError("应用资源重复");
+      const data = await resourceBytes(codeDir, resource);
+      reserve(data.byteLength);
+      resources.set(resource.path, data);
     }
     if (!resources.has(manifest.page.entrypoint)) throw new InputError("应用页面入口不在交付资源清单中");
     const instanceId = randomUUID();
@@ -94,7 +108,8 @@ export class ApplicationResources {
         "content-security-policy": csp, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "permissions-policy": "camera=(), microphone=(), geolocation=()" });
       response.end(request.method === "HEAD" ? undefined : bytes);
     });
-    const instance = { instanceId, agentId, deliveryVersion, manifest, server, origin: "" };
+    const instance = { instanceId, agentId, deliveryVersion, manifest, server, origin: "",
+      bytes:[...resources.values()].reduce((total,data)=>total+data.byteLength,0) };
     await new Promise<void>((done, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", done); });
     instance.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     this.instances.set(instanceId, instance);
@@ -112,6 +127,7 @@ export class ApplicationResources {
     if (!instance) return { closed: false };
     if (instance.agentId !== agentId) throw new InputError("应用资源实例属于其他 Agent");
     this.instances.delete(instanceId);
+    this.resourceBytes -= instance.bytes;
     await new Promise<void>((done) => { instance.server.close(() => done()); instance.server.closeAllConnections(); });
     return { closed: true };
   }

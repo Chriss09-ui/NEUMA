@@ -4,6 +4,8 @@ import type { NeumaTool } from "../runtime/execution-port.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { toolInputValidation } from "../runtime/tool-input-diagnostics.mjs";
 import { developmentNetworkAllowed } from "./development-platform.mjs";
+import { pageResolverTools, resolveImageLock, resolveServiceLock, verifyDependencyLocks } from "./development-dependencies.mjs";
+import { hasEnvironmentPolicy } from "../applications/page-build-contract.mjs";
 import { ownsPageResources } from "./development-context.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { activationBusinessAcceptanceItems } from "../verification/acceptance-contract.mjs";
@@ -60,23 +62,25 @@ export function shouldDistributeDevelopmentPlanning(ctx: DevelopmentContext) {
 
 export function planningResolverTools(controller: DevelopmentController, ctx: DevelopmentContext): NeumaTool[] {
   const { architecture } = ctx.record;
-  if (!controller.services || architecture.design.schemaVersion !== 3 || !developmentNetworkAllowed(architecture)
-    || !architecture.design.execution || architecture.design.execution.hosting === "builtin") return [];
+  const page = pageResolverTools(controller,ctx,true), offline = !developmentNetworkAllowed(architecture);
+  if (!controller.services || architecture.design.schemaVersion !== 3 || offline && !hasEnvironmentPolicy(architecture)
+    || !architecture.design.execution || architecture.design.execution.hosting === "builtin") return page;
   const tool = (name: string, description: string, parameters: ToolSchema, resolve: (value: Record<string, unknown>) => Promise<unknown>): NeumaTool => ({
     name, label: description, description, parameters, executionMode: "sequential", execute: async (_id, input) => {
       controller.guard(ctx);
       await controller.current(ctx);
-      if (!developmentNetworkAllowed(ctx.record.architecture)) throw new InputError("当前需求禁止联网，未请求依赖或镜像。");
+      if (!name.startsWith("resolve_cached_") && !developmentNetworkAllowed(ctx.record.architecture))
+        throw new InputError("当前需求禁止联网，未请求依赖或镜像。");
       const result = await resolve(objectFields(input)); controller.guard(ctx);
       return { content: [{ type: "text", text: JSON.stringify(result) }], details: {} };
     } });
-  const dependencies = tool("resolve_service_dependencies", "核实服务依赖的固定版本与真实工件", object({ packages: { type: "array", maxItems: 40,
-    items: object({ name: { type: "string" }, version: { type: "string" } }) } }), value => controller.services!.resolveDependencies({
-      language: ctx.record.architecture.design.execution!.language, host: ctx.record.architecture.design.execution!.hosting,
-      packages: value.packages, signal: ctx.signal }));
-  if (architecture.design.execution.hosting !== "docker") return [dependencies];
-  return [dependencies, tool("resolve_service_image", "核实官方容器镜像摘要", object({ image: { type: "string" } }), value =>
-    controller.services!.resolveDockerImage({ image: value.image, signal: ctx.signal }))];
+  const dependencies = tool(offline ? "resolve_cached_service_dependencies" : "resolve_service_dependencies",
+    offline ? "离线复核本地后台依赖锁，缺包时不发网络请求" : "核实服务依赖的固定版本与真实工件", object({ packages: { type: "array", minItems:1,maxItems: 40,
+    items: object({ name: { type: "string" }, version: { type: "string" } }) } }), value => resolveServiceLock(controller,ctx,value.packages));
+  if (architecture.design.execution.hosting !== "docker") return [...page, dependencies];
+  return [...page, dependencies, tool(offline ? "resolve_cached_service_image" : "resolve_service_image",
+    offline ? "仅查本机已核实的容器镜像摘要" : "核实官方容器镜像摘要", object({ image: { type: "string" } }),
+    value => resolveImageLock(controller,ctx,value.image))];
 }
 
 export function outlineSchema(schema: ToolSchema) {
@@ -172,10 +176,11 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
   const binding = { runId: ctx.record.id, architectureHash: hashValue(architecture), kind: "initial_planning" };
   const [outline] = await runDevelopmentParts(controller, ctx, "planning_outline", binding, [{ id: "outline", role: "planner", schema,
     instruction: "仅规划全局接口和可运行任务骨架，不写用例或文件。plan不能包含cases、activationCases或activationChecks。每任务最多24条需求、6项验收；按模块拆分。actionOwners为每个公开动作和迁移/验证动作指定taskId与acceptanceId。activationScopes逐项声明真实启用验收的isolated/shared范围。用例交由后续独立Agent设计。直接调用submit_development_plan_part提交。",
-    payload: { ...controller.base(ctx), planSchema: schema },
+    payload: { ...controller.base(ctx), planSchema: schema, ...(ctx.record.libraryDecisions ? {libraryDecisions:ctx.record.libraryDecisions} : {}) },
     ...(previous ? { delivery: { previousPlan: previous.plan,
       planningRepair: "沿用最新稿和上一轮反馈修正输入输出契约及测试可行性，可同步摘要、标题和任务说明。错误输入要能到达约定检查方，错误结果须能通过输出契约；故障触发手段以testCapabilities为准，不能把待开发代码当作可模拟工具。真实架构缺口按planningBlockerContract报告。相关既有样本和预期按需读取；任务编号、依赖、动作、文件授权、运行配置及验收分配保持。" } } : {}),
-    tools: planningResolverTools(controller, ctx), allowBlocker: true, validate: validateOutline }], 12);
+    tools: planningResolverTools(controller, ctx), allowBlocker: true, validate: validateOutline,
+    checkSubmission: outline => verifyDependencyLocks(controller,ctx,outline.plan.application) }], 12);
   // Bind groups to their original assignments; deliver the latest validated interface and recheck saved results against it.
   const original = savedOutlines(ctx)[0] ?? outline!;
   const { key, outlineHash, legacy, groups } = planningCaseDispatch(original, ctx.record);

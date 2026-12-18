@@ -1,4 +1,4 @@
-import type { ServiceRunOptions, IsolationProbe } from "../services/service-port.mjs";
+import type { ServiceRunOptions, IsolationProbe, ProgressOptions } from "../services/service-port.mjs";
 import type { DevelopmentCase, DevelopmentApplication, DevelopmentService, FixtureMetadata } from "../contracts/development.mjs";
 import type { JsonValue, UnknownRecord } from "../contracts/json.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
@@ -7,7 +7,7 @@ import { objectFields, errorField } from "../runtime/type-boundary.mjs";
 import { repairableDevelopmentResult } from "./development-failures.mjs";
 export interface ManagedVerificationRunner {
   probe(options: { language: string; host: string; signal?: AbortSignal | undefined }): Promise<IsolationProbe>;
-  prepare(options: { agentId: string; deliveryVersion: string; manifest: DevelopmentService; codeDir: string; signal?: AbortSignal | undefined }): Promise<unknown>;
+  prepare(options: ProgressOptions & { agentId: string; deliveryVersion: string; manifest: DevelopmentService; codeDir: string }): Promise<unknown>;
   getRecord?(options: { agentId: string; deliveryVersion: string }): Promise<{ sourceHash: string; manifestHash: string }>;
   run(options: ServiceRunOptions): Promise<{ status: string; output?: unknown; reason?: string | undefined }>;
   stop(options: { agentId: string; deliveryVersion: string; scopeId: string; persist?: boolean }): Promise<unknown>;
@@ -39,7 +39,7 @@ const matches = (actual: unknown, assertion: { path: string; value: unknown }) =
 export { matches as matchesDevelopmentAssertion };
 
 export async function verifyManagedApplication({ services, executor, agentId, snapshot, application: applicationInput, cases,
-  validateResources = true, stateful = false, signal, reviewProbe }: { services: ManagedVerificationRunner; executor?: Partial<Pick<DevelopmentExecutor, "run">>; agentId: string; snapshot: Pick<DevelopmentSnapshot, "path" | "hash" | "files">; application?: unknown; cases: DevelopmentCase[]; validateResources?: boolean; stateful?: boolean; signal?: AbortSignal | undefined; reviewProbe?: true }): Promise<ManagedVerificationReport> {
+  validateResources = true, stateful = false, signal, reviewProbe, allowNetwork, beforeDownload }: ProgressOptions & { services: ManagedVerificationRunner; executor?: Partial<Pick<DevelopmentExecutor, "run">>; agentId: string; snapshot: Pick<DevelopmentSnapshot, "path" | "hash" | "files">; application?: unknown; cases: DevelopmentCase[]; validateResources?: boolean; stateful?: boolean; reviewProbe?: true }): Promise<ManagedVerificationReport> {
   let application: DevelopmentApplication & { service: DevelopmentService };
   const report: ManagedVerificationReport = { status: "not_run", codeHash: snapshot?.hash ?? null, results: [], stateful,
     evidenceMode: "mock_capabilities", connectionVerified: false, browserVerified: false,
@@ -92,7 +92,7 @@ export async function verifyManagedApplication({ services, executor, agentId, sn
         });
         if (prepared?.sourceHash !== snapshot.hash || prepared.manifestHash !== hashServiceManifest(application.service))
           return { ...report, reason: "probe_service_not_prepared", summary: "缺少与冻结快照匹配的本地验证工件" };
-      } else await services.prepare({ agentId, deliveryVersion, manifest: application.service, codeDir: snapshot.path, signal });
+      } else await services.prepare({ agentId, deliveryVersion, manifest: application.service, codeDir: snapshot.path, signal, allowNetwork, beforeDownload });
       report.servicePrepared = true;
     }
     const sharedScope = "verification:" + randomUUID();

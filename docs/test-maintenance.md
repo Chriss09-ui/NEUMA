@@ -22,6 +22,7 @@
 | 托管应用、页面桥和激活 | [实例与上下文](../test/applications/application-context-ui.test.mts)、[页面与消息来源](../test/applications/application-ui.test.mts) | 改动交付、激活、绘制判定时，查[激活记录](../test/applications/activation-browser-integration.test.mts)和[真实候选页面](../test/applications/activation-browser.test.mts)。主聊到上线的路径再跑桌面旅程。 |
 | 桌面布局、交互和富文本 | [布局操作](../test/ui/panel-resize.test.mts)、[富文本](../test/ui/rich-text.test.mts)、[协作界面](../test/collaboration/collaboration-ui.test.mts) | 涉及焦点、绘制、滚动与跨源错误时，用[侧栏布局](../test/ui/sidebar-layout.test.mts)和[真实浏览器](../test/ui/browser-page.test.mts)核对。 |
 | 本机项目与进程 | [检查与启动方案](../test/projects/project-inspection.test.mts)、[项目界面](../test/projects/projects-ui.test.mts) | 涉及启停、进程归属和端口时，查[项目管理](../test/projects/projects.test.mts)、[平台进程](../test/project-platform.test.mts)与[运行快照](../test/project-runtime.test.mts)。 |
+| 研发选库、页面构建和运行环境 | [本地打包、目录与并发缓存](../test/applications/page-bundle.test.mts)、[规划交接与直接依赖](../test/development/development-context.test.mts)、[后台解析与恢复](../test/services/service-dependencies.test.mts) | 变更补库、修复或用户决定时检查[修复调度](../test/runtime/repair-scheduler.test.mts)和[进度详情](../test/development/development-ui.test.mts)。交付变更要跑[内置后台与受管页面激活](../test/applications/activation-browser.test.mts)、[资源宿主](../test/applications/application-resources.test.mts)和两份旅程回放，改构建器再查[工具导入登记](../test/build/hygiene-graph.test.mts)和[实际安装包](npm-installation.md#agent-build-environment)的共享依赖、独立安装两条路径。 |
 | 服务、连接、授权和迁移 | [网关](../test/services/service-gateway.test.mts)、[协议与取消](../test/services/connections-protocols.test.mts)、[迁移回退](../test/services/service-data-migrations.test.mts) | 涉及进程、真实序列化或文件传输时，加[托管服务](../test/services/managed-services.test.mts)和[Python 网关](../test/services/python-gateway-integration.test.mts)。 |
 | 安装、Skill 与隔离 | [迁移](../test/installation/installation-migration.test.mts)、[Skill 边界](../test/installation/skills-boundaries.test.mts)、[原生隔离](../test/isolation-native.test.mts) | 改动安装包、锁文件或浏览器资源时，按[打包流程](npm-installation.md#5-构建测试与打包)分别验证解包和独立安装。 |
 | 构建、测试登记和 HTTP 入口 | [分层选择](../test/build/test-layers.test.mts)、[登记](../test/build/hygiene-tests.test.mts)、[服务端](../test/server.test.mts) | 变更编译产物、原生入口或平台矩阵时，核对[构建管线](../test/build/build-pipeline.test.mts)、[Mac CI](../.github/workflows/typescript-check.yml)与[原生 CI](../.github/workflows/native-check.yml)。 |
@@ -110,8 +111,8 @@ B1–B7 的[改动和保留位置](#本次精简与全量回归)已更新。合�
 | --- | --- |
 | [网关授权](../test/services/service-gateway.test.mts#L339)和[读取后复查](../test/services/service-gateway.test.mts#L266) | 初始授权正确也可能在等待磁盘时被撤销。产物、单任务、列表走不同读取路径，任一路遗漏二次核验都可能返回旧数据。 |
 | [旧版重启](../test/agents/agent-active-runtime.test.mts#L28)、[版本判定](../test/agents/agent-runtime.test.mts#L127)和[工作台](../test/agents/agents-ui.test.mts#L2077) | 分别发现重启丢绑定、错误放行、界面丢失失败进度或输入草稿。 |
-| [页面来源和幂等](../test/applications/application-ui.test.mts#L186)、[重载后的在途响应](../test/applications/application-context-ui.test.mts#L90)和[激活浏览器](../test/applications/activation-browser.test.mts#L269) | 分别检测伪造来源、旧文档响应进入新页面、正确数据在真实浏览器中没有绘制。 |
-| [工作进程](../test/services/managed-services.test.mts#L85)和[完整 Python 网关](../test/services/python-gateway-integration.test.mts#L243) | 前者检查同一进程连续调用与隔离，后者跨 HTTP、MCP 和文件边界检查完整字节、分页及下载。 |
+| [页面来源和幂等](../test/applications/application-ui.test.mts#L186)、[重载后的在途响应](../test/applications/application-context-ui.test.mts#L90)和[激活浏览器](../test/applications/activation-browser.test.mts#L389) | 分别检测伪造来源、旧文档响应进入新页面、正确数据在真实浏览器中没有绘制。 |
+| [工作进程](../test/services/managed-services.test.mts#L39)和[完整 Python 网关](../test/services/python-gateway-integration.test.mts#L243) | 前者检查同一进程连续调用与隔离，后者跨 HTTP、MCP 和文件边界检查完整字节、分页及下载。 |
 | [协议录制](../test/journey/cassette.test.mts#L16)、[离线重放](../test/journey/cassette-browser.test.mts#L16)与[桌面旅程](../test/journey/desktop.test.mts#L84) | 前者保护隐私和匹配规则，第二项验证关闭上游后仍可在新目录重走，第三项覆盖当前流程、失败证据和服务清理。旧样本与新流程可分别失效。 |
 | [执行历史](../test/runtime/execution-history.test.mts)、[流式模型](../test/runtime/model-stream-bounds.test.mts)、[工具编号](../test/runtime/model-adapter.test.mts)与[并行取消](../test/runtime/session-state.test.mts#L424) | 损坏记录被静默忽略、无效字节被替换、重复调用实际执行、取消丢失拒绝回执是四种独立故障。四条回归均有此前先失败再通过的验证记录。 |
 
@@ -199,7 +200,7 @@ node --expose-gc --test --test-name-pattern='^真实源码树的测试登记完�
 | 面板拖动 [254](../test/ui/panel-resize.test.mts#L254) / [265](../test/ui/panel-resize.test.mts#L265) | 最小宽度停顿后松手误折叠 | 向右调宽后仍累计上次拉动 |
 | 面板预览 [452](../test/ui/panel-resize.test.mts#L452) / [461](../test/ui/panel-resize.test.mts#L461) | 松手后把受限宽度存为偏好 | 预览时越过宽度上限 |
 | 栏目开合 [259](../test/ui/shell.test.mts#L259) / [299](../test/ui/shell.test.mts#L299) | 主导航写存储失败时抛错 | 项目栏写存储失败时抛错 |
-| 制作入口 [64](../test/agents/agent-build-view.test.mts#L64) / [71](../test/agents/agent-build-view.test.mts#L71) | 模块已保存后丢失继续整合按钮标签 | 已有评审时丢失评审修订按钮标签 |
+| 制作入口 [78](../test/agents/agent-build-view.test.mts#L78) / [85](../test/agents/agent-build-view.test.mts#L85) | 模块已保存后丢失继续整合按钮标签 | 已有评审时丢失评审修订按钮标签 |
 | 文档引用 [28](../test/build/hygiene-docs.test.mts#L28) / [44](../test/build/hygiene-docs.test.mts#L44) | 把外部链接当成本地文件 | 先解码再分离锚点，误截文件名内的井号 |
 | 架构准入 [144](../test/architecture/architecture-module-output-limit.test.mts#L144) / [161](../test/architecture/architecture-module-output-limit.test.mts#L161) | 漏记设计者顶层拒发 | 汇总时漏记子模块拒发 |
 | [提交续接 124](../test/architecture/architecture-submission-continuation.test.mts#L124) / [未提交草稿 336](../test/architecture/architecture-unsubmitted-draft.test.mts#L336) | 额外新建无用会话 | 虚增草稿次数。只有截断分支实际收到了完整 JSON，错误和取消分支不能代替它 |
@@ -213,6 +214,8 @@ node --expose-gc --test --test-name-pattern='^真实源码树的测试登记完�
 | 探针额度 [245](../test/runtime/model-connection.test.mts#L245) / [275](../test/runtime/model-connection.test.mts#L275) | 尚未找到独有错误。放宽到五轮时两条都失败 | 同一失败轮重复撤回预算。暂保留普通路径和重试路径 |
 
 ## 数量和统计口径
+
+2026-12-18 新增页面构建单元测试。当前分层以[运行脚本](../scripts/run-tests.mts)和 `npm run check:hygiene` 的去重登记为准。以下历史审计保留当时的文件数和执行范围。
 
 **精简前的审计基线（3,793 项）**，不设最低用例数。表中每行按测试文件所在目录归属，跨领域用例只归入一行。最后一列仅指 2026-12-14 上一轮维护的 44 个定向文件与 11 个浏览器文件，不含本次实验、之前迁移时运行的其他批次或独立脚本。
 
@@ -238,7 +241,7 @@ node --expose-gc --test --test-name-pattern='^真实源码树的测试登记完�
 - [登记检查](../scripts/hygiene-tests.mts)只核对文件。本次核实产物摘要后，在临时进程接收 `node:test` 注册参数而不执行测试回调，按入口逐个导入。按调用位置匹配回源码的 3,447 个注册点，保留循环和[共享连接夹具](../test/helpers/connection-probe.mts)生成的不同标题。再逐处核对 53 个父测试中的 54 处 `t.test` 及参数表，展开 195 个子测试。按此口径回算上轮定向为 718 个顶层加 34 个子测试，与 752 项实跑结果一致。
 - 3,793 包含父测试和子测试。若只数不再包含子测试的条目，则为 3,740。普通循环里的多次断言不拆分计数。不同平台、开关和提前失败都会影响实际汇总。源码行数、注册数与通过数都不能代替覆盖率。
 - 全部顶层标题和回调文本经机械比较，未找到完全同名的顶层条目或不同注册点上逐字相同的编译后回调。B1 说明同一注册点也会生成重复行为。另有 15 项回调内未直接出现 `assert` 调用，已查到[拒绝原因辅助断言](../test/architecture/architecture-repair-evidence.test.mts#L46)和[布局辅助断言](../test/helpers/sidebar-layout.mts#L164)等委托路径。53 项出现直接检查类名相关属性的写法，属于复核线索。不能据这些匹配数批量裁剪。
-- 上轮 752 项定向测试在并发 2 下约 122 秒，38 项浏览器测试串行约 290 秒。其中[录制与回放](../test/journey/cassette-browser.test.mts#L16)约 74 秒，[候选通过与拦截](../test/applications/activation-browser.test.mts#L269)约 51 秒，[空白遮层复核](../test/applications/activation-browser.test.mts#L187)约 42 秒。三项合计约占该次浏览器层耗时的 58%。先检查重复启动成本，保留独立工作目录、浏览器上下文和失败证据。这是一次本机测量，不能当作稳定耗时预算。
+- 上轮 752 项定向测试在并发 2 下约 122 秒，38 项浏览器测试串行约 290 秒。其中[录制与回放](../test/journey/cassette-browser.test.mts#L16)约 74 秒，[候选通过与拦截](../test/applications/activation-browser.test.mts#L389)约 51 秒，[空白遮层复核](../test/applications/activation-browser.test.mts#L307)约 42 秒。三项合计约占该次浏览器层耗时的 58%。先检查重复启动成本，保留独立工作目录、浏览器上下文和失败证据。这是一次本机测量，不能当作稳定耗时预算。
 - 精简前的盘点覆盖文件、注册标题、层级、参数化和静态特征，重点复核了以上风险和相邻实现。未逐个证明所有条目的独立必要性。当时未运行本地全量回归、真实模型、Windows 或远端 CI。独立桌面命令、打包验证和工作台自检不加入 Node 测试数量。
 
 ## 如何验证精简是否安全

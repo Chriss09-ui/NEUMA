@@ -78,6 +78,14 @@ test("service delivery version cannot be rebound to changed source and checksums
   const options = { agentId: "agent-one", deliveryVersion: "version-one", manifest: manifest(), codeDir };
   const report = await manager.verify({ ...options, cases: [{ id: "addition", actionId: "add", input: { value: 2 }, expected: { value: 3 } }] });
   assert.equal(report.status, "passed"); assert.match(report.sourceHash, /^[a-f0-9]{64}$/); assert.equal(report.connectionVerified, false);
+  const delivery = await manager.getRecord(options);
+  assert.match(String(objectFields(delivery).runtimeKey), /^[a-f0-9]{64}$/);
+  await assert.rejects(manager.checkRecord(Object.assign({}, delivery, { runtimeKey:"0".repeat(64) })), { reason:"service_runtime_changed" });
+  const legacy = structuredClone(delivery);
+  delete objectFields(legacy).runtimeKey;
+  assert.equal((await manager.checkRecord(legacy)).deliveryVersion, options.deliveryVersion);
+  await rm(delivery.dependencies.path,{recursive:true});
+  assert.deepEqual((await manager.getRecord(options)).dependencies,delivery.dependencies);
   await writeFile(join(codeDir, "action.mjs"), "export const actions={add:async input=>({value:0})}");
   await assert.rejects(manager.prepare(options), { reason: "service_delivery_version_conflict" });
 });

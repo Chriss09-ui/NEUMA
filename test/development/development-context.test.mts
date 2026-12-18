@@ -1,3 +1,8 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { createPageDependencies, resolveServiceLock, verifyDependencyLocks } from "../../src/development/development-dependencies.mjs";
+import { PlanningInputConflict } from "../../src/development/development-input-admission.mjs";
 import { planningResolverTools } from "../../src/development/development-planning-dispatch.mjs";
 import { developmentExecutionGuide, developmentExecutionConfig } from "../../src/development/development-execution-config.mjs";
 import { developmentArchitecture } from "../helpers/development.mjs";
@@ -12,11 +17,49 @@ import test from "node:test";
 import { InputError } from "../../src/requirements/core.mjs";
 import { compactDevelopmentContext, createContextReadTool } from "../../src/development/development-context.mjs";
 import { developmentCaseFacts } from "../../src/development/development-case-facts.mjs";
-import { developmentContextMessage } from "../../src/development/development-context.mjs";
+import { developmentContextMessage, developmentNodeContext } from "../../src/development/development-context.mjs";
+
 import { developmentPrompts, type DevelopmentNode, DEVELOPMENT_SCOPE_RULE } from "../../src/development/development-prompts.mjs";
 import { FIXTURE_LIMITS, TEST_FIXTURE_SCHEMA } from "../../src/development/development-fixtures.mjs";
 import { JSON_VALUE_SCHEMA_DESCRIPTION } from "../../src/applications/value-schema-rules.mjs";
 import type { NeumaTool } from "../../src/runtime/execution-port.mjs";
+
+test("后台补库只允许申请的直接包，不能借用同次规划中另一组包的完整锁", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "neuma-service-plan-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const direct = { name: "parser", version: "1.0.0" }, extra = { name: "unrelated", version: "2.0.0" };
+  const controller = {
+    guard() {}, async current() {}, pageDependencies: createPageDependencies(directory),
+    services: { async resolveDependencies({ packages }: { packages: typeof direct[] }) {
+      return [...packages, { name: "parser-util", version: "1.1.0" }].map(pkg => ({ ...pkg, sha256: "a".repeat(64) }));
+    } }
+  };
+  const request = { target: "service", packages: [direct] };
+  const record = { id: "run", agentId: "study", architectureRef: { candidateHash: "arch" },
+    architecture: { platformSnapshot: { version: 4, environmentVersion: 1 }, design: { execution: { language: "javascript", hosting: "managed" } } },
+    needsReplan: false, planHash: "plan", handoffs: [{ dependencyPlanHash: "plan", dependencyRequest: request }] };
+  const ctx = { record, signal: new AbortController().signal };
+  const resolve = (roots: typeof direct[]) => callFixture(resolveServiceLock, undefined, [controller, ctx, roots]);
+  const verify = (packages: unknown) => callFixture(verifyDependencyLocks, undefined, [controller, ctx, { service: { dependencies: { packages } } }]);
+  const unrelated = await resolve([direct, extra]);
+  await verify(unrelated);
+  record.needsReplan = true;
+  await assert.rejects(verify(unrelated), PlanningInputConflict);
+  await assert.rejects(resolve([direct, extra]), InputError);
+  const allowed = await resolve([direct]);
+  await verify(allowed);
+  await assert.rejects(verify(allowed.slice(0, 1)), PlanningInputConflict);
+});
+
+test("规划能直接看到依赖申请、来源任务和已作出的准入决定，开发拿到已核准的入口",()=>{
+  const payload={dependencyRevision:{taskId:"plot",request:{target:"browser",reason:"绘图"}},libraryDecisions:[{approved:false}],
+    pageImports:{module:"plot.js",packages:[{name:"chart",version:"1.0.0",imports:["chart/css"]}]}};
+  const planner=developmentNodeContext(payload,"planner"), developer=developmentNodeContext(payload,"developer");
+  assert.deepEqual(planner.dependencyRevision,payload.dependencyRevision);
+  assert.deepEqual(planner.libraryDecisions,payload.libraryDecisions);
+  assert.deepEqual(developer.pageImports,payload.pageImports);
+  assert.equal(developer.libraryDecisions,undefined);
+});
 
 function prompts(node: DevelopmentNode, page = false, assistant = false) {
   const kind = node.endsWith("-review") ? "reviewer" : node === "developer" ? "developer" : "planner";

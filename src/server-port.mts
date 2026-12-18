@@ -15,7 +15,7 @@ import type { WebCapabilityPort } from "./runtime/web-capabilities.mjs";
 
 type Forwarded = "currentOperation" | "submitOperation" | "operation" | "cancelOperation" | "getConversation" | "saveConversation" | "getProfiles" | "getArchitecture" | "getDevelopment" |
   "getActiveRuntime" | "getMemory" | "setMemory" | "setProfile" | "remove" | "removeConversation" |
-  "cancelBuild" | "cancelDevelopment" | "getAttachment" | "listAttachments" | "files" |
+  "cancelBuild" | "cancelDevelopment" | "decidePageLibrary" | "getAttachment" | "listAttachments" | "files" |
   "deliveryHistory" | "rollbackDelivery" | "changeService" | "previewTaskArtifact";
 type ForwardedMethods = { [K in Forwarded]?: (...args: Parameters<PrototypeAgents[K]>) => unknown | Promise<unknown> };
 export interface ServerPromptPort<Result = unknown> {

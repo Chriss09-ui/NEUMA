@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { validateServiceManifest } from "../services/service-contract.mjs";
 import { VALUE_SCHEMA_RULES } from "./value-schema-rules.mjs";
 import { APPLICATION_ACTION_VALUE_BYTES } from "../runtime/runtime-capability-contract.mjs";
+import { ENVIRONMENT_FILE, PAGE_OUTPUT, validPageBuild } from "./page-build-contract.mjs";
 export { VALUE_SCHEMA_RULES, VALUE_SCHEMA_DESCRIPTION } from "./value-schema-rules.mjs";
 
 export const APPLICATION_PROTOCOL_VERSION = 2;
@@ -125,7 +126,8 @@ export function validateApplicationManifest(value: unknown, { snapshot, allowUnv
   if (value.page !== null) {
     const hasChecks = plain(value.page) && Object.hasOwn(value.page, "browserChecks");
     const hasAssistant = plain(value.page) && Object.hasOwn(value.page, "assistantCheck");
-    fields(value.page, ["entrypoint", "resources", ...(hasChecks ? ["browserChecks"] : []), ...(hasAssistant ? ["assistantCheck"] : [])], "page");
+    const building = allowUnverified && plain(value.page) && Object.hasOwn(value.page,"build");
+    fields(value.page, ["entrypoint", "resources", ...(hasChecks ? ["browserChecks"] : []), ...(hasAssistant ? ["assistantCheck"] : []), ...(building ? ["build"] : [])], "page");
     if (hasAssistant && !validAssistantCheck(value.page.assistantCheck)) fail("page.assistantCheck 对话验收结构无效");
     if (hasChecks && !validBrowserChecks(value.page.browserChecks)) fail("page.browserChecks 浏览器检查项无效");
     safePath(value.page.entrypoint);
@@ -138,6 +140,11 @@ export function validateApplicationManifest(value: unknown, { snapshot, allowUnv
     }
     unique(value.page.resources.map((resource) => (resource as UnknownRecord).path), "资源路径");
     if (!value.page.resources.some((resource) => (resource as UnknownRecord).path === (value.page as UnknownRecord).entrypoint)) fail("页面入口未列入资源清单");
+    if (building) {
+      const build = value.page.build;
+      if (!validPageBuild(build) || !value.page.resources.some(item => plain(item) && item.path === build.module))
+        fail("请使用已获准的页面依赖锁，并将模块入口列入资源清单。");
+    }
   }
   if (!isArray(value.actions) || (!value.actions.length && value.page === null) || value.actions.length > 80) fail("动作清单无效");
   for (const action of value.actions) {
@@ -174,7 +181,12 @@ export function bindApplicationManifest(value: unknown, snapshot: ApplicationSna
   const issue = pageAcceptanceIssues(manifest.page, manifest.actions, assistantEnabled)[0];
   if (issue) fail(`page.${issue.field} ${issue.remedy}`);
   const files = new Map(snapshot.files.map((file) => [file.path, file]));
-  if (manifest.page) manifest.page.resources = manifest.page.resources.map(({ path }) => ({ path, sha256: files.get(path)!.hash }));
+  if (manifest.page?.build) {
+    if (!files.has(ENVIRONMENT_FILE)) fail("受管页面缺少完整的构建回执");
+    delete manifest.page.build;
+    manifest.page.entrypoint = PAGE_OUTPUT + "index.html";
+    manifest.page.resources = snapshot.files.filter(file => file.path.startsWith(PAGE_OUTPUT)).map(file => ({path:file.path,sha256:file.hash}));
+  } else if (manifest.page) manifest.page.resources = manifest.page.resources.map(({ path }) => ({ path, sha256: files.get(path)!.hash }));
   manifest.evidenceIds = [...evidenceIds];
   return validateApplicationManifest(manifest, { snapshot });
 }

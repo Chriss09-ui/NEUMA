@@ -105,13 +105,21 @@ test("Node checks cannot replace action verification and their kind and entrypoi
 test("结构化提交仅接受已声明字段，开发异议可选", () => {
   for (const schema of [PLAN_SCHEMA, REVIEW_SCHEMA, WORK_SCHEMA]) {
     assert.equal(schema.additionalProperties, false);
-    assert.deepEqual(new Set(schema.required), new Set(Object.keys(schema.properties).filter(key => schema !== WORK_SCHEMA || key !== "caseObjection")));
+    assert.deepEqual(new Set(schema.required), new Set(Object.keys(schema.properties).filter(key => schema !== WORK_SCHEMA || !["caseObjection","dependencyRequest"].includes(key))));
   }
   const original = plan(), checked = check(original);
   assert.equal(checked.cases![1]!.input, "");
   assert.equal(checked.cases![1]!.assertions[0]!.path, "");
   checked.tasks![0]!.title = "changed";
   assert.equal(original.tasks![0]!.title, "提取");
+});
+
+test("依赖申请独立于完成与用例异议，禁止夹带下载地址或空理由", () => {
+  const request = { target:"browser", module:"ui/main.js", reason:"缺少公式排版与离线字体", packages:[{name:"katex"}] };
+  const work = { summary:"需要公式组件",changedFiles:[],knownIssues:[],nextAction:"等待评审",continue:false,dependencyRequest:request };
+  assert.deepEqual(validateWork(work).dependencyRequest,request);
+  for (const invalid of [{continue:true},{caseObjection:{caseId:"a",reason:"b"}},{dependencyRequest:{ ...request,reason:" " }},
+    {dependencyRequest:{...request,packages:[{name:"a",url:"https://untrusted.invalid"}]}}]) assert.throws(() => validateWork({...work,...invalid}),InputError);
 });
 
 test("new plan tools declare complete application fields while retaining arbitrary valid action schemas", () => {

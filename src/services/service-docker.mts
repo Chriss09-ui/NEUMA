@@ -30,7 +30,7 @@ export class DockerServiceRuntime {
       return { available: true, host: "docker", kind: "docker-linux-arm64", version: info.ServerVersion, verified: false };
     } catch (error) { return { available: false, host: "docker", reason: String(errorField(error, "reason") ?? "docker_unavailable") }; }
   }
-  async build({ directory, codeDir, dependencies, manifest, signal, onProgress = () => {} }: ProgressOptions & { directory: string; codeDir: string; dependencies: Pick<InstalledDependencies, "path">; manifest: ServiceManifest }): Promise<DockerDelivery> {
+  async build({ directory, codeDir, dependencies, manifest, signal, onProgress = () => {}, allowNetwork, beforeDownload }: ProgressOptions & { directory: string; codeDir: string; dependencies: Pick<InstalledDependencies, "path">; manifest: ServiceManifest }): Promise<DockerDelivery> {
     const status = await this.probe({ signal }); if (!status.available) throw new ServiceError(status.reason ?? "docker_unavailable");
     const context = await privateDirectory(join(directory, "docker-context"));
     await cp(codeDir, join(context, "code"), { recursive: true, force: false, errorOnExist: false });
@@ -57,7 +57,11 @@ export class DockerServiceRuntime {
     await writeFile(join(context, "Dockerfile"), source, { mode: 0o600 });
     const tag = `neuma-service:${serviceHash({ source, code: directory }).slice(0, 40)}`;
     await onProgress({ status: "building_container" });
-    const built = await this.command(this.dockerPath, ["build", "--network=none", "--label", `neuma.owner=${this.ownerId}`, "--tag", tag, context], { signal, timeoutMs: 600000, maxBytes: 1024 * 1024 });
+    if (allowNetwork === false) {
+      const local = await this.command(this.dockerPath, ["image", "inspect", manifest.docker!.baseImage], { signal, timeoutMs: 10000 });
+      if (local.code !== 0) throw new ServiceError("dependency_offline");
+    } else await beforeDownload?.();
+    const built = await this.command(this.dockerPath, ["build", "--pull=false", "--network=none", "--label", `neuma.owner=${this.ownerId}`, "--tag", tag, context], { signal, timeoutMs: 600000, maxBytes: 1024 * 1024 });
     if (built.code !== 0) throw new ServiceError("docker_build_failed");
     const inspected = await this.command(this.dockerPath, ["image", "inspect", "--format", "{{.Id}}", tag], { signal });
     if (inspected.code !== 0 || !/^sha256:[a-f0-9]{64}$/.test(inspected.stdout!.trim())) throw new ServiceError("docker_image_missing");

@@ -230,7 +230,8 @@ export function diagnoseApplicationManifest(value: unknown, { root = "plan.appli
   if (value.page !== null) {
     const page = objectFields(value.page), pagePath = `${root}.page`;
     const probeHash = allowUnverified ? "" : "0".repeat(64);
-    fields(value.page, ["entrypoint", "resources", ...(page && Object.hasOwn(page, "browserChecks") ? ["browserChecks"] : []), ...(Object.hasOwn(page, "assistantCheck") ? ["assistantCheck"] : [])], pagePath);
+    fields(value.page, ["entrypoint", "resources", ...(page && Object.hasOwn(page, "browserChecks") ? ["browserChecks"] : []), ...(Object.hasOwn(page, "assistantCheck") ? ["assistantCheck"] : []),
+      ...(allowUnverified && Object.hasOwn(page, "build") ? ["build"] : [])], pagePath);
     try { validateApplicationManifest({ ...application(), page: { entrypoint: page?.entrypoint,
       resources: [{ path: page?.entrypoint, sha256: "" }] } }, { allowUnverified: true }); }
     catch { add(`${pagePath}.entrypoint`, "page_entrypoint_invalid", { expectedExtensions: [".html"] }); }

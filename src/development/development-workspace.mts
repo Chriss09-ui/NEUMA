@@ -15,6 +15,7 @@ import { InputError } from "../requirements/core.mjs";
 import { safeRelativePath } from "./development-contract.mjs";
 import { AgentStorage } from "../agents/agent-storage.mjs";
 import { MAX_RUNTIME_FILE_BYTES } from "../runtime/file-limits.mjs";
+import { ENVIRONMENT_FILE, isReleasePath, PAGE_OUTPUT } from "../applications/page-build-contract.mjs";
 
 export const DEVELOPMENT_LIMITS = Object.freeze({ fileBytes: 2 * 1024 * 1024, totalBytes: 10 * 1024 * 1024, files: 200 });
 
@@ -97,7 +98,7 @@ async function readBytes(root: string, file: string) {
 export async function inspectDevelopmentCode(root: string) {
   root = await safeDirectory(root);
   const files: DevelopmentSnapshot["files"] = [], contents = new Map<string, Buffer>();
-  let total = 0;
+  let total = 0, sourceCount = 0, outputBytes = 0, outputCount = 0;
   const walk = async (directory: string, prefix = ""): Promise<void> => {
     for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, "en"))) {
       const file = prefix + entry.name;
@@ -106,8 +107,13 @@ export async function inspectDevelopmentCode(root: string) {
       if (entry.isDirectory()) { await walk(join(directory, entry.name), file + "/"); continue; }
       if (!entry.isFile()) throw new InputError("代码目录包含非普通文件");
       const bytes = await readBytes(root, file);
-      total += bytes.length;
-      if (files.length >= DEVELOPMENT_LIMITS.files || total > DEVELOPMENT_LIMITS.totalBytes) throw new InputError("代码超过 200 个文件或 10 MB 总量限制");
+      if (file.startsWith(PAGE_OUTPUT) || file === ENVIRONMENT_FILE) {
+        outputBytes += bytes.length;
+        if (++outputCount > 201 || outputBytes > 12 * 1024 * 1024) throw new InputError("交付资源超出容量限制");
+      } else {
+        total += bytes.length;
+        if (++sourceCount > DEVELOPMENT_LIMITS.files || total > DEVELOPMENT_LIMITS.totalBytes) throw new InputError("代码超过 200 个文件或 10 MB 总量限制");
+      }
       files.push({ path: file, hash: digest(bytes), size: bytes.length }); contents.set(file, bytes);
     }
   };
@@ -280,6 +286,30 @@ export class DevelopmentWorkspace {
   async snapshot(agentId: string, runId: string) {
     return this.serial(agentId, runId, async () => {
       const source = await inspectDevelopmentCode(await this.create(agentId, runId));
+      return this.seal(agentId, source);
+    });
+  }
+
+  // A second immutable snapshot keeps the editable code clean, but binds every delivered byte to existing verification receipts.
+  async release(source: DevelopmentSnapshot, additions: ReadonlyMap<string,Buffer>, signal: AbortSignal) {
+    const inputs = await inspectDevelopmentCode((await this.validateSnapshot(source)).path);
+    if (inputs.hash !== source.hash || inputs.files.some(file => isReleasePath(file.path)) || !additions.has(ENVIRONMENT_FILE))
+      throw new InputError("交付基底或构建回执无效");
+    for (const [path, bytes] of additions) {
+      signal.throwIfAborted();
+      if (path !== ENVIRONMENT_FILE && !path.startsWith(PAGE_OUTPUT) || bytes.length > DEVELOPMENT_LIMITS.fileBytes)
+        throw new InputError("构建文件路径或大小无效");
+      validateCodePath(path);
+      inputs.files.push({ path, hash:digest(bytes), size:bytes.length });
+      inputs.contents.set(path,bytes);
+    }
+    inputs.files.sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    inputs.hash = developmentSnapshotHash(inputs.files);
+    const result = await this.seal(source.agentId, inputs, signal);
+    return this.validateSnapshot(result,source.agentId);
+  }
+
+  private async seal(agentId: string, source: Awaited<ReturnType<typeof inspectDevelopmentCode>>, signal?: AbortSignal) {
       const snapshots = await this.storage.directory(agentId, "development/snapshots", { create: true });
       const destination = join(snapshots, source.hash);
       try {
@@ -288,16 +318,16 @@ export class DevelopmentWorkspace {
         await finishSnapshotSeal(destination);
         return { agentId, path: destination, hash: source.hash, files: source.files };
       } catch (error) { if (errorField(error, "code") !== "ENOENT") throw error; }
-      const created = await writeSnapshotDirectory(destination, source);
+      const created = await writeSnapshotDirectory(destination, source, signal);
       if (!created) {
         if ((await inspectDevelopmentCode(destination)).hash !== source.hash) throw new InputError("并发快照校验失败");
         await finishSnapshotSeal(destination);
       }
       return { agentId, path: destination, hash: source.hash, files: source.files };
-    });
   }
 
-  async validateSnapshot(input: unknown, agentId = objectFields(input).agentId): Promise<DevelopmentSnapshot> {
+  async validateSnapshot(input: unknown, agentId = objectFields(input).agentId,
+    inspect?: (contents: ReadonlyMap<string,Buffer>) => void): Promise<DevelopmentSnapshot> {
     const snapshot = objectFields(input);
     if (!snapshot || typeof snapshot.hash !== "string" || !/^[a-f0-9]{64}$/.test(snapshot.hash) || typeof snapshot.path !== "string" || !Array.isArray(snapshot.files))
       throw new InputError("代码快照标识无效");
@@ -308,6 +338,7 @@ export class DevelopmentWorkspace {
     const actual = await inspectDevelopmentCode(root);
     if (actual.hash !== snapshot.hash || JSON.stringify(actual.files) !== JSON.stringify(snapshot.files))
       throw new InputError("代码快照内容已改变，不能作为评审证据");
+    inspect?.(actual.contents);
     return { agentId, hash: actual.hash, files: actual.files, path: actual.path };
   }
 

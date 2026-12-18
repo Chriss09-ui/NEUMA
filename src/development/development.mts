@@ -10,6 +10,11 @@ import { canResumeCaseWork, selfTestFailure, taskCaseGuidance, taskSelfTests } f
 import { arbitrateSelfTest } from "./development-case-arbitration.mjs";
 import { repairableDevelopmentResult, repairableDevelopmentReport } from "./development-failures.mjs";
 import { planDevelopmentParts, shouldDistributeDevelopmentPlanning, planningResolverTools } from "./development-planning-dispatch.mjs";
+import { checkDependencyRequest, checkDependencyRevision, createPageDependencies, dependencyScope, pageImportGuide,
+  pageResolverTools, pendingDependencyRequest, verifyDependencyLocks } from "./development-dependencies.mjs";
+import { hasEnvironmentPolicy } from "../applications/page-build-contract.mjs";
+import { sealDevelopmentRelease } from "./development-release.mjs";
+import { checkedProposal } from "./page-library-admission.mjs";
 import { reviewDevelopmentParts, shouldDistributeDevelopmentReview } from "./development-review-dispatch.mjs";
 import { judgeDevelopmentReview } from "./development-review-judgment.mjs";
 import { codeReviewOwner, developmentReviewRound } from "./development-review-round.mjs";
@@ -152,6 +157,7 @@ function modelStop(ctx: DevelopmentContext, handle: DevelopmentHandle, value: un
 
 function validateTaskWork(value: unknown, task: TaskProgress, record: DevelopmentRunRecord) {
   const work = validateWork(value);
+  if (work.dependencyRequest) checkDependencyRequest(record,task,work.dependencyRequest);
   if (work.changedFiles.some((file) => !task.files.includes(file))) throw Object.assign(
     new InputError("开发结果声明了任务授权范围之外的改动，需要修订任务"), { reason: "work_file_unauthorized" });
   if (work.caseObjection && !taskSelfTests(record, task.id).at(-1)?.results.some(row =>
@@ -202,6 +208,8 @@ export function developmentSummary(record: DevelopmentRunRecord | DevelopmentSum
     ...(record.retryPolicy ? { retryPolicy: { contentLimit: 5, formatLimit: 3, modelRequests: "usage-only",
       contentRejections: Object.fromEntries(Object.entries(record.retryPolicy.content).map(([owner, row]) => [owner, row.count])) } } : {}),
     delivery: record.delivery, currentTaskId: record.currentTaskId, budgets: record.budgets,
+    ...(record.pageProposal ? { pageProposal:record.pageProposal } : {}),
+    ...(record.environment ? { environment:record.environment } : {}),
     tasks: (record.tasks ?? []).map(({ id, title, status, attempts, repairs, summary }) => ({ id, title, status, attempts, repairs, summary })),
     package: record.package ? { codeHash: record.package.codeHash, planHash: record.package.planHash, entrypoint: record.package.entrypoint } : null,
     ...(objectFields(record.runtimeCheck).adapterId === "host-browser" ? { runtimeCheck: browserReceipt(record.runtimeCheck) } : {}),
@@ -218,10 +226,17 @@ function workspaceStoragePort(value: unknown): AgentStoragePort | undefined {
   return value as AgentStoragePort;
 }
 
+function developmentServiceFailure(error: unknown) {
+  const reason = String(errorField(error, "reason")), message = errorField(error, "message");
+  return reason === "dependency_offline" && typeof message === "string" && message !== reason
+    ? message.slice(0, 480) : serviceErrorMessage(reason);
+}
+
 export class DevelopmentController {
   config!: ModelConfig; cwd!: string; dataDir!: string; sessionFactory!: SessionFactory; getArchitecture?: ((id: string) => Promise<unknown>) | undefined;
   storage: AgentStoragePort; store: DevelopmentStore; workspace: DevelopmentWorkspace; artifacts: DevelopmentArtifacts;
   executor: DevelopmentExecutorPort; services: ManagedServiceManager | undefined; web: WebCapabilityPort;
+  pageDependencies: ReturnType<typeof createPageDependencies>;
   limits: DevelopmentLimits; active = new Map<string, DevelopmentContext>();
   constructor({ config, cwd, dataDir, storage, sessionFactory = createExecutionSession, store, workspace, executor, services, getArchitecture, web, limits = {} }: ControllerOptions) {
     Object.assign(this, { config, cwd, dataDir, sessionFactory, getArchitecture });
@@ -231,6 +246,7 @@ export class DevelopmentController {
     this.artifacts = new DevelopmentArtifacts({ storage: this.storage });
     this.executor = executor ?? new DevelopmentExecutor();
     this.services = services;
+    this.pageDependencies = createPageDependencies(dataDir,services);
     this.web = web ?? new WebCapabilities();
     this.limits = { ...DEFAULT_LIMITS, ...limits };
     this.active = new Map();
@@ -238,6 +254,30 @@ export class DevelopmentController {
 
   async get(id: string) { const value = await this.store.get(id); return developmentSummary(value ? readDevelopmentRunRecord(value) : null); }
   has(id: string) { return this.active.has(id); }
+  async decideLibrary(agentId:string,body:Record<string,unknown>) {
+    const record = readDevelopmentRunRecord(await this.store.get(agentId));
+    const proposal = record.pageProposal;
+    if (this.has(agentId) || record.agentId!==agentId || record.id!==body.runId || !proposal || proposal.digest!==body.digest
+      || typeof body.approved!=="boolean" || Object.keys(body).length!==3 || !hasEnvironmentPolicy(record.architecture))
+      throw new InputError("这项组件申请已处理、仍在检查或与当前版本不匹配，请刷新后再试。");
+    if (this.getArchitecture) {
+      const current = objectFields(await this.getArchitecture(agentId));
+      if (current.status!=="passed" || current.version!==record.architectureRef.version || current.candidateHash!==record.architectureRef.candidateHash)
+        throw new InputError("架构已更新，不能沿用旧的组件申请。");
+      checkDevelopmentSource(record.architecture,current);
+    }
+    const {digest,name,version} = proposal;
+    if (body.approved) {
+      const checked = await checkedProposal(this.pageDependencies.cache,dependencyScope(record),digest);
+      if (hashValue(checked.proposal)!==hashValue(proposal)) throw new InputError("批准内容与核实清单不匹配。");
+    }
+    (record.libraryDecisions ??= []).push({digest,name,version,approved:body.approved});
+    delete record.pageProposal;
+    record.summary = body.approved ? "本次研发已获准使用 "+name+" "+version+"，可以继续制作。" : "已拒绝该版本，继续制作时将另选方案。";
+    record.diagnostic = null;
+    if (this.has(agentId)) throw new InputError("当前研发状态已变化。");
+    return developmentSummary(readDevelopmentRunRecord(await this.store.save(record)));
+  }
   async remove(id: string) { await this.cancel(id); await this.store.remove(id); }
 
   guard(ctx: DevelopmentContext) {
@@ -322,7 +362,9 @@ export class DevelopmentController {
     checkDevelopmentPlatform(ctx.record.architecture);
     const name = submission?.name ?? (kind === "planner" ? "submit_development_plan" : kind === "developer" ? "submit_development_work" : "submit_development_review");
     const schemas = { planner: ctx.record.architecture.design.schemaVersion === 3 ? PLAN_V3_SCHEMA : ctx.record.architecture.design.schemaVersion === 2 ? PLAN_V2_SCHEMA : PLAN_SCHEMA, developer: WORK_SCHEMA, reviewer: REVIEW_SCHEMA };
-    const resultSchema = submission?.schema ?? schemas[kind];
+    const resultSchema = submission?.schema ?? (kind === "developer" && !hasEnvironmentPolicy(ctx.record.architecture)
+      ? { ...WORK_SCHEMA,properties:Object.fromEntries(Object.entries(WORK_SCHEMA.properties).filter(([key]) => key !== "dependencyRequest")) }
+      : schemas[kind]);
     const executionConfig = developmentExecutionConfig(ctx.record.architecture);
     const filePlan = !submission && kind === "planner" && Number(ctx.record.architecture.design.schemaVersion) >= 2;
     const freshWorkspace = filePlan && ctx.planningWorkspace?.empty === true;
@@ -613,6 +655,7 @@ export class DevelopmentController {
       return feedback;
     };
     const prompts = developmentPrompts({ kind, node, submitName: name, config: executionConfig, hostedPage,
+      dependencyChanges:hasEnvironmentPolicy(ctx.record.architecture),
       ...(submission ? { instruction: submission.instruction } : {}), tools: sessionTools,
       assistant: ctx.record.architecture.design.interaction?.assistant?.enabled === true, allowNetwork: facts.allowNetwork });
     handle.nodeGuide = prompts.guide;
@@ -773,6 +816,8 @@ export class DevelopmentController {
         }
         await ctx.writes;
         this.guard(ctx);
+        if (ctx.record.pageProposal) throw new Stop(ctx.record.summary,"blocked",
+          {stage:"development",phase:"planning",reason:"page_library_decision"});
         handle.checkToolInputs?.();
         const last = handle.lastAssistant ?? handle.session.messages?.slice(messageCount).findLast((entry) => entry.role === "assistant");
         if (handle.failed || ["error", "aborted"].includes(last?.stopReason ?? ""))
@@ -953,6 +998,9 @@ export class DevelopmentController {
         instruction: "这是同一架构的历史未通过草稿，只复制了规划材料，没有代码、验收通过结果或旧会话。source.files是精确历史清单；read_plan_file({path,source:'previous',offset?,limit?})按原文分页读取。需要还原同名文件时主动调用restore_plan_file({path,expectedSourceHash:源fileHash,expectedHash:当前fileHash或仅目标不存在时null})，不必重写旧用例；恢复仍是未验收草稿。当前检查已重算；按实际文件局部修正并主动正式提交，仍须独立评审，不改需求或预期以求通过。" };
     }
     const oldPlan = ctx.record.plan;
+    const dependencyChange = pendingDependencyRequest(ctx.record);
+    if (dependencyChange && dependencyChange.codeHash !== workspace.hash)
+      throw new Stop("依赖申请后的源码已改变，已保留两份记录。请核对新的工作区后再申请。");
     const counter = ctx.record.planning;
     let handle: DevelopmentHandle<DevelopmentPlan | { report: PlanningBlockerReport }> | undefined;
     try {
@@ -965,7 +1013,12 @@ export class DevelopmentController {
           architecture: ctx.record.architecture, previousPlan: oldPlan ?? undefined, historicalDraft, freshWorkspace })
         : await this.workspace.tools(ctx.record.agentId, ctx.record.id, { readOnly: true, signal: ctx.signal })),
         ...planningResolverTools(this, ctx)],
-      validate: (value) => validatePlan(value, { architecture: ctx.record.architecture, previousPlan: oldPlan ?? undefined, freshWorkspace }) });
+      validate: async (value) => {
+        const plan = validatePlan(value, { architecture: ctx.record.architecture, previousPlan: oldPlan ?? undefined, freshWorkspace });
+        checkDependencyRevision(ctx.record,plan,workspace.hash);
+        await verifyDependencyLocks(this,ctx,plan.application);
+        return plan;
+      } });
       for (;;) {
         if (ctx.record.pendingPlanRepair) {
           const feedback = ctx.record.feedback;
@@ -978,6 +1031,9 @@ export class DevelopmentController {
         }
         const caseFacts = ctx.record.pendingPlan?.plan == null ? planningCaseFacts(ctx.record, ctx.signal) : undefined;
         const plan = ctx.record.pendingPlan?.plan ?? await this.ask(ctx, handle, { ...this.base(ctx, caseFacts), previousPlan: ctx.record.plan,
+          ...(ctx.record.libraryDecisions ? {libraryDecisions:ctx.record.libraryDecisions} : {}),
+          ...(dependencyChange ? { dependencyRevision:{taskId:dependencyChange.taskId,request:dependencyChange.dependencyRequest,
+            instruction:"只按本次申请修改 page.build 或 service.dependencies。先解析所需的全部直接包，删除用空集。其余字段包括全部用例保持原样，无法满足时如实报告阻断。" } } : {}),
           ...(caseFacts ? { caseFacts } : {}),
           ...(historicalPlanningDraft ? { historicalPlanningDraft } : {}),
           ...(Number(ctx.record.architecture.design.schemaVersion) >= 2 ? { planningFiles: PLAN_ARTIFACT_GUIDE,
@@ -985,6 +1041,8 @@ export class DevelopmentController {
           issues: ctx.record.feedback, completedTasks: ctx.record.tasks.filter((task) => task.status === "verified") });
         if (isPlanningBlockerOutcome(plan)) return;
         validatePlan(plan, { architecture: ctx.record.architecture, previousPlan: oldPlan ?? undefined, freshWorkspace });
+        checkDependencyRevision(ctx.record,plan,workspace.hash);
+        await verifyDependencyLocks(this,ctx,plan.application);
         const planHash = hashValue(plan);
         if (ctx.record.planningArtifact) {
           const frozen = await this.artifacts.validateSnapshot(ctx.record.planningArtifact, ctx.record.agentId);
@@ -997,7 +1055,17 @@ export class DevelopmentController {
         ctx.record.pendingReview = null;
         ctx.record.planAttempts.push({ plan, planHash, review });
         if (review.verdict === "pass") {
+          if (dependencyChange) checkDependencyRevision(ctx.record,plan,(await this.workspace.snapshot(ctx.record.agentId,ctx.record.id)).hash);
+          await verifyDependencyLocks(this,ctx,plan.application);
           this.acceptPlan(ctx, plan, planHash);
+          if (dependencyChange) {
+            ctx.record.verifiedSnapshot = null;
+            const target = ctx.record.tasks.find(item => item.id === dependencyChange.taskId)
+              ?? ctx.record.tasks.find(item => dependencyChange.dependencyRequest?.target === "browser"
+                ? ownsPageResources(item,plan.application?.page) : item.files.includes(plan.entrypoint));
+            if (target) { target.nextAction = "implement"; target.status = "pending"; }
+            ctx.record.currentTaskId = null;
+          }
           await this.save(ctx); return;
         }
         ctx.record.feedback = { review, rejectedPlan: plan };
@@ -1006,7 +1074,7 @@ export class DevelopmentController {
           await this.save(ctx); throw new Stop(review.summary);
         }
         await this.correction(ctx, "plan", null, () => {
-          if (needsDevelopmentRepairDispatch(ctx, { review }) || shouldDistributeDevelopmentPlanning(ctx)) ctx.record.pendingPlanRepair = true;
+          if (!dependencyChange && (needsDevelopmentRepairDispatch(ctx, { review }) || shouldDistributeDevelopmentPlanning(ctx))) ctx.record.pendingPlanRepair = true;
         });
       }
     } finally { await this.dispose(ctx, handle); delete ctx.planningWorkspace; }
@@ -1046,7 +1114,8 @@ export class DevelopmentController {
   verifyExecution(ctx: DevelopmentContext, options: Parameters<DevelopmentExecutor["verify"]>[0]) {
     if (options.runtime === "managed-service") {
       if (!this.services) return Promise.resolve({ status: "not_run", codeHash: options.snapshot?.hash, results: [], summary: "受管服务运行器尚未接入" });
-      return verifyManagedApplication({ ...options, services: this.services, executor: this.executor, agentId: ctx.record.agentId });
+      return verifyManagedApplication({ ...options, services: this.services, executor: this.executor, agentId: ctx.record.agentId,
+        allowNetwork: developmentNetworkAllowed(ctx.record.architecture), beforeDownload: () => this.current(ctx) });
     }
     return this.executor.verify!(options);
   }
@@ -1082,7 +1151,8 @@ export class DevelopmentController {
       scope: { taskId: task.id, taskHash: task.taskHash ?? hashValue({ id: task.id, title: task.title, files: task.files,
         requirementIds: task.requirementIds, acceptanceIds: task.acceptanceIds, dependsOn: task.dependsOn }),
       planHash: ctx.record.planHash!, filesHash: hashValue(task.files) },
-      tools: [...await (Number(ctx.record.architecture.design.schemaVersion) >= 2 ? createDevelopmentFileTools(this.workspace, ctx.record.agentId, ctx.record.id,
+      tools: [...(ownsPageResources(task,ctx.record.plan?.application?.page) ? pageResolverTools(this,ctx,false) : []),
+        ...await (Number(ctx.record.architecture.design.schemaVersion) >= 2 ? createDevelopmentFileTools(this.workspace, ctx.record.agentId, ctx.record.id,
         { allowedFiles: task.files, signal: ctx.signal }) : this.workspace.tools(ctx.record.agentId, ctx.record.id, { allowedFiles: task.files, signal: ctx.signal })),
         { name: "run_development_checks", label: "运行开发自测", description: "在隔离环境运行已确认的验收用例，自测不代表独立验收通过。",
           parameters: { type: "object", properties: {}, required: [], additionalProperties: false }, executionMode: "sequential",
@@ -1106,9 +1176,10 @@ export class DevelopmentController {
           continue;
         }
         if (!guided && task.nextAction !== "verify" && task.feedback && (task.integration || task.repairs > 0)
+          && !task.feedback.report.results.some(item => item.reason === "page_bundle_invalid")
           && needsDevelopmentRepairDispatch(ctx, task.feedback)) {
           await this.phase(ctx, "implementing", `正在按问题分组修复「${task.title}」…`);
-          await repairDevelopmentCode(this, ctx, task, task.feedback);
+          if (await repairDevelopmentCode(this, ctx, task, task.feedback) === "replan") return "replan";
         }
         if (task.nextAction !== "verify") {
           await this.phase(ctx, "implementing", `正在${task.repairs ? "修复" : "开发"}「${task.title}」…`);
@@ -1118,6 +1189,7 @@ export class DevelopmentController {
           const awaitingGuidance = guided && pending && pending.guidanceReportId !== guided.reportId;
           const current = task.dependsOn.length ? await inspectDevelopmentCode(await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id)) : null;
           const work = await this.ask(ctx, handle, { ...this.base(ctx), task, feedback: task.feedback ?? null,
+            ...await pageImportGuide(this,ctx,task.files),
             ...(current ? { handoffs: developmentHandoffs(ctx.record, task, current) } : {}),
             ...(guided ? { caseGuidance: { caseId: guided.caseId, reportId: guided.reportId, reason: guided.decision!.reason, guidance: guided.decision!.guidance } } : {}),
             cases: ctx.record.plan!.cases,
@@ -1129,11 +1201,22 @@ export class DevelopmentController {
           const snapshot = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
           const lastTest = taskSelfTests(ctx.record, task.id).at(-1);
           const handoff = { taskId: task.id, ...work, codeHash: snapshot.hash, files: snapshot.files,
+            ...(work.dependencyRequest ? {dependencyPlanHash:ctx.record.planHash!} : {}),
             ...(guidedTestId && !awaitingGuidance && lastTest?.id === guidedTestId ? { recheckAfterReportId: guidedTestId } : {}),
             ...(work.caseObjection && lastTest ? { selfTestReportId: lastTest.id } : {}) };
+          if (work.dependencyRequest && ctx.record.handoffs.some(old => old.dependencyPlanHash === ctx.record.planHash
+            && old.taskId === task.id && old.codeHash === snapshot.hash && hashValue(old.dependencyRequest) === hashValue(work.dependencyRequest)))
+            throw new Stop("同一版代码已有相同的依赖变更申请，请保留原记录并核实失败原因。");
           ctx.record.handoffs.push(handoff); ctx.record.snapshot = snapshot;
           task.summary = work.summary; task.nextAction = work.continue || awaitingGuidance ? "implement" : "verify";
           delete handle.reference.pendingResult;
+          if (work.dependencyRequest) {
+            task.status = "pending"; task.nextAction = "implement";
+            ctx.record.needsReplan = true; ctx.record.currentTaskId = null;
+            ctx.record.feedback = {reason:work.dependencyRequest.reason, codeHash:snapshot.hash};
+            await this.save(ctx);
+            return "replan";
+          }
           await this.save(ctx);
           if (work.continue || work.caseObjection || handoff.recheckAfterReportId || awaitingGuidance) continue;
         }
@@ -1242,6 +1325,8 @@ export class DevelopmentController {
         if (row.count >= developmentContentLimit(ctx.record, owner) && !(owner === "plan" && resume && canResumeCaseWork(ctx.record))) checkContent(ctx, owner);
       }
       checkDevelopmentSource(ctx.record.architecture, architecture);
+      if (ctx.record.pageProposal) throw new Stop("请先在研发进度中决定是否使用新组件，再继续制作。","blocked",
+        {stage:"development",phase:"planning",reason:"page_library_decision"});
       await this.phase(ctx, "intake");
       if (architecture.design.schemaVersion === 3 && architecture.design.execution?.language === "none")
         throw new Stop("已评审方案只使用现有工具，应返回架构层核对交付方式；当前代码和进度已保留。", "blocked",
@@ -1249,6 +1334,7 @@ export class DevelopmentController {
       checkDevelopmentPlatform(ctx.record.architecture);
       if (resume && ctx.record.plan) {
         validatePlan(ctx.record.plan, { architecture, stored: true });
+        await verifyDependencyLocks(this,ctx,ctx.record.plan.application);
         if (ctx.record.planHash !== hashValue(ctx.record.plan)) throw new InputError("研发计划与保存摘要不一致，不能恢复旧会话或验收状态");
         for (const task of ctx.record.tasks.filter((item) => !item.integration)) {
           const definition = ctx.record.plan!.tasks.find((item) => item.id === task.id);
@@ -1278,6 +1364,7 @@ export class DevelopmentController {
       if (execution && execution.hosting !== "builtin" && this.services) {
         await this.phase(ctx, "intake", "正在准备并检查所需运行环境…");
         try { await this.services.prepareEnvironment({ language: execution.language, host: execution.hosting, signal: ctx.signal,
+          allowNetwork: developmentNetworkAllowed(architecture), beforeDownload: () => this.current(ctx),
           onProgress: (value) => ctx.onProgress({ type: "status", phase: "intake", label: value.status === "downloading"
             ? `正在下载受管运行环境（已接收 ${Math.round(Number(value.bytes) / 1048576)} MiB）…`
             : value.status === "installing" ? "正在校验并安装受管环境…" : "运行环境已准备…" }) }); }
@@ -1323,8 +1410,28 @@ export class DevelopmentController {
         if (pending.length && !task) throw new Stop("任务依赖尚未满足，不能继续开发");
         if (task) { await this.task(ctx, task); continue; }
         checkContent(ctx, "integration");
-        const snapshot = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
-        ctx.record.snapshot = snapshot;
+        const source = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
+        ctx.record.snapshot = source;
+        let snapshot: DevelopmentSnapshot;
+        try { snapshot = await sealDevelopmentRelease(this,ctx,source); }
+        catch (error) {
+          this.guard(ctx);
+          const reason = errorField(error,"reason");
+          if (reason !== "page_bundle_invalid") {
+            if (errorField(error,"name") === "ServiceError") throw new Stop(developmentServiceFailure(error), "blocked",
+              { stage:"development",phase:"verifying",reason:String(reason) });
+            throw error;
+          }
+          const report = { id:randomUUID(), status:"failed", mode:"integration", codeHash:source.hash, planHash:ctx.record.planHash!,
+            architectureRef:ctx.record.architectureRef, summary:String(errorField(error,"message")).slice(0,2400),
+            results:[{ caseId:"page-build",status:"failed", reason:"page_bundle_invalid" }] };
+          ctx.record.reports.push(report);
+          await this.save(ctx);
+          const review = await this.review(ctx,"integration",{ plan:ctx.record.plan!,planHash:ctx.record.planHash!,report,codeHash:source.hash },source);
+          if (review.issues.some(issue => issue.blocking && ["environment","architecture"].includes(issue.kind))) throw new Stop(review.summary);
+          await this.integrationRepair(ctx,{report,review},"修复页面构建问题");
+          continue;
+        }
         const previous = ctx.record.deliveries.find(row => row.status === "defective" && row.failureReportId
           && row.package.planHash === ctx.record.planHash && row.package.codeHash === snapshot.hash
           && objectFields(row.runtimeCheck).adapterId === "host-browser" && objectFields(row.runtimeCheck).browserVerified === false);
@@ -1363,6 +1470,7 @@ export class DevelopmentController {
         closeDevelopmentFindings(ctx.record);
         await this.phase(ctx, "packaging");
         ctx.record.package = { id: `pkg_${randomUUID()}`, buildId: ctx.record.id, architectureRef: ctx.record.architectureRef, codeHash: snapshot.hash,
+          ...(snapshot.hash !== source.hash ? {release:{version:1 as const,sourceHash:source.hash}} : {}),
           planHash: ctx.record.planHash!, entrypoint: ctx.record.plan!.entrypoint, runtime: ctx.record.plan!.runtime, snapshot,
           ...(["node-action", "managed-service"].includes(ctx.record.plan!.runtime) ? { protocolVersion: ctx.record.plan!.application!.protocolVersion,
             ...(ctx.record.plan!.application!.page ? { pageAcceptanceVersion: 1 as const } : {}),
@@ -1411,7 +1519,7 @@ export class DevelopmentController {
       Object.assign(ctx.record, { status: ctx.signal.aborted ? "cancelled" : error instanceof Stop ? error.status : "failed",
         delivery: "blocked", summary: ctx.signal.aborted ? "研发已停止，已保存代码与交接记录，可继续。"
           : error instanceof Stop || error instanceof InputError ? error.message
-            : errorField(error, "name") === "ServiceError" ? serviceErrorMessage(String(errorField(error, "reason"))) : "研发未完成，检查点已保留，可继续并核实当前步骤。" });
+            : errorField(error, "name") === "ServiceError" ? developmentServiceFailure(error) : "研发未完成，检查点已保留，可继续并核实当前步骤。" });
       ctx.record.diagnostic = ctx.signal.aborted ? { stage: "development", phase: ctx.record.phase, reason: "cancelled" }
         : error instanceof Stop && error.diagnostic ? error.diagnostic
           : ["content_rejection_limit", "repeated_tool_error", "repair_dependency_cycle", "review_judgment_format", "review_judgment_request", "review_judgment_material_capacity", "submission_replay_rejected"].includes(String(objectFields(errorField(error, "diagnostic")).reason))

@@ -33,7 +33,7 @@ const normalEdges = [
   edge("scripts/resume-development-service.mts", "src/server.mts"),
   edge("scripts/run-tests.mts", "scripts/build.mjs"),
 ];
-const normalNonLiteral: [string, number][] = [["src/services/node-service-worker.mts", 2], ["scripts/build-core.mts", 2], ["scripts/smoke-package.mts", 1], ["scripts/hygiene-graph.mts", 2]];
+const normalNonLiteral: [string, number][] = [["src/applications/page-compiler.mts", 3], ["src/services/node-service-worker.mts", 2], ["scripts/build-core.mts", 2], ["scripts/smoke-package.mts", 1], ["scripts/hygiene-graph.mts", 2]];
 
 test("登记后的依赖结构通过全部规则", () => {
   assert.deepEqual(checkGraphRules(graphFrom(normalEdges, { nonLiteral: normalNonLiteral })).violations, []);

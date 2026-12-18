@@ -20,6 +20,20 @@ const development = (overrides: Partial<DevelopmentView> = {}): DevelopmentView 
   architectureRef: { version: 1, candidateHash: "candidate-1" }, delivery: "needs_development", tasks: [], ...overrides });
 const currentStage = (presentation: ReturnType<typeof agentMakingState>) => presentation.stages.find((stage: { status: string; }) => stage.status === "current")?.id;
 
+test("新组件等待用户选择时不会显示失败或允许绕过决定续跑", () => {
+  const proposal = { name: "curve", version: "1.0.0", digest: "a".repeat(64), purpose: "绘图", packages: [], bytes: 123 };
+  const paused = { status: "blocked", delivery: "blocked" };
+  const state = agentMakingState(agent, { status: "needs_development", architecture: architecture(),
+    development: development({ ...paused, pageProposal: proposal }) });
+  assert.equal(state.failed, false);
+  assert.match(state.headline, /确认.*组件/);
+  assert.equal(state.canRetry, false);
+  assert.equal(state.development.canResume, false);
+  assert.equal(state.stages.find(row => row.id === "development")?.status, "waiting");
+  const decided = agentMakingState(agent, { status:"needs_development", architecture:architecture(), development:development(paused) });
+  assert.ok(decided.canRetry && decided.development.canResume);
+});
+
 test("局部工作指令更新按实时和持久进度展示，回正式设计后切回蓝图流程", () => {
   const ongoing = architecture({ status: "designing", delivery: "blocked", design: null,
     instructionRevisionCalls: { scope: 1, success: 1, missing: 0, review: 0 } });

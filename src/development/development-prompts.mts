@@ -99,6 +99,7 @@ activationChecks.executionScope默认isolated，每例使用独立工作进程�
 
 export type DevelopmentNode = "plan" | "outline" | "cases" | "arbitration" | "developer" | "plan-review" | "task-review" | "integration-review";
 export interface DevelopmentPromptOptions {
+  dependencyChanges?:boolean;
   kind: DevelopmentRole; node: DevelopmentNode; submitName: string; instruction?: string;
   config: DevelopmentExecutionConfig; tools: readonly { name: string }[]; hostedPage: boolean; assistant: boolean; allowNetwork: boolean;
 }
@@ -144,6 +145,9 @@ function planningGuide(options: DevelopmentPromptOptions, tools: Set<string>) {
   const managed = config.runtime === "managed-service", files = node === "plan" && config.runtime !== "node-json";
   const details = [APPLICATION, managed ? SERVICE : "", hostedPage ? PAGE_CASES : "",
     managed && allowNetwork && tools.has("resolve_service_dependencies") ? "有依赖须用 resolve_service_dependencies 核实完整工件锁。" : "",
+    tools.has("resolve_cached_service_dependencies") ? "后台依赖须用 resolve_cached_service_dependencies 复用本机已核实的完整工件锁，未命中则报告缺口。" : "",
+    tools.has("resolve_cached_service_image") ? "用 resolve_cached_service_image 读取官方基础镜像的本地锁，镜像构建时也必须已存在于本机。" : "",
+    tools.has("resolve_page_dependencies") ? "为页面比较原生能力和 find_dependencies 的本地候选。保留所有要求的交互、精度与离线行为。需要库时用 resolve_page_dependencies({module,packages}) 锁定全部直接依赖，原样填入 application.page.build，在任务说明写明用途和导入示例。resources 和任务文件只列自写页面源码、模块入口与本地资源。无库省略 build。页面库不需要升级后台宿主。" : "",
     config.hosting === "docker" ? "Docker 仅使用核实过的基础镜像，通过 docker.buildSteps 声明系统准备命令，不挂载宿主目录或控制接口。" : "",
     config.hosting === "docker" && allowNetwork && tools.has("resolve_service_image") ? "用 resolve_service_image 核实官方基础镜像摘要。" : ""];
   if (!files) return node === "outline" ? details
@@ -169,6 +173,11 @@ export function developmentPrompts(options: DevelopmentPromptOptions) {
     || options.tools.some(({ name }) => name.startsWith("submit_") && name !== submitName
       && !(canPlan && name === "submit_development_blocker"))
     || (resolveDependencies || resolveImage) && (!canPlan || config.runtime !== "managed-service" || !allowNetwork)
+    || tools.has("resolve_cached_service_dependencies") && (!canPlan || config.runtime !== "managed-service" || allowNetwork)
+    || tools.has("resolve_cached_service_image") && (!canPlan || config.hosting!=="docker" || allowNetwork)
+    || tools.has("resolve_page_dependencies") && (!canPlan || !hostedPage || !tools.has("find_dependencies"))
+    || tools.has("propose_page_dependency") && (!canPlan || !allowNetwork || !tools.has("resolve_page_dependencies"))
+    || tools.has("find_dependencies") && (!hostedPage || !canPlan && node !== "developer")
     || resolveImage && config.hosting !== "docker"
     || tools.has("web_search") !== tools.has("web_fetch")
     || probe && node !== "task-review" && node !== "integration-review"
@@ -182,6 +191,8 @@ export function developmentPrompts(options: DevelopmentPromptOptions) {
   const duties: string[] = [], details: string[] = [];
   if (canPlan) {
     duties.push(PLAN_PROMPT);
+    if (tools.has("propose_page_dependency"))
+      duties.push("仅当目录没有同等能力的方案，且不能用原生能力满足要求时，才可 propose_page_dependency。给出 npm 精确版本、用途、需要的公开导入入口，等待本人对该版本和依赖清单决定。不能把用户资料写进包名或查询字符串。遵守 libraryDecisions 的决定。");
     if (node === "outline") duties.push(OUTLINE_OWNERSHIP_GUIDE,
       "只定骨架、公共接口、归属和依赖，说明正常输入与故障触发方式。提交 plan、actionOwners 和 activationScopes，不写文件或用例。");
     else if (files) duties.push("先按需读取 planSchema 和 planningFiles。用规划工具保存索引与用例文件，只向 submit_development_plan 提交 indexPath。", CASE_DESIGN_GUIDE);
@@ -195,6 +206,9 @@ export function developmentPrompts(options: DevelopmentPromptOptions) {
     duties.push(DEVELOPMENT_SCOPE_RULE, "只读核查 caseRevision 指定的失败、冻结代码、原用例和失败报告。只用 submit_case_arbitration 提交，不得照抄实际输出作为预期。");
   } else if (node === "developer") {
     duties.push(CODE_PROMPT);
+    if (tools.has("find_dependencies") || config.runtime === "managed-service" && options.dependencyChanges)
+      duties.push("确实缺库或版本不兼容时，保存进度后在工作提交中单独给 dependencyRequest，continue=false。写明失败证据与影响，列出更新后全部直接依赖，空数组删除。页面 target=browser 并给已授权的 module，后台 target=service 给精确版本。不能自行改锁或借此改变权限、宿主和验收断言。");
+    if (tools.has("find_dependencies")) duties.push("有 page.build 时按冻结的 module 写唯一的本地 JS 模块，HTML 可省略入口脚本。用静态 import 引用已锁页面库与 CSS，find_dependencies 可查导入示例。禁止 CDN、未声明导入、运行时装包和内联脚本。宿主打包并注入入口与样式，node-check 用独立本地逻辑验证，不直接加载页面库。");
     details.push(...codingGuide(options, tools));
   } else {
     duties.push(REVIEW_PROMPT, reviewModes[node], "只审本轮范围，按原 subjectHash 提交。收到 caseRevision 只核对本次订正是否恢复原要求和覆盖。",

@@ -20,6 +20,7 @@ import type { AgentDefinition, AgentProfile, ActivationBinding, ActivationTransa
 import { objectFields, isRecord, isInteger, errorField } from "../runtime/type-boundary.mjs";
 import { checkedConsultation, checkedStoredDraft, checkedRequirementHandoff } from "../requirements/consultation-storage.mjs";
 import { assertNewDeliveryScope, checkedStoredArchitectureRecord, checkedPassedArchitecture, scopeAllowsNewDelivery } from "../architecture/architecture-storage-boundary.mjs";
+import { deliveryVersionFor, validateDeliverySnapshot } from "../development/development-release.mjs";
 import { readDevelopmentRunRecord, readDevelopmentDeliveryRecord } from "../development/development-record.mjs";
 import { checkedAgentDefinition, checkedActivationTransaction, checkedDeliveryHistory } from "./prototype-storage-boundary.mjs";
 import { createWorkspaceTools, workspaceTarget, readWorkspaceBytes, readWorkspaceText, safeText, forbiddenName } from "./agent-workspace.mjs";
@@ -470,6 +471,12 @@ export class PrototypeAgents {
     }
   }
 
+  async decidePageLibrary(id:string,body:Record<string,unknown>) {
+    validId(id); await this.ready;
+    if (this.builds.has(id) || this.removing.has(id)) throw new InputError("当前智能体仍在更新，请稍后重试。");
+    return { development:await this.development.decideLibrary(id,body) };
+  }
+
   async cancelDevelopment(id: string) {
     validId(id);
     return this.development.cancel(id);
@@ -650,7 +657,7 @@ export class PrototypeAgents {
       || agent.architectureRef?.version !== record.architectureRef.version || agent.architectureRef.candidateHash !== record.architectureRef.candidateHash)
       throw new InputError("候选页面与交付版本不一致");
     const candidate: ApplicationDescriptor = { agent, manifest, snapshot, record: readDevelopmentDeliveryRecord(record),
-      architecture: { design: { interaction: record.architecture.design.interaction } }, deliveryVersion: record.id + ":" + snapshot.hash };
+      architecture: { design: { interaction: record.architecture.design.interaction } }, deliveryVersion: deliveryVersionFor(record.id,snapshot) };
     const loadModel = async () => {
       const bindings = await this.connections.snapshot(agent.id, connectionProfile ? { profile: connectionProfile } : {});
       const config = await this.connections.modelConfig(bindings, this.config);
@@ -680,14 +687,14 @@ export class PrototypeAgents {
       return { delivery: "needs_connection", summary: "代码与验收已完成，仍需连接并核实正式服务后才能运行。" };
     if (architecture.draft.usage?.mode !== "on_demand")
       return { delivery: "needs_development", summary: "代码与验收已完成，所需后台触发能力尚未接入，当前不能运行。" };
-    const snapshot = await this.development.workspace.validateSnapshot(record.package!.snapshot, record.agentId);
+    const snapshot = await validateDeliverySnapshot(this.development.workspace,record,record.agentId);
     const manifest = application ? validateApplicationManifest(record.package!.application!, { snapshot }) : null;
     const managed = record.package?.runtime === "managed-service";
-    const deliveryVersion = `${record.id}:${snapshot.hash}`;
+    const deliveryVersion = deliveryVersionFor(record.id,snapshot);
     const previousProfile = await this.connections.getActiveProfile(record.agentId);
     const connectionProfile = architecture.design.schemaVersion === 3 ? architecture.candidateHash : previousProfile;
     if (managed) await this.services.prepare({ agentId: record.agentId, deliveryVersion, manifest: record.package!.application!.service!,
-      codeDir: snapshot.path, signal });
+      codeDir: snapshot.path, signal, allowNetwork: false });
     const smoke = managed ? { status: (await this.services.probe({ language: record.package!.application!.service!.language,
       host: record.package!.application!.service!.host, signal })).available ? "passed" : "not_run" }
       : application ? { status: (await this.development.executor.probe({ signal })).available ? "passed" : "not_run" }
@@ -944,7 +951,9 @@ export class PrototypeAgents {
       const currentRecord = await this.readDevelopmentRun(previous?.developmentRef?.id);
       const record = await this.readDevelopmentRun(saved.agent.developmentRef!.id);
       if (record?.status !== "completed" || !["ready", "needs_connection"].includes(record.delivery)) throw new InputError("这个版本没有通过交付验收");
-      const snapshot = await this.development.workspace.validateSnapshot(record.package!.snapshot, id);
+      const snapshot = await validateDeliverySnapshot(this.development.workspace,record,id);
+      if (deliveryVersionFor(record.id,snapshot) !== deliveryVersion || saved.agent.developmentRef!.codeHash !== snapshot.hash)
+        throw new InputError("回滚目标与已验收交付版本不一致");
       const manifest = validateApplicationManifest(record.package!.application!, { snapshot, stored: true });
       const browserCheck = await this.checkCandidatePage(record, snapshot, saved.agent, manifest, activeSignal, saved.connectionProfile);
       activeSignal.throwIfAborted();

@@ -218,7 +218,7 @@ function fitContext(payload: DevelopmentContextPayload, maxChars: number, kind?:
         if (encoded(scoped).length <= maxChars) result = scoped;
       }
       // For case groups, reserve space for the small fixture rules before expanding optional plan details.
-      for (const field of new Set(["task", "handoffs", "caseRevision", "caseGuidance", "submissionFeedback", "caseAssignments", "reviewRound", "pageAcceptance", ...(kind === "developer" ? ["feedback", "unresolvedIssues", "requirements", "cases", "activationChecks", "activationCases"] : []),
+      for (const field of new Set(["task", "dependencyRevision", "libraryDecisions", "pageImports", "handoffs", "caseRevision", "caseGuidance", "submissionFeedback", "caseAssignments", "reviewRound", "pageAcceptance", ...(kind === "developer" ? ["feedback", "unresolvedIssues", "requirements", "cases", "activationChecks", "activationCases"] : []),
         "testCapabilities", "reviewScope", "feedback", "unresolvedIssues", "historyPolicy",
         ...(payload.caseAssignments ? caseFixtureFields : []), "report", "plan", "previousPlan", "historicalPlanningDraft", "requirements", "deferredObligations", "platformOverview", "design", "runtimeCapabilities", "verificationAssignments", "deferredVerifications", "runtime", "entrypoint", "application", "checkpoint", "admissionFacts", "caseFacts", "planningWorkspace", "acceptanceAdapterGuide", "developmentRevision", "planningFiles", "valueSchemaGuide", "jsonValueSchemaGuide", "planSchema", "serviceManifestSchema", "testFixtureSchema", "testFixtureLimits"])) {
         if (!Object.hasOwn(payload, field)) continue;
@@ -252,10 +252,10 @@ export function withPageAcceptance(payload: DevelopmentContextPayload, kind?: st
 export function developmentNodeContext(payload: DevelopmentContextPayload, kind: string) {
   const fields = ["architectureRef", "executionConfig", "roleAccess", "subjectHash", "mode", "modelBudget", "planningBlockerContract", "workAssignment", "caseAssignments", "reviewScope", "partSchema", "pageAcceptance", "caseRevision", "caseGuidance", "task", "feedback", "submissionFeedback", "issues", "remaining", "unresolvedIssues", "historyPolicy",
     "requirements", "design", "verificationAssignments", "entrypoint", "runtime", "application", "checkpoint", "planningWorkspace", "testCapabilities"];
-  if (kind === "planner") fields.push("previousPlan", "planningRepair", "historicalPlanningDraft", "caseFacts", "completedTasks", "planningFiles");
+  if (kind === "planner") fields.push("dependencyRevision", "libraryDecisions", "previousPlan", "planningRepair", "historicalPlanningDraft", "caseFacts", "completedTasks", "planningFiles");
   if (kind === "planner" && payload.caseAssignments) fields.push(...caseFixtureFields);
   if (payload.workAssignment) fields.push("plan");
-  if (kind === "developer") fields.push("cases", "activationCases", "activationChecks");
+  if (kind === "developer") fields.push("cases", "activationCases", "activationChecks", "pageImports");
   if (kind === "reviewer") fields.push("completedTaskIds", "plan", "planHash", "report", "codeHash", "caseFacts", "admissionFacts", "reviewRound");
   const result: DevelopmentContextPayload = Object.fromEntries(fields.filter(key => payload[key] !== undefined).map(key => [key, payload[key]]));
   if (objectFields(result.application).page) {

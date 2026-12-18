@@ -78,6 +78,7 @@ export interface AgentRuntime {
  fileDownloadUrl(id: string, path: string): string;
  downloadFile(id: string, path: string): Promise<Blob>;
  getDevelopment(id: string, options?: RequestOptions): Promise<RuntimeResult>;
+ decidePageLibrary(id:string,decision:{runId:string;digest:string;approved:boolean}):Promise<RuntimeResult>;
  develop(id: string, options?: StreamOptions & { resume?: boolean | undefined }): Promise<ReplyResult>;
  cancelDevelopment(id: string): Promise<RuntimeResult>;
  cancelBuild(id: string): Promise<RuntimeResult>;

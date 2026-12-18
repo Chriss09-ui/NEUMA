@@ -67,9 +67,9 @@ export function agentDevelopmentState(agent: { id: string; name?: string | undef
   const canRestart = Boolean(!canConfigure && accepted && record?.status === "failed" && record.phase === "planning"
     && !record.tasks?.length && !record.currentTaskId && !record.package
     && record.continuation?.mode === "fresh" && record.continuation.sourceRunId === record.id);
-  const canResume = Boolean(!canConfigure && !canRestart && record?.continuation?.mode !== "blocked" && accepted && record && (["blocked", "failed", "cancelled", "interrupted"].includes(record.status) || recheck));
+  const canResume = Boolean(!canConfigure && !canRestart && !record?.pageProposal && record?.continuation?.mode !== "blocked" && accepted && record && (["blocked", "failed", "cancelled", "interrupted"].includes(record.status) || recheck));
   const canStart = Boolean(canRestart || accepted && !record && ["needs_development", "needs_connection"].includes(architecture.delivery));
-  const statusLabel = record ? developmentLabels[record.status] || "研发状态待确认" : "准备研发";
+  const statusLabel = record?.pageProposal ? "等待确认组件" : record ? developmentLabels[record.status] || "研发状态待确认" : "准备研发";
   const deliveryLabel = record?.status === "completed" ? developmentDeliveries[record.delivery] || "运行状态待确认" : "";
   return { visible: Boolean(record || canStart), record, active, canResume, canStart, canConfigure, canRestart,
     actionLabel: canConfigure ? "配置本机接口" : canRestart ? "新一轮研发" : record?.continuation?.mode === "blocked" ? "需先处理阻断" : recheck ? "重新检查交付" : canResume ? "继续研发" : "开始研发",
@@ -278,6 +278,7 @@ export function createAgentRuntime(request: BrowserRequest = fetch): AgentRuntim
       return response.blob();
     },
     getDevelopment: (id, options) => json(`/api/agents/${encodeURIComponent(id)}/development`, undefined, options),
+    decidePageLibrary: (id,decision) => json(`/api/agents/${encodeURIComponent(id)}/development/page-library`,decision),
     develop: (id, { resume = false, ...options } = {}) => stream(`/api/agents/${encodeURIComponent(id)}/development/stream`, { resume }, options, {
       isComplete: result => result?.development?.agentId === id && ["completed", "blocked", "failed", "cancelled", "interrupted"].includes(result.development.status),
       incompleteMessage: "研发连接中断，完成情况尚未确认；正在核实已保存的进度。",

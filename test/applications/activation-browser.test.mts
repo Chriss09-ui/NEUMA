@@ -11,10 +11,15 @@ import { candidateChecks, inspectFrameChecks } from "../../src/verification/brow
 import { runBrowserPage } from "../../src/verification/browser-page.mjs";
 import { reviewActivationScreenshots } from "../../src/verification/activation-visual-review.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
+import { validateDeliverySnapshot } from "../../src/development/development-release.mjs";
 import { DASHBOARD_APPLICATION_HTML as dashboard, DASHBOARD_AGENT_ID as id, dashboardApplicationDraft, startDashboardApplicationFixture,
   dashboardApplicationDesign, dashboardApplicationPlan, DASHBOARD_APPLICATION_FILES, DASHBOARD_APPLICATION_SOURCE, DASHBOARD_METRICS } from "../helpers/dashboard-application-fixture.mjs";
 import { testBrowser } from "../helpers/browser.mjs";
-import { npmRegistry } from "../helpers/npm-registry.mjs";
+import { npmRegistry, tar } from "../helpers/npm-registry.mjs";
+import { PageDependencies } from "../../src/services/page-dependencies.mjs";
+import { DependencyCache } from "../../src/services/dependency-cache.mjs";
+import { approvedPageCatalog } from "../../src/development/page-library-admission.mjs";
+import { ENVIRONMENT_FILE, PAGE_OUTPUT } from "../../src/applications/page-build-contract.mjs";
 import { passingReview, validDesign } from "../helpers/architecture.mjs";
 import { requirementItems } from "../../src/architecture/architecture-contract.mjs";
 import { ACCEPTANCE_ADAPTERS } from "../../src/verification/acceptance-contract.mjs";
@@ -80,6 +85,121 @@ for (const { name, hidden, steps, failure } of drawingCases) test("assert-change
   }
   assert.equal(report.ok, !failure, report.runError);
   for (const row of changes) assert.equal(row.status, "passed", row.detail);
+});
+
+test("内置后台通过页面依赖申请、局部复评和封存后，候选与正式页面只读取同一版构建产物", {timeout:120_000},async t => {
+  const browser = await testBrowser(t); if (!browser) return;
+  const library = { name:"fixture-curve",version:"1.0.0" };
+  const url = "https://registry.npmjs.org/fixture-curve/-/fixture-curve-1.0.0.tgz";
+  const bytes = tar([["package/package.json", JSON.stringify(library)],["package/index.js","export const slope=x=>2*x"],
+    ["package/LICENSE","MIT fixture license"]]);
+  const dist = {tarball:url,integrity:"sha512-"+createHash("sha512").update(bytes).digest("base64")};
+  const requirements = requirementItems(dashboardApplicationDraft()), base = dashboardApplicationDesign(requirements);
+  const design = validDesign(requirements,{...base,schemaVersion:3,profile:"custom",
+    execution:{language:"javascript",hosting:"builtin",reason:"本地绘制并读写受控状态"},
+    selectionBasis:{capacity:"两个周期",process:"读取和切换",quality:"核对指标",requirementIds:requirements.map(r=>r.id),assumptions:[]}});
+  let requested = false, approved = false, downloads = 0, attempts = 0;
+  const f = await startDashboardApplicationFixture({prepare(agents) {
+    const cache = new DependencyCache(agents.development.pageDependencies.cache.root, async input => {
+      if (String(input)==="https://registry.npmjs.org/fixture-curve")
+        return Response.json({versions:{"1.0.0":{...library,dist,license:"MIT"}}});
+      assert.equal(String(input),url); downloads++; return new Response(new Uint8Array(bytes));
+    });
+    agents.development.pageDependencies = new PageDependencies(cache,scope => approvedPageCatalog(cache,scope));
+  },async beforeResume(agents) {
+    const waiting=await agents.getDevelopment(id);
+    assert.equal(waiting?.status,"blocked",waiting?.summary);
+    const proposal = waiting?.pageProposal;
+    assert.ok(proposal,waiting?.summary);
+    assert.equal(proposal.name,library.name); assert.equal(proposal.packages[0]?.source,url);
+    const decision = {runId:waiting!.id,digest:proposal.digest,approved:true};
+    await assert.rejects(agents.decidePageLibrary(id,{...decision,digest:"0".repeat(64)}));
+    await agents.decidePageLibrary(id,decision);
+    await assert.rejects(agents.decidePageLibrary(id,decision));
+    approved=true;
+  },page:{async respond(body,tools) {
+    const content = body.messages.find(row => row.role === "user")?.content;
+    if (tools.includes("submit_architecture")) return {name:"submit_architecture",args:design};
+    if (tools.includes("submit_architecture_review")) return {name:"submit_architecture_review",
+      args:passingReview(fixtureString(fixtureJsonObject(fixtureText(content)).candidateHash),design)};
+    const calls = body.messages.flatMap(row => row.tool_calls ?? []);
+    const written = calls.filter(call => call.function.name === "write").map(call => fixtureJsonObject(call.function.arguments).path);
+    if (tools.includes("submit_development_plan")) {
+      assert.ok(tools.includes("resolve_page_dependencies") && tools.includes("find_dependencies"));
+      assert.ok(!tools.includes("resolve_service_dependencies"));
+      const {cases,...index} = dashboardApplicationPlan(requirements,base);
+      if (requested) {
+        assert.ok(body.messages.some(row=>row.role==="user" && /dependencyRevision/.test(JSON.stringify(row.content))
+          && /fixture-curve/.test(JSON.stringify(row.content))),"恢复的规划会话须收到开发者申请和范围");
+        if (!approved) {
+          if (calls.some(call=>call.function.name==="propose_page_dependency")) throw new Error("未暂停研发："+fixtureText(body.messages.at(-1)?.content));
+          return {name:"propose_page_dependency",args:{...library,purpose:"绘制本地曲线"}};
+        }
+        const resolver = calls.find(call=>call.function.name === "resolve_page_dependencies");
+        if (!resolver) return {name:"resolve_page_dependencies",args:{module:"ui/app.js",packages:[library]}};
+        const answer = JSON.parse(fixtureText(body.messages.find(row=>row.tool_call_id === resolver.id)?.content).split("\n")[0]!);
+        index.application.page!.build = answer.build;
+      }
+      const path = ["index.json","cases.json"].find(file=>!written.includes(file));
+      return path ? {name:"write",args:{path,content:JSON.stringify(path === "cases.json" ? cases : {...index,schemaVersion:3,caseFiles:["cases.json"]})}}
+        : {name:"submit_development_plan",args:{indexPath:"index.json"}};
+    }
+    if (tools.includes("submit_development_work")) {
+      assert.ok(tools.includes("find_dependencies") && !tools.includes("resolve_page_dependencies"));
+      if (approved) assert.ok(body.messages.some(message=>message.role==="user" &&
+        /pageImports/.test(JSON.stringify(message.content)) && /fixture-curve/.test(JSON.stringify(message.content))));
+      const files = {...DASHBOARD_APPLICATION_FILES,"ui/app.js":'import { slope } from "fixture-curve";document.body.dataset.slope=String(slope(2));\n'+DASHBOARD_APPLICATION_FILES["ui/app.js"]};
+      if (!requested && written.length) {
+        requested = true;
+        return {name:"submit_development_work",args:{summary:"已保存后台入口",knownIssues:[],changedFiles:written,continue:false,nextAction:"等待页面组件",
+          dependencyRequest:{target:"browser",module:"ui/app.js",packages:[library],reason:"绘制图形缺少曲线组件"}}};
+      }
+      const path = Object.keys(files).find(file=>!written.includes(file) && (!requested || file !== "actions.mjs"));
+      if (path) return {name:"write",args:{path,content:files[path as keyof typeof files]}};
+      attempts++;
+      return {name:"submit_development_work",args:{summary:"已完成看板",changedFiles:written,continue:false,knownIssues:[],nextAction:""}};
+    }
+  }}});
+  t.after(f.close);
+  const active = await f.agents.requireAgent(id), run = (await f.agents.readDevelopmentRun(active.developmentRef!.id))!;
+  assert.equal(downloads,1); assert.equal(attempts,1);
+  assert.equal(run.libraryDecisions?.[0]?.approved,true);
+  assert.ok(run.environment?.runtime?.includes("Node.js "+process.versions.node));
+  assert.equal(run.environment?.packages[0]?.cached,false);
+  assert.equal(run.environment?.packages[0]?.bytes,bytes.length);
+  assert.equal(run.planAttempts.length,2);
+  assert.deepEqual(run.planAttempts[0]!.plan.cases,run.planAttempts[1]!.plan.cases);
+  assert.equal(run.handoffs[0]!.dependencyPlanHash,run.planAttempts[0]!.planHash);
+  assert.notEqual(run.package!.codeHash,run.snapshot!.hash);
+  assert.equal(run.package!.codeHash,run.acceptanceLedger!.binding.codeHash);
+  const manifest = run.package!.application!.page!;
+  assert.equal(manifest.entrypoint,PAGE_OUTPUT+"index.html");
+  assert.ok(manifest.resources.every(file=>file.path.startsWith(PAGE_OUTPUT)));
+  assert.ok(!manifest.build && !run.snapshot!.files.some(item=>item.path === ENVIRONMENT_FILE));
+  const receipt = JSON.parse(await readFile(run.package!.snapshot.path+"/"+ENVIRONMENT_FILE,"utf8"));
+  assert.equal(receipt.input.sourceHash,run.snapshot!.hash);
+  assert.deepEqual(run.package!.release,{version:1,sourceHash:run.snapshot!.hash});
+  const validate = (record:typeof run)=>validateDeliverySnapshot(f.agents.development.workspace,record,id);
+  assert.equal((await validate(run)).hash,run.package!.codeHash);
+  const altered = structuredClone(run);
+  altered.package!.release!.sourceHash="1".repeat(64);
+  await assert.rejects(validate(altered),/运行环境/);
+  delete altered.package!.release;
+  await assert.rejects(validate(altered),/运行环境/);
+  const redirected = structuredClone(run);
+  redirected.package!.application!.page!.resources=run.plan!.application!.page!.resources;
+  await assert.rejects(validate(redirected));
+  await assert.rejects(validate({...run,id:"other-run"}),/运行环境/);
+  await assert.rejects(validate({...run,package:{...run.package!,codeHash:run.snapshot!.hash}}),/摘要/);
+  assert.equal(receipt.browser.libraries[0].notices[0].text,"MIT fixture license");
+  assert.equal(objectFields(run.runtimeCheck).browserVerified,true);
+  const online = await runBrowserPage(f.url,{browser},async page=>{
+    const frame = page.frameLocator("#agent-application-frame-host iframe");
+    await frame.getByText(/可询问/).waitFor();
+    assert.equal(await frame.locator("body").getAttribute("data-slope"),"4");
+  });
+  assert.ok(online.ok,JSON.stringify(online));
+  assert.equal(downloads,1);
 });
 
 test("锁定纯 JS 多级依赖的托管服务通过页面、助手和截图验收后激活", { timeout: 120_000 }, async t => {

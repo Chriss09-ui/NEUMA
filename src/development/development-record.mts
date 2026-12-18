@@ -3,7 +3,7 @@ import { readDevelopmentTaskCheckpoint } from "../runtime/repair-scheduler.mjs";
 import { readDevelopmentWorkCheckpoint } from "./development-dispatch.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { LEGACY_DESIGN_SCHEMA, DESIGN_V2_SCHEMA, DESIGN_V3_SCHEMA, reviewSubmissionSchema } from "../architecture/architecture-contract.mjs";
-import { LEGACY_PLAN_SCHEMA, PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, REVIEW_SCHEMA, WORK_SCHEMA } from "./development-contract.mjs";
+import { LEGACY_PLAN_SCHEMA, PLAN_V2_SCHEMA, PLAN_V3_SCHEMA, REVIEW_SCHEMA, WORK_SCHEMA, validateWork } from "./development-contract.mjs";
 import { checkedStoredDraft } from "../requirements/consultation-storage.mjs";
 import { validateApplicationManifest } from "../applications/application-contract.mjs";
 import { PLANNING_BLOCKER_SCHEMA } from "./development-planning-blocker.mjs";
@@ -58,7 +58,8 @@ const ledger = object({ schemaVersion: { const: 1 }, binding: object({ agentId: 
   bindingHash: string, status, items: array(object({ acceptanceId: string, requirementIds: strings, verification, legacy: boolean,
     acceptanceHash: string, status, evidence: nullable(evidence), reason: string }, ["acceptanceId", "requirementIds", "verification", "legacy", "acceptanceHash", "status", "evidence"])) },
   ["schemaVersion", "binding", "bindingHash", "status", "items"]);
-const packageSchema = object({ id: string, buildId: string, architectureRef: reference, codeHash: string, planHash: string, entrypoint: string,
+const release = object({version:{const:1},sourceHash:{type:"string",pattern:"^[0-9a-f]{64}$"}},["version","sourceHash"]);
+const packageSchema = object({ id: string, buildId: string, architectureRef: reference, codeHash: string, planHash: string, entrypoint: string, release,
   runtime: string, snapshot, pageAcceptanceVersion: { const: 1 }, protocolVersion: integer, application: object({}), verificationId: string, acceptanceLedger: ledger },
   ["id", "buildId", "architectureRef", "codeHash", "planHash", "entrypoint", "runtime", "snapshot", "verificationId"]);
 const historicalReview = object({ sourceRunId: string, reviewedPlanHash: string, review, instruction: string }, ["sourceRunId", "reviewedPlanHash", "review", "instruction"]);
@@ -89,12 +90,20 @@ const architecture = object({ agentId: string, name: string, version: integer, c
   review: reviewSubmissionSchema(), issues: array(object({ blocking: boolean }, ["blocking"])) },
   ["agentId", "name", "version", "contractVersion", "status", "candidateHash", "requirements", "design"]);
 const properties = {
+  pageProposal:object({digest:string,name:string,version:string,purpose:string,bytes:integer,
+    packages:array(object({name:string,version:string,license:string,source:string},["name","version","license","source"]))},
+    ["digest","name","version","purpose","bytes","packages"]),
+  libraryDecisions:array(object({digest:string,name:string,version:string,approved:boolean},["digest","name","version","approved"])),
+  artifactStats:{type:"object",additionalProperties:object({cached:boolean,bytes:integer},["cached","bytes"])},
+  environment:object({sourceHash:string,compiler:string,runtime:string,bytes:integer,assets:integer,
+    packages:array(object({name:string,version:string,source:string,purpose:string,license:string,bytes:integer,cached:boolean,target:{enum:["browser","service"]}},
+      ["name","version","source","purpose","target"]))},["sourceHash","bytes","assets","packages"]),
   id: string, agentId: string, name: string, version: integer, revision: integer, createdAt: string, updatedAt: string,
   architectureRef: reference, architecture, status: string, phase: string, delivery: string, summary: string,
   budgets: object({ corrections: integer, planRevisions: integer, integrationRepairs: integer }, ["corrections", "planRevisions", "integrationRepairs"]),
   planning: object({ turns: integer }, ["turns"]), tasks: array(task), plan: nullable(plan), planHash: nullable(string),
   planAttempts: array(object({ plan, planHash: string, review }, ["plan", "planHash", "review"])), reviews: array(object(review.properties!, [...review.required!, "mode", "codeHash", "planHash"])), reports: array(report),
-  handoffs: array(object({ ...WORK_SCHEMA.properties, selfTestReportId: string, recheckAfterReportId: string, taskId: string, codeHash: string, files: array(file) }, [...WORK_SCHEMA.required, "taskId", "codeHash", "files"])),
+  handoffs: array(object({ ...WORK_SCHEMA.properties, dependencyPlanHash:string, selfTestReportId: string, recheckAfterReportId: string, taskId: string, codeHash: string, files: array(file) }, [...WORK_SCHEMA.required, "taskId", "codeHash", "files"])),
   caseArbitrations: array(object({ taskId: string, caseId: string, reportId: string, planHash: string, signature: string,
     previousArtifactHash: { type: "string", pattern: "^[a-f0-9]{64}$" }, approvedArtifactHash: { type: "string", pattern: "^[a-f0-9]{64}$" },
     objection: string, decision: caseDecisionSchema, outcome: { enum: ["guided", "revised", "rejected", "blocked"] }, reviewedHash: string },
@@ -138,6 +147,11 @@ export function readDevelopmentRunRecord(value: unknown): DevelopmentRunRecord {
       throw new InputError("自测仲裁与原报告、计划评审或任务额度不一致。");
   }
   if (value.retryPolicy !== undefined) readDevelopmentPolicy(value.retryPolicy);
+  for (const handoff of value.handoffs) if (handoff.dependencyRequest || handoff.dependencyPlanHash !== undefined) {
+    if (!handoff.dependencyRequest || !/^[a-f0-9]{64}$/.test(handoff.dependencyPlanHash ?? ""))
+      throw new InputError("依赖变更申请与原计划记录不完整。");
+    validateWork(Object.fromEntries(Object.entries(handoff).filter(([key]) => Object.hasOwn(WORK_SCHEMA.properties,key))));
+  }
   if (value.reviewProbes !== undefined) {
     if (!value.reviewProbes || typeof value.reviewProbes !== "object" || Array.isArray(value.reviewProbes)) throw new InputError("研发评审探针记录无效。");
     for (const [key, checkpoint] of Object.entries(value.reviewProbes)) readReviewProbeCheckpoint(key, checkpoint);
@@ -163,7 +177,11 @@ export function readDevelopmentRunRecord(value: unknown): DevelopmentRunRecord {
     throw new InputError("研发修复调度版本或进度无效。");
   for (const batch of Object.values(value.repairBatches ?? {})) {
     if (!batch || typeof batch.applied !== "boolean") throw new InputError("研发修复批次损坏。");
-    readDevelopmentTaskCheckpoint(batch.checkpoint);
+    const checkpoint = readDevelopmentTaskCheckpoint(batch.checkpoint);
+    for (const {result} of checkpoint.groups) if (result?.dependencyRequest !== undefined) {
+      if (!batch.snapshot || result.updates.length) throw new InputError("依赖变更与修复批次不匹配。");
+      validateWork({summary:result.summary,changedFiles:[],knownIssues:[],nextAction:"",continue:false,dependencyRequest:result.dependencyRequest});
+    }
   }
   if (value.repairDispatchVersion === 1 && (!Array.isArray(value.dispatchedRepairs) || !value.repairBatches
     || new Set(value.dispatchedRepairs).size !== value.dispatchedRepairs.length
@@ -178,7 +196,7 @@ export function readDevelopmentRunRecord(value: unknown): DevelopmentRunRecord {
 }
 
 const validDelivery = new Ajv({ strict: false, allErrors: false }).compile<DevelopmentDeliveryRecord>(object({ ...properties,
-  architecture: {}, package: object({ codeHash: string, planHash: string, entrypoint: string, application: {}, snapshot: {}, acceptanceLedger: ledger },
+  architecture: {}, package: object({ codeHash: string, planHash: string, entrypoint: string, application: {}, snapshot: {}, release, acceptanceLedger: ledger },
     ["codeHash", "planHash", "application", "snapshot"]) }, ["id", "agentId", "status", "delivery", "planHash", "architectureRef", "package"]));
 /** Read only the delivery and optional summary fields; stage-state validation belongs to development recovery. */
 export function readDevelopmentDeliveryRecord(value: unknown): DevelopmentDeliveryRecord {

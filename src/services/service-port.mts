@@ -2,7 +2,8 @@ import type { ServiceManifest, ServiceLanguage, WorkflowDefinition } from "../co
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ExecutionAttempt, ExecutionDispatch } from "../runtime/execution-attempt.mjs";
 export type Progress = (value: UnknownRecord) => void | Promise<void>;
-export interface ProgressOptions { signal?: AbortSignal | undefined; onProgress?: Progress | undefined }
+export interface ProgressOptions { signal?: AbortSignal | undefined; onProgress?: Progress | undefined;
+  allowNetwork?: boolean | undefined; beforeDownload?: (() => Promise<void>) | undefined }
 export interface ReadyEnvironment { available: true; language: string; version: string; executable: string; runtimeRoot: string | null }
 export interface UnavailableEnvironment { available: false; language: string; version: string; reason: string }
 export type RuntimeEnvironment = ReadyEnvironment | UnavailableEnvironment;
@@ -10,7 +11,7 @@ export interface InstalledDependencies { path: string; hash: string; treeHash: s
 export interface IsolationProbe { available: boolean; reason?: string; kind?: string; host?: string; checks?: unknown; version?: unknown; verified?: boolean; language?: string; resourceEnforcement?: string }
 export interface DockerDelivery { imageId: string; seccompPath: string; buildHash: string; isolation?: IsolationProbe }
 export interface ServiceIdentity { agentId: string; deliveryVersion: string; scopeId?: string | undefined }
-export interface DeliveryRecord extends ServiceIdentity { schemaVersion: 1; directory: string; codeDir: string; sourceHash: string; manifestHash: string; manifest: ServiceManifest; dependencies: InstalledDependencies; createdAt: string; isolation: IsolationProbe; docker?: DockerDelivery }
+export interface DeliveryRecord extends ServiceIdentity { schemaVersion: 1; runtimeKey?: string; directory: string; codeDir: string; sourceHash: string; manifestHash: string; manifest: ServiceManifest; dependencies: InstalledDependencies; createdAt: string; isolation: IsolationProbe; docker?: DockerDelivery }
 export interface ServiceCatalog { schemaVersion: 1; deliveries: Record<string, DeliveryRecord>; active: Record<string, string>; desired: Record<string, ServiceIdentity> }
 export interface ServiceResult { status: string; reason?: string | undefined; output?: unknown }
 export interface CapabilityContext { signal: AbortSignal; requestId?: string; agentId?: string; deliveryVersion?: string; scopeId?: string }

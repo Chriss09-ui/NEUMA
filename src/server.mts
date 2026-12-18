@@ -461,12 +461,13 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
         return sendJson(response, 200, await prototypeAgents.cancel!((await readJson(request)).sessionId as string));
       }
       if (request.method === "GET" && path === "/api/agent-profiles") return sendJson(response, 200, await prototypeAgents.getProfiles!());
-      const developmentQuery = path.match(/^\/api\/agents\/([\w-]+)\/development(?:\/(stream|cancel))?$/);
+      const developmentQuery = path.match(/^\/api\/agents\/([\w-]+)\/development(?:\/(stream|cancel|page-library))?$/);
       if (developmentQuery) {
         const [, id, action] = developmentQuery as [string, string, string?];
         if (request.method === "GET" && !action) return sendJson(response, 200, { development: await prototypeAgents.getDevelopment!(id, address.searchParams.get("runId") ?? undefined) });
         if (request.method === "POST") {
           const body = await readJson(request);
+          if (action === "page-library") return sendJson(response,200,await prototypeAgents.decidePageLibrary!(id,body));
           if (Object.keys(body).some((key) => key !== "resume") || (body.resume !== undefined && typeof body.resume !== "boolean"))
             throw new InputError("研发请求只接受布尔类型的 resume 参数");
           if (action === "cancel") return sendJson(response, 200, await prototypeAgents.cancelDevelopment!(id));

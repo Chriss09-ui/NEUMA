@@ -8,9 +8,9 @@ import { ApplicationResources } from "../../src/applications/application-resourc
 import vm from "node:vm";
 import type { BinaryLike } from "crypto";
 const hash = (value: BinaryLike) => createHash("sha256").update(value).digest("hex");
-async function fixture(t: test.TestContext) {
+async function fixture(t: test.TestContext, maxResourceBytes?: number) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "neuma-app-resources-")));
-  const service = new ApplicationResources();
+  const service = new ApplicationResources({maxResourceBytes});
   t.after(async () => { await service.closeAll(); await rm(root, { recursive: true, force: true }); });
   await mkdir(join(root, "ui")); const html = '<!doctype html><html><head><script>window.started=typeof window.neuma?.actions.run==="function"</script></head><body>Application</body></html>';
   await writeFile(join(root, "ui/index.html"), html); await writeFile(join(root, "backend.mjs"), "export const actions={};");
@@ -18,6 +18,17 @@ async function fixture(t: test.TestContext) {
     manifest: { page: { entrypoint: "ui/index.html", resources: [{ path: "ui/index.html", sha256: hash(html) }] } } };
   return { root, service, config };
 }
+test("页面资源预算覆盖并发预留，打开失败和关闭后归还", async t => {
+  const {service,config} = await fixture(t,200);
+  const results = await Promise.allSettled([service.open(config),service.open(config)]);
+  assert.equal(results.filter(row=>row.status==="fulfilled").length,1);
+  assert.match(String(results.find(row=>row.status==="rejected")?.reason),/资源预算/);
+  await service.closeAll();
+  const page = await service.open(config);
+  await service.close(config.agentId,page.instanceId);
+  await assert.rejects(service.open({...config,manifest:{page:{...config.manifest.page,entrypoint:"missing"}}}));
+  assert.ok((await service.open(config)).instanceId);
+});
 test("resources use distinct origins, only serve manifest and inject bound bridge", async (t) => {
   const { service, config } = await fixture(t);
   const first = await service.open(config), second = await service.open({ ...config, agentId: "agent-b" });

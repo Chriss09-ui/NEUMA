@@ -27,10 +27,28 @@ let child: ChildProcessByStdio<null, Readable, Readable> | null = null;
 function packagedModule(name: "runtime/execution-runtime"): Promise<typeof import("../src/runtime/execution-runtime.mjs")>;
 function packagedModule(name: "runtime/skill-parser"): Promise<typeof import("../src/runtime/skill-parser.mjs")>;
 function packagedModule(name: "verification/browser-page"): Promise<typeof import("../src/verification/browser-page.mjs")>;
+function packagedModule(name: "applications/page-bundle"): Promise<typeof import("../src/applications/page-bundle.mjs")>;
+function packagedModule(name: "services/page-catalog"): Promise<typeof import("../src/services/page-catalog.mjs")>;
 function packagedModule(name: string): Promise<unknown> {
   return import(pathToFileURL(join(root, "src", name + ".mjs")).href);
 }
 
+async function verifyInstalledCompiler(): Promise<void> {
+  const {shippedCatalog}=await packagedModule("services/page-catalog");
+  const {bundlePage}=await packagedModule("applications/page-bundle");
+  const catalog=await shippedCatalog();
+  assert.ok(catalog.candidates.length && Object.keys(catalog.pins).length);
+  // Exercise the actual native binary from the read-only package without downloading business libraries.
+  const files=new Map([["index.html",Buffer.from("<!doctype html><body></body>")],
+    ["view.js",Buffer.from("import './style.css'; document.body.textContent='compiled';")],
+    ["style.css",Buffer.from("body{color:#234}") ]]);
+  const page={entrypoint:"index.html",resources:[...files.keys()].map(path=>({path,sha256:""})),
+    build:{module:"view.js",packages:[],lockRef:"0".repeat(64)}};
+  const {outputs}=await bundlePage(page,files,new Map());
+  assert.match(outputs.get("app.js")!.toString(),/compiled/);
+  assert.match(outputs.get("index.html")!.toString(),/app\.css/);
+  assert.ok(outputs.get("app.css")!.length);
+}
 async function verifyInstalledRuntime(prefix: string): Promise<void> {
   const locked = objectFields(JSON.parse(await readFile(join(root, "npm-shrinkwrap.json"), "utf8")));
   const tree = await execute("npm", ["ls", "--prefix", prefix, "--all", "--omit=dev", "--json", "--offline"], { cwd: prefix, capture: true });
@@ -151,6 +169,7 @@ try {
   if (windows) await execute(process.execPath, [join(root, "bin/neuma.cjs"), "doctor", "--data-dir", dataDir],
     { cwd: temporary, capture: true });
   await permissions(root, true);
+  await verifyInstalledCompiler();
   if (cleanInstall) await verifyInstalledRuntime(join(temporary, "installed"));
   const reservation = createServer(); reservation.listen(0, "127.0.0.1"); await once(reservation, "listening");
   const port = (reservation.address() as AddressInfo).port; await new Promise((done) => reservation.close(done));

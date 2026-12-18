@@ -97,7 +97,7 @@ export async function verifyActivationBusiness({ executor, services, agentId, sn
       if (!serviceRunner) { report.reason = "activation_runtime_unavailable"; return finish(); }
       const available = await serviceRunner.probe({ language: plan.application!.service!.language, host: plan.application!.service!.host, signal });
       if (!available.available) { report.reason = "activation_runtime_unavailable"; return finish(); }
-      await serviceRunner.prepare({ agentId, deliveryVersion, manifest: plan.application!.service!, codeDir: snapshot.path, signal });
+      await serviceRunner.prepare({ agentId, deliveryVersion, manifest: plan.application!.service!, codeDir: snapshot.path, signal, allowNetwork: false });
     } else if (plan.runtime !== "node-action" || typeof executor?.runAction !== "function") {
       report.reason = "activation_runtime_unavailable"; return finish();
     }

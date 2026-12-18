@@ -3,6 +3,7 @@ import { serviceHash } from "../services/service-contract.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import type { AgentDefinition, MaterialTool } from "../agents/prototype-port.mjs";
 import type { DevelopmentDeliveryRecord } from "../development/development-controller-types.mjs";
+import { deliveryVersionFor, validateDeliverySnapshot } from "../development/development-release.mjs";
 import { readDevelopmentDeliveryRecord } from "../development/development-record.mjs";
 import type { PrototypeAgents } from "../agents/agent-prototype.mjs";
 import type { ApplicationManifest, ApplicationAction, TaskSource, WorkflowAnswer } from "../contracts/application.mjs";
@@ -105,9 +106,9 @@ export class ApplicationService {
       || record.planHash !== agent.developmentRef.planHash
       || record.architectureRef.version !== agent.architectureRef.version
       || record.architectureRef.candidateHash !== agent.architectureRef.candidateHash) throw new InputError("应用交付与当前 Agent 版本不一致");
-    const snapshot = await this.agents.development.workspace.validateSnapshot(record.package!.snapshot, id);
+    const snapshot = await validateDeliverySnapshot(this.agents.development.workspace,record,id);
     const manifest = validateApplicationManifest(record.package!.application, { snapshot, stored: true });
-    return { agent, architecture, record, manifest, snapshot, deliveryVersion: `${record.id}:${snapshot.hash}` };
+    return { agent, architecture, record, manifest, snapshot, deliveryVersion: deliveryVersionFor(record.id,snapshot) };
   }
   async summary(id: string) {
     const descriptor = await this.descriptor(id, { optional: true, allowBuilding: true });

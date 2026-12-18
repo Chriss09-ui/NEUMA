@@ -41,7 +41,7 @@ export function developmentHandoffs(record: Sources, task: Pick<TaskProgress, "i
         nextAction: author.nextAction, continue: author.continue, codeHash: author.codeHash,
         history: { section: "handoffs", pointer: `/${source.index}` } } : {}),
       fileStatus: changed === null ? "unknown" : changed.length ? "changed" : "unchanged",
-      changedSinceHandoff: changed, authorNeedsReview: !author || author.continue || !!author.caseObjection || changed?.length !== 0,
+      changedSinceHandoff: changed, authorNeedsReview: !author || author.continue || !!author.caseObjection || !!author.dependencyRequest || changed?.length !== 0,
       verification: proof && report ? { reportId: report.id, codeHash: report.codeHash, planHash: report.planHash, caseIds,
         history: { section: "reports", pointer: `/${proof.index}` }, matchesCurrentFiles: sinceCheck === null ? null : !sinceCheck.length } : null };
   });

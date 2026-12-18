@@ -114,6 +114,14 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 工作台调用 `POST /api/agents/turn` 时，将引用与本轮问题一并组装到 `message`。外部服务网关和 MCP 的参数保持不变。详见[私聊引用字段](node-flow-and-fields.md#工作助手私聊引用说明)。
 
+## 托管页面的单次组件准入
+
+该入口仅用于工作台本机的研发控制。它不属于已交付助手的 REST 动作或 MCP 工具。研发记录中的 `pageProposal` 给出 `digest`、包名、精确版本、目的、试打包字节数和全部包的来源及许可。目录外的第三方代码与页面共用执行环境，可能接触本页数据和已授权动作。探测只在断网、无真实材料和页面桥的独立浏览器中运行。
+
+在原助手的研发详情上作出决定后，工作台向 `POST /api/agents/{id}/development/page-library` 提交 `{runId,digest,approved}`。前两项从当前研发记录与提案原样取值，最后一项是布尔值。当前制作仍在运行、审批对象已变、架构不一致或重复提交时拒绝。批准时重查原提案及核实清单，只对这次研发有效。拒绝后规划可以选择兼容方案。接口返回更新后的 `development`，继续制作仍走原研发恢复入口。
+
+此决定不增加业务联网、材料、凭据或新动作权限。[工作台请求](../public/agent-runtime.ts)和[控制器](../src/development/development.mts)使用同一个研发编号。参考[研发选库规则](node-flow-and-fields.md#agent-environments)。
+
 ## 工作台需求与制作回执
 
 主聊展示需求后，澄清和确认请求都带上当前 `context.agentId` 和 `context.version`，对应字段为 `expectedRequirementAgentId` 和 `expectedRequirementVersion`。当前助手或版本不匹配、待确认时缺少整组版本信息，后台提交接口会在受理前返回 HTTP 409 和 `conversation_conflict`。若只提供一个字段或值无效，请先修正请求。重新读取原对话，展示最新差异，等用户核对后再发送新请求。若另一对话已保存不同的正式需求或返需选择，主聊会展示冲突并暂停制作。

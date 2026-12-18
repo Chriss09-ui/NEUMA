@@ -195,7 +195,7 @@
 | `requirements[]` | `{id,text}` | 已确认正式需求 | `[{ id:"req-001", text:"单次最多 20 份合同…" }]` |
 | `draft.taskSpec` | `TaskSpecV1` | 任务规格 | 见节点 1 |
 | `deferredObligations[]`（存在时） | 冻结义务摘要 | `stage="development"` 要求蓝图选择研发路径。冲突反馈指出 `blueprint.global.profile` 和原义务位置 | `{requirementId:"verification_…",stage:"development",…}` |
-| `platformSnapshot` | 平台快照 v4 | 公共工具（公共能力目录 v2 新增私聊流程图）、能力目录、验收适配器指南 | `platformHash:"9f86d081…0a08"` |
+| `platformSnapshot` | 平台快照 v4，新增 `environmentVersion:1` 能力标识 | 公共工具（公共能力目录 v2 新增私聊流程图）、能力目录、验收适配器指南 | `platformHash:"9f86d081…0a08"` |
 | `designModelBudget` | 管线请求用量与本责任节点的退回计数 | 启用 `submissionPolicy` 时，`used` 记录模型请求，`rejections` 和 `formatRejections` 分别记录内容退回和连续格式退回 | `{policy:"task_rejections",limit:null,used:0,remaining:null,stageLimit:null,rejectionLimit:5,rejections:0,formatRejectionLimit:3,formatRejections:0}` |
 | `blueprintProtocol` / `pipelineStage` | 标识 | 协议与阶段标识 | `"module-handoff-v3"` / `"blueprint"` |
 
@@ -467,6 +467,22 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 已批准托管页面时，规划与骨架收到桥接签名及检查规则。资源与共享逻辑交给 `page-resources`，纯页面可用空动作数组。相关用例组和仲裁收到冻结的 `pageAcceptance` 与验证分工。承担页面职责的开发、评审和修复收到对应实现或核对说明。只有开启助手才要求助手对话与事件检查。用例组另收 `caseAssignments`、本组任务与验收、当前接口及 `testFixtureLimits`、`jsonValueSchemaGuide`、`testFixtureSchema`。`fullDesign`、`fullRequirements`、`acceptanceAdapterGuide` 通过 `read_development_context` 按需分页。
 
+<a id="agent-environments"></a>
+#### 页面与后台依赖
+
+新增能力由 v4 平台快照中的 `environmentVersion:1` 启用。历史快照缺少此字段时仍按原内容核对摘要和权限。新建 v3 规划依照已评审的 `interaction.page` 决定能否选页面库。内置后台也能配托管页面。仅交付可下载 HTML 的任务不进入这个构建流程。
+
+| 场景 | 发送方与接收方 | 决策与回执 |
+| --- | --- | --- |
+| 查页面组件 | 负责页面的规划、总规划骨架、开发或代码修复组 → `find_dependencies` | 按能力或包名查本机[目录元数据](../src/services/page-libraries.json)，空查询列出候选。可以直接描述交互目标，按包名、入口和用途排序。返回用途、精确版本、许可、入口和间接依赖数量，内置候选另附导入示例。查询不取包。 |
+| 锁页面依赖 | 规划或总规划骨架 → `resolve_page_dependencies` | 给出 `module` 和全部直接 `packages`。宿主按准入目录检查传递版本与共享约束，核实文件后返回 `build`、导入入口及依赖总数。单独用例组沿用冻结结果。 |
+| 新版本准入 | 允许制作期联网的页面规划 → `propose_page_dependency` | 提交包名、精确版本、用途和可选的同包入口。固定 npm 来源、无安装钩子、许可和隔离导入检查通过后，`pageProposal` 交用户[仅本次决定](connections-guide.md#托管页面的单次组件准入)。`libraryDecisions` 保存结果，拒绝的版本不能重复申请。探测不等于业务效果验收。 |
+| 后台依赖与镜像 | 已批准受管或容器的规划 → `resolve_service_dependencies`，容器另有 `resolve_service_image` | 全程禁网的新规划只提供对应的 `resolve_cached_service_dependencies`、`resolve_cached_service_image`。只能取已核实的本机结果。缺少所需环境时保留进度，不能擅自换用另一种宿主。 |
+
+例如页面规划调用 `resolve_page_dependencies` 时提供 `{"module":"ui/plot.js","packages":[{"name":"d3-scale"},{"name":"katex"}]}`。把回执的 `build` 整体放到 `application.page.build`。`resources` 仍只登记分配给任务的页面源码与本地资源。开发消息 `pageImports` 给出精确版本、可用入口和可选的导入示例。用静态 `import` 引入模块及样式，例如 `import "katex/dist/katex.min.css"`。Node 检查使用独立入口核对纯逻辑。浏览器负责实际渲染和交互。
+
+[依赖锁](../src/services/page-dependencies.mts)绑定助手、研发记录、架构、模块、直接包、入口及传递闭包。规划提交、独立复评后冻结和恢复时核对来源。后台核实回执另绑定执行目标。补库时还要核对全部直接包和版本，防止同一轮的其他解析结果混入额外的直接包。缓存只共享经校验的字节，不能共享工作目录、会话、业务数据和授权。制作时取包的许可不改变运行时联网边界。
+
 `caseAssignments.rows` 指定本组任务、验收和必须执行的动作。`capacity` 是用例数上限，`expandedBytes` 和 `materialBytes` 是字节份额。
 
 开发自测触发仲裁时，规划接收 `caseRevision` 中的原用例、失败差异、原计划与代码哈希、报告编号、连续次数、相关代码摘录和已有的研发说明。可读取同一快照的代码文件及 `caseResult` 原始结果。规划通过 `submit_case_arbitration` 返回 `kind,reason,guidance,updates`。例如用例订正可提交 `{"kind":"case","reason":"补齐默认字段增加 29 字节","guidance":"","updates":[{"path":"/assertions/0/expectedJson","value":"16413"}]}`。路径相对于这一条原用例。独立计划评审核对订正依据、原需求和覆盖标准。该评审的 `subjectVersion=3`，`caseRevisionHash` 绑定订正证据。通过后控制器保存新计划哈希，保留旧稿和评审记录。 候选订正经独立评审退回后，只能继续交 `kind=case` 的实际订正，不能改判代码问题绕过复评。
@@ -491,6 +507,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `cases[].mocks[]` | 能力替身 | `{capability,argsJson,resultJson}`，回执只填业务或验收用到的字段 | `[{"capability":"files.write","argsJson":"{\"file\":\"report.txt\",\"content\":\"OK\"}","resultJson":"{\"saved\":true}"}]` |
 | `cases[].materialChecks[]` | 材料度量 | `{source:"input",pointer,measure,encoding?,expected}` | `[{"source":"input","pointer":"/clauses/0","measure":"utf8-bytes","encoding":"text","expected":39}]` |
 | `activationChecks[]` | 启用前检查 | `{acceptanceId,executionScope:"isolated"\|"shared",caseIds[]}` | `[{ acceptanceId:"acc-host-01", executionScope:"isolated", caseIds:["case-act-001"] }]` |
+| `application.page.build` | 可选 `{module,packages,lockRef}` | 模块已列入页面资源。锁引用来自本次规划，开发者不填写产物摘要 | `packages:[{name:"d3-scale",version:"4.0.3"}]` |
 | `application.page.browserChecks[]` | 页面步骤 | 新规划的托管页面须依次执行核心交互和结果断言 | `[{"kind":"click","selector":"#apply"},{"kind":"assert-text","selector":"#result","value":"已更新"}]` |
 | `application.page.assistantCheck` | 一轮发话 | 启用页面助手时必填。问答只填 prompt，驱动页面更新时再给公开动作和 1–8 条断言 | `{"prompt":"请切到月度","expectAction":"setPeriod","expectPageChecks":[{"kind":"assert-changed","selector":"#revenue"}]}` |
 | `activationCases[]` | 启用前专用用例 | 绑定 host-business 验收，不计研发覆盖 | `[{ id:"case-act-001", acceptanceId:"acc-host-01", input:…, assertions:… }]` |
@@ -549,6 +566,10 @@ v2/v3 规划者只在独立的 `development/workspaces/<runId>/planning/` 目录
 
 开发者收到当前任务、写入授权、对应需求和用例、上一轮反馈及[直接依赖交接](../src/development/development-handoff.mts)。可读取同一研发代码区内的上游实现，只能写本次 `task.files`。拥有页面资源的任务和整合任务直接收到 `pageAcceptance` 中的冻结选择器、步骤与已启用的助手声明。页面使用同一组选择器，SVG 显隐通过属性或 CSS 实现。
 
+编码中发现缺库或版本冲突时，开发者保存进度并以 `continue:false` 单独提交 `dependencyRequest`，不能同时提出用例异议。拥有对应文件的代码修复组可在 `submit_repair_patch` 使用同字段和空 `updates`。其他组的已收补丁仍按原范围合并，申请随检查点保留。每次以一个冻结基底处理一项变更。
+
+[控制器](../src/development/development-dependencies.mts)在交接中绑定来源任务、源码和原计划，传给规划的 `dependencyRevision` 包含任务、申请和可改范围。重新规划只允许调整 `application.page.build` 或 `application.service.dependencies`。保留原任务、权限、业务用例、浏览器断言及助手检查。新计划独立评审通过后重验相关任务，保留会话、用量和退回次数。重复申请、基底变化或越界修订受到拦截。
+
 **开发者收到的交接**由程序从记录投影。每个直接依赖取最近一条作者记录，本任务已有交接时另带自己的最新记录。其他任务的原件通过历史工具读取。以下字段用于接手，模型提交结构保持不变。
 
 | 交接字段 | 来源与读法 |
@@ -570,6 +591,7 @@ v2/v3 规划者只在独立的 `development/workspaces/<runId>/planning/` 目录
 | `TaskProgress.nextAction` / `summary` | string | 下一步 / 摘要 | `"verify"` / `"分级器已实现并自测"` |
 | `handoffs[].summary/changedFiles/knownIssues/nextAction/continue` | `DevelopmentWork` 交接（`development.d.mts:39`） | 作者声明的接口与未决问题，continue 为真时仍在本任务 | `{ summary:"分级器完成", changedFiles:["src/classify.js"], knownIssues:["长合同截断待观察"], nextAction:"接入报告组装", continue:true }` |
 | `handoffs[].caseObjection` / `selfTestReportId` | 可选异议与程序绑定的自测报告 | 开发引用本任务最新自测中的失败用例并说明依据 | `{"caseId":"snapshot_defaults","reason":"补齐的两个字段应计入总字节数"}` |
+| `handoffs[].dependencyRequest` / `dependencyPlanHash` | 页面或后台依赖申请与原计划摘要 | `packages` 是新直接依赖全集，空数组表示移除。后台给精确版本，页面有包时给现有模块路径 | `{"target":"browser","module":"ui/plot.js","packages":[{"name":"katex"}],"reason":"需排版公式并打包字体"}` |
 | `snapshot` | `DevelopmentSnapshot` | 代码快照 files 清单 | `[{ path:"src/classify.js", hash:"9f86d081…0a08", … }]` |
 
 #### 自测失败与规划仲裁
@@ -599,6 +621,8 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 运行清单、依赖与服务时限见[受管服务与流程](#受管服务与流程)。隔离执行与流程验证见 [development-executor.test.mts](../test/development-executor.test.mts) · [managed-development-integration.test.mts](../test/development/managed-development-integration.test.mts) · [managed-workflow-verification.test.mts](../test/development/managed-workflow-verification.test.mts)。
 
 ### 4.4 阶段节点：verifying 验收
+
+有受管页面构建或后台服务的新计划，在整体验收前由[交付封存](../src/development/development-release.mts)保留可编辑源码快照并生成独立交付快照。`neuma-release/environment.json` 记录源码、计划、运行目标、锁、构建器及本地资源。页面构建只读清单内文件和核实包，输出于 `neuma-release/page/`。编译失败给出模块或源码位置，进入整合复评与修复。运行环境、授权或隔离未准备好时在原研发记录等待处理。
 
 **输入**：固定代码快照 + 冻结用例（任务回归；全部完成后整体验收）。
 
@@ -735,9 +759,10 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
 | `pageAcceptanceVersion` | `1` | 宿主打包新托管页面时写入。激活核对清单与冻结检查，历史包按原字段读取 | `1` |
+| `release` | 可选 `{version:1,sourceHash}` | 新环境交付的源码摘要。老包没有该标识，不自动补锁 | `{version:1,sourceHash:"9f86…"}` |
 | `id` / `buildId` | string | 交付包 / 构建 ID | `"pkg-31"` / `"bld-77"` |
 | `architectureRef` | 引用 | `{version:3, candidateHash:"9f86d081…0a08"}` | — |
-| `codeHash` / `planHash` | sha256 | 代码 / 计划哈希 | `"9f86d081…0a08"` |
+| `codeHash` / `planHash` | sha256 | 交付快照 / 计划哈希。含环境时前者覆盖源码、回执、库版本和全部构建产物 | `"9f86d081…0a08"` |
 | `entrypoint` / `runtime` | 执行入口/协议 | `"src/main.js"` / `"managed-service"` | — |
 | `snapshot` | 快照 | 交付代码快照 | `files:[…]` |
 | `application` | `ApplicationManifest` | 应用清单（见节点 6） | — |
@@ -760,7 +785,7 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 | `executionConfig` | 由批准架构生成的语言、宿主、协议和运行方式。规划、开发、评审和修复沿用同一结论。 |
 | `platformOverview.snapshotNetwork` | 概览中保留的快照联网项。需求可能进一步限制本项目。平台原文仍用 `platformSnapshot` 读取。 |
 | `roleAccess.projectNetwork` | 结合平台快照、已确认需求和草稿的项目联网政策。 |
-| `roleAccess.publicWeb/resolveDependencies/resolveImage` | 按实际装配和政策给出的三个布尔值。普通规划与开发可按授权检索，依赖解析限获准的受管规划，镜像核实还需 Docker。评审和修复不能直接检索。禁网时已有拒绝入口只返回限制说明。 |
+| `roleAccess.publicWeb/resolveDependencies/resolveImage` | 原有三个布尔值表示网页检索、联网准备后台包和镜像的权限。离线后台核实、页面查询和解析按[实际工具列表](#agent-environments)判定。评审无安装权限，代码修复组只能查目录和申请变更。 |
 
 例如，项目允许联网时，评审仍可收到 `{"projectNetwork":true,"publicWeb":false,"resolveDependencies":false,"resolveImage":false}`。这个字段说明本次会话的操作权限。业务连接和工作助手另按实际任务、连接及目标授权核验。
 
@@ -955,6 +980,8 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 ### 激活与版本回退
 
+激活、正式打开和回滚使用 `研发记录 ID:codeHash`。新环境交付复核源码摘要、计划、架构归属、交付回执和资源清单。只换库也会改变交付标识，旧版验收结果不能沿用。工作台只提供已绑定的输出文件。打开应用不会运行打包器或下载依赖。原始包和工作区不映射到浏览器。新建受管后台另存 `runtimeKey`，按平台、架构、语言和 Python 发行包摘要或 Node 主版本与模块 ABI 检查兼容性。旧记录缺少此字段时沿用原检查。已安装目录缺失时按原摘要从本地恢复，已有文件内容改变时拒绝使用。
+
 服务数据迁移在首份记录准备好后才发布迁移目录。恢复器跳过旧版本在首次写入前留下的空目录或仅含临时写入文件的目录。已有迁移数据但正式记录损坏时，恢复会报告错误并保留现场。
 
 激活前再核对上游版本和当前活动对象，以持久事务切换。新版失败、取消或未完成恢复不能覆盖旧有效交付；撤销必须精确绑定本次架构、候选和研发记录，不能误撤后续版本。新包存在缺陷时标记并保留历史，沿原预算进入修复，重新验收后生成新包。用户数据与已有运行任务的版本绑定继续保留。
@@ -1018,6 +1045,8 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 受管服务的 manifest 固定语言、host、入口、公开/内部操作、schema、连接、依赖锁、资源、数据版本及可选 workflow。直接托管依赖只接受允许来源的纯 JavaScript 包或匹配平台的 Python wheel，解析结果须有真实版本、下载地址及摘要，安装器验证工件；复杂系统依赖走受控 Docker。Python 必须由实际 Python 进程验证；本机没有真实 Docker 引擎验证时不能宣称容器已交付。
 
+安装目录缺失时，按相同平台和运行时目标用已核验的本机工件复原，再与原目录摘要比对。已存在但内容改变的目录拒绝使用。准备、激活和恢复均受原联网设置约束，激活不发起包下载。页面与服务的依赖分别锁定，安装与构建细节见[安装维护指南](npm-installation.md#agent-build-environment)。
+
 服务按 Agent、交付版本和私聊/群范围隔离，沿用全局工作槽及同 Agent 串行规则。默认请求上限 **600,000 ms**，服务清单允许 1 毫秒至 60 分钟，修改需独立评审。默认内存 **512 MiB**。主机监控和容器硬限制分别报告，不互相冒充。服务的临时范围和日志有界，关闭网页不停止后端服务；后台退出负责回收进程与受管容器。停止时台账保存失败仍执行全部匹配进程的终止；验收收尾分别尝试关闭流程控制器、停止各服务作用域和删除临时流程目录，最后报告清理错误。实际环境和依赖由 [服务管理器](../src/services/managed-service-manager.mts)、[服务契约](../src/services/service-contract.mts) 及 [依赖管理](../src/services/service-dependencies.mts) 处理。
 
 群任务在一次连续调度中复用同一助手的托管进程。任务结束、取消或停下等待补充时，最后一个在途动作收尾后释放该范围的进程。网关对话的空闲进程按使用时间回收。重启时恢复已启用的常驻服务，群任务和网关会话在需要执行动作时按原范围启动。跨轮状态应写入宿主提供的业务状态或工作文件。无状态研发验收逐例退出进程，有状态验收在批次结束时退出。
@@ -1043,11 +1072,11 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 | 3 独立评审 | CandidateDraft + requirements + evidence + 平台 | `ArchitectureReview`，当前已完成分组判定可供同一候选修订 | →review/attempts，进入组内判定时另存 reviewJudgmentCheckpoint |
 | 3 范围复核 | 同候选的主评审、原需求、平台与范围报告 | 保持、缩水或未证。仅明确缩水可自动修订 | →requirementFidelity，历史续判保留 fidelityJudgmentCheckpoint |
 | 4.1 intake | 通过的架构、批准快照、交付与验证分工 | running/intake 记录 + 工作区 | development/records/ |
-| 4.2 planning | 冻结架构、需求、固定执行配置、角色权限和适用的页面契约，分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
+| 4.2 planning | 冻结架构、需求、固定执行配置、角色权限和适用的页面契约与依赖核实回执，分组另带本组容量、字节份额和夹具规则 | `DevelopmentPlan` + 规划材料 + 计划评审 | workspaces/<runId>/planning/ |
 | 4.2 规划分组修复 | 评审问题、本组授权路径、基底摘要 | 原位替换或数组末尾追加，合并后校验计划 | 研发记录的 `repairBatches` |
-| 4.3 implementing | 任务、文件授权、直接依赖的接口与验收证据、当前需求和最近完整评审的阻断，页面及整合任务加 `pageAcceptance` | `TaskProgress` + `DevelopmentWork` + 快照 | development/ 各目录 |
+| 4.3 implementing | 任务、文件授权、直接依赖的接口与验收证据、当前需求和最近完整评审的阻断，页面及整合任务加 `pageAcceptance` 与可用的 `pageImports` | `TaskProgress` + `DevelopmentWork`（可申请依赖变更） + 快照 | development/ 各目录 |
 | 4.3 自测转规划 | `caseRevision`、原报告、代码快照和可选异议 | 代码指引或单例订正，独立计划评审通过后重验 | `reports,caseArbitrations,planAttempts,reviews` |
 | 4.4 verifying | 固定快照、冻结用例，按阶段和范围独立评审，代码复审另收 `reviewRound` | 正式测试、独立评审及适用的验收台账 | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
-| 4.5 packaging | verifiedSnapshot + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
+| 4.5 packaging | verifiedSnapshot（含适用的环境回执和产物） + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
 | 5 激活 | package、activationChecks，含页面时加核心交互与按需助手对话的 host-browser 实证 | 通过后切换定义，失败返回 blocked 和 runtimeCheck，研发查询公开同版浏览器实证编号 | definition.json、development/verification/ |
 | 6 运行交付 | `ApplicationTaskInput` | `ApplicationTask`（result + artifacts） | 任务存储（`TaskRecord`） |
