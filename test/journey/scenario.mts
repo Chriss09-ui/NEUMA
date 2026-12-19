@@ -32,7 +32,7 @@ export function parseScenario(input: unknown): JourneyScenario {
   if (typeof name !== "string" || !name.trim() || name.length > 120 || mode !== "mock" && mode !== "live") throw new Error("请填写场景名称和模式");
   if (!Array.isArray(userTurns) || userTurns.length < 2 || userTurns.length > 20
     || !userTurns.every(turn => typeof turn === "string" && turn.trim() && [...turn].length <= 12_000)) throw new Error("场景需要 2 至 20 轮非空用户话术");
-  if (!validBrowserChecks(browserChecks) || !browserChecks.some(step => ["click", "range", "fill", "action"].includes(step.kind))
+  if (!validBrowserChecks(browserChecks) || !browserChecks.some(step => ["click", "range", "fill", "action", "press", "hover", "wheel", "drag"].includes(step.kind))
     || !browserChecks.some(step => step.kind === "assert-changed")) throw new Error("页面检查需要有效的交互和绘制变化断言");
   if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 10_000 || timeoutMs > 1_800_000) throw new Error("超时预算必须在 10 秒至 30 分钟之间");
   if (replaySample !== undefined && (typeof replaySample !== "string" || !replaySample.trim() || replaySample.length > 512)) throw new Error("录制样本引用无效");

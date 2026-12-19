@@ -69,7 +69,7 @@ export function modelContextValue(source: UnknownRecord, section: unknown, point
 }
 
 export type ModelContextPointerResolver = (source: UnknownRecord, section: unknown, pointer: unknown) => string;
-export function createModelContextReader(getSource: () => UnknownRecord | Promise<UnknownRecord>,
+export function createModelContextReader(getSource: (requests: readonly unknown[]) => UnknownRecord | Promise<UnknownRecord>,
   { resolvePointer }: { resolvePointer?: ModelContextPointerResolver | undefined } = {}): NeumaTool {
   const request = { type: "object", additionalProperties: false, required: ["section"], properties: {
     section: { type: "string", pattern: "^[A-Za-z_][A-Za-z0-9_]{0,79}$" },
@@ -89,7 +89,7 @@ export function createModelContextReader(getSource: () => UnknownRecord | Promis
       if (!rawInput || Object.keys(input).some(key => key !== "requests") || !isArray(input.requests)
         || !input.requests.length || input.requests.length > 8) throw new InputError("上下文读取须提供1至8项requests。");
       let source: UnknownRecord;
-      try { source = await getSource(); }
+      try { source = await getSource(input.requests); }
       catch (error) {
         signal?.throwIfAborted();
         throw Object.assign(new InputError("上下文资料来源读取失败，不能作为模型参数错误重试。"), { cause: error, diagnostic: { reason: "context_source_failed" } });

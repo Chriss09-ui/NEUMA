@@ -4,6 +4,8 @@ import type { DevelopmentArchitecture } from "../contracts/development.mjs";
 import type { AgentStorage } from "../agents/agent-storage.mjs";
 import { objectFields, isInteger, isArray, errorField } from "../runtime/type-boundary.mjs";
 export interface DevelopmentSessionReference { bindingHash: string; role: string; file: string | null; turns: number; contextDelivery?: ContextDelivery | undefined; limit?: number; retryAttempts?: number; compactions?: number; submissionContinuations?: number;
+  summaryCalls?: import("../runtime/execution-port.mjs").WorkSummaryUsage[];
+  previewImages?: number;
   formatRecovery?: import("../runtime/format-recovery.mjs").FormatRecovery;
   toolInputFailure?: { toolName: string; fingerprint: string; schemaHash?: string; callHash: string; count: number };
   planningDraftSubmission?: { toolName: string; toolCallId: string; turn: number; value: unknown; trust: "unvalidated" };

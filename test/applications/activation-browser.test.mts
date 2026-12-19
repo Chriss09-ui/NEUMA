@@ -23,6 +23,10 @@ import { DASHBOARD_APPLICATION_HTML as dashboard, DASHBOARD_AGENT_ID as id, dash
 import { testBrowser } from "../helpers/browser.mjs";
 import { calculusPage, calculusSteps } from "../helpers/calculus-page.mjs";
 import { validBrowserChecks } from "../../src/applications/browser-check-contract.mjs";
+import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs";
+import { pageCheckSummary, readProbeImage, readProbeTrace } from "../../src/development/page-probe-record.mjs";
+import { pageProbeTool, runPageProbe, verifiedPreview } from "../../src/development/page-probe.mjs";
+import { probeFixture } from "../helpers/page-probe.mjs";
 import { npmRegistry, tar } from "../helpers/npm-registry.mjs";
 import { PageDependencies } from "../../src/services/page-dependencies.mjs";
 import { DependencyCache } from "../../src/services/dependency-cache.mjs";
@@ -37,6 +41,336 @@ import { fixtureText, fixtureJsonObject, fixtureString, fixtureRequirements, typ
 const click = (selector: string): BrowserCheck => ({ kind: "click", selector });
 const range = (value: number): BrowserCheck => ({ kind: "range", selector: "#scale", value });
 const changed: BrowserCheck = { kind: "assert-changed", selector: "#plot" };
+const receivedImages = (body: FixtureChatRequest) => body.messages.reduce((count, message) => count + (Array.isArray(message.content)
+  ? message.content.filter(part => part.type === "image_url").length : 0), 0);
+test("独立探索只拿目标和控件，复位反例须干净重放、独立评审、修复并在正式候选回归", { timeout: 150_000 }, async t => {
+  if (!await testBrowser(t)) return;
+  const goal = "附图 y=x² 的切点可拖动、支持缩放，复位后 x=2 且斜率为 4。";
+  const draft = dashboardApplicationDraft();
+  draft.task.value += goal;
+  const html = (defect: "reset" | "none") => calculusPage(defect).replace("</html>", dashboard.slice(dashboard.indexOf("<main>")));
+  let observed = "", issue = "", corrected = false;
+  const attachments: number[] = [];
+  const page = { html: html("reset"), imageInput: true, async respond(body: FixtureChatRequest, names: string[]) {
+    if (!names.length && receivedImages(body)) return { reply: JSON.stringify({ verdict: "pass" }) };
+    const opening = fixtureText(body.messages.find(row => row.role === "user")?.content);
+    if (names.includes("submit_architecture")) {
+      const design = dashboardApplicationDesign(fixtureRequirements(fixtureJsonObject(opening).requirements));
+      design.acceptance[0]!.expected += goal;
+      return { name: "submit_architecture", args: design };
+    }
+    if (names.length === 1 && names.includes("probe_page")) {
+      attachments.push(receivedImages(body));
+      if (corrected) return { reply: "修复后的已确认回归交平台执行。" };
+      const tool = body.messages.findLast(row => row.role === "tool");
+      if (!tool) { observed = opening; return { name: "probe_page", args: { mode: "observe", image: "latest" } }; }
+      const view = fixtureJsonObject(fixtureText(tool.content));
+      if (view.mode !== "observe") return { reply: "实测结束。" };
+      const target = (name: string) => Array.isArray(view.controls) && objectFields(view.controls.find(row => objectFields(row).name === name)).ref;
+      // Offline fixture chooses an input. This checks evidence plumbing, not real model discovery rates.
+      return { name: "probe_page", args: { mode: "act", sceneId: view.sceneId, state: view.state, acceptanceId: "valid",
+        steps: [{ kind: "wheel", control: target("graph"), at: { x: .5, y: .5 }, deltaY: -160 },
+          { kind: "drag", control: target("graph"), from: { x: 400 / 600, y: .125 }, to: { x: 250 / 600, y: .5 } },
+          { kind: "click", control: target("reset") }, { kind: "assert-number", control: target("slope"), value: 4, tolerance: 0 }] } };
+    }
+    if (names.includes("submit_development_review")) {
+      const packet = fixtureJsonObject(opening), findings = objectFields(packet.report).pageFindings;
+      if (!corrected && Array.isArray(findings) && findings.length) {
+        issue = String(objectFields(findings[0]).sceneId);
+        corrected = true; page.html = html("none");
+        return { name: "submit_development_review", args: { subjectHash: packet.subjectHash, verdict: "revise",
+          issues: [{ id: issue, kind: "code", blocking: true, description: issue + " 复位未恢复约定的斜率 4", remedy: "复位时更新读数" }],
+          summary: "修复复位读数" } };
+      }
+    }
+    return undefined;
+  } };
+  const f = await startDashboardApplicationFixture({ page, draft });
+  t.after(f.close);
+  assert.match(observed, /斜率为 4/);
+  assert.doesNotMatch(observed, /#graph|browserChecks|setPeriod|deltaY|pageTrials|\.mjs|\.html/);
+  const record = (await f.agents.readDevelopmentRun((await f.agents.requireAgent(id)).developmentRef!.id))!;
+  const log = record.pageProbes!;
+  assert.ok(corrected, JSON.stringify([log.rounds, log.attempts.map(row => [row.role, row.status, row.summary]), f.model.errors]));
+  assert.deepEqual(log.attempts.filter(row => row.role === "reproduction").map(row => row.status), ["failed", "passed"]);
+  assert.deepEqual(attachments, [0, 1, 0]);
+  assert.deepEqual(log.rounds.flatMap(round => round.calls.map(call => call.images)), attachments);
+  assert.equal(record.plan!.application!.page!.browserChecks!.length, 2);
+  assert.ok(record.package!.pageRegressionHash);
+  const report = JSON.parse(await readFile(String(objectFields(record.runtimeCheck).reportPath), "utf8"));
+  assert.equal(report.checks.filter((row: {sceneId:string;kind:string}) => row.sceneId === issue && row.kind === "assert-number").length, 1);
+  assert.equal(report.browserVerified, true);
+});
+test("微积分预览在交付前发现旧斜率，压缩重启后重放并拦住错误切线，正式候选重验", { timeout: 150_000 }, async t => {
+  const browser = await testBrowser(t); if (!browser) return;
+  const html = (defect: Parameters<typeof calculusPage>[0]) => calculusPage(defect).replace("</script></html>",
+    '</script><script>window.neuma.assistant.setContext({viewId:"graph",title:"切线",summary:"初始斜率4",values:{},selection:{}})</script></html>');
+  let stage = 0, first = "", resumed = "", history = "", summaries = 0, crashed = false;
+  let sessionFile = "", repairPacket = "";
+  const attachments: number[] = [];
+  const draft = dashboardApplicationDraft();
+  draft.name.value = "切线实验室";
+  draft.goal.value = "缩放曲线，拖动切点，向助手追问斜率。";
+  draft.scenario.value = "观察二次函数的切线";
+  draft.inputSource.value = "输入横坐标，或在图上缩放和拖动";
+  draft.task.value = "让切点、切线与斜率同步，支持复位和助手解读";
+  draft.deliverable.value = "带助手的交互曲线页面";
+  draft.successCriteria.value = "y=x² 的切线经过切点，斜率为 2x，复位后 x=2";
+  draft.interaction = { defaultEntry: "application", page: true, operations: ["缩放", "拖动", "复位"],
+    inputs: "横坐标", results: "切点、斜率与切线", persistentData: "无", assistant: { enabled: true, purpose: "解释当前切线" } };
+  const f = await startDashboardApplicationFixture({
+    draft,
+    prepare(agents) {
+      agents.development.explorePages = false;
+      agents.development.sessionFactory = async options => {
+        const session = await createExecutionSession(options);
+        if (options.workRound && !crashed) {
+          sessionFile = session.sessionFile!;
+          const prompt = session.prompt.bind(session);
+          session.prompt = async (...args) => {
+            await prompt(...args);
+            await prompt("保留本轮进度，稍后再交接。");
+            session.configureCompaction({ reserveTokens: 8192, keepRecentTokens: 20 });
+            await session.compact();
+            crashed = true;
+            throw new Error("模拟预览压缩后进程中断");
+          };
+        }
+        return session;
+      };
+    },
+    async beforeResume(agents) {
+      const run = (await agents.readDevelopmentRun((await agents.getDevelopment(id))!.id))!;
+      assert.equal(crashed, true, run.summary);
+      assert.equal(run.package, null);
+      assert.equal(run.deliveries.length, 0);
+      assert.equal(run.environment, undefined);
+      const attempt = run.pageProbes!.attempts[0]!;
+      assert.equal(attempt.status, "failed", attempt.summary);
+      assert.equal(attempt.failedStep, 9);
+      assert.match(attempt.summary, /-2.*4/);
+      assert.equal(attempt.images.length, 2);
+      first = attempt.id;
+    },
+    page: { imageInput: true, browserChecks: calculusSteps(), assistantCheck: { prompt: "初始斜率是多少？" },
+      async respond(body, tools) {
+        if (tools.includes("submit_architecture")) {
+          const design = dashboardApplicationDesign(requirementItems(draft));
+          design.interaction = { ...draft.interaction!, operations: true };
+          design.instructions = "读取本轮页面的切点和斜率，按 y=x² 解读切线。";
+          design.acceptance[0]!.expected += "。图上" + draft.successCriteria.value;
+          return { name: "submit_architecture", args: design };
+        }
+        if (tools.includes("run_application_action")) return { reply: "初始斜率是 4。" };
+        if (!tools.length && receivedImages(body)) return { reply: JSON.stringify({ verdict: "pass" }) };
+        if (!tools.length) { summaries++; return { reply: JSON.stringify({ lesson: "直接输入正确，缩放后拖动读数滞留", next: "核对事件提交点" }) }; }
+        if (!tools.includes("submit_development_work")) return undefined;
+        const write = (defect: Parameters<typeof calculusPage>[0]) => ({ name: "write", args: { path: "ui/index.html", content: html(defect) } });
+        const frozen = { name: "probe_page", args: { mode: "frozen" } };
+        const files = Object.entries(DASHBOARD_APPLICATION_FILES);
+        const step = stage++;
+        if (step < files.length) {
+          const [path, content] = files[step]!;
+          return path === "ui/index.html" ? write("value") : { name: "write", args: { path, content } };
+        }
+        attachments.push(receivedImages(body));
+        switch (step - files.length) {
+          case 0: return { ...frozen, args: { ...frozen.args, image: "pair" } };
+          case 1: return { reply: "直接输入正确，缩放后拖动读数滞留，核对事件提交点。" };
+          case 2: return { reply: "继续核实。" };
+          case 3: resumed = JSON.stringify(body.messages); return { name: "read_development_history", args: {
+            requests: [{ section: "pageTrials", pointer: "/" + first }] } };
+          case 4: history = fixtureText(body.messages.at(-1)?.content); return { name: "probe_page", args: { mode: "replay", sceneId: first } };
+          case 5: return write("line");
+          case 6: return { name: "submit_development_work", args: { summary: "读数已修复，提交验收", changedFiles: Object.keys(DASHBOARD_APPLICATION_FILES),
+            knownIssues: [], nextAction: "", continue: false } };
+          case 7: repairPacket = JSON.stringify(body.messages); return write("none");
+          default: return { name: "submit_development_work", args: { summary: "已修复切线方向", changedFiles: ["ui/index.html"],
+            knownIssues: [], nextAction: "", continue: false } };
+        }
+      } },
+  });
+  t.after(f.close);
+  assert.equal(summaries, 1);
+  assert.deepEqual(attachments, [0, 2, 0, 0, 0, 0, 0, 0, 0]);
+  assert.doesNotMatch(await readFile(sessionFile, "utf8"), /data:image|iVBORw0KGgo/);
+  assert.equal(resumed.split(first).length, 2, "首包须且仅须出现一份本任务页面证据");
+  assert.match(resumed, /直接输入正确，缩放后拖动读数滞留.*核对事件提交点/);
+  assert.match(history, /receipts.*assert-number.*预期 -2.*实测 4/);
+  assert.doesNotMatch(history, /data:image|iVBORw0KGgo/);
+  const record = (await f.agents.readDevelopmentRun((await f.agents.requireAgent(id)).developmentRef!.id))!;
+  const trials = record.pageProbes!.attempts;
+  assert.deepEqual(Object.values(record.sessions!).flatMap(session => session.previewImages ?? []), [2]);
+  assert.deepEqual(trials.map(row => [row.status, row.failedStep]), [["failed", 9], ["failed", 9], ["failed", 10], ["passed", undefined]]);
+  assert.equal(trials[1]!.parent, first);
+  assert.equal(trials[0]!.sourceHash, trials[1]!.sourceHash);
+  assert.equal(new Set(trials.map(item => item.buildHash)).size, 3);
+  const report = JSON.parse(await readFile(String(objectFields(record.runtimeCheck).reportPath), "utf8"));
+  const traces = await Promise.all(trials.map(async row => objectFields(await readProbeTrace(f.agents.storage, record, row))));
+  for (const trace of traces) {
+    assert.ok(Array.isArray(trace.receipts));
+    assert.deepEqual(trace.receipts[1].observed, { expected: -2, actual: -2, tolerance: 0 });
+  }
+  assert.deepEqual(record.deliveries.map(row => row.status), ["defective", "activated"]);
+  const blocked = JSON.parse(await readFile(String(objectFields(record.deliveries[0]!.runtimeCheck).reportPath), "utf8"));
+  assert.equal(blocked.codeHash, trials[2]!.buildHash);
+  assert.equal(blocked.browserVerified, false);
+  assert.equal(blocked.checks.find((row: { status: string }) => row.status === "failed")?.kind, "assert-line");
+  assert.match(repairPacket, /assert-line.*预期线段|预期线段.*assert-line/);
+  const instances = traces.map(trace => objectFields(trace.mounted).instance);
+  assert.equal(new Set([...instances, blocked.checks[0].observed.instanceId, report.checks[0].observed.instanceId]).size, 6);
+  assert.equal(report.browserVerified, true);
+  assert.equal(record.package!.codeHash, trials[3]!.buildHash);
+  await assert.rejects(readProbeImage(f.agents.storage, record, "other", record.id, first, 0));
+  await assert.rejects(readProbeImage(f.agents.storage, record, id, "other", first, 0));
+  assert.equal((await readProbeImage(f.agents.storage, record, id, record.id, first, 0)).subarray(1, 4).toString(), "PNG");
+  const directory = await f.agents.storage.directory(id, `development/probes/${record.id}`, { create: false });
+  assert.equal(await verifiedPreview(f.agents.storage, record, record.snapshot!), true);
+  assert.equal(await verifiedPreview(f.agents.storage, record, { ...record.snapshot!, hash: "f".repeat(64) }), false);
+  await writeFile(`${directory}/${trials.at(-1)!.events[0]}.json`, "replaced");
+  await assert.rejects(verifiedPreview(f.agents.storage, record, record.snapshot!), /证据已变化/);
+});
+test("两个助手排队试用同一看板，取消已执行第一步的助手不影响另一位的浏览器和证据", { timeout: 60_000 }, async t => {
+  if (!await testBrowser(t)) return;
+  const first = await probeFixture(t, "first-dashboard");
+  const { controller } = first;
+  const second = await probeFixture(t, "second-dashboard", controller);
+  const files = t.mock.method(controller, "previewFiles");
+  async function probe({ record, ctx }: typeof first) {
+    const tools = await controller.workspace.tools(record.agentId, record.id, { allowedFiles: Object.keys(DASHBOARD_APPLICATION_FILES) });
+    for (const [path, content] of Object.entries(DASHBOARD_APPLICATION_FILES))
+      await tools.find(tool => tool.name === "write_code_file")!.execute("write", { path, content });
+    const source = await controller.workspace.snapshot(record.agentId, record.id);
+    return runPageProbe(controller, ctx, { taskId: "ui", source, role: "developer", requestId: "same-request", input: { mode: "frozen" } });
+  }
+  const save = controller.save.bind(controller);
+  let notifyMounted!: () => void, notifyQueued!: () => void;
+  const mounted = new Promise<void>(resolve => { notifyMounted = resolve; });
+  const queued = new Promise<void>(resolve => { notifyQueued = resolve; });
+  t.mock.method(controller, "save", async (ctx: typeof first.ctx) => {
+    await save(ctx);
+    const row = ctx.record.pageProbes!.attempts.at(-1)!;
+    if (ctx === first.ctx && row.pendingStep === 1) {
+      notifyMounted();
+      await queued;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    if (ctx === second.ctx && row.frontendOnly !== undefined && !row.environment) notifyQueued();
+  });
+  const stopping = probe(first);
+  await Promise.race([mounted, stopping.then(result => assert.fail(result.row?.summary))]);
+  const other = probe(second);
+  await Promise.race([queued, other.then(result => assert.fail(result.row?.summary))]);
+  const stopped = assert.rejects(stopping, { name: "AbortError" });
+  first.abort.abort();
+  await stopped;
+  const { row } = await other;
+  assert.equal(row?.status, "passed", row?.summary);
+  assert.ok(row.images.length);
+  const cancelled = first.log.attempts[0]!;
+  assert.equal(cancelled.events.length, 1);
+  assert.equal(cancelled.trace, undefined);
+  assert.notEqual(cancelled.request, row.request);
+  assert.notEqual(cancelled.environment, row.environment);
+  const { agentId, id } = second.record;
+  assert.ok((await readProbeImage(controller.storage, second.record, agentId, id, row.id, 0)).length);
+  await assert.rejects(readProbeImage(controller.storage, first.record, agentId, id, row.id, 0));
+  await assert.rejects(pageProbeTool(controller, second.ctx, { id: "ui" }).execute("other", { mode: "replay", sceneId: cancelled.id }), /不属于/);
+  const workspaces = files.mock.calls.map(call => call.arguments[0].workspaceRoot);
+  const hosts = workspaces.map(path => join(path, "../../.."));
+  assert.equal(new Set(hosts).size, 2);
+  assert.deepEqual(workspaces, [first, second].map(({ record }, i) => join(hosts[i]!, "agents", record.agentId, "workspace")));
+  for (const host of hosts) await assert.rejects(readdir(host), { code: "ENOENT" });
+});
+
+test("连续两轮页面助手拒绝迟到的上轮通知，同一会话的正确修订、状态与各自通知才通过", { timeout: 120_000 }, async t => {
+  if (!await testBrowser(t)) return;
+  let carried = false, delayed = false;
+  const f = await startDashboardApplicationFixture({ async browserVerifier(runtime) {
+    const { stateVersion, page: manifest } = runtime.candidate.manifest;
+    const steps = manifest!.browserChecks!, assistant = manifest!.assistantCheck!;
+    const checks = candidateChecks(steps, assistant);
+    await withBrowserSlot("activation", runtime.signal, () => withCandidateBrowserHost(runtime, async host => {
+      await runBrowserPage(host.url, { isolated: true, signal: runtime.signal, timeoutMs: 35_000, async beforeNavigate(page) {
+        await isolateBrowserPage(page, host);
+        await page.addInitScript(() => {
+          if (window.top !== window) return;
+          // Keep the real task and reply. Deliver only an earlier completion to the frame during the follow-up.
+          const send = MessagePort.prototype.postMessage;
+          const completed = new Map<string, { taskId: string; sequence: number }>();
+          MessagePort.prototype.postMessage = function (message, ...args: unknown[]) {
+            if (message?.event === "tasks.changed" && message.data?.status === "completed") {
+              const item = message.data;
+              if (!completed.has(item.taskId)) completed.set(item.taskId, item);
+              const prior = [...completed.values()][1];
+              if (completed.size === 3 && item.taskId === [...completed.keys()][2] && prior) {
+                message = { ...message, data: { ...prior, sequence: prior.sequence + 1 } };
+                document.body.dataset.delayed = prior.taskId;
+              }
+            }
+            Reflect.apply(send, this, [message, ...args]);
+          };
+        });
+      } }, async page => {
+        try { await inspectCandidatePage(page, host, stateVersion, steps, checks, assistant); }
+        finally {
+          const identifier = await page.locator("body").getAttribute("data-delayed");
+          delayed = !!identifier && identifier === checks.find(row => row.kind === "同实例任务通知")?.observed?.taskId;
+        }
+      });
+    }));
+    const result = await verifyActivationBrowser(runtime);
+    assert.deepEqual(checks.filter(row => row.kind === "同实例任务通知").map(row => row.status), ["passed", "failed"]);
+    return result;
+  }, page: {
+    script: DASHBOARD_APPLICATION_FILES["ui/app.js"].replace("viewId:'overview'", "viewId:shownPeriod"),
+    assistantCheck: { version: 2,
+    prompt: "切换到月度", expectViewId: "year", expectReply: "12.84 万元", expectAction: "setPeriod",
+    expectState: { key: "period", value: "month" }, expectPageChecks: [{ kind: "assert-text", selector: "#period-label", value: "月度" }],
+    followUps: [{ prompt: "再切换到全年", expectViewId: "month", expectReply: "146.8 万元", expectAction: "setPeriod",
+      expectState: { key: "period", value: "year" }, expectPageChecks: [{ kind: "assert-text", selector: "#period-label", value: "全年" }] }] },
+    async respond(body, names) {
+      if (names.includes("run_application_action") && body.messages.some(row => row.role === "user" && fixtureText(row.content).includes("再切换到全年")))
+        carried = body.messages.some(row => row.role === "assistant" && fixtureText(row.content).includes("12.84 万元"));
+      return undefined;
+    } } });
+  t.after(f.close);
+  const active = await f.agents.requireAgent(id);
+  const record = (await f.agents.readDevelopmentRun(active.developmentRef!.id))!;
+  assert.equal(record.pageProbes?.attempts[0]?.status, "passed");
+  assert.equal(record.pageProbes?.attempts[0]?.events.length, 2);
+  const report = JSON.parse(await readFile(String(objectFields(record.runtimeCheck).reportPath), "utf8"));
+  assert.equal(report.browserVerified, true, report.summary);
+  const events = report.checks.filter((row: {kind:string}) => row.kind === "同实例任务通知");
+  assert.equal(events.length, 2);
+  assert.notEqual(events[0].observed.taskId, events[1].observed.taskId);
+  assert.ok(events[1].observed.contextRevision > events[0].observed.contextRevision);
+  assert.deepEqual(report.checks.flatMap((item: {observed?: {viewId?: string}}) => item.observed?.viewId ? [item.observed.viewId] : []),
+    ["year", "month"]);
+  assert.equal(carried, true);
+  assert.equal(delayed, true);
+});
+
+test("必须用图核实的核心要求在模型无图片能力时保留候选和旧版", { timeout: 120_000 }, async t => {
+  if (!await testBrowser(t)) return;
+  const page: { html: string; requiredVisual?: string } = { html: dashboard };
+  const f = await startDashboardApplicationFixture({ page });
+  t.after(f.close);
+  const old = (await f.agents.requireAgent(id)).developmentRef;
+  page.requiredVisual = "全年指标与标签均无遮挡";
+  page.html = dashboard.replace("<main>", "<main data-version='2'>");
+  const next = await f.agents.develop(id);
+  const record = (await f.agents.readDevelopmentRun(next.development!.id))!;
+  const report = JSON.parse(await readFile(String(objectFields(record.runtimeCheck).reportPath), "utf8"));
+  assert.equal(report.visualReview.status, "not_run");
+  assert.equal(report.browserVerified, false);
+  assert.match(report.summary, /视觉要求仍待验/);
+  assert.equal(pageCheckSummary(record)?.formal, "待验");
+  assert.match(JSON.stringify(pageCheckSummary(record)), /操作检查已通过.*模型不支持图片/);
+  assert.deepEqual((await f.agents.requireAgent(id)).developmentRef, old);
+  assert.notEqual(record.package?.codeHash, old?.codeHash);
+});
+
 test("截图张数或体积超限不发模型请求", async t => {
   const root = await mkdtemp(join(tmpdir(), "neuma-image-budget-"));
   t.after(() => rm(root, { recursive: true, force: true }));

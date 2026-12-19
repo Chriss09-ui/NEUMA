@@ -119,12 +119,14 @@ export async function runRepairAgent(options: { worker: RepairWorker<number | nu
     bytes += size; target[key] = value; return true;
   };
   const existingPaths = worker.group.paths.filter(path => !path.endsWith("/-"));
+  if (options.developmentTarget === "code") include(preparedContext, "taskProgress", sources.taskProgress);
   for (const path of existingPaths) include(baseFields, path, modelContextValue(sources, "base", path));
   preparedContext.baseFields = baseFields;
   for (const section of ["requirements", "candidateSchema", "task", ...(options.developmentTarget ? ["pageAcceptance", "pageImports", "executionConfig", "roleAccess"] : []), "runtimeCapabilities", "acceptanceAdapterGuide", "rejectedRepair",
     ...(worker.callLimit === null ? ["unresolvedIssues", "feedback"] : [])])
     include(preparedContext, section, sources[section]);
-  const ready = existingPaths.every(path => Object.hasOwn(baseFields, path))
+  const ready = (sources.taskProgress === undefined || Object.hasOwn(preparedContext, "taskProgress"))
+    && existingPaths.every(path => Object.hasOwn(baseFields, path))
     && ["requirements", "candidateSchema"].every(section => sources[section] === undefined || Object.hasOwn(preparedContext, section));
   if (!ready && worker.callLimit !== null && worker.callLimit - calls < 2) throw new InputError("本组必要原文未完整内联，剩余次数不足以读取并正式提交；未新增模型调用。");
   const reader = createModelContextReader(() => sources, { resolvePointer: fileDelivery?.resolvePointer });

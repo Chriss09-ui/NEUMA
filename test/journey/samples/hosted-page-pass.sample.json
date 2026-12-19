@@ -279,7 +279,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "0a57cbba7951568463f8543f64b35b520f26f9191b7b569e12f50fbf535ac85e"
+        "sha256": "738a0efbb3b7d78145cb0a92c31b52a7f4e0dd0f044861f5cf5338fde8515912"
       },
       "response": {
         "status": 200,
@@ -308,7 +308,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_draft",
-        "sha256": "be03cff2304f34fc2bc4608aedf6c0f063ea09700a7a2658a9ad67109ba2845f"
+        "sha256": "4c685c36dda802021a90e82bcb12f8f1a5dd6733622537ce12eae56a66d223ce"
       },
       "response": {
         "status": 200,
@@ -379,7 +379,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_draft",
-        "sha256": "095501dfce7905d7fa0cc74dc7eb4088c2fe6e56d97bd62d27ce3c9544be1b37"
+        "sha256": "9dda16a001cb2fd1585411896fa68ea2688a1d68638236216cad4b6e00310bf3"
       },
       "response": {
         "status": 200,
@@ -450,7 +450,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_draft",
-        "sha256": "01ba916b1d6f89bd845e078b81aa8ddcd0c5f7844c857e77d38297753bf9d476"
+        "sha256": "4a9f3b810534fd24635d96d3533eecf6b0fcb4c20c830a3012b6ea032c8a44ce"
       },
       "response": {
         "status": 200,
@@ -521,7 +521,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_review_parts",
-        "sha256": "2527d1105dc9b4e3ab33879dab3f0ca634485de3c786f73a5faf7acc9eb876d0"
+        "sha256": "ab57c5cc65af54b43593346f50eafd466064e9efb7785d513533aecb456691c6"
       },
       "response": {
         "status": 200,
@@ -592,7 +592,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_requirement_fidelity",
-        "sha256": "a3ac08c2d083af9891e0255d4225fa4ca600906b3828b7ff70234cef261fa191"
+        "sha256": "36358a46b7ada557fad45691c9a167dc96d1cf750e680dee9c52f4fe2063385b"
       },
       "response": {
         "status": 200,
@@ -663,7 +663,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_blocker",
-        "sha256": "3803deb8e1e897d75b16d9deacc7e67593fc49f8f7a463f9075f717c5ee042c8"
+        "sha256": "8283cb64c2ba5c3d3303511b15272d480a0347f274839d49c4f3faa9fa7735bf"
       },
       "response": {
         "status": 200,
@@ -734,7 +734,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "266313c080f0039bdad26f90942cfc6b01fb745bf4e152f8ff7138b5bfff3806"
+        "sha256": "a877abcb8ffd6c717c8788894c9168a66ed4a76d8a91c1b4324a286893d27344"
       },
       "response": {
         "status": 200,
@@ -805,7 +805,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "a1dec00ff118997b594b369183da615442ba90fece3e9288f92380e78bdd6bfa"
+        "sha256": "87d469c6e56045fcb9165c945862eebd714dfcd186d199c85701f78f1fecab7d"
       },
       "response": {
         "status": 200,
@@ -876,7 +876,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "ee0cc056367084b15c742761a2535ef550b85cb645aef1bae466e5da6c524aa5"
+        "sha256": "016108354713b26d59b2843b50be3b61c256930563b1b35815bd0d3502948225"
       },
       "response": {
         "status": 200,
@@ -947,7 +947,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_work",
-        "sha256": "d4e9c1256249c0d29a5a59191466f61be5f5994df226c06c316acb8622e6a103"
+        "sha256": "f9c7dcb59aab60c860997f1125bf13d1576b2be3ff9c60614891776d0defaeea"
       },
       "response": {
         "status": 200,
@@ -1018,7 +1018,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "a98c2b134238efc5576757a47ab7cc5de3d4f55ad0243806ab9531a0984fcf54"
+        "sha256": "5a364d200b78578d833a3dca70dfd2278a038d9478401d409531900f0f0dc4b6"
       },
       "response": {
         "status": 200,
@@ -1089,7 +1089,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "0d2ab7951caba30eea89ff6edf256f361f30585c379183bc64d6d33f1eefb090"
+        "sha256": "11d9e01f1c09a23431327f14195cdabdf5681f58847cb1748aea6ede187ce836"
       },
       "response": {
         "status": 200,
@@ -1160,7 +1160,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "0e9ea08d416f84f5b7cfead414b79878266d83a4b7ba160fb00b378d3fa857e4"
+        "sha256": "7674f72540b74594ac77d486cc9e3128b1c98da537a619ea4ffef44c8ad26fc4"
       },
       "response": {
         "status": 200,
@@ -1231,7 +1231,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "cabc22db8b4ab9bd3dcb165ce56cfe9b5eaad96136ef5a164f938ec42e024921"
+        "sha256": "1eed63c262dd54b4d0b7f758c8f717d86fc42a179ba46a00be230a5bb816576d"
       },
       "response": {
         "status": 200,
@@ -1302,7 +1302,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "12857d815726cc8bd3b7f740c4d0677cdb29dfc8d0440391fc259386e433cabb"
+        "sha256": "7fa023b5cf4430ddb21c6730cfec7cbf28486a7c011625e05f30560451617aae"
       },
       "response": {
         "status": 200,
@@ -1372,8 +1372,8 @@
         "method": "POST",
         "path": "/v1/chat/completions",
         "roles": "system,user",
-        "stage": "submit_development_review",
-        "sha256": "2d074dd3da9a2b2b56f951e23dffd520e31eaab33a8a8780ef8ab522f3bb7bde"
+        "stage": "probe_page",
+        "sha256": "36127298f7add9a695a4f99ece94602c61193b2c80e6832323473b194e5e3d51"
       },
       "response": {
         "status": 200,
@@ -1395,17 +1395,7 @@
                     "index": 0,
                     "delta": {
                       "role": "assistant",
-                      "tool_calls": [
-                        {
-                          "index": 0,
-                          "id": "call_21",
-                          "type": "function",
-                          "function": {
-                            "name": "submit_development_review",
-                            "arguments": "{\"subjectHash\":\"<N:hash:68>\",\"verdict\":\"pass\",\"issues\":[],\"summary\":\"固定看板验收的本机模拟评审，实际隔离用例已执行\"}"
-                          }
-                        }
-                      ]
+                      "content": "本机固定样本不模拟独立发现。"
                     },
                     "finish_reason": null
                   }
@@ -1424,7 +1414,7 @@
                   {
                     "index": 0,
                     "delta": {},
-                    "finish_reason": "tool_calls"
+                    "finish_reason": "stop"
                   }
                 ]
               },
@@ -1443,8 +1433,8 @@
         "method": "POST",
         "path": "/v1/chat/completions",
         "roles": "system,user",
-        "stage": "run_application_action",
-        "sha256": "7ee1e516dca1bbc25bfab86f028a679ff6fc17d9e4c62b913edb2dbc3e690364"
+        "stage": "submit_development_review",
+        "sha256": "9c26cfc2c89efe0bb1482c8ddb5a1b4c35e663d3cb1b00503b4656fe976ec0b5"
       },
       "response": {
         "status": 200,
@@ -1472,8 +1462,8 @@
                           "id": "call_22",
                           "type": "function",
                           "function": {
-                            "name": "run_application_action",
-                            "arguments": "{\"actionId\":\"setPeriod\",\"input\":{\"period\":\"month\"}}"
+                            "name": "submit_development_review",
+                            "arguments": "{\"subjectHash\":\"<N:hash:68>\",\"verdict\":\"pass\",\"issues\":[],\"summary\":\"固定看板验收的本机模拟评审，实际隔离用例已执行\"}"
                           }
                         }
                       ]
@@ -1513,9 +1503,9 @@
       "request": {
         "method": "POST",
         "path": "/v1/chat/completions",
-        "roles": "system,user,assistant,tool",
+        "roles": "system,user",
         "stage": "run_application_action",
-        "sha256": "83db3dbd77d84bc4811631471b9e3f5305e66d2138cdf1924292450a63750493"
+        "sha256": "1fb89265d8196701063e5a489a1b8ffbdffb056a585b2300606ca1ec9bb3a305"
       },
       "response": {
         "status": 200,
@@ -1537,7 +1527,17 @@
                     "index": 0,
                     "delta": {
                       "role": "assistant",
-                      "content": "已切换到月度，营业收入为 12.84 万元。"
+                      "tool_calls": [
+                        {
+                          "index": 0,
+                          "id": "call_23",
+                          "type": "function",
+                          "function": {
+                            "name": "run_application_action",
+                            "arguments": "{\"actionId\":\"setPeriod\",\"input\":{\"period\":\"month\"}}"
+                          }
+                        }
+                      ]
                     },
                     "finish_reason": null
                   }
@@ -1549,6 +1549,67 @@
               "fields": [],
               "data": {
                 "id": "dashboard_23",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "tool_calls"
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": "[DONE]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "roles": "system,user,assistant,tool",
+        "stage": "run_application_action",
+        "sha256": "4de15143141f84cc76441dead01a93aedce9cb9a0c50ece73438f3093557f118"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": {
+          "kind": "sse",
+          "events": [
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_24",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "<MODEL>",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "content": "已切换到月度，营业收入为 12.84 万元。"
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              },
+              "json": true
+            },
+            {
+              "fields": [],
+              "data": {
+                "id": "dashboard_24",
                 "object": "chat.completion.chunk",
                 "created": 1,
                 "model": "<MODEL>",

@@ -12,7 +12,7 @@ import { jevMaterialOverflow } from "../runtime/jev-material.mjs";
 import { developmentJudgmentState, developmentJudgmentStateV4, developmentJudgmentStateV5, developmentJudgmentStateV6, pageJudgmentMaterials, type JudgmentPayload, type JudgmentScope, type JudgmentCode } from "./development-judgment-materials.mjs";
 import { reviewerProbeReceipts } from "./development-review-probe.mjs";
 import type { DevelopmentReviewRound } from "./development-review-round.mjs";
-import { ACTION_CASE_GUIDE, PAGE_CHECK_GUIDE } from "./development-prompts.mjs";
+import { ACTION_CASE_GUIDE, HISTORICAL_PAGE_CHECK_GUIDE, PAGE_CHECK_GUIDE } from "./development-prompts.mjs";
 import { historicalDevelopmentTestCapabilities } from "./development-test-capabilities.mjs";
 
 interface Assessment { necessity: number; strictness: number; basis: string; route: "pass" | "revise" }
@@ -142,7 +142,8 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
   if (!controller.config?.jevApiKey && !saved) return original;
   const probes = snapshot ? reviewerProbeReceipts(ctx.record, { subjectHash: original.subjectHash, groupId, codeHash: snapshot.hash }) : [];
   const prior = issuedRubrics[8];
-  const planningGuide = mode === "plan" ? ACTION_CASE_GUIDE + (payload.plan.application?.page ? PAGE_CHECK_GUIDE : "") : "";
+  const pageGuide = ctx.record.pageProbes ? PAGE_CHECK_GUIDE : HISTORICAL_PAGE_CHECK_GUIDE;
+  const planningGuide = mode === "plan" ? ACTION_CASE_GUIDE + (payload.plan.application?.page ? pageGuide : "") : "";
   const rubrics = { ...issuedRubrics, 9: { ...prior, version: "development-group-jev-v9", questions: { ...prior.questions,
     strictness: { ...prior.questions.strictness, instructions: prior.questions.strictness.instructions + planningGuide } } } };
   // Planning reviews through v8 were bound without round evidence, including on re-review.

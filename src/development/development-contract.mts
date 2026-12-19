@@ -29,7 +29,8 @@ const openObject = { type: "object", properties: {}, required: [], additionalPro
 const valueSchema = { ...openObject, description: VALUE_SCHEMA_DESCRIPTION };
 const applicationPlan = object({
   protocolVersion: { type: "integer", enum: [2, 3] }, runtime: choice("node-action", "managed-service"), entrypoint: text(500),
-  page: { anyOf: [{ type: "null" }, { ...object({ entrypoint: text(500), resources: list(object({ path: text(500), sha256: text(64, 0) }), 1, 200), browserChecks: BROWSER_CHECKS_SCHEMA, assistantCheck: ASSISTANT_CHECK_SCHEMA, build: pageBuildSchema }), required: ["entrypoint", "resources"] }] },
+  page: { anyOf: [{ type: "null" }, { ...object({ entrypoint: text(500), resources: list(object({ path: text(500), sha256: text(64, 0) }), 1, 200),
+    browserChecks: BROWSER_CHECKS_SCHEMA, assistantCheck: ASSISTANT_CHECK_SCHEMA, requiredVisual: text(400), build: pageBuildSchema }), required: ["entrypoint", "resources"] }] },
   actions: list(object({ id: identifier, title: text(200), inputSchema: valueSchema, outputSchema: valueSchema, connectionIds: references() }), 0, 80),
   stateVersion: { type: "integer", minimum: 1 }, evidenceIds: list(text(100), 0, 200), service: openObject,
 });
@@ -513,7 +514,7 @@ function validatePlanValue(input: unknown, { architecture, previousPlan, freshWo
   if (activationIssues.length) fail("启用业务验收必须完整映射已有公开业务用例并覆盖同一需求，既有映射不能删除或减弱", activationIssues[0]);
   if (previousPlan !== undefined) {
     const previous = validatePlan(previousPlan, { architecture, stored: true });
-    for (const field of ["browserChecks", "assistantCheck"] as const) {
+    for (const field of ["browserChecks", "assistantCheck", "requiredVisual"] as const) {
       const frozen = previous.application?.page?.[field];
       if (field === "browserChecks" && previous.application?.page?.browserChecks &&
         pageAcceptanceIssues(previous.application.page, previous.application.actions).some(issue => issue.field === field)) {

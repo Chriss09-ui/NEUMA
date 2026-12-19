@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { historicalBrowserFields } from "../applications/browser-check-contract.mjs";
 import type { ToolSchema } from "../contracts/tools.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { RegisteredTool } from "../runtime/execution-port.mjs";
@@ -55,13 +56,14 @@ function materialIdentity(identity: WorkIdentity) {
 }
 
 /** Only used to verify an already issued outline's digest. Its worker receives the current tool schema. */
-function priorPageOutline(identity: WorkIdentity) {
+function priorPageOutline(identity: WorkIdentity, assistant: boolean) {
   const previous = structuredClone(identity);
   for (const part of previous.assignments) for (const schema of [part.schema, part.payload.planSchema as ToolSchema]) {
     const page = schema?.properties?.plan?.properties?.application?.properties?.page?.anyOf?.find(option => option.type === "object");
     if (page?.properties?.browserChecks) {
       delete page.properties.assistantCheck;
-      page.properties.browserChecks.description = "可选，按顺序在候选页面执行。selector 为 CSS。assert-text 等待文本包含 value；assert-changed 比较操作前后的真实绘制。";
+      delete page.properties.requiredVisual;
+      Object.assign(page.properties, historicalBrowserFields(assistant));
     }
   }
   return previous;
@@ -80,8 +82,8 @@ function originalIdentity(material: WorkIdentity, accounting: AccountingSnapshot
 
 /** Only recover accounting from a bound native opening; the old full hash must still match. */
 async function historicalIdentity(controller: DevelopmentController, ctx: DevelopmentContext, key: string,
-  identity: WorkIdentity, checkpoint: DevelopmentWorkCheckpoint): Promise<WorkIdentity> {
-  for (const part of identity.assignments) {
+  candidates: WorkIdentity[], checkpoint: DevelopmentWorkCheckpoint): Promise<WorkIdentity> {
+  for (const part of candidates[0]!.assignments) {
     const group = checkpoint.dispatch.groups.find(group => group.issueIds.includes(part.id));
     if (!group?.sessionFile || !group.inputHash) continue;
     const binding = developmentSessionBinding(ctx.record, part.role, { work: key, bindingHash: checkpoint.bindingHash, partId: part.id, baseHash: group.inputHash });
@@ -97,12 +99,14 @@ async function historicalIdentity(controller: DevelopmentController, ctx: Develo
       let opening: UnknownRecord;
       try { opening = objectFields(JSON.parse(content)); } catch { continue; }
       if (objectFields(opening.workAssignment).id !== part.id) continue;
-      const recovered = structuredClone(identity);
-      for (const assignment of recovered.assignments) {
-        delete assignment.payload.remaining;
-        if (Object.hasOwn(opening, "remaining")) assignment.payload.remaining = structuredClone(opening.remaining);
+      for (const identity of candidates) {
+        const recovered = structuredClone(identity);
+        for (const assignment of recovered.assignments) {
+          delete assignment.payload.remaining;
+          if (Object.hasOwn(opening, "remaining")) assignment.payload.remaining = structuredClone(opening.remaining);
+        }
+        if (repairHash(recovered) === checkpoint.bindingHash) return recovered;
       }
-      if (repairHash(recovered) === checkpoint.bindingHash) return recovered;
       break;
     }
   }
@@ -113,24 +117,27 @@ async function historicalIdentity(controller: DevelopmentController, ctx: Develo
 export async function runDevelopmentParts<T, Budget = undefined>(controller: DevelopmentController, ctx: DevelopmentContext, key: string,
   binding: unknown, parts: DevelopmentPart<T, Budget>[], callLimit = 6, validateCombined?: (results: T[]) => unknown,
   createBudget?: () => Budget): Promise<T[]> {
-  let supplied: WorkIdentity = JSON.parse(JSON.stringify({ binding, assignments: parts.map(part => ({ id: part.id, role: part.role, schema: part.schema,
+  const supplied: WorkIdentity = JSON.parse(JSON.stringify({ binding, assignments: parts.map(part => ({ id: part.id, role: part.role, schema: part.schema,
     instruction: part.instruction, payload: part.payload, allowBlocker: part.allowBlocker === true })), callLimit }));
   const saved = ctx.record.workDispatches?.[key];
+  const candidates: WorkIdentity[] = [];
   let material = materialIdentity(supplied), materialHash = repairHash(material);
-  if (key === "planning_outline" && saved?.version === 2 && materialHash !== saved.materialHash) {
-    const previous = priorPageOutline(supplied), original = materialIdentity(previous);
-    if (repairHash(original) === saved.materialHash) { supplied = previous; material = original; materialHash = saved.materialHash; }
-  }
   if (saved && (saved.version === 1 || materialHash !== saved.materialHash)) {
-    // Reconstruct the exact pre-convergence identity for verification only. Workers receive today's live view.
-    const historical = structuredClone(supplied);
+    const variants = key === "planning_outline" ? [supplied, priorPageOutline(supplied, true), priorPageOutline(supplied, false)] : [supplied];
     const storedIssues = Object.entries(ctx.record.retryPolicy?.unresolved ?? {}).flatMap(([owner, issues]) => issues.map(issue => ({ owner, ...issue })));
-    for (const part of historical.assignments) {
-      delete part.payload.reviewRound;
-      if (Object.hasOwn(part.payload, "unresolvedIssues")) part.payload.unresolvedIssues = storedIssues;
+    for (const variant of variants) {
+      const historical = structuredClone(variant);
+      for (const part of historical.assignments) {
+        delete part.payload.reviewRound;
+        if (Object.hasOwn(part.payload, "unresolvedIssues")) part.payload.unresolvedIssues = storedIssues;
+      }
+      if (saved.version === 1) {
+        candidates.push(variant, historical);
+        continue;
+      }
+      const matching = [variant, historical].find(candidate => repairHash(materialIdentity(candidate)) === saved.materialHash);
+      if (matching) { material = materialIdentity(matching); materialHash = saved.materialHash; break; }
     }
-    const oldMaterial = materialIdentity(historical), oldHash = repairHash(oldMaterial);
-    if (saved.version === 1 || oldHash === saved.materialHash) { supplied = historical; material = oldMaterial; materialHash = oldHash; }
   }
   let identity = material;
   const base = { parts: Object.fromEntries(parts.map(part => [part.id, null])) };
@@ -142,17 +149,22 @@ export async function runDevelopmentParts<T, Budget = undefined>(controller: Dev
     if (!ctx.record.dispatchedWork?.includes(key) || repairHash(checkpoint.dispatch.issues) !== repairHash(issues))
       throw new InputError("研发分组材料已变化，不能重建会话刷新额度。");
     if (checkpoint.version === 1) {
-      identity = supplied;
+      const originalHash = checkpoint.bindingHash;
+      let matched = candidates.find(candidate => repairHash(candidate) === originalHash);
       let omitUnresolved = false;
-      if (repairHash(identity) !== checkpoint.bindingHash && checkpoint.dispatch.previousQuota && ctx.record.retryPolicy) {
-        const legacy = structuredClone(supplied);
+      if (!matched && checkpoint.dispatch.previousQuota && ctx.record.retryPolicy) for (const candidate of candidates) {
+        const legacy = structuredClone(candidate);
         for (const part of legacy.assignments) {
           delete part.payload.unresolvedIssues;
           part.payload.remaining = structuredClone(ctx.record.retryPolicy.legacy.budgets);
         }
-        if (repairHash(legacy) === checkpoint.bindingHash) { identity = legacy; omitUnresolved = true; }
+        if (repairHash(legacy) === originalHash) {
+          matched = legacy; material = materialIdentity(candidate); omitUnresolved = true; break;
+        }
       }
-      if (repairHash(identity) !== checkpoint.bindingHash) identity = await historicalIdentity(controller, ctx, key, supplied, checkpoint);
+      identity = matched ?? await historicalIdentity(controller, ctx, key, candidates, checkpoint);
+      if (!omitUnresolved) material = materialIdentity(identity);
+      materialHash = repairHash(material);
       const originalAccounting = identity.assignments.map(part => ({ id: part.id,
         ...(Object.hasOwn(part.payload, "remaining") ? { remaining: structuredClone(part.payload.remaining) } : {}),
         ...(omitUnresolved ? { omitUnresolved: true as const } : {}) }));

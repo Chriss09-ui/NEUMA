@@ -6,7 +6,7 @@ import { instructionRevisionMatches, CAPABILITIES, CAPABILITY_CATALOG_VERSION, C
   capabilitySnapshotCompatible, designHash, validateReview } from "./architecture-contract.mjs";
 import { APPLICATION_PROTOCOL_VERSION } from "../applications/application-contract.mjs";
 import { PUBLIC_CAPABILITY_VERSION, PUBLIC_WEB_CAPABILITIES } from "../runtime/web-capabilities.mjs";
-import { DELIVERY_PATHS, HANDOFF_BOUNDARY, HOSTED_PAGE_GUIDE, HOSTED_PAGE_HANDOFF, HOSTED_PAGE_VERIFICATION, PLATFORM_BOUNDARIES, PLATFORM_PROOF_RULE, networkPolicy, platformCatalogBrief, renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
+import { DELIVERY_PATHS, HANDOFF_BOUNDARY, hostedPageGuide, HOSTED_PAGE_HANDOFF, hostedPageVerification, PLATFORM_BOUNDARIES, PLATFORM_PROOF_RULE, networkPolicy, platformCatalogBrief, renderPlatformBoundaries } from "../runtime/platform-boundaries.mjs";
 import { MAX_RUNTIME_FILE_BYTES } from "../runtime/file-limits.mjs";
 import { hostDeliveryCapabilityCatalog, runtimeCapabilityContract } from "../runtime/runtime-capability-contract.mjs";
 
@@ -81,10 +81,10 @@ export function createPlatformSnapshot({ allowNetwork = true, version = PLATFORM
   if (version === 1) return freeze(versionOneSnapshot(allowNetwork));
   if (version === 2) return freeze(versionTwoSnapshot(allowNetwork));
   if (version === 3) return versionThreeSnapshot(allowNetwork);
-  return versionFourSnapshot(allowNetwork, PUBLIC_CAPABILITY_VERSION, true);
+  return versionFourSnapshot(allowNetwork, PUBLIC_CAPABILITY_VERSION, true, true);
 }
 
-function versionFourSnapshot(allowNetwork: boolean, publicCapabilityVersion: number, environments = false) {
+function versionFourSnapshot(allowNetwork: boolean, publicCapabilityVersion: number, environments = false, browser = false) {
   const previous = versionThreeSnapshot(allowNetwork);
   const publicCapabilities = [...previous.publicCapabilities];
   if (publicCapabilityVersion === 2) publicCapabilities.push({
@@ -93,6 +93,7 @@ function versionFourSnapshot(allowNetwork: boolean, publicCapabilityVersion: num
   });
   return freeze({ ...previous, version: PLATFORM_CONTRACT_VERSION as 4, policy: "sufficient_before_minimal",
     ...(environments ? { environmentVersion: 1 as const } : {}),
+    ...(environments && browser ? { browserProbeVersion: 1 as const } : {}),
     publicCapabilityVersion, publicCapabilities, publicTools: publicCapabilities.map(({ id }) => id),
     architectureSchemaVersion: CURRENT_ARCHITECTURE_VERSION,
     connections: { ...previous.connections, protocols: ["http", "mcp"],
@@ -119,7 +120,7 @@ function validateSnapshot(snapshot: unknown): PlatformSnapshot {
     : snapshot.version === 2 ? versionTwoSnapshot(snapshot.network.allowNetwork)
       : snapshot.version === 3 ? versionThreeSnapshot(snapshot.network.allowNetwork)
       : versionFourSnapshot(snapshot.network.allowNetwork, snapshot.publicCapabilityVersion === 1 ? 1 : PUBLIC_CAPABILITY_VERSION,
-        snapshot.environmentVersion === 1);
+        snapshot.environmentVersion === 1, snapshot.browserProbeVersion === 1 && snapshot.publicCapabilityVersion === PUBLIC_CAPABILITY_VERSION);
   if (designHash(snapshot) !== designHash(expected))
     fail("平台快照不符合声明版本的事实范围");
   return snapshot as PlatformSnapshot;
@@ -190,7 +191,8 @@ export function renderRequirementDeliveryFacts(value: unknown) {
   const managed = managedRoute
     ? `受管服务是已有交付通道，runtime ${managedRoute.runtime}，语言 ${managedRoute.languages.join("、")}，位置 ${managedRoute.hosts.join("、")}。当前电脑是否准备好，留到激活前核实。`
     : "";
-  const visual = snapshot.version === 4 ? renderPlatformBoundaries({ page: HOSTED_PAGE_HANDOFF + "\n" + HOSTED_PAGE_VERIFICATION }) : snapshot.version >= 3
+  const visual = snapshot.version === 4 ? renderPlatformBoundaries({ page: HOSTED_PAGE_HANDOFF + "\n"
+    + hostedPageVerification(true, snapshot.browserProbeVersion === 1) }) : snapshot.version >= 3
     ? "node-check 只核对资源和逻辑。新托管页面由激活宿主在真实浏览器验收，启用助手时加验一轮隔离对话。"
     : "本轮快照描述用户 Agent 的执行边界。可下载文件由用户打开核实，现行宿主对新托管页面的核心交互另在激活前验收。";
   return `需求实现审查使用的交付事实（platform v${snapshot.version}）。这些事实只判断这份需求有没有合法交付路径。此时没有架构候选，不提交新候选，不选择语言、运行位置、组件或步骤。
@@ -244,7 +246,7 @@ ${frozenEvidence ? "" : DELIVERY_PATHS + "\n"}${renderPlatformDeliveryGuidance(s
 runtime.actionInputBytes 表示单次调用上限，不能从它推导所有多调用任务都不可实现，也不能将它当作总任务容量承诺。可研发多个经过验收的专属动作，通过获批 ctx.files/state 保存分段和临时索引、核对完整性，再在全部输入通过后产出最终结果；这是待实现和实际验收的动作协议，不是现成原生文件上传接口。当前网关请求体256KiB，任务完整封装128KiB，动作值1MiB，服务单条IPC2MiB；${frozenEvidence ? "文件替换写入单次120000字符、分页读取24000字符，普通下载最多120000字符，无追加/删除动作；业务state900KiB，任务记录16MiB且不会自动清理。" : "普通下载最多120000字符。"}记录数量不能替代总字节量、字段长度、安全整数及完整单文件导出范围，单个小样例不证明最大规模通过。业务范围不清或缺少必要宿主能力时仍阻断，不用“后续验证”掩盖缺口。
 连接协议：HTTP与MCP Streamable HTTP。连接按已评审操作声明输入输出schema、参数映射、配置字段、资源范围和只读测试；配置由用户在专属设置中完成。支持匿名、令牌、请求头密钥、Basic与OAuth；MCP发现清单不自动授权。只读POST检索可以验证，写操作不能因连接测试执行。配置、连通、权限、功能验证分别记录；模拟回执不证明真实外部连接可用。无安全测试的连接可在用户授权的正常任务首次验证。
 生成代码由宿主能力桥获得web/model/connection/material/files/state和进度，不直接获得凭据、任意网络或宿主目录权限。执行隔离失败即停止，不回退到无隔离执行。独立API/MCP由平台网关按明确用途启用，仅监听本机，动作与访问令牌绑定授权范围和交付版本。
-页面可复用同快照的纯ESM模块；页面资源绑定摘要，禁止eval、远程脚本和凭据。${frozenEvidence ? "持久草稿用页面state，业务数据用宿主state/files，两者不自动同步。node-check只能证明资源与逻辑，不证明浏览器视觉。" : "\n" + renderPlatformBoundaries({ includeDelivery: false, page: HOSTED_PAGE_GUIDE }) + "\n"}导出HTML/SVG不自动等于托管应用。
+页面可复用同快照的纯ESM模块；页面资源绑定摘要，禁止eval、远程脚本和凭据。${frozenEvidence ? "持久草稿用页面state，业务数据用宿主state/files，两者不自动同步。node-check只能证明资源与逻辑，不证明浏览器视觉。" : "\n" + renderPlatformBoundaries({ includeDelivery: false, page: hostedPageGuide(true, snapshot.browserProbeVersion === 1) }) + "\n"}导出HTML/SVG不自动等于托管应用。
 能力缺口须区分待核实、待开发、待配置、待环境和不可支持。现有能力与待建设能力均需要可追溯依据；缺权限不能靠抓取绕过。明确不支持：${snapshot.unsupported.join("、")}。架构通过、代码通过、服务启动、连接验证与业务验收不能互相代替。`;
 }
 
@@ -252,15 +254,16 @@ export function platformEvidence(input: unknown, { legacy = false } = {}) {
   const snapshot = validateSnapshot(input);
   // Preserve v1 byte-for-byte for recovery. New v4 evidence uses complete rules rather than a cut-off role guide.
   const current = snapshot.version === 4 && !legacy;
+  const browserProbe = current && snapshot.browserProbeVersion === 1;
   const excerpt = current ? [
     PLATFORM_PROOF_RULE, networkPolicy(snapshot.network.allowNetwork), DELIVERY_PATHS, platformCatalogBrief(snapshot), HANDOFF_BOUNDARY,
     "以本轮能力目录核对可用编号，以 runtimeCapabilities 和验收指南核对方法、限额与证明范围。宿主交付通道不会自动成为工作工具。",
-    renderPlatformBoundaries({ page: [HOSTED_PAGE_HANDOFF, HOSTED_PAGE_VERIFICATION].join("\n") }),
+    renderPlatformBoundaries({ page: [HOSTED_PAGE_HANDOFF, hostedPageVerification(true, browserProbe)].join("\n") }),
     "明确不支持的能力包括 " + snapshot.unsupported.join("、") + "。",
   ].join("\n") : renderPlatformRules(snapshot, { frozenEvidence: true }).slice(0, 6000);
   if (excerpt.length > 6000) fail("平台说明超过证据容量，不能截断适用条件");
   return freeze({ id: `neuma-runtime-v${snapshot.version}`, title: "本轮平台事实与交付边界", kind: "local",
-    versionScope: `platform v${snapshot.version} / architecture schema ${snapshot.architectureSchemaVersion} / public capability v${snapshot.publicCapabilityVersion} / capability catalog v${snapshot.capabilityCatalogVersion}${current ? " / delivery guidance v2" : ""}`,
+    versionScope: `platform v${snapshot.version} / architecture schema ${snapshot.architectureSchemaVersion} / public capability v${snapshot.publicCapabilityVersion} / capability catalog v${snapshot.capabilityCatalogVersion}${browserProbe ? " / delivery guidance v3" : current ? " / delivery guidance v2" : ""}`,
     excerpt });
 }
 

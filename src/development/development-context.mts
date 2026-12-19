@@ -77,6 +77,8 @@ function summarizeReport(input: unknown, limit: number, count: number) {
   if (!report || typeof report !== "object" || Array.isArray(report)) return undefined;
   const result = brief(report, ["id", "codeHash", "status", "mode", "taskId", "evidenceMode", "connectionVerified"], 160);
   if (typeof report.summary === "string") result.summary = shortText(report.summary, limit);
+  if (Array.isArray(report.pageTrials)) result.pageTrials = report.pageTrials;
+  if (Array.isArray(report.pageFindings)) result.pageFindings = report.pageFindings;
   if (Array.isArray(report.results)) {
     const failed = report.results.filter((item) => item && item.status !== "passed");
     result.totalResults = report.results.length;
@@ -242,11 +244,11 @@ export function withPageAcceptance(payload: DevelopmentContextPayload, kind?: st
   const source = kind !== "developer" ? objectFields(payload.plan).application ?? payload.application : payload.application;
   const app = objectFields(source), page = objectFields(app.page);
   if (!page.browserChecks && !page.assistantCheck) return payload;
-  const { browserChecks, assistantCheck, ...resources } = page;
+  const { browserChecks, assistantCheck, requiredVisual, ...resources } = page;
   if (includePage === false || includePage === undefined && (kind === "developer" || payload.mode === "task" && payload.task) && !ownsPageResources(payload.task, page))
     return { ...payload, application: { ...app, page: resources } };
   return { ...payload, application: source, pageAcceptance: {
-    ...(browserChecks ? { browserChecks } : {}), ...(assistantCheck ? { assistantCheck } : {}) } };
+    ...(browserChecks ? { browserChecks } : {}), ...(assistantCheck ? { assistantCheck } : {}), ...(requiredVisual ? { requiredVisual } : {}) } };
 }
 
 export function developmentNodeContext(payload: DevelopmentContextPayload, kind: string) {

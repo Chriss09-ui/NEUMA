@@ -88,7 +88,7 @@ export const TEST_LAYERS = Object.freeze({
     "development/development-planning-recovery.test.mjs", "development/development-planning-tool-failures.test.mjs", "development/development-session-recovery.test.mjs", "development/development-recovery-routing.test.mjs", "development/development-work-dispatch.test.mjs",
     "development/development-submission-continuation.test.mjs", "development/development-task-order.test.mjs", "development/development-test-material-audit.test.mjs",
     "development/development-tool-inputs.test.mjs", "development/managed-development-integration.test.mjs", "development/managed-workflow-verification.test.mjs",
-    "development/node-action.test.mjs", "development/raw-json-input-integration.test.mjs", "installation/installation.test.mjs",
+    "development/node-action.test.mjs", "development/page-probe.test.mjs", "development/raw-json-input-integration.test.mjs", "installation/installation.test.mjs",
     "installation/skills-boundaries.test.mjs", "project-platform.test.mjs", "projects/project-script-runtime.test.mjs", "projects/projects.test.mjs",
     "requirements/input-framing-integration.test.mjs", "requirements/requirement-calculation-integration.test.mjs",
     "requirements/requirement-consultation-history.test.mjs", "requirements/requirement-consultation.test.mjs", "requirements/requirement-limits.test.mjs",

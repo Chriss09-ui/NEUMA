@@ -140,6 +140,7 @@ export function developmentJudgmentState(ctx: DevelopmentContext, groupId: strin
     code: code ? [...selectedFiles].map(path => codeEvidence(path, code, text)) : [], currentTaskId: payload.task?.id ?? null,
     completedTaskIds: ctx.record.tasks.filter(task => task.status === "verified" && tasks.some(row => row.id === task.id)).map(task => task.id),
     report: report ? { id: report.id, status: report.status, codeHash: report.codeHash, reportHash: hashValue(report),
+      ...(report.pageFindings && { pageFindings: report.pageFindings }),
       totalResults: report.results.length, results: report.results.filter(row => caseIds.has(row.caseId)) } : null,
     runtimeCapabilities: runtimeFacts, failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE, testCapabilities: developmentTestCapabilities(),
     programFacts: { admissionFacts: recordRows(payload.admissionFacts).filter(row => caseIds.has(String(row.caseId))),
@@ -372,6 +373,7 @@ export function developmentJudgmentStateV4(ctx: DevelopmentContext, groupId: str
     code: code ? [...selectedFiles].map(path => codeEvidence(path, code, text)) : [], currentTaskId: payload.task?.id ?? null,
     completedTaskIds: ctx.record.tasks.filter(row => row.status === "verified" && taskIds.has(row.id)).map(row => row.id),
     report: report ? { id: report.id, status: report.status, codeHash: report.codeHash, reportHash: hashValue(report),
+      ...(report.pageFindings && { pageFindings: report.pageFindings }),
       totalResults: report.results.length, results: report.results.filter(row => caseIds.has(row.caseId)) } : null,
     runtimeCapabilities: runtimeFacts, failureAcceptanceGuide: FAILURE_ACCEPTANCE_GUIDE, testCapabilities: developmentTestCapabilities(),
     programFacts: { admissionFacts: recordRows(payload.admissionFacts).filter(row => caseIds.has(String(row.caseId))),
@@ -493,7 +495,8 @@ export function pageJudgmentMaterials(state: ReturnType<typeof developmentJudgme
   const page = payload.plan.application!.page!;
   if (mode === "task" && payload.task && !ownsPageResources(payload.task, page))
     return { ...state, testCapabilities: currentTestCapabilities({ hostedPage: false }) };
-  const checks = { browserChecks: page.browserChecks, assistantCheck: page.assistantCheck };
+  const checks = { browserChecks: page.browserChecks, assistantCheck: page.assistantCheck,
+    ...(page.requiredVisual && { requiredVisual: page.requiredVisual }) };
   const pageAcceptance = Buffer.byteLength(JSON.stringify(checks)) <= 4096 ? checks : {
     stepCount: page.browserChecks?.length, assistant: page.assistantCheck?.expectAction ?? Boolean(page.assistantCheck),
     notice: "此处仅列规模和助手职责，具体争议以 materials 中引用的冻结计划字段为准。" };

@@ -12,7 +12,11 @@ import { repairableDevelopmentResult, repairableDevelopmentReport } from "./deve
 import { planDevelopmentParts, shouldDistributeDevelopmentPlanning, planningResolverTools } from "./development-planning-dispatch.mjs";
 import { checkDependencyRequest, checkDependencyRevision, createPageDependencies, dependencyScope, pageImportGuide,
   pageResolverTools, pendingDependencyRequest, verifyDependencyLocks } from "./development-dependencies.mjs";
-import { hasEnvironmentPolicy } from "../applications/page-build-contract.mjs";
+import { hasBrowserProbe, hasEnvironmentPolicy } from "../applications/page-build-contract.mjs";
+import type { PreviewBrowserRuntime } from "../verification/activation-browser-host.mjs";
+import { pageProbeTool, probeProgress, runPageProbe, verifiedPreview } from "./page-probe.mjs";
+import { interruptProbes, newProbeLog, pageCheckSummary, sealProbeLog } from "./page-probe-record.mjs";
+import { approvedPageRegressions, explorePage, pageFindings, replayRegressions } from "./page-exploration.mjs";
 import { sealDevelopmentRelease } from "./development-release.mjs";
 import { checkedProposal } from "./page-library-admission.mjs";
 import { reviewDevelopmentParts, shouldDistributeDevelopmentReview } from "./development-review-dispatch.mjs";
@@ -21,6 +25,7 @@ import { codeReviewOwner, developmentReviewRound } from "./development-review-ro
 import { developmentReviewTools } from "./development-review-probe.mjs";
 import { createWorkRoundProjection } from "../runtime/work-round-context.mjs";
 import { createDevelopmentHistoryTool } from "./development-history.mjs";
+import { developmentProgress } from "./development-progress.mjs";
 import { ensureDevelopmentPolicy, noteDevelopmentRejection, closeDevelopmentFindings, unresolvedDevelopmentIssues,
   developmentPolicyBudget, developmentContentLimit } from "./development-policy.mjs";
 import type { WebCapabilityPort } from "../runtime/web-capabilities.mjs";
@@ -47,6 +52,7 @@ export interface DevelopmentExecutorPort extends Partial<Pick<DevelopmentExecuto
   verify?(options: Parameters<DevelopmentExecutor["verify"]>[0]): Promise<Omit<DevelopmentEvidence, "id"> & { summary: string }>;
 }
 interface ControllerOptions { config: ModelConfig; cwd: string; dataDir: string; storage?: AgentStoragePort; sessionFactory?: SessionFactory;
+  previewFiles?: PreviewBrowserRuntime["fileHost"]; explorePages?: boolean; previewImages?: boolean;
   store?: DevelopmentStore; workspace?: DevelopmentWorkspace; executor?: DevelopmentExecutorPort;
   services?: ManagedServiceManager | undefined; getArchitecture?: ((id: string) => Promise<unknown>) | undefined; web?: WebCapabilityPort;
   limits?: Partial<DevelopmentLimits> }
@@ -209,6 +215,7 @@ export function developmentSummary(record: DevelopmentRunRecord | DevelopmentSum
       contentRejections: Object.fromEntries(Object.entries(record.retryPolicy.content).map(([owner, row]) => [owner, row.count])) } } : {}),
     delivery: record.delivery, currentTaskId: record.currentTaskId, budgets: record.budgets,
     ...(record.pageProposal ? { pageProposal:record.pageProposal } : {}),
+    ...(record.pageProbes && { pageChecks: pageCheckSummary(record) }),
     ...(record.environment ? { environment:record.environment } : {}),
     tasks: (record.tasks ?? []).map(({ id, title, status, attempts, repairs, summary }) => ({ id, title, status, attempts, repairs, summary })),
     package: record.package ? { codeHash: record.package.codeHash, planHash: record.package.planHash, entrypoint: record.package.entrypoint } : null,
@@ -237,8 +244,12 @@ export class DevelopmentController {
   storage: AgentStoragePort; store: DevelopmentStore; workspace: DevelopmentWorkspace; artifacts: DevelopmentArtifacts;
   executor: DevelopmentExecutorPort; services: ManagedServiceManager | undefined; web: WebCapabilityPort;
   pageDependencies: ReturnType<typeof createPageDependencies>;
+  previewFiles: PreviewBrowserRuntime["fileHost"];
+  explorePages: boolean;
+  previewImages: boolean;
   limits: DevelopmentLimits; active = new Map<string, DevelopmentContext>();
-  constructor({ config, cwd, dataDir, storage, sessionFactory = createExecutionSession, store, workspace, executor, services, getArchitecture, web, limits = {} }: ControllerOptions) {
+  constructor({ config, cwd, dataDir, storage, sessionFactory = createExecutionSession, store, workspace, executor, services, getArchitecture, web, limits = {},
+    previewFiles, explorePages = true, previewImages = true }: ControllerOptions) {
     Object.assign(this, { config, cwd, dataDir, sessionFactory, getArchitecture });
     this.storage = storage ?? store?.storage ?? workspaceStoragePort(workspace?.storage) ?? new AgentStorage({ dataDir });
     this.store = store ?? new DevelopmentStore({ dataDir, storage: this.storage });
@@ -247,6 +258,9 @@ export class DevelopmentController {
     this.executor = executor ?? new DevelopmentExecutor();
     this.services = services;
     this.pageDependencies = createPageDependencies(dataDir,services);
+    this.previewFiles = previewFiles ?? (() => async () => { throw new InputError("未开放预览文件能力"); });
+    this.explorePages = explorePages;
+    this.previewImages = previewImages;
     this.web = web ?? new WebCapabilities();
     this.limits = { ...DEFAULT_LIMITS, ...limits };
     this.active = new Map();
@@ -286,6 +300,7 @@ export class DevelopmentController {
   }
 
   async save(ctx: DevelopmentContext) {
+    if (ctx.record.pageProbes) sealProbeLog(ctx.record.pageProbes);
     const snapshot = clone(ctx.record);
     const save = ctx.writes.then(async () => {
       snapshot.revision = ctx.record.revision;
@@ -416,7 +431,7 @@ export class DevelopmentController {
     handle.noteFormatFailure = (id, reason) => noteFormat(name, id, [{ path: name, reason,
       remedy: reason === "output_limit" ? "上次输出达到额度而未完成正式提交。继续已有稿件，精简重复说明，按本轮终止工具参数提交完整结果。"
         : "上次回复没有可解析的正式提交。请调用本轮指定的终止工具，或按其完整参数提交唯一JSON对象，不能只回复进度文字。" }]);
-    const charge = async ({ purpose = "agent", retryAttempt = 0 } = {}) => {
+    const charge = async ({ purpose = "agent", retryAttempt = 0, images = 0 } = {}) => {
       this.guard(ctx);
       if (handle.submitted) throw new StageSubmitted("本阶段已完成交接，不再请求模型");
       checkToolInputs();
@@ -429,6 +444,9 @@ export class DevelopmentController {
         persistent.reference.turns = counter.turns;
         if (purpose === "compaction") persistent.reference.compactions = (persistent.reference.compactions ?? 0) + 1;
       }
+      if (purpose === "compaction" && handle.compactionAllowed)
+        (persistent.reference.summaryCalls ??= []).push({ status: "unknown", elapsedMs: 0, retry: retryAttempt, images: 0 });
+      if (images) persistent.reference.previewImages = (persistent.reference.previewImages ?? 0) + images;
       if (purpose === "agent") deliverFormatFeedback(recovery, counter.turns, preparedFeedbackId);
       await this.save(ctx);
     };
@@ -557,8 +575,11 @@ export class DevelopmentController {
         return { ...toolResult({ submitted: true, blocked: true, role: "planner", trust: "untrusted-reference", reportHash: report.reportHash,
           hostModelBudget: budget() }), terminate: true };
       } } : null;
+    const workspacePath = await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id);
+    let codeHash = handle.compactionAllowed ? (await inspectDevelopmentCode(workspacePath)).hash : undefined;
     const historyTool = createDevelopmentHistoryTool(ctx.record, persistent.reference,
-      await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id), persistent.options, ctx.signal, () => handle.payload);
+      workspacePath, persistent.options, ctx.signal, () => handle.payload,
+      kind === "developer" && pageTask ? { storage: this.storage, taskId: pageTask.id } : undefined);
     const planEdits = new Set(["write", "edit", "save_plan_cases", "edit_plan_cases", "save_plan_json", "update_plan_json", "restore_plan_file"]);
     const guardedTools = [...tools, ...webTools, historyTool, createContextReadTool(() => handle.payload)].map((tool) => Object.assign({ ...tool }, { execute: async (...args: Parameters<ToolDefinition["execute"]>) => {
       this.guard(ctx);
@@ -566,7 +587,7 @@ export class DevelopmentController {
       if (!handle.accepting || handle.submitted) throw new InputError("当前阶段不能继续修改或读取工具，请等待下一项工作");
       const webRequest = webTools.some(web => web.name === tool.name);
       // Approval may change while the model is answering. A stale source is not a model format error.
-      if (webRequest || planEdits.has(tool.name) || ["write_code_file", "run_development_checks", "probe_action"].includes(tool.name))
+      if (webRequest || planEdits.has(tool.name) || ["write_code_file", "run_development_checks", "probe_action", "probe_page"].includes(tool.name))
         await this.current(ctx);
       if (webRequest) {
         if (!facts.allowNetwork || !developmentNetworkAllowed(ctx.record.architecture))
@@ -580,6 +601,8 @@ export class DevelopmentController {
         throw error;
       }
       this.guard(ctx);
+      if (kind === "developer" && ["write", "edit", "write_code_file", "run_development_checks", "probe_page"].includes(tool.name))
+        codeHash = (await inspectDevelopmentCode(workspacePath)).hash;
       let readRejected = false;
       if (["read_development_context", "read_development_history"].includes(tool.name)) {
         const issues = modelReadInputIssues(result, tool.name);
@@ -660,7 +683,7 @@ export class DevelopmentController {
       assistant: ctx.record.architecture.design.interaction?.assistant?.enabled === true, allowNetwork: facts.allowNetwork });
     handle.nodeGuide = prompts.guide;
     handle.roleAccess = prompts.roleAccess;
-    handle.session = await this.sessionFactory({ config: this.config, cwd: await this.workspace.workspacePath(ctx.record.agentId, ctx.record.id),
+    handle.session = await this.sessionFactory({ config: this.config, cwd: workspacePath,
       reasoningMode: kind === "reviewer" ? "off" : "auto",
       dataDir: await this.storage.directory(ctx.record.agentId, "", { create: true }),
       systemPrompt: prompts.system + "\n" + facts.common
@@ -668,6 +691,17 @@ export class DevelopmentController {
         + (prompts.roleAccess.publicWeb ? "\n" + WEB_RUNTIME_PROMPT : "")
         + "\n" + renderSubmissionContract({ role: kind, submitName: name, tools: sessionTools, alternativeTools: blockerTool ? [blockerTool.name] : [], structuredResponse: true }),
       customTools: sessionTools, sessionStorage: persistent.options, onModelCall: charge, stopAfterTurn: () => handle.submitted || Boolean(yieldForSelfTest?.()),
+      ...(handle.compactionAllowed ? { workRound: {
+        onSummary: async result => {
+          const charge = persistent.reference.summaryCalls?.at(-1);
+          if (!charge || charge.retry !== result.retry || charge.status !== "unknown")
+            throw new InputError("摘要回执缺少对应的请求前记录");
+          Object.assign(charge, result);
+          if (!ctx.signal.aborted) { this.guard(ctx); await this.save(ctx); }
+        },
+        progress: messages => developmentProgress(ctx.record, messages, codeHash ?? ctx.record.snapshot?.hash, pageTask?.id),
+        pageOpening: maxChars => developmentContextMessage(handle.payload, maxChars, { kind, latestOnly: true }).message,
+      } } : {}),
       transformContext: (messages) => {
         const projected = handle.contextMessage && handle.historyProjection ? restoreDevelopmentContext(
           handle.historyProjection(messages, handle.contextMessage.message), handle.payload, handle.contextMaxChars, handle.contextMessage) : messages;
@@ -1080,6 +1114,19 @@ export class DevelopmentController {
     } finally { await this.dispose(ctx, handle); delete ctx.planningWorkspace; }
   }
 
+  private async integrationPreview(ctx: DevelopmentContext, source: DevelopmentSnapshot, prepared = false) {
+    if (!ctx.record.pageProbes || !ctx.record.plan?.application?.page) return true;
+    if (!await verifiedPreview(this.storage, ctx.record, source)) {
+      const { row, needsCache } = await runPageProbe(this, ctx, { source, taskId: "integration", role: "integration",
+        input: { mode: "frozen" }, requestId: "integration" });
+      if (needsCache && !prepared) return false;
+      if (row && ["blocked", "stale"].includes(row.status)) throw new Stop(row.summary, "blocked",
+        { stage: "environment", phase: "verifying", reason: "page_preview_unavailable" });
+    }
+    await explorePage(this, ctx, source);
+    return true;
+  }
+
   async verify(ctx: DevelopmentContext, task: TaskProgress | null, snapshot: DevelopmentSnapshot) {
     await this.phase(ctx, "verifying", task ? `正在验收「${task.title}」并检查已有功能…` : "正在对全部任务进行整体验收…");
     const cases = this.verificationCases(ctx, task);
@@ -1088,12 +1135,33 @@ export class DevelopmentController {
       && pending.planHash === ctx.record.planHash ? ctx.record.reports.find((item) => item.id === pending.reportId
         && item.taskId === (task?.id ?? null) && item.codeHash === snapshot.hash && item.planHash === ctx.record.planHash) : null;
     if (!evidence) {
+      const page = ctx.record.plan?.application?.page;
+      const source = task ? snapshot : ctx.record.snapshot!;
+      const regression = ctx.record.pageProbes && (!task || task.integration) ? await replayRegressions(this, ctx, source) : undefined;
+      if (regression && regression.status !== "failed") throw new Stop(regression.summary, "blocked",
+        { stage: "environment", phase: "verifying", reason: "page_regression_unavailable" });
+      if (ctx.record.pageProbes && task && ownsPageResources(task, page)) {
+        const { row } = await runPageProbe(this, ctx, { source: snapshot, taskId: task.id, role: "developer",
+          input: { mode: "frozen" }, requestId: "verify" });
+        if (row?.status === "stale") throw new Stop(row.summary);
+      }
       const report = await this.verifyExecution(ctx, { snapshot, entrypoint: ctx.record.plan!.entrypoint, cases, runtime: ctx.record.plan!.runtime, application: ctx.record.plan!.application, validateResources: !task || Boolean(task.integration),
         stateful: ctx.record.architecture.design.state.mode === "persistent", signal: ctx.signal });
       this.guard(ctx);
       if (report.codeHash !== snapshot.hash) throw new Stop("测试证据对应的代码版本不一致", "failed");
       evidence = { ...report, id: randomUUID(), mode: task ? "task" : "integration", taskId: task?.id ?? null,
         planHash: ctx.record.planHash!, architectureRef: ctx.record.architectureRef };
+      const trials = probeProgress(ctx.record, task?.id);
+      if (trials.length) evidence.pageTrials = trials;
+      if (!task && ctx.record.pageProbes) {
+        const findings = await pageFindings(this.storage, ctx.record, source.hash);
+        if (findings.length) evidence.pageFindings = findings;
+      }
+      if (regression) {
+        evidence.status = "failed";
+        evidence.summary = "已确认的页面缺陷回归未通过。" + regression.summary;
+        evidence.results.push({ caseId: regression.parent!, status: "failed", reason: "page_regression", sceneId: regression.id });
+      }
       ctx.record.reports.push(evidence);
       await this.save(ctx);
     }
@@ -1152,6 +1220,7 @@ export class DevelopmentController {
         requirementIds: task.requirementIds, acceptanceIds: task.acceptanceIds, dependsOn: task.dependsOn }),
       planHash: ctx.record.planHash!, filesHash: hashValue(task.files) },
       tools: [...(ownsPageResources(task,ctx.record.plan?.application?.page) ? pageResolverTools(this,ctx,false) : []),
+        ...(ctx.record.pageProbes && ownsPageResources(task, ctx.record.plan?.application?.page) ? [pageProbeTool(this, ctx, task)] : []),
         ...await (Number(ctx.record.architecture.design.schemaVersion) >= 2 ? createDevelopmentFileTools(this.workspace, ctx.record.agentId, ctx.record.id,
         { allowedFiles: task.files, signal: ctx.signal }) : this.workspace.tools(ctx.record.agentId, ctx.record.id, { allowedFiles: task.files, signal: ctx.signal })),
         { name: "run_development_checks", label: "运行开发自测", description: "在隔离环境运行已确认的验收用例，自测不代表独立验收通过。",
@@ -1161,7 +1230,8 @@ export class DevelopmentController {
             yieldForSelfTest = Boolean(selfTestFailure(ctx.record, task.id));
             if (yieldForSelfTest) return { ...toolResult({ status: evidence.status, reportId: evidence.id, nextAction: "控制器已转交规划核对失败用例。" }), terminate: true };
             handle!.payload.selfTest = evidence;
-            return toolResult({ status: evidence.status, ...compactDevelopmentContext({ summary: evidence.summary, selfTest: evidence }, 12_000) });
+            return toolResult({ status: evidence.status, reportId: evidence.id,
+              ...compactDevelopmentContext({ selfTest: evidence }, 12_000) });
           } }], validate: (value) => validateTaskWork(value, task, ctx.record) });
     try {
       task.status = "active"; ctx.record.currentTaskId = task.id;
@@ -1275,11 +1345,15 @@ export class DevelopmentController {
         ctx.record = previous!;
         if (terminalSelfTestReasons.has(String(previous.diagnostic?.reason))) return clone(previous);
         if (previous.status === "completed" && (previous.delivery === "ready" || !activate && previous.package)) return clone(previous!);
+        interruptProbes(ctx.record);
         Object.assign(ctx.record, { status: "running", delivery: "blocked", diagnostic: null, summary: "正在核对检查点并继续研发…" });
         await this.save(ctx);
       } else {
-        ctx.record = readDevelopmentRunRecord(await this.store.create({ id: `dev_${randomUUID().replaceAll("-", "")}`, agentId, name: architecture.name,
-          version: (previous?.version ?? 0) + 1, architectureRef: { version: architecture.version, candidateHash: architecture.candidateHash },
+        const id = `dev_${randomUUID().replaceAll("-", "")}`, architectureRef = { version: architecture.version, candidateHash: architecture.candidateHash };
+        ctx.record = readDevelopmentRunRecord(await this.store.create({ id, agentId, name: architecture.name,
+          ...(hasBrowserProbe(architecture) && architecture.design.interaction?.page
+            ? { pageProbes: newProbeLog({ id, agentId, architectureRef }) } : {}),
+          version: (previous?.version ?? 0) + 1, architectureRef,
           architecture: clone(architecture), status: "running", phase: "intake", delivery: "blocked", summary: LABELS.intake,
           budgets: { corrections: this.limits.corrections, planRevisions: this.limits.planRevisions, integrationRepairs: this.limits.integrationRepairs },
           repairDispatchVersion: 2, dispatchedRepairs: [], repairBatches: {},
@@ -1412,6 +1486,7 @@ export class DevelopmentController {
         checkContent(ctx, "integration");
         const source = await this.workspace.snapshot(ctx.record.agentId, ctx.record.id);
         ctx.record.snapshot = source;
+        const previewReady = await this.integrationPreview(ctx, source);
         let snapshot: DevelopmentSnapshot;
         try { snapshot = await sealDevelopmentRelease(this,ctx,source); }
         catch (error) {
@@ -1432,6 +1507,8 @@ export class DevelopmentController {
           await this.integrationRepair(ctx,{report,review},"修复页面构建问题");
           continue;
         }
+        // Only the existing release process may restore approved dependencies under its acquisition policy.
+        if (!previewReady) await this.integrationPreview(ctx, source, true);
         const previous = ctx.record.deliveries.find(row => row.status === "defective" && row.failureReportId
           && row.package.planHash === ctx.record.planHash && row.package.codeHash === snapshot.hash
           && objectFields(row.runtimeCheck).adapterId === "host-browser" && objectFields(row.runtimeCheck).browserVerified === false);
@@ -1469,11 +1546,13 @@ export class DevelopmentController {
         }
         closeDevelopmentFindings(ctx.record);
         await this.phase(ctx, "packaging");
+        const regressions = ctx.record.pageProbes ? await approvedPageRegressions(this.storage, ctx.record) : [];
         ctx.record.package = { id: `pkg_${randomUUID()}`, buildId: ctx.record.id, architectureRef: ctx.record.architectureRef, codeHash: snapshot.hash,
+          ...(regressions.length && { pageRegressionHash: hashValue(regressions) }),
           ...(snapshot.hash !== source.hash ? {release:{version:1 as const,sourceHash:source.hash}} : {}),
           planHash: ctx.record.planHash!, entrypoint: ctx.record.plan!.entrypoint, runtime: ctx.record.plan!.runtime, snapshot,
           ...(["node-action", "managed-service"].includes(ctx.record.plan!.runtime) ? { protocolVersion: ctx.record.plan!.application!.protocolVersion,
-            ...(ctx.record.plan!.application!.page ? { pageAcceptanceVersion: 1 as const } : {}),
+            ...(ctx.record.plan!.application!.page ? { pageAcceptanceVersion: ctx.record.pageProbes ? 2 as const : 1 as const } : {}),
             application: bindApplicationManifest(ctx.record.plan!.application, snapshot, [result.report.id], ctx.record.architecture.design.interaction?.assistant?.enabled === true) } : {}),
           verificationId: result.report.id, ...(ctx.record.acceptanceLedger ? { acceptanceLedger: clone(ctx.record.acceptanceLedger) } : {}) };
         (ctx.record.deliveries ??= []).push({ package: clone(ctx.record.package!), status: "verified" });
@@ -1539,6 +1618,7 @@ export class DevelopmentController {
         }
       }
       // A failed checkpoint stops ordinary writes. The failure itself still needs a durable terminal record.
+      interruptProbes(ctx.record);
       ctx.writes = ctx.writes.catch(() => {});
       await this.save(ctx);
       return clone(ctx.record);

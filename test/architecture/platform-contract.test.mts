@@ -153,7 +153,7 @@ test("平台快照是可序列化且深度冻结的独立事实，不收集配�
 
 function originalV4(allowNetwork: boolean) {
   const { publicCapabilityVersion, publicTools, publicCapabilities } = fixturePlatform({ version: 3, allowNetwork });
-  const { environmentVersion: _environment, ...original } = fixturePlatform({ allowNetwork });
+  const { environmentVersion: _environment, browserProbeVersion: _probe, ...original } = fixturePlatform({ allowNetwork });
   return { ...original, publicCapabilityVersion, publicTools, publicCapabilities };
 }
 
@@ -161,7 +161,15 @@ test("流程图按私聊工具提供，离线可用，旧公共能力快照依�
   for (const allowNetwork of [true, false]) {
     const current = fixturePlatform({ allowNetwork }), old = originalV4(allowNetwork);
     assert.equal(current.environmentVersion, 1);
-    const { environmentVersion: _environment, ...withoutEnvironment } = current;
+    assert.equal(current.browserProbeVersion, 1);
+    const { browserProbeVersion: _probe, ...withoutProbe } = current;
+    assert.equal(validatePlatformMetadata(record({ platformSnapshot: withoutProbe })), true);
+    assert.match(platformEvidence(withoutProbe).versionScope, /delivery guidance v2/);
+    assert.match(platformEvidence(withoutProbe).excerpt, /向候选助手发话一次/);
+    assert.doesNotMatch(renderPlatformRules(withoutProbe), /version=2 连续追问/);
+    assert.throws(() => platformEvidence({ ...current, browserProbeVersion: 2 }), InputError);
+    const { environmentVersion: _environment, ...withoutEnvironment } = withoutProbe;
+    assert.throws(() => platformEvidence({ ...withoutEnvironment, browserProbeVersion: 1 }), InputError);
     assert.equal(validatePlatformMetadata(record({ platformSnapshot: withoutEnvironment })), true);
     assert.ok(!("environmentVersion" in withoutEnvironment));
     assert.equal(validatePlatformMetadata(record({ platformSnapshot: old })), true);
@@ -184,7 +192,8 @@ test("共享规则和同源证据明确文件、托管应用、连接就绪与�
   assert.match(evidence.versionScope, new RegExp(`platform v${snapshot.version}.*schema 3.*public capability v${PUBLIC_CAPABILITY_VERSION}.*catalog v2`));
   assert.doesNotMatch(`${rules}\n${evidence.title}\n${evidence.versionScope}`, /NEUMA/);
   assert.equal(designHash(platformEvidence(originalV4(true), { legacy: true })), "98cdadce0b768aadf7fb5759a95b6d3e4b7620f9354890b18ee14a40caac8f9d");
-  assert.match(evidence.versionScope, /delivery guidance v2/);
+  assert.match(evidence.versionScope, /delivery guidance v3/);
+  assert.match(evidence.excerpt, /version=2 连续追问/);
   assert.match(evidence.excerpt, /超出宿主能力.*业务取舍/);
   assert.ok(evidence.excerpt.includes(HOSTED_PAGE_VERIFICATION));
   assert.doesNotMatch(evidence.excerpt, /只有需求本身仍不清楚/);

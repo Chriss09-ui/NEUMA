@@ -3,6 +3,7 @@ import {callFixture,fixtureTools,recordArray} from "../helpers/m7-test-boundarie
 import {fixturePort} from "../helpers/http-model.mjs";
 import type {WebCapabilityPort} from "../../src/runtime/web-capabilities.mjs";
 import {readDevelopmentRunRecord} from "../../src/development/development-record.mjs";
+import { readProbeTrace } from "../../src/development/page-probe-record.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -136,7 +137,12 @@ test("input rejection evidence stays serializable through the NEUMA runtime, pac
     assert.deepEqual(rejected!.actual, { rejected: true, reason: "input_contract_rejected" });
     expectedInvocations += report.results.filter((item) => item.kind !== "input-rejection").length;
   }
-  assert.equal(f.actionInvocations.length, expectedInvocations);
+  const previews = record.pageProbes!.attempts.filter(row => row.mode === "frozen");
+  assert.equal(previews.length, 1);
+  const preview = objectFields(await readProbeTrace(f.agents.storage, record, previews[0]!));
+  const actions = recordArray(preview.tasks);
+  assert.deepEqual(actions.map(row => [row.action, row.status]), [["analyze", "completed"]]);
+  assert.equal(f.actionInvocations.length, expectedInvocations + actions.length);
   assert.ok(f.actionInvocations.every((item) => item.actionId !== "analyze" || typeof objectFields(item.input).url === "string"));
   const deliveryVersion = (await f.api(`${route}/application`)).deliveryVersion;
   const before = f.actionInvocations.length;

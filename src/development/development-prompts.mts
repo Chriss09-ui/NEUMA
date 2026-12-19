@@ -14,7 +14,8 @@ const PLAN_REVIEW_GUIDE = "核对核心正常路径、不同常见变体及必�
 const CODE_REVIEW_GUIDE = "开放输入由 reviewScope.kind=requirements 的主责组或单组评审沿实际入口核对，涉及页面时追踪参数传递。有具体疑点时用 probe_action 试 1～2 个冻结样例之外的普通合法输入，核对实际业务结果。passed 仅表示执行与契约检查通过，本次无业务断言。只记录实际输入输出，未运行、截断或替身回执不能证明完整业务结果。";
 
 export const ACTION_CASE_GUIDE = "action 适配器只能提交 action 用例，不能用 node-check 替代。直接断言返回的关键业务数值或结构字段，不能只查状态字符串。";
-export const PAGE_CHECK_GUIDE = "browserChecks 验证核心交互、元素显隐、画面变化（assert-changed）和可读的业务读数。精确结果由 action 验证，页面共享纯逻辑可用 page-resources 的 node-check。曲线平滑度、轴与刻度清晰度、遮挡和呈现完整性由激活前 visualReview 看截图复核（需支持图片输入），不可因 browserChecks 未测这些外观细节打回规划。";
+export const HISTORICAL_PAGE_CHECK_GUIDE = "browserChecks 验证核心交互、元素显隐、画面变化（assert-changed）和可读的业务读数。精确结果由 action 验证，页面共享纯逻辑可用 page-resources 的 node-check。曲线平滑度、轴与刻度清晰度、遮挡和呈现完整性由激活前 visualReview 看截图复核（需支持图片输入），不可因 browserChecks 未测这些外观细节打回规划。";
+export const PAGE_CHECK_GUIDE = "browserChecks 实测核心交互、显隐、绘制变化和读数。assert-changed 只证明画面变化。按确认需求独立推导读数与容差，assert-number 检查单个可见数字，assert-line 用两个参照点检查 SVG line。共享逻辑可用 node-check。刻度、遮挡等由 visualReview 复核，不可因主观外观偏好打回规划。仅对必须视觉证明且没有替代依据的核心目标填写 requiredVisual，无法判定将保持待验。";
 
 const INPUT_VALIDATION_GUIDE = ACTION_CASE_GUIDE + "input-contract 只证明平台入口拒绝。若要求代码检查错误输入，规划须用平台支持的原始数据容器把待校验内容送到代码，业务限制仍由代码严格执行，输出契约同时容纳约定错误。用例、开发和评审使用同一份当前接口；不得因入口冲突改验收类型、删负例或削弱断言。接口与验收不兼容由规划负责人修正。用例组、开发与评审不得自行更换接口。";
 
@@ -121,11 +122,12 @@ function pageInstructions({ node, assistant }: DevelopmentPromptOptions) {
   if (node === "cases" || node === "arbitration") return [stage, "按本组对应的 pageAcceptance 核对冻结步骤。保留选择器、触发动作和用户可见结果，不改页面契约。"];
   const bridge = hostedPageGuide(assistant);
   if (node === "plan" || node === "outline") return [bridge,
-    "新托管页面必须填写 application.page.browserChecks。click、fill、range 或 action 后至少有一条 assert-visible、assert-hidden、assert-text 或 assert-changed。wait-visible 仅等待。页面任务写明相同的稳定 CSS 选择器、公开动作和结果。",
-    assistant ? "assistantCheck.prompt 给一轮业务发话。问答只填 prompt，驱动更新还要填 expectAction 及 expectPageChecks（1–8 条结果断言），安排发话后实际改变画面。" : "", PAGE_CHECK_GUIDE];
+    "application.page.browserChecks 冻结起始状态、关键组合和结果。click、fill、range、hover、press、wheel、drag 或 action 后至少一条 assert-*。wait-visible 仅等待。必须点击时实点，action 只测接口。坐标 x、y 均为 0–1，左上为原点。wheel.at 配非零 deltaY，drag 用 from、to。assert-line 位置相对所属 SVG，tolerance 为 0–8 CSS 像素。assert-number 用 value 和非负 tolerance。页面任务写明同一组稳定选择器、动作和可观察结果。",
+    assistant ? "assistantCheck 一轮问答填 prompt，驱动更新再填 expectAction 和 expectPageChecks（1–8 条结果断言）。连续追问加 version=2 和 followUps（1–3 轮），首轮及各追问均须 expectViewId、expectReply（有依据的答案片段），可用 expectState 的 key、value 验证业务状态。安排前轮操作发布新修订。" : "", PAGE_CHECK_GUIDE];
   if (node === "plan-review") return [bridge, assistant ? pageReviewGuide("plan")
     : "核对核心路径、结果断言、选择器和动作名与任务是否一致。边缘按钮穷举和主观样式偏好不构成打回理由。", PAGE_CHECK_GUIDE];
-  return [bridge, node === "developer" ? pageImplementationGuide(assistant) : pageReviewGuide("task"), PAGE_VISUAL_BASELINE];
+  return [bridge, node === "developer" ? pageImplementationGuide(assistant) :
+    "按当前任务核对冻结交互、视图修订和回执。Node 自测 browserVerified=false 属正常交接，pageTrials 仅作实测依据，跨任务未组装项留至整合。pageFindings 已经干净重放，逐条核对 acceptanceId 和实际结果。确实违反核心要求才提阻断，代码问题在 description 原样引用 sceneId，错误预期交规划。不要把猜测、审美或环境阻塞判为代码错误。" + PAGE_FORM_RULE, PAGE_VISUAL_BASELINE];
 }
 
 function codingGuide({ config, allowNetwork, hostedPage, assistant }: DevelopmentPromptOptions, tools: Set<string>) {
@@ -206,6 +208,7 @@ export function developmentPrompts(options: DevelopmentPromptOptions) {
     duties.push(DEVELOPMENT_SCOPE_RULE, "只读核查 caseRevision 指定的失败、冻结代码、原用例和失败报告。只用 submit_case_arbitration 提交，不得照抄实际输出作为预期。");
   } else if (node === "developer") {
     duties.push(CODE_PROMPT);
+    if (tools.has("probe_page")) duties.push("页面可运行时用 probe_page 观察并试用，frozen 检查核心路径，尝试不同输入定位失败。只用本轮控件编号和合成数据。预览不调用真实助手，不能放行。taskProgress 给出当前代码与实测，earlierExperience 仅作排障参考，冲突以新回执为准。");
     if (tools.has("find_dependencies") || config.runtime === "managed-service" && options.dependencyChanges)
       duties.push("确实缺库或版本不兼容时，保存进度后在工作提交中单独给 dependencyRequest，continue=false。写明失败证据与影响，列出更新后全部直接依赖，空数组删除。页面 target=browser 并给已授权的 module，后台 target=service 给精确版本。不能自行改锁或借此改变权限、宿主和验收断言。");
     if (tools.has("find_dependencies")) duties.push("有 page.build 时按冻结的 module 写唯一的本地 JS 模块，HTML 可省略入口脚本。用静态 import 引用已锁页面库与 CSS，find_dependencies 可查导入示例。禁止 CDN、未声明导入、运行时装包和内联脚本。宿主打包并注入入口与样式，node-check 用独立本地逻辑验证，不直接加载页面库。");

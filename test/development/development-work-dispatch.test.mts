@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import type { ValueSchema } from "../../src/contracts/application.mjs";
+import { ASSISTANT_CHECK_SCHEMA, BROWSER_CHECKS_SCHEMA, historicalBrowserFields } from "../../src/applications/browser-check-contract.mjs";
 import type { DevelopmentCase, FixtureNode } from "../../src/contracts/development.mjs";
 import type { NeumaTool, SessionFactory, SessionMessage } from "../../src/runtime/execution-port.mjs";
 import { DevelopmentController } from "../../src/development/development.mjs";
@@ -625,7 +626,7 @@ test("内容退回改变计数后仍沿原骨架会话恢复，历史退回和�
   }
 });
 
-test("旧分组从绑定原生开场核验历史计数，保留旧绑定；真实材料变化仍拒绝恢复", async t => {
+for (const key of ["legacy_binding", "planning_outline"]) test("旧分组从绑定原生开场核验历史计数，保留旧绑定；真实材料变化仍拒绝恢复 · " + key, async t => {
   const f = await fixture(t, false, false, false, true); if (!f) return;
   const record = await f.controller.run(f.architecture);
   assert.equal(record.retryPolicy!.content.plan!.count, 1);
@@ -635,11 +636,16 @@ test("旧分组从绑定原生开场核验历史计数，保留旧绑定；真�
   t.after(() => { f.controller.active.delete(record.agentId); });
   const owner = "task:task_0", older = developmentIssue("code", "closed"), current = developmentIssue("code", "open");
   noteDevelopmentRejection(record, owner, { old: true }, developmentReview("legacy", { verdict: "revise", issues: [older, current] }));
-  const key = "legacy_binding", binding = { architectureRef: record.architectureRef }, part: DevelopmentPart<unknown> = {
+  const binding = { architectureRef: record.architectureRef }, part: DevelopmentPart<unknown> = {
     id: "legacy_review", role: "reviewer", instruction: "固定历史评审", schema: { type: "object", properties: {}, required: [], additionalProperties: false },
     payload: { design: { source: "approved" }, unresolvedIssues: [older, current].map(issue => ({ owner, ...issue })),
       remaining: { contentRejections: {} } }, validate: value => value,
   };
+  const pageFields = (current: boolean) => ({ type: "object", properties: { plan: { properties: { application: { properties: {
+    page: { anyOf: [{ type: "object", properties: current ? { browserChecks: BROWSER_CHECKS_SCHEMA,
+      assistantCheck: ASSISTANT_CHECK_SCHEMA, requiredVisual: { type: "string" } } : historicalBrowserFields(true) }] },
+  } } } } } });
+  if (key === "planning_outline") part.schema = pageFields(false);
   const identity = { binding, assignments: [{ id: part.id, role: part.role, schema: part.schema, instruction: part.instruction,
     payload: part.payload, allowBlocker: false }], callLimit: 6 }, bindingHash = repairHash(identity), base = { parts: { [part.id]: null } };
   const issues = [{ id: part.id, owner: part.id, paths: [`/parts/${part.id}`], description: part.instruction, remedy: "只提交本组结果，其他分组由独立会话处理。" }];
@@ -664,6 +670,7 @@ test("旧分组从绑定原生开场核验历史计数，保留旧绑定；真�
     } }), /controlled legacy interruption/);
   const legacy = structuredClone(record.workDispatches![key]!), before = await readFile(nativeFile), accounting = structuredClone(record.retryPolicy);
   part.payload.remaining = { contentRejections: { plan: 1 } };
+  if (key === "planning_outline") part.schema = pageFields(true);
   part.payload.unresolvedIssues = [{ owner, ...current }];
   part.payload.reviewRound = { round: 2, isReReview: true, priorBlockingIssues: [current], changedFiles: [] };
   const reached = new Error("reached original role");

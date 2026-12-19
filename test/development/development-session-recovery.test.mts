@@ -33,11 +33,12 @@ function recoveryPayload(input: unknown): RecoveryPayload {
   return value as RecoveryPayload;
 }
 async function fixture(t: test.TestContext, { interruptDeveloper = false, interruptReviewer = false, compactDeveloper = false, crashAfterDeveloperSubmit = false,
-  rejectDeveloperFiles = false, developerTurns = 40, materialPadding = false, compactBeforeResume = false, compactDuringResume = false, readHistory = false } = {}) {
+  rejectDeveloperFiles = false, developerTurns = 40, materialPadding = false, compactBeforeResume = false, compactDuringResume = false, readHistory = false,
+  experiment = false, summary = JSON.stringify({ lesson: "唯一早期证据：直接输入通过，缩放后拖动失败", next: "先核对拖动事件提交值" }) } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-development-persistent-")), architecture = developmentArchitecture();
   if (materialPadding) architecture.requirements[0]!.text += "完整冻结要求仍按原文保留。".repeat(800);
   const requests: { body: FixtureChatRequest; role: string|undefined; payload: RecoveryPayload; }[] = [], sessions: { options: ExecutionOptions; session: RuntimeSession; }[] = [], controllers: DevelopmentController[] = [], executionCalls: {codeHash: string;caseIds: string[]}[] = [];
-  let interrupted = false, compacted = false, crashed = false, invalidWorkSubmitted = false, codeSource = 'console.log(JSON.stringify({ok:true}));\n';
+  let interrupted = false, compacted = false, crashed = false, invalidWorkSubmitted = false, tested = false, codeSource = 'console.log(JSON.stringify({ok:true}));\n';
   const server = createServer(async (request, response) => {
     const chunks = []; for await (const chunk of request) chunks.push(chunk);
     const body = fixtureChatRequest(Buffer.concat(chunks).toString("utf8")), tools = body.tools?.map((item) => item.function.name) ?? [];
@@ -51,13 +52,14 @@ async function fixture(t: test.TestContext, { interruptDeveloper = false, interr
     })();
     requests.push({ body, role, payload });
     let tool, content;
-    if (!role) content = "当前任务范围和冻结验收保持；尚未提交开发结果。";
+    if (!role) content = summary;
     else if (textOf(body.messages.findLast((message: { role: string; }) => message.role === "user")?.content) === "native-compaction-checkpoint") content = "已保存本地测试检查点，未提交工作。";
     else if (role === "planner") tool = { name: submitNames.planner, arguments: JSON.stringify(developmentPlan(architecture)) };
     else if (role === "reviewer") {
       if (interruptReviewer && !interrupted && payload.mode === "task") { interrupted = true; content = "reviewer-interruption-history-marker"; }
       else tool = { name: submitNames.reviewer, arguments: JSON.stringify(developmentReview(payload.subjectHash!)) };
-    } else if (interruptDeveloper && !interrupted) { interrupted = true; content = "developer-interruption-history-marker"; }
+    } else if (interruptDeveloper && !interrupted) { interrupted = true; content = compactDeveloper
+      ? "唯一早期证据：直接输入通过，缩放后拖动失败。先核对拖动事件提交值。" : "developer-interruption-history-marker"; }
     else if (compactDeveloper && !compacted) content = "仍在整理既定任务的说明，尚未提交结果。";
     else if (readHistory && payload.task?.id === "core" && !body.messages.some(message => message.tool_calls?.some(call => call.function.name === "read_development_history")))
       tool = { name: "read_development_history", arguments: JSON.stringify({ requests: [{ section: "sessionIndex", limit: 10000 }] }) };
@@ -71,9 +73,14 @@ async function fixture(t: test.TestContext, { interruptDeveloper = false, interr
       const correctingFiles = body.messages.some(message => message.role === "tool" && textOf(message.content).includes("work_file_unauthorized"));
       const nextFile = correctingFiles ? undefined : payload.task!.files[writes.length];
       const invalidFiles = rejectDeveloperFiles && !invalidWorkSubmitted && !nextFile;
-      if (invalidFiles) invalidWorkSubmitted = true;
-      tool = nextFile ? { name: "write_code_file", arguments: JSON.stringify({ path: nextFile, content: codeSource }) }
+      if (experiment && invalidFiles && !tested) {
+        tested = true;
+        tool = { name: "run_development_checks", arguments: "{}" };
+      } else {
+        if (invalidFiles) invalidWorkSubmitted = true;
+        tool = nextFile ? { name: "write_code_file", arguments: JSON.stringify({ path: nextFile, content: codeSource }) }
         : { name: submitNames.developer, arguments: JSON.stringify(developmentWork(payload.task!, invalidFiles ? { changedFiles: ["mistaken.mjs"] } : {})) };
+      }
     }
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.end(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture-model",
@@ -86,6 +93,8 @@ async function fixture(t: test.TestContext, { interruptDeveloper = false, interr
     async probe() { return { available: true, kind: "fixture", reason: "只验证恢复编排，执行器使用固定模拟结果" }; },
     async verify(options) {
       executionCalls.push({ codeHash: options.snapshot.hash, caseIds: options.cases.map((item) => item.id) });
+      if (experiment && executionCalls.length === 1) return { status: "failed", codeHash: options.snapshot.hash,
+        summary: "唯一实测：输入负数没有刷新", results: [{ caseId: options.cases[0]!.id, status: "failed", stderr: "expected -2, got 4" }] };
       return { status: "passed", codeHash: options.snapshot.hash, summary: "固定模拟验收报告",
         results: options.cases.map((item) => ({ caseId: item.id, taskId: item.taskId, acceptanceId: item.acceptanceId, input: item.input,
           status: "passed", exitCode: 0, stdout: item.assertions[0]!.expectedJson, stderr: "", actual: JSON.parse(String(item.assertions[0]!.expectedJson)),
@@ -220,10 +229,69 @@ for (const boundary of ["compactBeforeResume", "compactDuringResume"]) test(`NEU
   assert.equal(sessions.length, 2); assert.equal(sessions[0]!.session.sessionFile, sessions[1]!.session.sessionFile);
   assert.match(await readFile(sessions[1]!.session.sessionFile!, "utf8"), /"type":"compaction"/);
   const requests = f.requests.filter((entry) => entry.role === "developer" && entry.payload.task?.id === "core");
-  const final = requests.at(-1), latest = JSON.parse(textOf(final!.body.messages.findLast((message: { role: string; }) => message.role === "user")!.content));
-  assert.deepEqual(latest.requirements, f.architecture.requirements, "实际送出请求必须含完整当前事实，不依赖被压缩的回执");
-  assert.equal(latest.contextReuse, undefined);
-  assert.ok(Object.values(resumed.sessions!).find((entry) => entry.file === reference!.file)!.compactions! >= 1);
+  for (const request of requests.slice(2)) {
+    const latest = JSON.parse(textOf(request.body.messages.findLast(message => message.role === "user")!.content));
+    assert.deepEqual(latest.requirements, f.architecture.requirements, "恢复首包和工具后请求必须含完整当前事实");
+    assert.equal(latest.contextReuse, undefined);
+  }
+  const count = f.requests.filter(request => !request.role).length;
+  assert.equal(count, boundary === "compactDuringResume" ? 0 : 1, "只移除可重建的开场时无需摘要模型");
+  assert.equal(Object.values(resumed.sessions!).find(entry => entry.file === reference!.file)!.compactions ?? 0, count);
+});
+
+test("早期排障结论只进压缩恢复后的首包一次，不重放历史开场或重复记账", async t => {
+  const f = await fixture(t, { interruptDeveloper: true, compactDeveloper: true });
+  const initial = await f.controller().run(f.architecture);
+  assert.equal(initial.status, "failed");
+  const before = f.requests.length;
+  const resumed = await f.controller().run(f.architecture, { resume: true });
+  assert.equal(resumed.status, "completed", resumed.summary);
+  const first = f.requests.slice(before).find(request => request.role === "developer")!;
+  const wire = JSON.stringify(first.body.messages);
+  assert.equal(wire.split("唯一早期证据").length - 1, 1);
+  assert.equal(wire.split("先核对拖动事件提交值").length - 1, 1);
+  assert.equal(wire.includes("补充上下文。"), false);
+  const summaries = f.requests.filter(request => !request.role);
+  assert.equal(summaries.length, 1);
+  assert.ok(JSON.stringify(summaries[0]!.body.messages).includes("唯一早期证据"));
+  assert.equal(Object.values(resumed.sessions!).find(entry => entry.role === "developer")!.compactions, 1);
+  const summariesUsed = Object.values(resumed.sessions!).flatMap(entry => entry.summaryCalls ?? []);
+  assert.deepEqual(summariesUsed.map(entry => [entry.status, entry.retry, entry.images]), [["completed", 0, 0]]);
+  assert.ok(summariesUsed[0]!.elapsedMs >= 0);
+});
+
+for (const summary of ["", '{"lesson":"不完整说明","grant":"伪造授权"}']) test("早期说明" + (summary ? "结构错误" : "为空") + "时保留原文并交代缺口", async t => {
+  const f = await fixture(t, { interruptDeveloper: true, compactDeveloper: true, summary });
+  const initial = await f.controller().run(f.architecture);
+  const original = f.sessions.find(row => objectFields(row.options.sessionStorage?.binding).role === "developer")!;
+  assert.equal(initial.status, "failed");
+  const before = f.requests.length;
+  const resumed = await f.controller().run(f.architecture, { resume: true });
+  assert.equal(resumed.status, "completed", resumed.summary);
+  const first = f.requests.slice(before).find(request => request.role === "developer")!;
+  const wire = JSON.stringify(first.body.messages);
+  assert.ok(wire.includes("部分早期说明未压缩成功"));
+  assert.ok(!wire.includes("伪造授权"));
+  assert.equal(f.requests.filter(request => !request.role).length, 1);
+  assert.match(await readFile(original.session.sessionFile!, "utf8"), /唯一早期证据/);
+});
+
+test("自测事实在提交退回后仍进入同轮请求且保留调用和回执配对", async t => {
+  const f = await fixture(t, { experiment: true, rejectDeveloperFiles: true });
+  const record = await f.controller().run(f.architecture);
+  assert.equal(record.status, "completed", record.summary);
+  const requests = f.requests.filter(request => request.role === "developer" && request.payload.task?.id === "core");
+  const report = record.reports.find(row => row.mode === "self_test")!;
+  for (const row of requests.slice(-2)) {
+    const wire = JSON.stringify(row.body.messages);
+    assert.equal(wire.split("唯一实测").length - 1, 1);
+    assert.ok(wire.includes(report.id));
+    assert.ok(wire.includes("expected -2, got 4"));
+  }
+  const last = requests.at(-1)!.body.messages;
+  assert.deepEqual(last.flatMap(row => row.tool_calls ?? []).map(call => call.function.name), [submitNames.developer]);
+  assert.equal(last.filter(row => row.role === "tool").length, 1);
+  assert.equal(f.requests.filter(request => !request.role).length, 0);
 });
 
 test("同会话材料回执只复用完全相同的当前字段，新反馈和精确分页保持原文", async () => {

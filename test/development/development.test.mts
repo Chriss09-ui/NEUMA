@@ -204,11 +204,19 @@ for (const repairNode of ["plan", "task", "integration"] as const) test(`${repai
         const input = JSON.parse(text), assignment = input.repairAssignment;
         assert.equal(input.preparedContext.unresolvedIssues.length, 10, "子组保留全部未解决问题，仍只修改本组授权范围");
         if (repairNode === "plan") {
+          assert.equal(input.preparedContext.taskProgress, undefined);
           assert.equal(input.preparedContext.executionConfig.runtime, "node-json");
           assert.match(options.systemPrompt!, /process\.argv\[2\].*stdout/);
           assert.doesNotMatch(options.systemPrompt!, /action 适配器只能提交 action|export const actions/);
           assert.ok(assignment.allowedPaths.includes("/cases/-"));
           assert.equal(input.materialReady, true, "数组末尾没有旧值需要补读");
+        } else {
+          const progress = input.preparedContext.taskProgress;
+          assert.equal(progress.baseHash, assignment.baseHash);
+          assert.deepEqual(progress.tasks.map((row: { taskId: string }) => row.taskId),
+            input.preparedContext.task.tasks.map((row: { id: string }) => row.id));
+          assert.equal(progress.tasks.length, 1);
+          assert.equal(progress.tasks[0].codeHash === null, progress.changedSinceSnapshot);
         }
         assignments.push({ count: assignment.issues.length, binding: options.sessionStorage!.binding });
         const page = JSON.parse(toolText(await tools.read_repair_context!.execute("read", { section: "base", limit: 24000 })));

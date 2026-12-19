@@ -15,6 +15,7 @@ import { readDevelopmentPolicy } from "./development-policy.mjs";
 import { readDevelopmentJudgment } from "./development-review-judgment.mjs";
 import { readReviewProbeCheckpoint } from "./development-review-probe.mjs";
 import { readFormatRecovery } from "../runtime/format-recovery.mjs";
+import { checkProbeLog } from "./page-probe-record.mjs";
 
 const string = { type: "string" }, integer = { type: "integer" }, boolean = { type: "boolean" };
 const array = (items: ToolSchema): ToolSchema => ({ type: "array", items });
@@ -60,11 +61,16 @@ const ledger = object({ schemaVersion: { const: 1 }, binding: object({ agentId: 
   ["schemaVersion", "binding", "bindingHash", "status", "items"]);
 const release = object({version:{const:1},sourceHash:{type:"string",pattern:"^[0-9a-f]{64}$"}},["version","sourceHash"]);
 const packageSchema = object({ id: string, buildId: string, architectureRef: reference, codeHash: string, planHash: string, entrypoint: string, release,
-  runtime: string, snapshot, pageAcceptanceVersion: { const: 1 }, protocolVersion: integer, application: object({}), verificationId: string, acceptanceLedger: ledger },
+  pageRegressionHash: { type: "string", pattern: "^[a-f0-9]{64}$" },
+  runtime: string, snapshot, pageAcceptanceVersion: { enum: [1, 2] }, protocolVersion: integer, application: object({}), verificationId: string, acceptanceLedger: ledger },
   ["id", "buildId", "architectureRef", "codeHash", "planHash", "entrypoint", "runtime", "snapshot", "verificationId"]);
 const historicalReview = object({ sourceRunId: string, reviewedPlanHash: string, review, instruction: string }, ["sourceRunId", "reviewedPlanHash", "review", "instruction"]);
 const draft = object({ bindingHash: string, snapshot: planningSnapshot, historicalReview }, ["bindingHash", "snapshot"]);
-const session = object({ bindingHash: string, role: string, file: nullable(string), turns: integer, limit: integer, retryAttempts: integer,
+const session = object({ bindingHash: string, role: string, file: nullable(string), turns: integer, limit: integer, retryAttempts: integer, previewImages: transportCount,
+  summaryCalls: array({ type: "object", additionalProperties: false, properties: {
+    status: { enum: ["completed", "invalid", "failed", "cancelled", "denied", "unknown"] },
+    retry: transportCount, elapsedMs: transportCount, images: { const: 0 }, input: transportCount, output: transportCount },
+    required: ["status", "retry", "elapsedMs", "images"] }),
   compactions: integer, submissionContinuations: integer, pendingResult: object({ guidanceReportId: string, result: {}, subjectHash: nullable(string), planHash: nullable(string), codeHash: nullable(string) }, ["result", "subjectHash", "planHash", "codeHash"]),
   planningDraftSubmission: object({ toolName: string, toolCallId: string, turn: integer, value: {}, trust: { const: "unvalidated" } }, ["toolName", "toolCallId", "turn", "value", "trust"]),
   toolInputFailure: object({ toolName: string, fingerprint: string, schemaHash: string, callHash: string, count: integer }, ["toolName", "fingerprint", "callHash", "count"]),
@@ -131,6 +137,12 @@ export function readDevelopmentRunRecord(value: unknown): DevelopmentRunRecord {
     const error = valid.errors?.[0];
     throw Object.assign(new InputError(`研发检查点字段校验未通过：${error?.instancePath || "/"} [${error?.keyword ?? "schema"}]；已有记录保留。`),
       { reason: "development_record_invalid", diagnostic: { path: error?.instancePath || "/", keyword: error?.keyword ?? "schema" } });
+  }
+  checkProbeLog(value);
+  for (const ref of Object.values(value.sessions ?? {})) if (ref.summaryCalls) {
+    const first = ref.summaryCalls.filter(row => !row.retry).length;
+    if (first > (ref.compactions ?? 0) || first > ref.turns || ref.summaryCalls.length - first > (ref.retryAttempts ?? 0))
+      throw new InputError("研发摘要用量与原会话的累计请求记录不一致。");
   }
   const arbitrations = value.caseArbitrations ?? [];
   for (const [index, row] of arbitrations.entries()) {
@@ -201,5 +213,6 @@ const validDelivery = new Ajv({ strict: false, allErrors: false }).compile<Devel
 /** Read only the delivery and optional summary fields; stage-state validation belongs to development recovery. */
 export function readDevelopmentDeliveryRecord(value: unknown): DevelopmentDeliveryRecord {
   if (!validDelivery(value)) throw new InputError("应用交付与当前 Agent 版本不一致");
+  checkProbeLog(value);
   return value;
 }

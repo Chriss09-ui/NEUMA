@@ -18,9 +18,14 @@ export const ACCEPTANCE_ADAPTERS: Readonly<Record<AcceptanceAdapterId, Readonly<
 
 export const HOSTED_PAGE_ADAPTER_SCOPE = "page-resources（node-check）仅适用于工作台托管页面（interaction.page=true）";
 
-export function hostedPageVerification(assistant: boolean) {
+export function hostedPageVerification(assistant: boolean, browserProbe = true) {
+  const browser = browserProbe
+    ? "host-browser 在切换前用干净的候选跨源 iframe 重验桥接、主内容渲染、DOM 隐藏状态、页面错误及 application.page.browserChecks。研发预览、截图评论和探索不能代替正式验收。"
+      + (assistant ? "assistantCheck 支持原一轮发话及 version=2 连续追问，逐轮核对快照、回复依据及约定的动作、同实例 tasks.changed、业务状态和画面变化。" : "")
+    : "有托管页面时 host-browser 在切换前打开候选跨源 iframe，核实桥接、主内容渲染、DOM 隐藏状态和页面错误；新页面按 application.page.browserChecks 实测核心交互及可见结果。"
+      + (assistant ? "启用助手的页面还按 assistantCheck 用真实快照向候选助手发话一次；问答核对回复，驱动页面更新时还核对动作、同实例 tasks.changed 和实际画面变化。" : "");
   return `development 的 ${HOSTED_PAGE_ADAPTER_SCOPE}，在隔离 Node 中检查页面资源和共享逻辑（纯 ESM）。${assistant ? "启用助手时检查快照及完整信封的构造（UTF-8 ≤ 16384 字节）、revision 与过期事件处理。" : ""}有后台动作用 action 验证执行、input-contract 验证入参。纯页面允许 actions: []，page=false 不使用页面适配器。
-activation 由宿主自动用 validateApplicationManifest 核对页面清单及 page.resources 每项的 SHA-256。host-runtime 验证隔离运行健康及交付版本绑定。有托管页面时 host-browser 在切换前打开候选跨源 iframe，核实桥接、主内容渲染、DOM 隐藏状态和页面错误；新页面按 application.page.browserChecks 实测核心交互及可见结果。${assistant ? "启用助手的页面还按 assistantCheck 用真实快照向候选助手发话一次；问答核对回复，驱动页面更新时还核对动作、同实例 tasks.changed 和实际画面变化。" : ""}任务、会话、状态均在隔离宿主内。缺少可用浏览器或验收失败会拦住激活。
+activation 由宿主自动用 validateApplicationManifest 核对页面清单及 page.resources 每项的 SHA-256。host-runtime 验证隔离运行健康及交付版本绑定。${browser}任务、会话、状态均在隔离宿主内。缺少可用浏览器或验收失败会拦住激活。
 runtime/conversation 在用户实际打开工作台托管页面时观察操作手感（如滑块）${assistant ? "及浮窗与真实对话的配合" : ""}。`;
 }
 export const HOSTED_PAGE_VERIFICATION = hostedPageVerification(true);
@@ -42,8 +47,8 @@ export const HOSTED_PAGE_HANDOFF = `页面调用 window.neuma.assistant.setConte
 若已交付匹配的应用动作，对话可调用 run_application_action。带快照的任务绑定 instanceId、deliveryVersion、revision；同实例同交付版本的页面通过 tasks.subscribe 收到 tasks.changed 元数据，检查 stale 和当前 revision 后用 tasks.get(taskId) 读 result，由页面绘制。无动作的纯页面可在页面内输入并就地渲染。
 工作台切到同一助手的私聊可能仍保有已打开页面的快照。没有快照的私聊任务没有页面绑定，新开的实例也收不到旧实例的任务通知。页面可用 tasks.list/get 主动选择同一助手的私人任务结果。即使不保存页面草稿或后台业务状态，任务记录跨会话保留，无自动失效。没有按本次私聊自动选中、仅投递一次或关闭即删除的交接通道。页面内存随文档销毁，重载清快照，关闭实例释放当前视图；已提交的任务保留原绑定，可继续执行。聊天或任务记录不会因此清除。`;
 
-export function hostedPageGuide(assistant: boolean) {
-  return [hostedPageBridge(assistant), ...(assistant ? [HOSTED_PAGE_HANDOFF] : []), hostedPageVerification(assistant)].join("\n");
+export function hostedPageGuide(assistant: boolean, browserProbe = true) {
+  return [hostedPageBridge(assistant), ...(assistant ? [HOSTED_PAGE_HANDOFF] : []), hostedPageVerification(assistant, browserProbe)].join("\n");
 }
 export const HOSTED_PAGE_GUIDE = hostedPageGuide(true);
 

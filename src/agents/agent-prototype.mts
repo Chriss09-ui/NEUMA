@@ -21,6 +21,7 @@ import { objectFields, isRecord, isInteger, errorField } from "../runtime/type-b
 import { checkedConsultation, checkedStoredDraft, checkedRequirementHandoff } from "../requirements/consultation-storage.mjs";
 import { assertNewDeliveryScope, checkedStoredArchitectureRecord, checkedPassedArchitecture, scopeAllowsNewDelivery } from "../architecture/architecture-storage-boundary.mjs";
 import { deliveryVersionFor, validateDeliverySnapshot } from "../development/development-release.mjs";
+import { approvedPageRegressions } from "../development/page-exploration.mjs";
 import { readDevelopmentRunRecord, readDevelopmentDeliveryRecord } from "../development/development-record.mjs";
 import { checkedAgentDefinition, checkedActivationTransaction, checkedDeliveryHistory } from "./prototype-storage-boundary.mjs";
 import { createWorkspaceTools, workspaceTarget, readWorkspaceBytes, readWorkspaceText, safeText, forbiddenName } from "./agent-workspace.mjs";
@@ -271,6 +272,7 @@ export class PrototypeAgents {
     this.architecture = architecture ?? new ArchitectureDesigner({ config, cwd, dataDir, storage, web: this.web,
       sessionFactory: (options) => this.sessionFactory(options), fidelitySessionFactory });
     this.development = development ?? new DevelopmentController({ config, cwd, dataDir, storage, web: this.web, services: this.services,
+      previewFiles: options => this.activationBusinessHost(options),
       sessionFactory: (options) => this.sessionFactory(options), getArchitecture: (id) => this.getArchitecture(id) });
     this.operations = new AgentOperations({ storage: this.storage,
       build: (input, options) => this.build(input, options), develop: (id, options) => this.develop(id, options),
@@ -635,9 +637,9 @@ export class PrototypeAgents {
   private async checkCandidatePage(record: DevelopmentRunRecord, snapshot: DevelopmentPackage["snapshot"], agent: AgentDefinition,
     manifest: ApplicationManifest | null, signal: AbortSignal, connectionProfile?: string) {
     const planned = record.plan?.application?.page;
-    if ((planned || record.package?.pageAcceptanceVersion === 1) && !manifest?.page) throw new InputError("冻结计划的托管页面缺少交付清单");
+    if ((planned || record.package?.pageAcceptanceVersion !== undefined) && !manifest?.page) throw new InputError("冻结计划的托管页面缺少交付清单");
     if (!manifest?.page) return null;
-    const strict = record.package?.pageAcceptanceVersion === 1;
+    const strict = record.package?.pageAcceptanceVersion !== undefined;
     if (strict) {
       const issue = pageAcceptanceIssues(manifest.page, manifest.actions, record.architecture.design.interaction?.assistant?.enabled === true)[0];
       if (issue) throw new InputError(`候选清单缺少有效的 ${issue.field}。${issue.remedy}`);
@@ -646,7 +648,7 @@ export class PrototypeAgents {
       // Previously issued packages could omit this array. Recover only the in-memory verification view.
       manifest = validateApplicationManifest({ ...manifest, page: { ...manifest.page, browserChecks: planned.browserChecks } }, { snapshot, stored: true });
     }
-    for (const field of ["browserChecks", "assistantCheck"] as const) {
+    for (const field of ["browserChecks", "assistantCheck", "requiredVisual"] as const) {
       if (!strict && planned?.[field] === undefined) continue;
       if (contentHash(manifest.page![field] ?? null) !== contentHash(planned?.[field] ?? null))
         throw new InputError(`候选页面 ${field} 与冻结计划不一致，请核对交付清单。`);
@@ -658,6 +660,10 @@ export class PrototypeAgents {
       throw new InputError("候选页面与交付版本不一致");
     const candidate: ApplicationDescriptor = { agent, manifest, snapshot, record: readDevelopmentDeliveryRecord(record),
       architecture: { design: { interaction: record.architecture.design.interaction } }, deliveryVersion: deliveryVersionFor(record.id,snapshot) };
+    const regressions = record.pageProbes ? await approvedPageRegressions(this.storage, record) : [];
+    if ((record.package.pageAcceptanceVersion === 2 && !record.pageProbes)
+      || (regressions.length ? hashValue(regressions) : undefined) !== record.package.pageRegressionHash)
+      throw new InputError("候选页面缺少已确认的回归依据，请从原批次恢复。");
     const loadModel = async () => {
       const bindings = await this.connections.snapshot(agent.id, connectionProfile ? { profile: connectionProfile } : {});
       const config = await this.connections.modelConfig(bindings, this.config);
@@ -665,7 +671,7 @@ export class PrototypeAgents {
     };
     let workingModel: ReturnType<typeof loadModel> | undefined;
     const resolveModel = () => workingModel ??= loadModel();
-    return recordActivationBrowser({ candidate, packageId: record.package.id, executor: this.development.executor, services: this.services,
+    return recordActivationBrowser({ candidate, regressions, packageId: record.package.id, executor: this.development.executor, services: this.services,
       openAssistantSession: async options => {
         const connection = await resolveModel();
         if (!connection.config.llmConfigured) throw new InputError("候选助手没有可用的工作模型配置。");

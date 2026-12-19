@@ -3,6 +3,7 @@ import type { DevelopmentController } from "./development.mjs";
 import type { DevelopmentContext, VerificationFeedback, TaskProgress } from "./development-controller-types.mjs";
 import type { DevelopmentSnapshot } from "./development-workspace.mjs";
 import { ownsPageResources, withPageAcceptance } from "./development-context.mjs";
+import { developmentProgress } from "./development-progress.mjs";
 import { ACTION_CASE_GUIDE, DEVELOPMENT_SCOPE_RULE, PAGE_CHECK_GUIDE, pageImplementationGuide, PAGE_VISUAL_BASELINE } from "./development-prompts.mjs";
 import { inspectDevelopmentCode, validateDevelopmentCodeFiles } from "./development-workspace.mjs";
 import { createDevelopmentTaskCheckpoint, readDevelopmentTaskCheckpoint, reconcileDevelopmentTaskSchedule, sameRepairIssues,
@@ -186,6 +187,10 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
       const projection = withPageAcceptance({ application }, "reviewer", pageWork);
       const facts = developmentPlatformFacts(architecture, pageWork), executionConfig = developmentExecutionConfig(architecture);
       const requirementIds = new Set(assignedTasks.flatMap(task => task.requirementIds));
+      const changedSinceSnapshot = worker.baseHash !== repairHash(base);
+      const ownersForProgress = assignedTasks.length ? assignedTasks.map(task => task.id) : [ctx.record.currentTaskId];
+      const taskProgress = snapshot && { baseHash: worker.baseHash, changedSinceSnapshot,
+        tasks: ownersForProgress.map(id => developmentProgress(ctx.record, [], changedSinceSnapshot ? null : snapshot.hash, id, "repair")).filter(Boolean) };
       const authorized = snapshot ? repairFiles(ctx,worker.group.paths) : [];
       const mayRequest = snapshot && plan?.schemaVersion===3 && hasEnvironmentPolicy(architecture) &&
         (pageWork || authorized.includes(plan.application?.service?.entrypoint ?? ""));
@@ -211,6 +216,7 @@ async function dispatch(controller: DevelopmentController, ctx: DevelopmentConte
         ].join("\n"),
         context: { requirements: assignedTasks.length ? ctx.record.architecture.requirements.filter(item => requirementIds.has(item.id)) : ctx.record.architecture.requirements,
           fullRequirements: ctx.record.architecture.requirements, design: ctx.record.architecture.design,
+          ...(taskProgress ? { taskProgress } : {}),
           executionConfig, roleAccess: { projectNetwork: facts.allowNetwork, publicWeb: false, resolveDependencies: false, resolveImage: false },
           runtimeCapabilities: ctx.record.architecture.runtimeCapabilities ?? null,
           platformRules: facts.guide,

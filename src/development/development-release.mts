@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ENVIRONMENT_FILE, PAGE_OUTPUT, hasEnvironmentPolicy, isReleasePath } from "../applications/page-build-contract.mjs";
-import { bindApplicationManifest, validateApplicationManifest } from "../applications/application-contract.mjs";
+import { bindApplicationManifest, bindPreviewManifest, validateApplicationManifest } from "../applications/application-contract.mjs";
+import type { PagePreviewDescriptor } from "../applications/application-service.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { bundlePage, PAGE_COMPILER } from "../applications/page-bundle.mjs";
 import { serviceHash, ServiceError } from "../services/service-contract.mjs";
@@ -56,9 +57,29 @@ function libraryNotices(libraries: PageLibraries) {
 }
 
 export async function sealDevelopmentRelease(controller: DevelopmentController, ctx: DevelopmentContext, source: DevelopmentSnapshot) {
+  return buildSnapshot(controller, ctx, source, false);
+}
+
+export async function buildDevelopmentPreview(controller: DevelopmentController, ctx: DevelopmentContext,
+  source: DevelopmentSnapshot): Promise<PagePreviewDescriptor> {
+  await controller.current(ctx);
+  const { record } = ctx, app = record.plan?.application;
+  if (!app?.page || source.agentId !== record.agentId || !record.planHash || hashValue(record.plan) !== record.planHash)
+    throw new InputError("预览缺少本批次冻结的页面计划");
+  const frozen = await controller.workspace.validateSnapshot(source, record.agentId);
+  const snapshot = await buildSnapshot(controller, ctx, frozen, true);
+  const manifest = bindPreviewManifest(app, snapshot);
+  const frontendOnly = !snapshot.files.some(file => file.path === manifest.entrypoint);
+  await controller.current(ctx);
+  return { agent: { id: record.agentId, revision: record.version }, architecture: record.architecture,
+    preview: { sourceHash: source.hash, frontendOnly }, snapshot, manifest,
+    deliveryVersion: "preview_" + deliveryVersionFor(record.id, snapshot) };
+}
+
+async function buildSnapshot(controller: DevelopmentController, ctx: DevelopmentContext, source: DevelopmentSnapshot, preview: boolean) {
   const { record,signal } = ctx, app = record.plan!.application;
   const page = app?.page, build = page?.build, service = app?.service;
-  if (!hasEnvironmentPolicy(record.architecture) || !build && !service) { delete record.environment; return source; }
+  if (!hasEnvironmentPolicy(record.architecture) || !build && !service) { if (!preview) delete record.environment; return source; }
   await controller.current(ctx);
   await verifyDependencyLocks(controller,ctx,app);
   const cache = controller.pageDependencies.cache;
@@ -69,6 +90,7 @@ export async function sealDevelopmentRelease(controller: DevelopmentController, 
     runtime, backend:service?.dependencies?.packages ?? [], build:build ?? null, compiler:build ? PAGE_COMPILER : null };
   const key = hashValue(input), pointer = join(cache.root,"release-index",key+".json");
   const describe = async (snapshot:DevelopmentSnapshot) => {
+    if (preview) return snapshot;
     const assets = snapshot.files.filter(item=>item.path.startsWith(PAGE_OUTPUT));
     const packages:EnvironmentSummary["packages"] = input.backend.map(item=>({
       name:item.name,version:item.version,source:new URL(item.url).hostname,target:"service",purpose:"后台运行组件",
@@ -105,7 +127,7 @@ export async function sealDevelopmentRelease(controller: DevelopmentController, 
   let browser = null;
   if (page && build) {
     ctx.onProgress({type:"status",phase:"verifying",label:"正在打包页面、样式和本地字体…"});
-    const libs = await controller.pageDependencies.materialize(input.scope,build,acquisitionPolicy(controller,ctx));
+    const libs = await controller.pageDependencies.materialize(input.scope,build,preview ? {signal,allowNetwork:false} : acquisitionPolicy(controller,ctx));
     const code = await inspectDevelopmentCode(source.path);
     if (code.hash !== source.hash) throw new ServiceError("snapshot_changed");
     const result = await bundlePage(page,code.contents,libs,signal);

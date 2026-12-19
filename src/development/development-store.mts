@@ -5,6 +5,8 @@ import { readdir } from "node:fs/promises";
 import { InputError } from "../requirements/core.mjs";
 import { hashValue } from "./development-contract.mjs";
 import { AgentStorage } from "../agents/agent-storage.mjs";
+import { readDevelopmentRunRecord } from "./development-record.mjs";
+import { interruptProbes } from "./page-probe-record.mjs";
 
 function safeId(value: unknown): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value)) throw new InputError("研发记录标识无效");
@@ -75,6 +77,7 @@ export class DevelopmentStore {
     }
     for (const record of records.values()) {
       if (record.status !== "running") continue;
+      if (record.pageProbes !== undefined) interruptProbes(readDevelopmentRunRecord(record));
       record.status = "interrupted";
       record.summary = "上次研发在完成前中断，已保留进度和预算，可核实检查点后继续。";
       record.updatedAt = new Date().toISOString();

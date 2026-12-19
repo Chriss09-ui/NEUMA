@@ -28,6 +28,8 @@ export interface PassedDevelopmentArchitecture extends DevelopmentArchitecture {
   developmentRevision?: unknown; platformSnapshot?: unknown; platformContractVersion?: number;
 }
 export interface DevelopmentEvidence { browserVerified?: boolean; evidenceMode?: string; id: string; status: string; codeHash: string | null; summary?: string | undefined;
+  pageTrials?: ReturnType<typeof import("./page-probe.mjs").probeProgress>;
+  pageFindings?: import("./page-exploration.mjs").PageFinding[];
   planHash?: string | null; mode?: string; taskId?: string | null; results: { caseId: string; status: string; [key: string]: unknown }[]; architectureRef?: ArchitectureReference }
 export interface ArchitectureReference { version: number; candidateHash: string }
 export interface PageProposal {
@@ -44,11 +46,13 @@ export interface TaskProgress extends DevelopmentTask { status: string; attempts
   feedback?: VerificationFeedback; nextAction: string; summary?: string; verifiedCodeHash?: string }
 export interface ReleaseIdentity { version: 1; sourceHash: string }
 export interface DevelopmentPackage { id: string; buildId: string; architectureRef: ArchitectureReference; codeHash: string; planHash: string; entrypoint: string; release?:ReleaseIdentity;
-  runtime: string; snapshot: DevelopmentSnapshot; pageAcceptanceVersion?: 1; protocolVersion?: number; application?: ApplicationManifest; verificationId: string; acceptanceLedger?: AcceptanceLedger }
+  pageRegressionHash?: string;
+  runtime: string; snapshot: DevelopmentSnapshot; pageAcceptanceVersion?: 1 | 2; protocolVersion?: number; application?: ApplicationManifest; verificationId: string; acceptanceLedger?: AcceptanceLedger }
 export interface DevelopmentDiagnostic extends UnknownRecord { stage: string; phase: string; reason: unknown; role?: string; modelTransport?: Partial<IdleTimeoutDiagnostic> }
 export interface HistoricalReview { sourceRunId: string; reviewedPlanHash: string; review: DevelopmentReview & { subjectVersion?: number }; instruction: string }
 export interface PlanningDraft { bindingHash: string; snapshot: PlanningDraftSnapshot; historicalReview?: HistoricalReview }
 export interface DevelopmentRunRecord extends SubmissionRecord {
+  pageProbes?: import("./page-probe-record.mjs").PageProbeLog;
   caseArbitrations?: import("./development-self-test.mjs").CaseArbitration[];
   retryPolicy?: import("./development-policy.mjs").DevelopmentRetryPolicy;
   reviewProbes?: Record<string, import("./development-review-probe.mjs").ReviewProbeCheckpoint>;

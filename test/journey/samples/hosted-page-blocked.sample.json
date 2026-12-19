@@ -254,7 +254,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "dialog",
-        "sha256": "95536702d255ebcd3c972e42f9d0b8d2b7ebeaae93abdc267d8026809c5a3dd3"
+        "sha256": "3cd5dea374cc5d3b6aafb22fff0acfda115cdb33225e44c47b295335d5208db5"
       },
       "response": {
         "status": 200,
@@ -283,7 +283,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_draft",
-        "sha256": "be03cff2304f34fc2bc4608aedf6c0f063ea09700a7a2658a9ad67109ba2845f"
+        "sha256": "4c685c36dda802021a90e82bcb12f8f1a5dd6733622537ce12eae56a66d223ce"
       },
       "response": {
         "status": 200,
@@ -354,7 +354,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_draft",
-        "sha256": "095501dfce7905d7fa0cc74dc7eb4088c2fe6e56d97bd62d27ce3c9544be1b37"
+        "sha256": "9dda16a001cb2fd1585411896fa68ea2688a1d68638236216cad4b6e00310bf3"
       },
       "response": {
         "status": 200,
@@ -425,7 +425,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_draft",
-        "sha256": "01ba916b1d6f89bd845e078b81aa8ddcd0c5f7844c857e77d38297753bf9d476"
+        "sha256": "4a9f3b810534fd24635d96d3533eecf6b0fcb4c20c830a3012b6ea032c8a44ce"
       },
       "response": {
         "status": 200,
@@ -496,7 +496,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_architecture_review_parts",
-        "sha256": "2527d1105dc9b4e3ab33879dab3f0ca634485de3c786f73a5faf7acc9eb876d0"
+        "sha256": "ab57c5cc65af54b43593346f50eafd466064e9efb7785d513533aecb456691c6"
       },
       "response": {
         "status": 200,
@@ -567,7 +567,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_requirement_fidelity",
-        "sha256": "a3ac08c2d083af9891e0255d4225fa4ca600906b3828b7ff70234cef261fa191"
+        "sha256": "36358a46b7ada557fad45691c9a167dc96d1cf750e680dee9c52f4fe2063385b"
       },
       "response": {
         "status": 200,
@@ -638,7 +638,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_blocker",
-        "sha256": "3803deb8e1e897d75b16d9deacc7e67593fc49f8f7a463f9075f717c5ee042c8"
+        "sha256": "8283cb64c2ba5c3d3303511b15272d480a0347f274839d49c4f3faa9fa7735bf"
       },
       "response": {
         "status": 200,
@@ -709,7 +709,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "68b90a3ae0db191d588e7b02afe7f448801d532246cb8c0959a31dbf7e20a7e0"
+        "sha256": "94e61a88a816f91e49a2563f2d19ac1954d943a2edf28189c2f5da185071ae6b"
       },
       "response": {
         "status": 200,
@@ -780,7 +780,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "12deac85fb15f110406b50609352700ebced5e9731436576862f0d9ef307f806"
+        "sha256": "15c2456ec6a96cd1ed04f706d0b0d7795cc6c9aed2541ef5f4546cb09779eb83"
       },
       "response": {
         "status": 200,
@@ -851,7 +851,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "8efec274ece9b9becca2942c06327b80f24d0fde30322cf7db554b9091529bc7"
+        "sha256": "6f3c7509dd7a5fea72a374fecdaedcf84cab02e074f131aa21433e7f6889d308"
       },
       "response": {
         "status": 200,
@@ -922,7 +922,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_work",
-        "sha256": "e5bc1c7277e8fbbdd18a328a35c39e81b376e81f38e4861c3711da083eb67ab7"
+        "sha256": "1c57ac48b2a9cb5791ffd971564d3a7a99dfca55a82cf1be469e5691c09f2fbb"
       },
       "response": {
         "status": 200,
@@ -993,7 +993,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "f3f433960a825ceba5720842d9d450309771072a6d25b603fa2df61c73e79e83"
+        "sha256": "ff8b52c7e0ba6ad2db613a39da944b777de3968fbf80362ed3066effa6ba8847"
       },
       "response": {
         "status": 200,
@@ -1064,7 +1064,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "40f70bc55c0618239ec5e244b467759c19f53db628461cf44e2c1dc6fc990be7"
+        "sha256": "323a04375998d873cd765c25a2cc280f4a2f5f8d4aba6c61f79f3dab7ed54fc7"
       },
       "response": {
         "status": 200,
@@ -1135,7 +1135,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "e6a7a0c05adedc56d446b778efaef1a1b855a6799c0a90eb1d45f5457facfd35"
+        "sha256": "e8663109065ac24ccf43c7b0f611bcce021f70dac83c7b48fc2bb7e044f88747"
       },
       "response": {
         "status": 200,
@@ -1206,7 +1206,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "d899f99e49e6e66d83136ef554e8aa161ad96d8f2dc74a88795f8f24c81da793"
+        "sha256": "c758a066af62c52e619a5fe8603fcd09b82ff4f469a77b38c06a022a6f25ab3f"
       },
       "response": {
         "status": 200,
@@ -1277,7 +1277,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "bcd8e539f2f9b821d4b45544989e9593afb4477a5c1ad3ded25876942080342e"
+        "sha256": "b0f67bd95e8e4f75bb62432993f55fc37768dafd78b2eb41fe67b45a3d129071"
       },
       "response": {
         "status": 200,
@@ -1348,7 +1348,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "df58960b231d3d4da7514755e767f888eda13ef04434e8b27a3481c1e5613f92"
+        "sha256": "911384be724d914c06ee7258780dbf0cd32621fc7980536d6d2aeeac71e3f159"
       },
       "response": {
         "status": 200,
@@ -1419,7 +1419,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "7ecf2ffc4e0bb6cc8f12cdc21bdc383c2e4153a7297146cd8db4025998471ad6"
+        "sha256": "d83ce5e63845f61957e1e2c0e46ee17cffb55d2e2882149defc9c204cb2ca01a"
       },
       "response": {
         "status": 200,
@@ -1490,7 +1490,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_work",
-        "sha256": "01a8ac0f7c9db2a82e236762f140f72860bf9a7246e8f667a6edfafb48cf82d7"
+        "sha256": "2b6b1b9c9b5c425cb121cef1eb2d92932cba6e20ddb5632cb015611bd3800bc5"
       },
       "response": {
         "status": 200,
@@ -1561,7 +1561,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "b1809e269518324b1161b4a5c14386b3639a51eda206503e0ee157ac983fcc87"
+        "sha256": "5f384c79d9e4298a193d307ea85dd4093b0213135f8791151535f8806d29b044"
       },
       "response": {
         "status": 200,
@@ -1632,7 +1632,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "6f7715cd7aceee368b740b5c3fa7ebfa87c6f8e07cbcce7f9e869802cb4e91f4"
+        "sha256": "5f96e1296d7a3ce0117bee46089f6e12fc90524003241ecac91b70fcca0f650b"
       },
       "response": {
         "status": 200,
@@ -1703,7 +1703,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "d0704c74c3fe5af2c61681f7d1cf3f64eddc4f7f4f7d9b249c295574f12f1397"
+        "sha256": "669cdb269187dd97cca0e56e39e3562b7a0ee14b35290b68163924d3283d9d2c"
       },
       "response": {
         "status": 200,
@@ -1774,7 +1774,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool,assistant,tool,assistant,tool",
         "stage": "submit_development_work",
-        "sha256": "ca418370d3c71c54ad13479d8e8596648d9d6d58fe701b028128bed581447a41"
+        "sha256": "489ebd108fc29dd074440cab6cf08e7e7ae9a1c90dfc3c9e247a9dc64c041517"
       },
       "response": {
         "status": 200,
@@ -1845,7 +1845,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "21922ab144280000695ec1d7f418e54c5efbf3c04c84d65e6d7690d702a116ef"
+        "sha256": "c9f89f405a69ff44780265436b119765b6f008d42a161977a52f9fce8754b1e4"
       },
       "response": {
         "status": 200,
