@@ -5,6 +5,8 @@ import { isInteger } from "./type-boundary.mjs";
 export interface NeumaTool {
   name: string; label: string; description: string; parameters: ToolSchema; executionMode?: "sequential" | "parallel";
   prepareArguments?: (input: unknown) => unknown;
+  /** Request-only evidence for the latest receipt. Never part of a saved tool result. */
+  requestImages?: (id: string, limit: number, signal: AbortSignal) => Promise<Buffer[]>;
   execute(id: string, input: unknown, signal?: AbortSignal, onUpdate?: unknown, context?: unknown): Promise<ToolResult>;
 }
 export type RegisteredTool = NeumaTool;
@@ -13,6 +15,10 @@ export interface RawToolInput { toolName: string; toolCallId: string; args: unkn
 export interface RawDecision { valid: boolean; reason?: string }
 export interface ModelRequestRejection { reason: string; requestSent: boolean; source: string; causeReason: unknown; purpose: string; retryAttempt: number; used?: number; limit?: number }
 export interface ModelOutputUsage { output?: number | undefined; reasoning?: number | undefined; input?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number }
+export interface WorkSummaryUsage {
+  status: "completed" | "invalid" | "failed" | "cancelled" | "denied" | "unknown";
+  retry: number; elapsedMs: number; images: 0; input?: number; output?: number;
+}
 export interface ModelOutputLimitReceipt { modelStopReason: "length"; providerOutputTokens?: number; reasoningTokens?: number }
 export function modelOutputLimitReceipt(usage?: ModelOutputUsage): ModelOutputLimitReceipt {
   const output = usage?.output, reasoning = usage?.reasoning;
@@ -71,7 +77,7 @@ export interface ExecutionOptions {
   systemPrompt?: string; maxOutputTokens?: number; reasoningMode?: "off" | "auto";
   sessionStorage?: SessionStorage;
   beforeModelRequest?: (event: { signal?: AbortSignal | null | undefined }) => unknown | Promise<unknown>;
-  onModelCall?: (event?: { signal?: AbortSignal | undefined; purpose?: string; retryAttempt?: number }) => unknown | Promise<unknown>;
+  onModelCall?: (event?: { signal?: AbortSignal | undefined; purpose?: string; retryAttempt?: number; images?: number }) => unknown | Promise<unknown>;
   onOutputLimit?: (reportedUsage: ModelOutputUsage) => void;
   stopAfterTurn?: () => boolean;
   toolAvailability?: (event: { purpose: string; retryAttempt: number }) => readonly string[];
@@ -79,6 +85,12 @@ export interface ExecutionOptions {
   toolErrorResult?: (input: RawToolInput) => (ToolResult & { details: JsonValue }) | undefined | Promise<(ToolResult & { details: JsonValue }) | undefined>;
   rawInputValidators?: Record<string, (input: RawToolInput) => RawDecision | Promise<RawDecision>>;
   transformContext?: (messages: ContextEvent["messages"]) => ContextEvent["messages"] | undefined | Promise<ContextEvent["messages"] | undefined>;
+  /** Bound work sessions only. The opening and progress are request views, never new history messages. */
+  workRound?: {
+    progress: (retained: readonly SessionMessage[]) => unknown;
+    pageOpening?: (maxChars: number) => string;
+    onSummary?: (result: WorkSummaryUsage) => void | Promise<void>;
+  };
   preparePrompt?: (text: string) => string | Promise<string>;
 }
 export type SessionFactory = (options: ExecutionOptions) => ExecutionSession | Promise<ExecutionSession>;

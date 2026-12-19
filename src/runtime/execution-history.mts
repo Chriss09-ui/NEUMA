@@ -7,6 +7,7 @@ import { InputError } from "../requirements/core.mjs";
 import type { ContextEvent, NeumaTool, SessionMessage, SessionStorage } from "./execution-port.mjs";
 import { isArray, isRecord, objectFields } from "./type-boundary.mjs";
 import { contextTokens, summarizeHistory, type CompactionOptions, type ProjectedMessage } from "./history-compaction.mjs";
+import { checkedWorkMemory, workDigest, type WorkCheckpoint } from "./work-round-memory.mjs";
 
 export const EXECUTION_HISTORY_VERSION = 3;
 export const READ_ONLY_SESSION_MAX_BYTES = 16 * 1024 * 1024;
@@ -18,7 +19,7 @@ type Entry = { id: string; parentId: string | null; timestamp: string } & (
   | { type: "custom"; customType: string; data: unknown }
   | { type: "thinking_level_change"; thinkingLevel: string }
   | { type: "context_edit"; targetId: string; replacement: { content: SessionMessage["content"] } | null }
-  | { type: "compaction"; summary: string; firstKeptEntryId: string; tokensBefore: number; systemMessage?: Message }
+  | { type: "compaction"; summary: string; firstKeptEntryId: string; tokensBefore: number; systemMessage?: Message; work?: WorkCheckpoint }
   | { type: "branch_summary"; summary: string; fromId: string }
   | { type: "custom_message"; customType: string; content: SessionMessage["content"]; details?: unknown; display?: boolean }
   | { type: "model_change" | "session_info" | "label" | "usage" }
@@ -336,6 +337,21 @@ export async function openExecutionHistory({ cwd, storage }: OpenOptions) {
       path.length = position + 1;
     },
     messages(): ContextEvent["messages"] { return structuredClone(projection(path).map(item => item.message)); },
+    workView() {
+      if (!bound) throw new InputError("任务进度需要绑定原会话");
+      const last = path.findLast(entry => entry.type === "compaction");
+      const memory = last?.work && checkedWorkMemory(last.work, last.summary, bound.bindingHash, path, last.id, last.firstKeptEntryId);
+      const parent = leaf();
+      return { entries: structuredClone(projection(path)), memory, bindingHash: bound.bindingHash,
+        commit(draft: Omit<WorkCheckpoint, "digest">, summary: string, firstKeptEntryId: string, tokensBefore: number) {
+          if (leaf() !== parent || !path.some(entry => entry.id === firstKeptEntryId && entry.type === "message"))
+            throw new InputError("生成任务摘要时会话已改变");
+          const work = { ...draft, digest: workDigest(draft, summary, path, firstKeptEntryId) };
+          checkedWorkMemory(work, summary, bound.bindingHash, path, null, firstKeptEntryId);
+          const systemMessage = systemSnapshot(projection(path));
+          append({ type: "compaction", summary, firstKeptEntryId, tokensBefore, work, ...(systemMessage ? { systemMessage } : {}) });
+        } };
+    },
     appendMessage,
     appendCustom(customType: string, data: unknown) {
       if (customType === BINDING_ENTRY) throw new InputError("不能替换会话绑定");

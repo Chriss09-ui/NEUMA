@@ -465,17 +465,122 @@ test("发送与执行都遵守同一轮开放的工具子集，未授权调用�
   assert.equal(session.getLastAssistantText(), "已停止");
 });
 
-test("上下文溢出且无可压缩的历史时保留失败，不重复请求", async t => {
-  const { create, config, requests } = await fixture(t);
+for (const work of [true, false]) test((work ? "研发" : "普通") + "上下文溢出且无可压缩的历史时保留失败，不重复请求", async t => {
+  const { root, create, config, requests } = await fixture(t);
   let count = 0;
-  const session = await create({ config: { ...config, modelFetch: async () => {
+  const session = await create({ ...(work && { workRound: { progress: () => ({ taskId: "work" }) },
+    sessionStorage: { directory: join(root, "work"), binding: { task: "work" } } }), config: { ...config, modelFetch: async () => {
     count++;
     return new Response('{"error":{"message":"context length exceeded"}}', { status: 400 });
   } } });
-  await session.prompt("一个短任务");
+  await session.prompt(work ? '{"task":"一个短任务"}' : "一个短任务");
   const last = session.messages.at(-1);
   assert.equal(last?.stopReason, "error");
   assert.equal(classifyModelFailure(last?.errorMessage).reason, "api_context");
   assert.equal(count, 1);
   assert.equal(requests.length, 0);
+});
+
+test("连续压缩保留早期来源，后一次失败不覆盖上次经验，改写原文后禁止使用失配记录", async t => {
+  const { root, requests, create } = await fixture(t, (_body, turn) => {
+    if (turn === 1) return { content: "首轮唯一对照记录" };
+    if (turn === 3) return { content: JSON.stringify({ lesson: "直接输入正常", next: "排查拖动" }) };
+    if (turn === 6) return { content: "非结构结果" };
+    return { content: "后续结果" };
+  });
+  const storage = { directory: join(root, "two-checkpoints"), binding: { role: "developer", task: "calc" } };
+  const options: Partial<ExecutionOptions> = { workRound: { progress: () => ({ status: "failed" }) },
+    transformContext: rows => rows.slice(rows.findLastIndex(row => row.role === "user" && JSON.stringify(row.content).includes("contextSections"))) };
+  const session = await create({ sessionStorage: storage, ...options });
+  session.configureCompaction({ reserveTokens: 8192, keepRecentTokens: 1 });
+  for (const task of ["首次", "追加"]) {
+    await session.prompt(JSON.stringify({ contextSections: [], task }));
+    await session.prompt("下一步");
+    await session.compact();
+  }
+  const file = session.sessionFile!;
+  session.dispose();
+  const raw = await readFile(file, "utf8");
+  const entries = raw.trim().split("\n").map(line => JSON.parse(line));
+  const checkpoints = entries.filter(row => row.type === "compaction");
+  assert.equal(checkpoints.length, 2);
+  assert.equal(checkpoints[1].work.first, checkpoints[0].work.first);
+  assert.equal(checkpoints[1].work.gap, true);
+  const sessionStorage = { ...storage, file: basename(file) };
+  const restored = await create({ ...options, sessionStorage });
+  await restored.prompt('{"contextSections":[],"task":"继续"}');
+  const wire = JSON.stringify(requests.at(-1)?.messages);
+  assert.equal(wire.split("直接输入正常").length, 2);
+  assert.match(wire, /部分早期说明未压缩成功/);
+  restored.dispose();
+  await writeFile(file, (await readFile(file, "utf8")).replace("首轮唯一对照记录", "被替换的对照记录"));
+  const changed = await create({ ...options, sessionStorage });
+  await assert.rejects(changed.prompt('{"contextSections":[]}'), /来源不一致/);
+  assert.equal(requests.length, 7);
+});
+
+for (const mode of ["retry", "timeout", "cancel", "revoke"] as const) test("研发摘要请求前记账和来源隔离 · " + mode, async t => {
+  let fetches = 0, projecting = 0, started = false;
+  const order: string[] = [], outcomes: unknown[] = [];
+  const { root, requests, create, config } = await fixture(t, (_body, turn) => {
+    if (turn === 1) return { content: "对照甲发现循环使用旧值" };
+    if (turn === 2) return { content: "最新回复", usage: { prompt_tokens: 24000, completion_tokens: 4, total_tokens: 24004 } };
+    if (mode === "retry" && turn === 3) return { status: 429 };
+    if (mode === "retry" && turn === 4) return { content: JSON.stringify({ lesson: "对照甲曾通过", next: "重测" }),
+      usage: { prompt_tokens: 121, completion_tokens: 13, total_tokens: 134 } };
+    return { content: "收到" };
+  });
+  let notify!: () => void;
+  const waiting = new Promise<void>(resolve => { notify = resolve; });
+  const session = await create({
+    sessionStorage: { directory: join(root, "work"), binding: { role: "developer", task: "calc" } },
+    config: { ...config, llmIdleTimeoutMs: mode === "timeout" ? 150 : 3000, modelFetch: async (input, init) => {
+      fetches++;
+      order.push("fetch");
+      if (started && fetches === 3 && (mode === "timeout" || mode === "cancel")) {
+        notify();
+        return new Promise<Response>(() => {});
+      }
+      return fetch(input, init);
+    } },
+    workRound: { progress: () => ({ current: "最新读数错误", status: "failed" }), onSummary: result => { outcomes.push(result); } },
+    transformContext: rows => { projecting++; return rows; },
+    onModelCall: event => { started = event?.purpose === "compaction"; order.push(event!.purpose + "/" + event!.retryAttempt); },
+    beforeModelRequest: () => { if (started && mode === "revoke") throw new InputError("连接已撤销"); },
+  });
+  session.configureCompaction({ reserveTokens: 12288, keepRecentTokens: 1 });
+  await session.prompt('{"contextSections":[],"task":"同一任务","privateNote":"不许送入摘要"}');
+  await session.prompt("继续排查");
+  const task = session.prompt("核对最新情况");
+  if (mode === "cancel") {
+    const stopped = task.catch(() => {});
+    await waiting; await session.abort(); await stopped;
+  } else if (mode === "revoke") await assert.rejects(task);
+  else await task;
+  assert.equal(projecting, 3);
+  assert.deepEqual(order.slice(0, 5), ["agent/0", "fetch", "agent/0", "fetch", "compaction/0"]);
+  const raw = await readFile(session.sessionFile!, "utf8");
+  assert.ok(raw.includes("对照甲发现循环使用旧值"));
+  if (mode === "cancel" || mode === "revoke") {
+    assert.equal(fetches, mode === "revoke" ? 2 : 3);
+    assert.equal(requests.length, 2);
+    assert.doesNotMatch(raw, /"type":"compaction"/);
+    if (mode === "revoke") assert.equal(session.modelRequestRejection?.purpose, "compaction");
+    return;
+  }
+  const wire = JSON.stringify(requests.at(-1)?.messages);
+  assert.equal(wire.split("最新读数错误").length, 2);
+  assert.doesNotMatch(wire, /对照甲发现循环使用旧值/);
+  if (mode === "timeout") {
+    assert.match(wire, /部分早期说明未压缩成功/);
+    assert.equal(fetches, 4);
+    assert.equal(objectFields(outcomes[0]).status, "unknown");
+  } else {
+    assert.doesNotMatch(JSON.stringify(requests[2]!.messages), /不许送入摘要/);
+    assert.deepEqual(order.slice(5), ["fetch", "compaction/1", "fetch", "agent/0", "fetch"]);
+    assert.equal(wire.split("对照甲曾通过").length, 2);
+    assert.match(wire, /冲突时以最新实测为准/);
+    assert.deepEqual(outcomes.map(value => { const row = objectFields(value); return [row.status, row.retry, row.input, row.output, row.images]; }),
+      [["failed", 0, undefined, undefined, 0], ["completed", 1, 121, 13, 0]]);
+  }
 });

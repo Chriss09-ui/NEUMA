@@ -8,6 +8,7 @@ import { modelBaseUrl, classifyModelFailure, modelRequestRejection } from "./mod
 import { createModelTransport } from "./model-transport.mjs";
 import { admitModelRequest } from "./model-admission.mjs";
 import { openExecutionHistory } from "./execution-history.mjs";
+import { prepareWorkRequest, readWorkExperience, requestSize } from "./work-round-memory.mjs";
 import { requestDiagnostics } from "./request-diagnostics.mjs";
 import { requestModel, resolveThinkingLevel } from "./model-adapter.mjs";
 import { registeredTools, dispatchTools } from "./tool-dispatch.mjs";
@@ -84,6 +85,8 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
   const emit = (event: SessionEvent) => { for (const listener of listeners) listener(hostSessionEvent(event)); };
   let current: AbortController | undefined, busy: Promise<unknown> | undefined, closed = false;
   let compaction = limits(contextWindow, maxTokens, profile.source.kind !== "fallback");
+  if (options.workRound && !compaction.keepRecentTokens)
+    compaction = limits(contextWindow, Math.min(maxTokens, 4096), false);
   let autoCompact = true, autoRetry = true;
   let rejection: ModelRequestRejection | undefined, fatal: { error: unknown } | undefined;
   function halt(error: unknown) {
@@ -91,7 +94,9 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
     autoRetry = autoCompact = false;
     current?.abort(error);
   }
-  const transport = createModelTransport(config, halt);
+  // This session issues one request at a time. Only optional work summaries may fall back after an idle timeout.
+  let summarizingWork = false;
+  const transport = createModelTransport(config, error => { if (!summarizingWork) halt(error); });
 
   function saveAssistant(message: AssistantSessionMessage) {
     const id = history.appendMessage(message);
@@ -99,16 +104,37 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
     return id;
   }
 
-  async function request(signal: AbortSignal, summary?: string) {
+  async function workRequest(signal: AbortSignal, tools: NeumaTool[], force = false, manual = false) {
+    const view = history.workView();
+    const raw = view.entries.map(item => item.message);
+    const messages = manual ? raw.slice(Math.max(0, raw.findLastIndex(row =>
+      row.role === "user" && assistantText(row)?.includes('"contextSections"')))) : await projectContext(raw, options.transformContext);
+    const projected = manual ? messages.filter(message => ["user", "assistant", "toolResult"].includes(message.role)) : messages;
+    if (manual && projected[0]?.role !== "user") return { messages: [], maxOutputTokens: maxTokens };
+    signal.throwIfAborted();
+    return prepareWorkRequest({ view, messages: projected, policy: options.workRound!, ...compaction, signal,
+      contextWindow, maxTokens, systemPrompt, tools, auto: autoCompact, force, manual,
+      requestSummary: async prompt => {
+        emit({ type: "compaction_start" });
+        summarizingWork = true;
+        try {
+          const { message } = await request(signal, prompt);
+          return message.stopReason === "stop" ? assistantText(message) ?? "" : "";
+        } catch (error) {
+          if (signal.aborted || rejection || fatal) throw error;
+          return "";
+        } finally { summarizingWork = false; emit({ type: "compaction_end" }); }
+      } });
+  }
+
+  async function request(signal: AbortSignal, summary?: string, overflow?: { message: AssistantSessionMessage; messages: Messages }):
+    Promise<{ message: AssistantSessionMessage; messages: Messages; tools: NeumaTool[] }> {
     const purpose: Purpose = summary === undefined ? "agent" : "compaction";
     const agent = purpose === "agent";
     for (let retryAttempt = 0; ; retryAttempt++) {
       signal.throwIfAborted();
       if (agent) emit({ type: "turn_start" });
       else if (retryAttempt) emit({ type: "summarization_retry_attempt_start", attempt: retryAttempt });
-      signal.throwIfAborted();
-      const messages = summary === undefined ? await projectContext(history.messages(), options.transformContext)
-        : [{ role: "user", content: summary, timestamp: Date.now() }];
       signal.throwIfAborted();
       let tools: NeumaTool[] = [];
       const reject = (error: unknown): never => {
@@ -121,10 +147,49 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
       let message: AssistantSessionMessage;
       let receipt: ReturnType<typeof requestDiagnostics> | undefined;
       let failure: string | undefined;
+      if (agent && options.workRound) {
+        try { tools = toolsFor(purpose, retryAttempt); } catch (error) { reject(error); }
+      }
+      const packet = agent && options.workRound ? await workRequest(signal, tools, !!overflow)
+        : { messages: summary !== undefined ? [{ role: "user", content: summary, timestamp: Date.now() }]
+          : await projectContext(history.messages(), options.transformContext),
+          maxOutputTokens: options.workRound ? Math.min(maxTokens, 4096) : maxTokens };
+      let messages: Messages = packet.messages, maxOutputTokens = packet.maxOutputTokens, images = 0;
+      signal.throwIfAborted();
+      if (agent && !options.workRound) {
+        try { tools = toolsFor(purpose, retryAttempt); } catch (error) { reject(error); }
+      }
+      const last = messages.at(-1);
+      const attach = agent && !overflow && profile.input.includes("image") && last?.role === "toolResult" && !last.isError
+        && tools.find(tool => tool.name === last.toolName)?.requestImages;
+      if (attach && last?.toolCallId && Array.isArray(last.content)) {
+        const limits = profile.inputLimits?.images;
+        const used = messages.reduce((total, row) => total + (Array.isArray(row.content)
+          ? row.content.filter(part => part.type === "image").length : 0), 0);
+        const estimate = "estimatedTokens" in packet && typeof packet.estimatedTokens === "number" ? packet.estimatedTokens
+          : requestSize(systemPrompt, tools, messages);
+        const available = contextWindow - estimate - 1024;
+        const count = Math.min(2, limits?.maxPerMessage ?? 2, (limits?.maxPerRequest ?? Infinity) - used,
+          Math.floor((available - Math.min(maxOutputTokens, 4096)) / 2048));
+        if (count > 0) {
+          const bytes = await attach(last.toolCallId, count, signal);
+          signal.throwIfAborted();
+          if (bytes.length > count) throw new InputError("工具请求图片超出本轮可用额度");
+          if (bytes.length) {
+            images = bytes.length;
+            maxOutputTokens = Math.min(maxOutputTokens, available - images * 2048);
+            messages = [...messages.slice(0, -1), { ...last, content: [...last.content, ...bytes.map(buffer =>
+              ({ type: "image" as const, mimeType: "image/png", data: buffer.toString("base64") }))] }];
+          }
+        }
+      }
+      if (overflow && isDeepStrictEqual(messages, overflow.messages)) return { message: overflow.message, tools, messages };
+      const started = performance.now();
+      let admitted = false;
       try {
         try {
-          if (agent) tools = toolsFor(purpose, retryAttempt);
-          await admitModelRequest({ signal, persist: () => options.onModelCall?.({ signal, purpose, retryAttempt }) });
+          await admitModelRequest({ signal, persist: () => options.onModelCall?.({ signal, purpose, retryAttempt, ...(images && { images }) }) });
+          admitted = true;
         } catch (error) { reject(error); }
         if (agent) {
           emit({ type: "message_start", message: { role: "assistant", content: [] } });
@@ -133,7 +198,7 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
         signal.throwIfAborted();
         message = await requestModel({
           config, profile, systemPrompt: agent ? systemPrompt : summaryPrompt, tools, messages, signal,
-          sessionId: history.sessionId, maxOutputTokens: maxTokens, reasoningMode: agent ? reasoningMode : "off",
+          sessionId: history.sessionId, maxOutputTokens, reasoningMode: agent ? reasoningMode : "off",
           fetch: async (input, init) => {
             try { await admitModelRequest({ signal, check: () => options.beforeModelRequest?.({ signal }) }); }
             catch (error) {
@@ -162,6 +227,17 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
           errorMessage: cancelled ? "任务已取消" : rejection ? "NEUMA_MODEL_CALL_BLOCKED" : problem.message };
       }
       if (!failure) await receipt?.finish(message);
+      if (!agent && admitted && options.workRound?.onSummary) {
+        const usage = message.usage;
+        try {
+          await options.workRound.onSummary({ retry: retryAttempt, elapsedMs: Math.ceil(performance.now() - started), images: 0,
+            status: rejection ? "denied" : signal.aborted ? "cancelled"
+              : failure === "api_idle_timeout" || failure === "api_stream_interrupted" || failure === "api_connection" ? "unknown"
+                : failure ? "failed" : message.stopReason === "stop" && readWorkExperience(assistantText(message) ?? "") ? "completed" : "invalid",
+            ...(isInteger(usage?.input) && usage.input >= 0 && { input: usage.input }),
+            ...(isInteger(usage?.output) && usage.output >= 0 && { output: usage.output }) });
+        } catch (error) { halt(error); throw error; }
+      }
       const messageId = agent ? saveAssistant(message) : undefined;
       const retryEnd = (success: boolean) => {
         if (retryAttempt > 0) emit({ type: agent ? "auto_retry_end" : "summarization_retry_finished",
@@ -169,15 +245,16 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
       };
       if (!failure) {
         retryEnd(true);
-        return { message, tools };
+        return { message, tools, messages };
       }
       if (agent) emit({ type: "turn_end", message });
-      if (signal.aborted || !autoRetry || !retryable.has(failure) || retryAttempt >= retry.maxRetries) {
+      const unknownSummary = !agent && options.workRound && (failure === "api_connection" || failure === "api_stream_interrupted");
+      if (signal.aborted || !autoRetry || unknownSummary || !retryable.has(failure) || retryAttempt >= retry.maxRetries) {
         retryEnd(false);
         if (fatal) throw fatal.error;
         signal.throwIfAborted();
         if (!agent) throw new Error(message.errorMessage);
-        return { message, tools };
+        return { message, tools, messages };
       }
       if (messageId) history.hideMessage(messageId);
       const delayMs = Math.min(retry.maxDelayMs, retry.baseDelayMs * 2 ** retryAttempt);
@@ -188,6 +265,10 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
   }
 
   async function compact(signal: AbortSignal, customInstructions?: string, omitLastFailure = false) {
+    if (options.workRound) {
+      await workRequest(signal, options.customTools ?? [], true, true);
+      return;
+    }
     emit({ type: "compaction_start" });
     try {
       return await history.compact({ keepRecentTokens: compaction.keepRecentTokens, signal, customInstructions, omitLastFailure,
@@ -209,23 +290,30 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
     emit({ type: "agent_start" });
     try {
       history.setSystem(systemPrompt, options.customTools ?? []);
-      if (autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
+      if (!options.workRound && autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
       const user = { role: "user" as const, content: [{ type: "text" as const, text }, ...images], timestamp: Date.now() };
       history.appendMessage(user);
       emit({ type: "message_end", message: user });
       let recoveredOverflow = false;
+      let overflow: { message: AssistantSessionMessage; messages: Messages } | undefined;
       while (!signal.aborted) {
-        const { message, tools } = await request(signal);
+        const { message, tools, messages } = await request(signal, undefined, overflow);
+        overflow = undefined;
         if (message.stopReason === "error") {
           if (!autoCompact || recoveredOverflow || classifyModelFailure(message.errorMessage).reason !== "api_context") break;
-          if (!await compact(signal, undefined, true)) break;
+          if (options.workRound) {
+            if (messages.filter(row => row.role === "assistant").length < 2
+              && !(options.workRound.pageOpening && (assistantText(messages[0])?.length ?? 0) > 4096)) break;
+            overflow = { message, messages };
+          }
+          else if (!await compact(signal, undefined, true)) break;
           recoveredOverflow = true;
           continue;
         }
         const more = await dispatchTools(message, tools, options, signal, emit, history.appendMessage);
         emit({ type: "turn_end", message });
         if (signal.aborted || options.stopAfterTurn?.() || message.stopReason === "length" || !more) break;
-        if (autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
+        if (!options.workRound && autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
       }
     } catch (error) {
       if (fatal) throw fatal.error;
