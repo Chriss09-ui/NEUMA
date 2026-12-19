@@ -1,20 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import type { AssistantCheck, BrowserCheck } from "../../src/contracts/application.mjs";
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
-import { candidateChecks, inspectFrameChecks } from "../../src/verification/browser-page-checks.mjs";
-import { runBrowserPage } from "../../src/verification/browser-page.mjs";
+import { candidateChecks, inspectCandidatePage, inspectFrameChecks } from "../../src/verification/browser-page-checks.mjs";
+import { withCandidateBrowserHost } from "../../src/verification/activation-browser-host.mjs";
+import { verifyActivationBrowser } from "../../src/verification/activation-browser-verification.mjs";
+import { isolateBrowserPage, withBrowserSlot } from "../../src/verification/browser-queue.mjs";
+import { bindPreviewTargets, observePreview, publicObservation } from "../../src/verification/page-preview.mjs";
+import { capturePageFrame, renderedText } from "../../src/verification/browser-visibility.mjs";
+import { runBrowserPage, type BrowserRunReport } from "../../src/verification/browser-page.mjs";
 import { reviewActivationScreenshots } from "../../src/verification/activation-visual-review.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { validateDeliverySnapshot } from "../../src/development/development-release.mjs";
 import { DASHBOARD_APPLICATION_HTML as dashboard, DASHBOARD_AGENT_ID as id, dashboardApplicationDraft, startDashboardApplicationFixture,
   dashboardApplicationDesign, dashboardApplicationPlan, DASHBOARD_APPLICATION_FILES, DASHBOARD_APPLICATION_SOURCE, DASHBOARD_METRICS } from "../helpers/dashboard-application-fixture.mjs";
 import { testBrowser } from "../helpers/browser.mjs";
+import { calculusPage, calculusSteps } from "../helpers/calculus-page.mjs";
+import { validBrowserChecks } from "../../src/applications/browser-check-contract.mjs";
 import { npmRegistry, tar } from "../helpers/npm-registry.mjs";
 import { PageDependencies } from "../../src/services/page-dependencies.mjs";
 import { DependencyCache } from "../../src/services/dependency-cache.mjs";
@@ -24,11 +32,142 @@ import { passingReview, validDesign } from "../helpers/architecture.mjs";
 import { requirementItems } from "../../src/architecture/architecture-contract.mjs";
 import { ACCEPTANCE_ADAPTERS } from "../../src/verification/acceptance-contract.mjs";
 import type { AcceptanceAdapterId } from "../../src/contracts/verification.mjs";
-import { fixtureText, fixtureJsonObject, fixtureString, type FixtureChatRequest } from "../helpers/http-model.mjs";
+import { fixtureText, fixtureJsonObject, fixtureString, fixtureRequirements, type FixtureChatRequest } from "../helpers/http-model.mjs";
 
 const click = (selector: string): BrowserCheck => ({ kind: "click", selector });
 const range = (value: number): BrowserCheck => ({ kind: "range", selector: "#scale", value });
 const changed: BrowserCheck = { kind: "assert-changed", selector: "#plot" };
+test("截图张数或体积超限不发模型请求", async t => {
+  const root = await mkdtemp(join(tmpdir(), "neuma-image-budget-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "too-large.png");
+  await writeFile(file, Buffer.alloc(2 * 1024 * 1024 + 1));
+  const target = { model: "fixture", chatUrl: "http://127.0.0.1/v1/chat/completions" };
+  const config = { ...target, llmConfigured: true, modelProfile: { schemaVersion: 1, target, api: "openai-completions",
+    input: ["text", "image"], contextWindow: 16_384, maxOutputTokens: 2048, reasoning: false } };
+  let opened = 0;
+  for (const paths of [[file], [file, file, file]]) {
+    const result = await reviewActivationScreenshots({ resolveModel: async () => ({ config }),
+      sessionFactory() { opened++; throw new Error("超限图片不可请求模型"); } },
+      dashboardApplicationDraft(), { entrypoint: "ui/index.html", resources: [] }, paths, root, new AbortController().signal);
+    assert.deepEqual(result, { status: "unavailable", reason: "screenshots_unavailable", screenshots: paths });
+  }
+  assert.equal(opened, 0);
+});
+test("微积分真实手势分开核对斜率、切线方向和复位", { timeout: 60000 }, async t => {
+  const steps = calculusSteps();
+  const browser = await testBrowser(t); if (!browser) return;
+  for (const defect of ["value", "line", "reset", "none"] as const) {
+    const rows = candidateChecks(steps);
+    const report: BrowserRunReport = await runBrowserPage("about:blank", { browser }, async page => {
+      await page.setContent(calculusPage(defect));
+      await inspectFrameChecks(page.mainFrame(), steps, rows);
+    });
+    assert.equal(rows.find(row => row.kind === "assert-changed")!.status, "passed", report.runError);
+    const failure = rows.find(row => row.status === "failed");
+    assert.equal(report.ok, defect === "none", report.runError);
+    assert.equal(failure?.kind, defect === "none" ? undefined : defect === "line" ? "assert-line" : "assert-number", report.runError);
+    if (defect === "value") assert.match(failure!.detail!, /-2.*4/);
+    if (defect === "reset") assert.match(failure!.detail!, /4.*-2/);
+  }
+});
+
+test("三维旋转投影和图表筛选在错误版拦截，正确对照通过", { timeout: 40_000 }, async t => {
+  const browser = await testBrowser(t); if (!browser) return;
+  const rotation: BrowserCheck[] = [
+    { kind: "drag", selector: "#scene", from: { x: .25, y: .5 }, to: { x: .75, y: .5 } },
+    { kind: "assert-changed", selector: "#scene" },
+    { kind: "assert-number", selector: "#angle", value: 60, tolerance: .01 },
+    // 60° around Y projects (1, .7, 0) to (241.1, 92.5) with a focal distance of 4.
+    { kind: "assert-line", selector: "#edge", from: { x: .5, y: .5 }, to: { x: 241.1 / 400, y: 92.5 / 300 }, tolerance: 1 },
+  ];
+  const filtering: BrowserCheck[] = [click("#annual"), { kind: "assert-number", selector: "#sum", value: 37, tolerance: 0 },
+    click("#monthly"), { kind: "assert-changed", selector: "#bar" }, { kind: "assert-number", selector: "#sum", value: 12, tolerance: 0 }];
+  for (const faulty of [true, false]) {
+    const scene = `<main>旋转角度 <output id="angle">0</output>
+      <svg id="scene" width="400" height="300" style="display:block;touch-action:none">
+        <rect width="400" height="300" fill="#eee"/><line id="edge" stroke="blue" stroke-width="4" x1="200" y1="150" x2="300" y2="80"/>
+      </svg></main><script>
+      let start;
+      scene.onpointerdown=e=>{start=e.clientX;scene.setPointerCapture(e.pointerId)};
+      scene.onpointermove=e=>{
+        if(!e.isTrusted||e.buttons!==1)return;
+        const yaw=(e.clientX-start)*.3, a=yaw*Math.PI/180*${faulty ? .5 : 1}, k=400/(4+Math.sin(a));
+        angle.textContent=yaw;
+        edge.setAttribute("x2",200+k*Math.cos(a));
+        edge.setAttribute("y2",150-.7*k);
+      }</script>`;
+    const chart = `<main><button id="annual">全年</button><button id="monthly">本月</button>
+      <svg width="200" height="30" id="bar"><rect id="column" width="12" height="20"/></svg><output id="sum">12</output>
+      </main><script>annual.onclick=()=>{sum.textContent=37;column.setAttribute("width",37)};
+      monthly.onclick=()=>{column.setAttribute("width",12);${faulty ? "" : "sum.textContent=12"}}</script>`;
+    for (const [html, steps, failure] of [[scene, rotation, "assert-line"], [chart, filtering, "assert-number"]] as const) {
+      assert.equal(validBrowserChecks(steps), true);
+      const checks = candidateChecks(steps);
+      const report: BrowserRunReport = await runBrowserPage("about:blank", { browser }, async page => {
+        await page.setContent(html);
+        await inspectFrameChecks(page.mainFrame(), steps, checks);
+      });
+      assert.equal(checks.find(row => row.kind === "assert-changed")?.status, "passed", report.runError);
+      assert.equal(checks.find(row => row.status === "failed")?.kind, faulty ? failure : undefined, report.runError);
+      assert.equal(report.ok, !faulty, report.runError);
+    }
+  }
+});
+
+test("控件重绘后拒绝沿用旧编号，隐藏区不进观察或图片，悬停按键和水平线可实测", async t => {
+  const browser = await testBrowser(t); if (!browser) return;
+  const directory = await mkdtemp(join(tmpdir(), "neuma-masked-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const screenshotPath = join(directory, "failure.png");
+  const steps: BrowserCheck[] = [
+    { kind: "hover", selector: "#move" }, { kind: "assert-text", selector: "#message", value: "就绪" },
+    { kind: "press", selector: "#move", key: "Enter" }, { kind: "assert-number", selector: "#current", value: 12, tolerance: 0 },
+    { kind: "assert-line", selector: "#level", from: { x: .25, y: .5 }, to: { x: .75, y: .5 }, tolerance: 1 },
+  ];
+  assert.equal(validBrowserChecks(steps), true);
+  const report = await runBrowserPage("about:blank", { browser, isolated: true, screenshotPath }, async page => {
+    await page.setContent('<iframe width="600" height="280"></iframe>');
+    const frame = page.frames()[1]!;
+    await frame.setContent(`<main id="public"><span data-private style="display:block;width:200px;height:25px">内部样本文字</span>
+      <label><span data-private>内部样本标签</span>编号<input id="number" value="内部样本输入"></label>
+      <span id="message">等待</span><button id="move" onmouseenter="message.textContent='就绪'"
+        onclick="document.getElementById('value').textContent='12'">加一</button>
+      <div id="current"><span id="value">11</span><span style="opacity:0">内部样本隐藏</span></div>
+      <svg width="200" height="50"><line id="level" x1="10" y1="25" x2="190" y2="25" stroke="black"/></svg></main>`);
+    const initial = await observePreview(frame, "sample");
+    assert.doesNotMatch(JSON.stringify(publicObservation(initial)), /内部样本|selector/);
+    assert.equal(await renderedText(frame.locator("#current")), "11");
+    const before = await capturePageFrame(frame, 5000);
+    await frame.locator("[data-private]").first().evaluate(el => { el.textContent = "换一段"; });
+    assert.equal(before.equals(await capturePageFrame(frame, 5000)), true);
+    const targets = await bindPreviewTargets(frame, steps);
+    try {
+      assert.equal(await targets.current(0), true);
+      await inspectFrameChecks(frame, steps, candidateChecks(steps));
+      assert.notEqual((await observePreview(frame, "sample")).state, initial.state);
+      await frame.locator("#move").evaluate(el => el.replaceWith(el.cloneNode(true)));
+      assert.equal(await targets.current(2), false);
+    } finally { await targets.dispose(); }
+    return frame.locator("[data-private]").first().boundingBox();
+  });
+  assert.equal(report.ok, true, report.runError);
+  const box = report.result!;
+  const pixel = await sharp(screenshotPath).extract({ left: Math.ceil(box.x) + 2, top: Math.ceil(box.y) + 2, width: 1, height: 1 })
+    .removeAlpha().raw().toBuffer();
+  assert.equal(pixel.toString("hex"), "adb6c5");
+});
+
+test("微积分检查拒绝无界位置、越界选择器和非有限容差", () => {
+  for (const item of [
+    { kind: "wheel", selector: "#graph", at: { x: 2, y: .3 }, deltaY: -1 },
+    { kind: "drag", selector: "#graph", from: { x: 1, y: -1 }, to: { x: 0, y: .4 } },
+    { kind: "press", selector: "#graph", key: "Meta+L" },
+    { kind: "hover", selector: "body >> internal:control=enter-frame >> input" },
+    { kind: "assert-number", selector: "#value", value: 1, tolerance: Infinity },
+    { kind: "assert-number", selector: "#value", value: 1, tolerance: -1 },
+  ]) assert.equal(validBrowserChecks([item]), false);
+});
 test("截图复核一次请求内区分图片能力、传输错误和证据不足", async () => {
   const png = fileURLToPath(new URL("../../public/assets/brand/neuma-mark.png", import.meta.url));
   const target = { model: "fixture", chatUrl: "http://127.0.0.1/v1/chat/completions" };
@@ -386,7 +525,8 @@ test("看板通过机械检查后，截图中的空白遮层退回开发；新�
   assert.equal(calls, 1); assert.ok(aborted && disposed);
 });
 
-test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏览器资源错误分别拦住新版", { timeout: 120_000 }, async t => {
+// Eight page versions now each run a preview before the independent candidate check.
+test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏览器资源错误分别拦住新版", { timeout: 180_000 }, async t => {
   if (!await testBrowser(t)) return;
   const controls = `<input id="note" oninput="document.querySelector('#echo').textContent=this.value"><span id="echo"></span>
     <svg id="plot" viewBox="0 0 100 40" width="100" height="40"><circle id="dot" cx="20" cy="20" r="8"/></svg>
@@ -525,4 +665,22 @@ test("候选看板在跨源沙箱通过交互后激活，SVG 静默错误和浏�
   const withoutAssistant = JSON.parse(await readFile(String(objectFields(single.runtimeCheck).reportPath), "utf8"));
   assert.equal(withoutAssistant.screenshots.length, 1);
   assert.equal(withoutAssistant.checks.some((row: { kind: string }) => row.kind === "助手回复"), false);
+});
+
+test("拖动仅选中坐标文字时，静止的图不能通过绘制变化检查", async t => {
+  const browser = await testBrowser(t); if (!browser) return;
+  const steps: BrowserCheck[] = [{ kind: "drag", selector: "#plot", from: { x: .2, y: .5 }, to: { x: .8, y: .5 } }, changed];
+  const checks = candidateChecks(steps);
+  let selection = "";
+  const report = await runBrowserPage("about:blank", { browser }, async page => {
+    await page.setContent(`<main>静态坐标<svg id="plot" width="200" height="60">
+      <text id="axis" x="20" y="35">0123456789</text></svg></main>
+      <script>plot.onpointerup = () => getSelection().selectAllChildren(axis)</script>`);
+    try { await inspectFrameChecks(page.mainFrame(), steps, checks); }
+    finally { selection = await page.evaluate(() => String(window.getSelection())); }
+  });
+  assert.equal(selection, "0123456789", report.runError);
+  assert.equal(checks.find(row => row.kind === "drag")?.status, "passed");
+  assert.equal(checks.find(row => row.kind === "assert-changed")?.status, "failed");
+  assert.match(report.runError ?? "", /绘制未变/);
 });

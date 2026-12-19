@@ -1,5 +1,19 @@
 /// <reference lib="dom" />
-import type { ElementHandle, Locator } from "playwright-core";
+import type { ElementHandle, Frame, Locator } from "playwright-core";
+
+export const privateRegions = "[data-private],[contenteditable],input[type=password],input[type=file],input[type=hidden],"
+  + "[autocomplete]:not([autocomplete=off]),[id*=password i],[id*=secret i],[id*=token i],[id*=credential i],[id*=api_key i],[id*=apikey i]";
+
+export function candidateMask(frames: Frame[]) {
+  return { maskColor: "#adb6c5",
+    mask: frames.flatMap(frame => [frame.locator(privateRegions + ",input:not([type=range]),textarea,iframe"),
+      frame.getByText(/[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:password|secret|token|authorization|api[_-]?key)\s*[:=]|Bearer\s+\S+|\/(?:Users|private|home|tmp)\//i)]) };
+}
+
+export function capturePageFrame(frame: Frame, timeout: number) {
+  return frame.page().locator("iframe").screenshot({ type: "png", timeout, animations: "disabled", ...candidateMask([frame]),
+    style: "body[data-context-revision] > #candidate-assistant { visibility: hidden !important }" });
+}
 
 // 此函数在目标 frame 的浏览器环境执行，所有依赖均来自该 document。
 function rendered(element: Node): boolean {
@@ -14,7 +28,7 @@ function rendered(element: Node): boolean {
     return true;
   }
   const box = element.getBoundingClientRect();
-  if (!styled(element) || box.width <= 0 || box.height <= 0) return false;
+  if (!styled(element) || (!(element instanceof SVGGraphicsElement) && (box.width <= 0 || box.height <= 0))) return false;
   if (!(element instanceof SVGElement)) return true;
   const shapes = "path,rect,circle,ellipse,line,polygon,polyline,text,tspan,image,use,foreignObject";
   const graphics = element.matches(shapes) ? [element] : Array.from(element.querySelectorAll(shapes));
@@ -61,4 +75,19 @@ export async function isRenderedVisible(locator: Locator): Promise<boolean> {
 export async function assertRenderedVisibility(locator: Locator, expected = true): Promise<void> {
   if (await isRenderedVisible(locator) !== expected)
     throw new Error(`${locator} 预期${expected ? "可见" : "隐藏"}，实际${expected ? "不可见" : "仍可见"}`);
+}
+
+export async function renderedText(target: Locator) {
+  return target.evaluate(node => {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    let result = "";
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const parent = text.parentElement;
+      if (!parent || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      if (Array.from(range.getClientRects()).some(rect => rect.width > 0 && rect.height > 0)) result += text.textContent;
+    }
+    return result;
+  });
 }

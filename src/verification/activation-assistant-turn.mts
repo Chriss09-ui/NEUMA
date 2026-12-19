@@ -3,6 +3,7 @@ import type { ExecutionOptions, ExecutionSession, SessionMessage } from "../runt
 import { InputError } from "../requirements/core.mjs";
 import { safeDiagnosticText } from "../projects/project-diagnostics.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
+import type { CheckedAssistantTurn } from "../contracts/application.mjs";
 
 export const ASSISTANT_TIMEOUT_MS = 45_000;
 const MODEL_REQUEST_LIMIT = 4;
@@ -18,6 +19,41 @@ export interface CandidateRequestTrace {
 }
 export class CandidateAssistantMismatch extends InputError {}
 export type CandidateSessionFactory = (options: Pick<ExecutionOptions, "cwd" | "dataDir" | "customTools" | "onModelCall">) => Promise<ExecutionSession>;
+
+/** One isolated conversation. Bind callbacks anew so no tool can reuse a previous view or request allowance. */
+export class CandidateConversation {
+  private options?: Parameters<CandidateSessionFactory>[0];
+  private session?: ExecutionSession;
+  private closed = false;
+  previous?: { revision: number; instanceId: string; deliveryVersion: string };
+  async open(factory: CandidateSessionFactory, options: Parameters<CandidateSessionFactory>[0]) {
+    if (this.closed) throw new InputError("候选对话已经结束");
+    this.options = options;
+    if (!this.session) {
+      const session = await factory({ ...options,
+        onModelCall: event => this.options!.onModelCall!(event),
+        customTools: (options.customTools ?? []).map((tool, index) => ({ ...tool,
+          execute: (...args) => this.options!.customTools![index]!.execute(...args) })) });
+      if (this.closed) { await session.dispose(); throw new InputError("候选对话已经结束"); }
+      this.session = session;
+    }
+    return this.session;
+  }
+  async close() { this.closed = true; await this.session?.dispose(); }
+}
+
+function replyMatches(reply: string, expected: string) {
+  const value = expected.trim();
+  if (!value) return false;
+  for (let i = reply.indexOf(value); i >= 0; i = reply.indexOf(value, i + 1)) {
+    const numericStart = /^[+\-−\d]/.test(value) && /[\d.+\-−]/.test(reply[i - 1] ?? "");
+    const numericEnd = /\d$/.test(value) && /^(?:\d|\.\d)/.test(reply.slice(i + value.length));
+    if (!numericStart && !numericEnd) return true;
+  }
+  return false;
+}
+
+interface TurnOptions { conversation: CandidateConversation; expected: CheckedAssistantTurn; stateVersion: number }
 
 function recordTool(row: CandidateRequestTrace, tool: string) {
   const name = tool === actionTool ? actionTool : "unregistered";
@@ -45,14 +81,14 @@ function receiptStatus(text?: string) {
 
 export async function runCandidateAssistant(application: ApplicationService, id: string, prompt: string, envelope: unknown,
   directory: string, openSession: CandidateSessionFactory, parent: AbortSignal, candidateActionFailed: () => boolean,
-  requestTrace: CandidateRequestTrace[] = []) {
+  requestTrace: CandidateRequestTrace[] = [], options?: TurnOptions) {
   const deadline = AbortSignal.timeout(ASSISTANT_TIMEOUT_MS);
   const signal = AbortSignal.any([parent, deadline]);
   let stop!: () => void;
   const stopped = new Promise<never>((_, reject) => { stop = () => reject(signal.reason); });
   signal.addEventListener("abort", stop, { once: true });
   try {
-    return await Promise.race([executeTurn(application, id, prompt, envelope, directory, openSession, signal, candidateActionFailed, requestTrace, stopped), stopped]);
+    return await Promise.race([executeTurn(application, id, prompt, envelope, directory, openSession, signal, candidateActionFailed, requestTrace, stopped, options), stopped]);
   } catch (error) {
     const row = requestTrace.at(-1);
     const status = deadline.aborted ? "timeout" : signal.aborted ? "aborted" : "error";
@@ -67,16 +103,21 @@ export async function runCandidateAssistant(application: ApplicationService, id:
 
 async function executeTurn(application: ApplicationService, id: string, prompt: string, envelope: unknown,
   directory: string, openSession: CandidateSessionFactory, signal: AbortSignal, candidateActionFailed: () => boolean,
-  requestTrace: CandidateRequestTrace[], stopped: Promise<never>) {
+  requestTrace: CandidateRequestTrace[], stopped: Promise<never>, options?: TurnOptions) {
   signal.throwIfAborted();
   const { context, prompt: pageContext } = await application.conversationContext(id, envelope);
   if (!context || ![context.snapshot.title, context.snapshot.summary, context.snapshot.viewId].some(text => text.trim()))
     throw new CandidateAssistantMismatch("候选页面尚未发布当前视图快照，请由页面调用 assistant.setContext。");
+  const previous = options?.conversation.previous;
+  if (options && (options.expected.prompt !== prompt || options.expected.expectViewId !== context.snapshot.viewId
+    || previous && (previous.instanceId !== context.instanceId || previous.deliveryVersion !== context.deliveryVersion || previous.revision >= context.revision)))
+    throw new CandidateAssistantMismatch("追问必须绑定同一页面实例的新视图修订和本轮约定视图。");
+  const prior = new Set((await application.store.list(id)).map(task => task.id));
   const workspace = await application.agents.storage.directory(id, "workspace", { create: true });
   const tools = await application.tools({ id }, { workspaceRoot: workspace, allowNetwork: () => false, getApplicationContext: () => context });
   let actions = 0;
   signal.throwIfAborted();
-  const session = await openSession({ cwd: workspace, dataDir: directory,
+  const sessionOptions: Parameters<CandidateSessionFactory>[0] = { cwd: workspace, dataDir: directory,
     onModelCall: ({ retryAttempt = 0 } = {}) => {
       signal.throwIfAborted();
       const previous = requestTrace.at(-1);
@@ -106,7 +147,9 @@ async function executeTurn(application: ApplicationService, id: string, prompt: 
           throw error;
         }
       } })),
-  });
+  };
+  const session = options ? await options.conversation.open(openSession, sessionOptions) : await openSession(sessionOptions);
+  const offset = previous ? session.messages?.length ?? 0 : 0;
   // The runtime omits failed attempts from the final context after a retry. Capture only bounded, non-content fields as they arrive.
   const unsubscribe = session.subscribe?.(event => {
     const row = requestTrace.at(-1);
@@ -124,7 +167,8 @@ async function executeTurn(application: ApplicationService, id: string, prompt: 
     signal.throwIfAborted();
     if (requestTrace.length > MODEL_REQUEST_LIMIT) throw new InputError(requestLimitMessage);
     if (actions > 1) throw new InputError(actionLimitMessage);
-    const messages = session.messages, last = messages?.findLast(row => row.role === "assistant");
+    const messages = session.messages?.slice(offset), last = messages?.findLast(row => row.role === "assistant");
+    if (options && (!last || !requestTrace.length)) throw new InputError("候选助手没有本轮独立的请求和回复。");
     const current = requestTrace.at(-1);
     if (current && last) recordMessage(current, last);
     if (messages?.some(row => row.isError || row.stopReason === "error" || row.stopReason === "aborted")
@@ -134,7 +178,7 @@ async function executeTurn(application: ApplicationService, id: string, prompt: 
       if (last?.stopReason !== "stop") throw new InputError("候选助手的模型未返回完整回执。");
       throw new CandidateAssistantMismatch("候选助手未返回有内容的回复。");
     }
-    const tasks = (await application.store.list(id)).filter(task => task.source.kind === "conversation");
+    const tasks = (await application.store.list(id)).filter(task => !prior.has(task.id) && task.source.kind === "conversation");
     const action = requestTrace.find(row => row.actionStatus);
     if (action && tasks[0]) action.actionStatus = taskStatus(tasks[0].status);
     if (tasks.some(task => task.status !== "completed")) {
@@ -142,6 +186,19 @@ async function executeTurn(application: ApplicationService, id: string, prompt: 
       throw new InputError("候选助手发起的应用动作没有成功完成。");
     }
     const task = tasks[0], binding = objectFields(task?.source.applicationContext);
+    if (options) {
+      const { expected } = options;
+      if (tasks.length !== Number(!!expected.expectAction) || task?.actionId !== expected.expectAction || task && (
+        binding.instanceId !== context.instanceId || binding.revision !== context.revision || binding.deliveryVersion !== context.deliveryVersion))
+        throw new CandidateAssistantMismatch("本轮助手没有按当前视图完成约定的独立动作。");
+      if (!replyMatches(reply, expected.expectReply)) throw new CandidateAssistantMismatch("本轮回复与冻结的答案依据不符。");
+      if (expected.expectState) {
+        const state = await application.store.getState(id, { kind: "business", scope: "private", stateVersion: options.stateVersion });
+        if (objectFields(state.state)[expected.expectState.key] !== expected.expectState.value)
+          throw new CandidateAssistantMismatch("本轮隔离业务状态与约定值不符。");
+      }
+      options.conversation.previous = { revision: context.revision, instanceId: context.instanceId, deliveryVersion: context.deliveryVersion };
+    }
     return { reply, instanceId: context.instanceId, deliveryVersion: context.deliveryVersion, revision: context.revision,
       viewId: context.snapshot.viewId, modelRequests: requestTrace.length, ...(task && binding.instanceId === context.instanceId
         && binding.revision === context.revision && binding.deliveryVersion === context.deliveryVersion
@@ -149,6 +206,6 @@ async function executeTurn(application: ApplicationService, id: string, prompt: 
   } finally {
     unsubscribe?.();
     if (signal.aborted) void Promise.resolve(session.abort()).catch(() => {});
-    await session.dispose();
+    if (!options) await session.dispose();
   }
 }

@@ -1,4 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import { assistantTurns } from "../applications/browser-check-contract.mjs";
 import type { ApplicationPage, BrowserCheck } from "../contracts/application.mjs";
 import type { RequirementDraft } from "../contracts/requirements.mjs";
 import { safeDiagnosticText } from "../projects/project-diagnostics.mjs";
@@ -56,6 +58,19 @@ function reviewStep(step: BrowserCheck) {
     ...("value" in step && { value: typeof step.value === "number" ? step.value : safeDiagnosticText(step.value).slice(0, 240) }) };
 }
 
+async function readScreenshot(path: string, signal: AbortSignal) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size < 8 || stat.size > 2 * 1024 * 1024) throw new Error("截图超出允许范围");
+    signal.throwIfAborted();
+    const bytes = Buffer.alloc(stat.size);
+    if ((await file.read(bytes)).bytesRead !== stat.size || bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a"
+      || (await file.stat()).size !== stat.size) throw new Error("截图内容不完整");
+    return { type: "image" as const, mimeType: "image/png", data: bytes.toString("base64") };
+  } finally { await file.close(); }
+}
+
 export async function reviewActivationScreenshots(model: VisualReviewModel, draft: RequirementDraft, page: ApplicationPage,
   screenshots: string[], directory: string, signal: AbortSignal): Promise<VisualReview> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
@@ -69,13 +84,15 @@ export async function reviewActivationScreenshots(model: VisualReviewModel, draf
     const connection = await model.resolveModel();
     const profile = resolvedModelProfile(connection.config);
     if (!profile.input.includes("image")) return { status: "not_run", reason: "vision_unsupported" };
-    if (!screenshots.length || screenshots.length > 2) return { status: "unavailable", reason: "screenshots_unavailable" };
+    const bounds = profile.inputLimits?.images;
+    if (!screenshots.length || screenshots.length > Math.min(2, bounds?.maxPerMessage ?? 2, bounds?.maxPerRequest ?? 2))
+      return { status: "unavailable", reason: "screenshots_unavailable" };
     if (!connection.config.llmConfigured) return { status: "unavailable", reason: "model_error" };
-    const images = await Promise.all(screenshots.map(async path => ({
-      type: "image" as const, mimeType: "image/png", data: await readFile(path, { encoding: "base64", signal: deadline }),
-    })));
+    const images = await Promise.all(screenshots.map(path => readScreenshot(path, deadline))).catch(() => undefined);
     deadline.throwIfAborted();
-    session = await model.sessionFactory({ ...connection, cwd: directory, dataDir: directory, customTools: [], systemPrompt: rubric,
+    if (!images) return { status: "unavailable", reason: "screenshots_unavailable" };
+    session = await model.sessionFactory({ ...connection, cwd: directory, dataDir: directory, customTools: [],
+      systemPrompt: rubric + (page.requiredVisual ? "\n必须独立核对 requiredVisual。无法明确确认时返回 inconclusive。" : ""),
       maxOutputTokens: Math.min(1200, profile.maxOutputTokens), onModelCall: () => {
         deadline.throwIfAborted();
         if (++calls > 1) throw new Error("截图复核限一次模型请求");
@@ -86,8 +103,12 @@ export async function reviewActivationScreenshots(model: VisualReviewModel, draf
       const message = JSON.stringify({ goal: safeDiagnosticText(draft.goal.value), task: safeDiagnosticText(draft.task.value),
         deliverable: safeDiagnosticText(draft.deliverable.value), expected: safeDiagnosticText(draft.successCriteria.value),
         pageResult: safeDiagnosticText(draft.interaction?.results), browserChecks: (page.browserChecks ?? []).map(reviewStep),
-        ...(page.assistantCheck && { assistantCheck: { prompt: safeDiagnosticText(page.assistantCheck.prompt),
-          expectAction: page.assistantCheck.expectAction, expectPageChecks: page.assistantCheck.expectPageChecks?.map(reviewStep) } }) });
+        ...(page.requiredVisual && { requiredVisual: safeDiagnosticText(page.requiredVisual) }),
+        ...(page.assistantCheck && { assistantCheck: assistantTurns(page.assistantCheck).map(turn => ({
+          prompt: safeDiagnosticText(turn.prompt), expectAction: turn.expectAction, expectPageChecks: turn.expectPageChecks?.map(reviewStep) })) }) });
+      const imageTokens = images.length * 2048, output = Math.min(1200, profile.maxOutputTokens);
+      if (imageTokens + output + 1024 + Math.ceil(Buffer.byteLength(rubric + message) / 2) > profile.contextWindow)
+        return { status: "unavailable", reason: "screenshots_unavailable" };
       await Promise.race([session.prompt(message, { images }), stopped]);
       deadline.throwIfAborted();
       const last = session.messages?.findLast(row => row.role === "assistant");

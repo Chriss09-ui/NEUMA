@@ -18,6 +18,8 @@ if (assistant) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     form.querySelector("button")!.disabled = true;
+    delete output.dataset.status;
+    output.textContent = "";
     try {
       const response = await fetch(`/${session}/assistant`, { method: "POST",
         headers: { "content-type": "application/json", "x-neuma-verification": session },
@@ -30,7 +32,7 @@ if (assistant) {
     } catch (error) {
       output.textContent = error instanceof Error ? error.message : "候选助手对话失败";
       output.dataset.status = "failed";
-    }
+    } finally { form.querySelector("button")!.disabled = false; }
   });
 }
 const frame = document.createElement("iframe");

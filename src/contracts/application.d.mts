@@ -13,19 +13,28 @@ export interface ValueSchema {
   minLength?: number; maxLength?: number; minimum?: number; maximum?: number; minItems?: number; maxItems?: number;
 }
 export interface ApplicationAction { id: string; title: string; inputSchema: ValueSchema; outputSchema: ValueSchema; connectionIds: string[] }
+export interface BrowserPoint { x: number; y: number }
 export type BrowserAssertion =
   | { kind: "assert-visible" | "assert-hidden" | "assert-changed"; selector: string }
+  | { kind: "assert-number"; selector: string; value: number; tolerance: number }
+  | { kind: "assert-line"; selector: string; from: BrowserPoint; to: BrowserPoint; tolerance: number }
   | { kind: "assert-text"; selector: string; value: string };
 export type BrowserCheck = BrowserAssertion
-  | { kind: "wait-visible" | "click"; selector: string }
+  | { kind: "wait-visible" | "click" | "hover"; selector: string }
+  | { kind: "press"; selector: string; key: string }
+  | { kind: "wheel"; selector: string; at: BrowserPoint; deltaY: number }
+  | { kind: "drag"; selector: string; from: BrowserPoint; to: BrowserPoint }
   | { kind: "fill"; selector: string; value: string }
   | { kind: "range"; selector: string; value: number }
   | { kind: "action"; actionId: string; input: JsonValue };
-export type AssistantCheck = { prompt: string; expectAction?: never; expectPageChecks?: never }
+export type AssistantTurn = { prompt: string; expectAction?: never; expectPageChecks?: never }
   | { prompt: string; expectAction: string; expectPageChecks: BrowserAssertion[] };
+export type CheckedAssistantTurn = AssistantTurn & { expectViewId: string; expectReply: string; expectState?: { key: string; value: JsonPrimitive } };
+export type AssistantCheck = (AssistantTurn & { version?: never; followUps?: never })
+  | (CheckedAssistantTurn & { version: 2; followUps: CheckedAssistantTurn[] });
 /** Only a planning input. The host replaces it with the sealed output manifest before delivery. */
 export interface PageBuild { module: string; lockRef: string; packages: { name: string; version: string }[] }
-export interface ApplicationPage { entrypoint: string; resources: { path: string; sha256: string }[]; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck; build?: PageBuild }
+export interface ApplicationPage { entrypoint: string; resources: { path: string; sha256: string }[]; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck; requiredVisual?: string; build?: PageBuild }
 /** Service payload is checked by its M5 runtime validator. */
 export interface ApplicationManifestBase extends UnknownRecord { entrypoint: string; page: ApplicationPage | null; actions: ApplicationAction[]; stateVersion: number; evidenceIds: string[] }
 export type ApplicationManifest = ApplicationManifestBase & ({ protocolVersion: 2; runtime: "node-action"; service?: never } | { protocolVersion: 3; runtime: "managed-service"; service: ServiceManifest });

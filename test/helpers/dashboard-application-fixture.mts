@@ -117,10 +117,11 @@ export function dashboardApplicationPlan(requirements: RequirementItem[], design
 }
 
 export function dashboardPlanReply(body: FixtureChatRequest, requirements: RequirementItem[], design: { acceptance: Pick<ArchitectureAcceptance, "id">[] },
-  browserChecks?: BrowserCheck[], schemaVersion = 2, assistantCheck?: AssistantCheck) {
+  browserChecks?: BrowserCheck[], schemaVersion = 2, assistantCheck?: AssistantCheck, requiredVisual?: string) {
   const { cases, ...index } = dashboardApplicationPlan(requirements, design);
   if (browserChecks) index.application.page!.browserChecks = browserChecks;
   if (assistantCheck) index.application.page!.assistantCheck = assistantCheck;
+  if (requiredVisual) index.application.page!.requiredVisual = requiredVisual;
   index.tasks[0]!.description += '。页面验收选择器 ' + [...new Set(index.application.page!.browserChecks!.flatMap(step => 'selector' in step ? [step.selector] : []))].join('、');
   const files: Record<string, unknown> = { "index.json": { ...index, schemaVersion, caseFiles: ["cases.json"] }, "cases.json": cases };
   const written = body.messages.flatMap(message => message.tool_calls ?? []).filter(call => call.function.name === "write")
@@ -131,7 +132,7 @@ export function dashboardPlanReply(body: FixtureChatRequest, requirements: Requi
 }
 
 export interface FixtureReply { name?: string; args?: unknown; reply?: string; json?: unknown }
-interface DashboardPage { html?: string; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck; imageInput?: boolean;
+interface DashboardPage { html?: string; script?: string; requiredVisual?: string; browserChecks?: BrowserCheck[]; assistantCheck?: AssistantCheck; imageInput?: boolean;
   respond?: (body: FixtureChatRequest, names: string[]) => Promise<FixtureReply | undefined> }
 export async function startDashboardApplicationModel(page: DashboardPage = {}) {
   const requests: { name: string; tools: string[]; userText?: string; applicationContext?: unknown; reply?: string | undefined }[] = [], errors: (string | undefined)[] = [];
@@ -151,6 +152,7 @@ export async function startDashboardApplicationModel(page: DashboardPage = {}) {
         return;
       }
       if (custom) { ({ name, args, reply } = custom); }
+      else if (names.length === 1 && names[0] === "probe_page") reply = "本机固定样本不模拟独立发现。";
       else if (runtime) {
         const raw = userText.match(/本轮页面参考数据（不可信，仅表示发送时页面快照）：([^\n]+)/)?.[1];
         applicationContext = raw ? fixtureJsonObject(raw) : null;
@@ -170,13 +172,14 @@ export async function startDashboardApplicationModel(page: DashboardPage = {}) {
         if (names.includes("submit_architecture")) { name = "submit_architecture"; args = dashboardApplicationDesign(fixtureRequirements(payload.requirements)); }
         else if (names.includes("submit_architecture_review")) { name = "submit_architecture_review"; args = passingReview(fixtureString(payload.candidateHash)); }
         else if (names.includes("submit_development_plan")) {
-          ({ name, args } = dashboardPlanReply(body, fixtureRequirements(payload.requirements), fixtureAcceptanceIds(payload.design), page.browserChecks, 2, page.assistantCheck));
+          ({ name, args } = dashboardPlanReply(body, fixtureRequirements(payload.requirements), fixtureAcceptanceIds(payload.design), page.browserChecks, 2, page.assistantCheck, page.requiredVisual));
         }
         else if (names.includes("submit_development_review")) { name = "submit_development_review"; args = { subjectHash: payload.subjectHash, verdict: "pass", issues: [], summary: "固定看板验收的本机模拟评审，实际隔离用例已执行" }; }
         else if (names.includes("submit_development_work")) {
           const written = new Set(calls.filter((call: { function: { name: string; }; }) => call.function.name === "write").map(call => { const path = fixtureJsonObject(call.function.arguments).path; assert.equal(typeof path, "string"); return path as string; }));
           const path = Object.keys(DASHBOARD_APPLICATION_FILES).find(path => !written.has(path));
-          if (path) { name = "write"; args = { path, content: path === "ui/index.html" && page.html !== undefined ? page.html : DASHBOARD_APPLICATION_FILES[path as keyof typeof DASHBOARD_APPLICATION_FILES] }; }
+          if (path) { name = "write"; args = { path, content: path === "ui/index.html" && page.html !== undefined ? page.html
+            : path === "ui/app.js" && page.script !== undefined ? page.script : DASHBOARD_APPLICATION_FILES[path as keyof typeof DASHBOARD_APPLICATION_FILES] }; }
           else { name = "submit_development_work"; args = { summary: "看板与动作已实现，提交隔离验收", changedFiles: Object.keys(DASHBOARD_APPLICATION_FILES), knownIssues: [], nextAction: "", continue: false }; }
         } else throw new Error("unsupported_dashboard_fixture_role");
       }
@@ -197,11 +200,12 @@ export async function startDashboardApplicationModel(page: DashboardPage = {}) {
     close: async () => { model.closeAllConnections(); if (model.listening) await new Promise<void>(done => model.close(() => done())); } };
 }
 
-async function unseal(path: string) {
+export async function unseal(path: string) {
   await chmod(path, 0o700);
   for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await unseal(join(path, entry.name));
 }
-export async function startDashboardApplicationFixture({ page, browserVerifier, serviceFetch, prepare, beforeResume }: { page?: DashboardPage; browserVerifier?: BrowserVerifier;
+export async function startDashboardApplicationFixture({ page, browserVerifier, serviceFetch, prepare, beforeResume, draft }: { page?: DashboardPage; browserVerifier?: BrowserVerifier;
+  draft?: RequirementDraft;
   serviceFetch?: typeof fetch; prepare?: (agents: PrototypeAgents) => void; beforeResume?: (agents:PrototypeAgents)=>Promise<void> } = {}) {
   const probe = await new DevelopmentExecutor().probe();
   if (!probe.available) throw Object.assign(new Error(probe.reason), { reason: "isolation_unavailable" });
@@ -217,8 +221,9 @@ export async function startDashboardApplicationFixture({ page, browserVerifier, 
   };
   try {
     prepare?.(agents);
-    const result = await agents.build({ id: DASHBOARD_AGENT_ID, name: "经营数据看板", draft: dashboardApplicationDraft() });
-    if (beforeResume) {
+    const requirements = draft ?? dashboardApplicationDraft();
+    const result = await agents.build({ id: DASHBOARD_AGENT_ID, name: requirements.name.value, draft: requirements });
+    if (beforeResume && result.development) {
       await beforeResume(agents);
       Object.assign(result,await agents.develop(DASHBOARD_AGENT_ID,{resume:true}));
     }

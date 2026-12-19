@@ -10,6 +10,8 @@ export const hasEnvironmentPolicy = (architecture: unknown) => {
   const snapshot = objectFields(objectFields(architecture).platformSnapshot);
   return snapshot.version === 4 && snapshot.environmentVersion === 1;
 };
+export const hasBrowserProbe = (architecture: unknown) => hasEnvironmentPolicy(architecture)
+  && objectFields(objectFields(architecture).platformSnapshot).browserProbeVersion === 1;
 export const libraryRequests: ToolSchema = { type: "array", minItems:1, maxItems:24,
   items:{ type:"object", required:["name"], additionalProperties:false, properties:{
     name: {type:"string", minLength:1, maxLength:180}, version:{type:"string",minLength:1,maxLength:100} } } };

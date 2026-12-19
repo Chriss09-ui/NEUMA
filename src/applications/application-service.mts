@@ -19,6 +19,13 @@ export interface ApplicationDescriptor {
   record: DevelopmentDeliveryRecord;
   snapshot: Pick<DevelopmentSnapshot,"path">; manifest: ApplicationManifest; deliveryVersion: string;
 }
+export interface PagePreviewDescriptor {
+  agent: Pick<AgentDefinition, "id" | "revision">;
+  architecture: ApplicationContextDescriptor["architecture"];
+  preview: { sourceHash: string; frontendOnly: boolean };
+  snapshot: DevelopmentSnapshot; manifest: ApplicationManifest; deliveryVersion: string;
+}
+type RuntimeDescriptor = ApplicationDescriptor | PagePreviewDescriptor;
 export interface ApplicationAgents extends Pick<PrototypeAgents,"ready"|"storage"|"scheduler"|"closing"|"getArchitecture"|"getActiveArchitecture"|"getActiveRuntime"|"approvedDefinition"|"applicationCapabilities"> {
   agents:Pick<PrototypeAgents["agents"],"get">;removing:{has(id:string):boolean};builds:{has(id:string):boolean};
   onLifecycle(listener:(event:{type:string;agentId:string})=>unknown):()=>unknown;
@@ -26,8 +33,9 @@ export interface ApplicationAgents extends Pick<PrototypeAgents,"ready"|"storage
   development:{store:Pick<PrototypeAgents["development"]["store"],"getRun">;workspace:Pick<PrototypeAgents["development"]["workspace"],"validateSnapshot">;executor:{runAction?:(options:ActionRunOptions)=>Promise<ServiceResult>}};
   services:Pick<PrototypeAgents["services"],"run">;
 }
-interface CandidateApplicationAgents extends Pick<ApplicationAgents, "storage" | "ready" | "scheduler" | "connections" | "services" | "applicationCapabilities"> {
-  candidate: ApplicationDescriptor;
+interface CandidateApplicationAgents extends Pick<ApplicationAgents, "storage" | "ready" | "scheduler" | "connections" | "services"> {
+  candidate: RuntimeDescriptor;
+  applicationCapabilities(options: Pick<Parameters<ApplicationAgents["applicationCapabilities"]>[0], "signal" | "check">): ReturnType<ApplicationAgents["applicationCapabilities"]>;
   development: Pick<ApplicationAgents["development"], "executor">;
   closing?: null;
   builds?: never;
@@ -40,7 +48,7 @@ interface TaskSubmissionResult { taskId: string; task: TaskView }
 interface Submission { epoch: number; task: TaskView | null; done: Promise<TaskSubmissionResult> | null }
 interface StateWrite { agentId: string; epoch: number; done: Promise<unknown> | null }
 interface RunningTask {
-  controller: AbortController; task: TaskView; descriptor: ApplicationDescriptor; action: ApplicationAction;
+  controller: AbortController; task: TaskView; descriptor: RuntimeDescriptor; action: ApplicationAction;
   connectionSnapshot: Awaited<ReturnType<PrototypeAgents["connections"]["snapshot"]>>;
   workspaceRoot: string | undefined; materialTools: MaterialTool[] | undefined; heldLease: boolean; onFileWritten?: OnFileWritten | undefined;
   done?: Promise<void> | undefined; signal?: AbortSignal | undefined; terminalStatus?: string;
@@ -88,6 +96,7 @@ export class ApplicationService {
     await this.agents.ready;
     if ("candidate" in this.agents) {
       if (id !== this.agents.candidate.agent.id) throw new InputError("候选页面与智能体不匹配");
+      if ("preview" in this.agents.candidate) throw new InputError("研发预览没有交付凭证");
       return this.agents.candidate;
     }
     const agent = this.agents.agents.get(id);
@@ -122,7 +131,15 @@ export class ApplicationService {
     return { manifest: descriptor.manifest, deliveryVersion: descriptor.deliveryVersion, pageReady: Boolean(descriptor.manifest.page), actions,
       ...applicationInteraction(descriptor) };
   }
-  async validateContext(id: string, value: unknown, descriptor?: ApplicationDescriptor | null) {
+  private async runtimeDescriptor(id: string, options?: { allowBuilding: boolean }): Promise<RuntimeDescriptor> {
+    if ("candidate" in this.agents && "preview" in this.agents.candidate) {
+      await this.agents.ready;
+      if (this.agents.candidate.agent.id !== id) throw new InputError("预览页面与智能体不匹配");
+      return this.agents.candidate;
+    }
+    return this.descriptor(id, options);
+  }
+  async validateContext(id: string, value: unknown, descriptor?: RuntimeDescriptor | null) {
     const context = normalizeApplicationContext(value);
     if (!context) return null;
     const current = descriptor ?? await this.descriptor(id);
@@ -136,11 +153,11 @@ export class ApplicationService {
     return { context, prompt: applicationConversationContext(descriptor, context) };
   }
   async open(id: string, parentOrigin: string, signal?: AbortSignal) {
-    const descriptor = await this.descriptor(id, { allowBuilding: true });
+    const descriptor = await this.runtimeDescriptor(id, { allowBuilding: true });
     return this.resources.open({ agentId: id, ...descriptor, codeDir: descriptor.snapshot.path, parentOrigin, signal });
   }
   async state(id: string, version?: string) {
-    const { manifest, deliveryVersion } = await this.descriptor(id, { allowBuilding: true });
+    const { manifest, deliveryVersion } = await this.runtimeDescriptor(id, { allowBuilding: true });
     if (version !== undefined && version !== deliveryVersion) throw new InputError("应用交付版本已变化，请重新打开页面");
     return this.store.getState(id, { stateVersion: manifest.stateVersion });
   }
@@ -148,7 +165,7 @@ export class ApplicationService {
     if (this.closing || this.agents.closing) return Promise.reject(new InputError("应用服务正在关闭"));
     const item: StateWrite = { agentId: id, epoch: this.epoch, done: null }; this.stateWrites.add(item);
     item.done = (async () => {
-      const { manifest, deliveryVersion } = await this.descriptor(id);
+      const { manifest, deliveryVersion } = await this.runtimeDescriptor(id);
       this.assertOpen(item.epoch);
       if (this.agents.builds?.has(id)) throw new InputError("智能体正在更新，请稍后保存页面草稿");
       if (body.deliveryVersion !== undefined && body.deliveryVersion !== deliveryVersion) throw new InputError("应用交付版本已变化，请重新打开页面");
@@ -170,7 +187,11 @@ export class ApplicationService {
   }
   async submitTask(id: string, body: Record<string, unknown>, { source = { kind: "application", scope: "private" }, signal, heldLease = false, workspaceRoot, materialTools, allowNetwork = true,
     validatedApplicationContext, onFileWritten }: SubmitOptions = {}, submission: Submission): Promise<TaskSubmissionResult> {
-    const descriptor = await this.descriptor(id);
+    const descriptor = await this.runtimeDescriptor(id);
+    if ("preview" in descriptor) {
+      if (descriptor.preview.frontendOnly) throw new InputError("当前仅预览前端，后台动作留至整合验证");
+      allowNetwork = false;
+    }
     this.assertOpen(submission.epoch);
     if (body.deliveryVersion !== undefined && body.deliveryVersion !== descriptor.deliveryVersion) throw new InputError("应用交付版本已变化，请重新打开页面");
     // A conversation owns its already-validated snapshot even after its viewing
@@ -209,7 +230,7 @@ export class ApplicationService {
   }
   async check(item: RunningTask) {
     item.controller.signal.throwIfAborted();
-    const current = await this.descriptor(item.task.agentId);
+    const current = await this.runtimeDescriptor(item.task.agentId);
     if (current.deliveryVersion !== item.task.deliveryVersion) throw new InputError("任务绑定的应用版本已失效");
     const task = await this.store.get(item.task.agentId, item.task.id);
     if (taskFinished(task)) throw new DOMException("任务已停止", "AbortError");
@@ -225,7 +246,13 @@ export class ApplicationService {
       }
       await this.check(item);
       await this.store.update(task.agentId, task.id, { status: "running", startedAt: new Date().toISOString() });
-      const capability = await this.agents.applicationCapabilities({ ...item, signal, check: () => this.check(item), execution: () => item.execution });
+      const check = () => this.check(item);
+      let capability: Awaited<ReturnType<ApplicationAgents["applicationCapabilities"]>>;
+      if ("candidate" in this.agents) capability = await this.agents.applicationCapabilities({ signal, check });
+      else {
+        if ("preview" in descriptor) throw new InputError("预览不能使用正式应用能力");
+        capability = await this.agents.applicationCapabilities({ ...item, descriptor, signal, check, execution: () => item.execution });
+      }
       item.signal = signal;
       item.onCapability = async (call) => {
           await this.check(item);

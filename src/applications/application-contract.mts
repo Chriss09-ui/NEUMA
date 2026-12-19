@@ -1,7 +1,7 @@
 import type { ApplicationAction, ApplicationManifest, ApplicationSnapshot, ValueKind, ValueSchema } from "../contracts/application.mjs";
 import type { JsonValue, UnknownRecord } from "../contracts/json.mjs";
 import { isPlainRecord as plain, isArray, isInteger } from "../runtime/type-boundary.mjs";
-import { pageAcceptanceIssues, validAssistantCheck, validBrowserChecks } from "./browser-check-contract.mjs";
+import { assistantTurns, pageAcceptanceIssues, validAssistantCheck, validBrowserChecks } from "./browser-check-contract.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { validateServiceManifest } from "../services/service-contract.mjs";
@@ -127,7 +127,11 @@ export function validateApplicationManifest(value: unknown, { snapshot, allowUnv
     const hasChecks = plain(value.page) && Object.hasOwn(value.page, "browserChecks");
     const hasAssistant = plain(value.page) && Object.hasOwn(value.page, "assistantCheck");
     const building = allowUnverified && plain(value.page) && Object.hasOwn(value.page,"build");
-    fields(value.page, ["entrypoint", "resources", ...(hasChecks ? ["browserChecks"] : []), ...(hasAssistant ? ["assistantCheck"] : []), ...(building ? ["build"] : [])], "page");
+    const visual = plain(value.page) && Object.hasOwn(value.page, "requiredVisual");
+    fields(value.page, ["entrypoint", "resources", ...(hasChecks ? ["browserChecks"] : []), ...(hasAssistant ? ["assistantCheck"] : []),
+      ...(visual ? ["requiredVisual"] : []), ...(building ? ["build"] : [])], "page");
+    if (visual && (typeof value.page.requiredVisual !== "string" || !value.page.requiredVisual.trim() || value.page.requiredVisual.length > 400))
+      fail("page.requiredVisual 须写明无法由机械检查证明的核心视觉要求");
     if (hasAssistant && !validAssistantCheck(value.page.assistantCheck)) fail("page.assistantCheck 对话验收结构无效");
     if (hasChecks && !validBrowserChecks(value.page.browserChecks)) fail("page.browserChecks 浏览器检查项无效");
     safePath(value.page.entrypoint);
@@ -162,7 +166,8 @@ export function validateApplicationManifest(value: unknown, { snapshot, allowUnv
     if (!action) fail("page.browserChecks 引用了未声明的应用动作");
     validateActionInput(action, check.input);
   }
-  if (page?.assistantCheck?.expectAction && !actions.some(action => action.id === page.assistantCheck!.expectAction)) fail("page.assistantCheck.expectAction 引用了未声明的应用动作");
+  for (const turn of assistantTurns(page?.assistantCheck)) if (turn.expectAction && !actions.some(action => action.id === turn.expectAction))
+    fail("page.assistantCheck.expectAction 引用了未声明的应用动作");
   const publicOperations = service?.operations.filter((operation) => operation.visibility !== "internal");
   if (service && service.dataVersion !== value.stateVersion) fail("服务数据版本与应用状态版本必须一致");
   if (service && (publicOperations!.length !== value.actions.length || publicOperations!.some((operation) => {
@@ -180,13 +185,26 @@ export function bindApplicationManifest(value: unknown, snapshot: ApplicationSna
   const manifest = validateApplicationManifest(value, { snapshot, allowUnverified: true });
   const issue = pageAcceptanceIssues(manifest.page, manifest.actions, assistantEnabled)[0];
   if (issue) fail(`page.${issue.field} ${issue.remedy}`);
+  bindPageResources(manifest, snapshot);
+  manifest.evidenceIds = [...evidenceIds];
+  return validateApplicationManifest(manifest, { snapshot });
+}
+
+export function bindPreviewManifest(value: unknown, snapshot: ApplicationSnapshot) {
+  const manifest = validateApplicationManifest(value, { allowUnverified: true });
+  if (!manifest.page) fail("此任务没有托管页面");
+  bindPageResources(manifest, snapshot);
+  manifest.evidenceIds = [];
+  return validateApplicationManifest(manifest, { allowUnverified: true });
+}
+
+function bindPageResources(manifest: ApplicationManifest, snapshot: ApplicationSnapshot) {
   const files = new Map(snapshot.files.map((file) => [file.path, file]));
+  if (manifest.page?.resources.some(item => !files.has(item.path))) fail("托管页面所需资源尚未就绪");
   if (manifest.page?.build) {
     if (!files.has(ENVIRONMENT_FILE)) fail("受管页面缺少完整的构建回执");
     delete manifest.page.build;
     manifest.page.entrypoint = PAGE_OUTPUT + "index.html";
     manifest.page.resources = snapshot.files.filter(file => file.path.startsWith(PAGE_OUTPUT)).map(file => ({path:file.path,sha256:file.hash}));
   } else if (manifest.page) manifest.page.resources = manifest.page.resources.map(({ path }) => ({ path, sha256: files.get(path)!.hash }));
-  manifest.evidenceIds = [...evidenceIds];
-  return validateApplicationManifest(manifest, { snapshot });
 }

@@ -2,10 +2,12 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Frame, Locator, Page } from "playwright-core";
-import type { AssistantCheck, BrowserAssertion, BrowserCheck } from "../contracts/application.mjs";
+import type { AssistantCheck, AssistantTurn, BrowserAssertion, BrowserCheck } from "../contracts/application.mjs";
 import { safeDiagnosticText } from "../projects/project-diagnostics.mjs";
 import { ASSISTANT_TIMEOUT_MS, type CandidateRequestTrace, type runCandidateAssistant } from "./activation-assistant-turn.mjs";
-import { assertRenderedVisibility, isRenderedElementVisible, isRenderedVisible } from "./browser-visibility.mjs";
+import { assertRenderedVisibility, capturePageFrame, isRenderedElementVisible, isRenderedVisible, renderedText } from "./browser-visibility.mjs";
+import { gesture, measure } from "./browser-gestures.mjs";
+import { assistantTurns, interaction as isInteraction } from "../applications/browser-check-contract.mjs";
 import type { BrowserHost } from "./activation-browser-host.mjs";
 
 interface FrameBridge {
@@ -18,7 +20,7 @@ interface FrameTaskEvent {
   taskId: string; actionId: string; deliveryVersion: string; contextRevision: number; stale: boolean; status: string; sequence: number;
 }
 declare const window: Window & { neuma: FrameBridge };
-export interface BrowserCheckResult { kind: string; phase?: string; selector?: string; actionId?: string; status: "not_run" | "passed" | "failed";
+export interface BrowserCheckResult { kind: string; phase?: string; turn?: number; sceneId?: string; selector?: string; actionId?: string; status: "not_run" | "passed" | "failed";
   detail?: string; requestTrace?: CandidateRequestTrace[]; observed?: Record<string, string | number>; elapsedMs?: number }
 export const checkError = (error: unknown) => error instanceof Error ? error.message : String(error);
 const timeout = 5000;
@@ -75,7 +77,9 @@ async function visiblePixels(target: Locator) {
     const [node] = matches;
     if (!node || !await isRenderedElementVisible(node)) return;
     let png: Buffer;
-    try { png = await node.screenshot({ timeout, animations: "disabled" }); }
+    // A drag may highlight axis labels without moving the plot. Preserve the actual DOM selection.
+    try { png = await node.screenshot({ timeout, animations: "disabled",
+      style: "::selection { background: transparent !important; color: inherit !important; fill: inherit !important }" }); }
     catch (error) {
       if (!await isRenderedElementVisible(node)) return;
       throw error;
@@ -120,7 +124,7 @@ async function moveRange(target: Locator, value: number) {
   if (Number(await target.inputValue()) !== value) throw new Error("滑块实际值与检查项不符");
 }
 
-async function runStep(frame: Frame, step: BrowserCheck, baselines: Map<string, string>): Promise<Record<string, string | number> | void> {
+export async function runStep(frame: Frame, step: BrowserCheck, baselines: Map<string, string>): Promise<Record<string, string | number> | void> {
   if (step.kind === "action") {
     const taskId = await frame.evaluate(async ({ actionId, json }) =>
       (await window.neuma.actions.run(actionId, JSON.parse(json))).taskId, { actionId: step.actionId, json: JSON.stringify(step.input) });
@@ -132,16 +136,20 @@ async function runStep(frame: Frame, step: BrowserCheck, baselines: Map<string, 
     }, "应用动作未在检查时间内完成");
     return { taskId, status: "completed" };
   }
+  if (step.selector.includes(">>")) throw new Error("目标只能定位当前页面内的 CSS 元素");
   const target = frame.locator("css=" + step.selector);
   if (step.kind !== "assert-hidden" && step.kind !== "assert-changed") await target.waitFor({ state: "attached", timeout });
   switch (step.kind) {
     case "click": await target.click({ timeout }); break;
+    case "hover": await target.hover({ timeout }); break;
+    case "press": case "wheel": case "drag": return gesture(target, step);
+    case "assert-number": case "assert-line": return measure(target, step);
     case "fill": await target.fill(step.value, { timeout }); break;
     case "range": await moveRange(target, step.value); return { value: await target.inputValue() };
     case "wait-visible": await until(() => isRenderedVisible(target), "等待可见元素超时"); break;
     case "assert-visible": case "assert-hidden": await assertRenderedVisibility(target, step.kind === "assert-visible"); break;
     case "assert-text":
-      await until(async () => (await target.textContent())?.includes(step.value) === true, "元素文本未出现期望值");
+      await until(async () => (await renderedText(target)).includes(step.value), "元素未显示期望文字");
       await assertRenderedVisibility(target);
       break;
     case "assert-changed": {
@@ -165,13 +173,18 @@ async function runStep(frame: Frame, step: BrowserCheck, baselines: Map<string, 
   }
 }
 
+function turnRows(turn: AssistantTurn) {
+  return [{ kind: "助手页面快照" }, { kind: "助手回复" }, ...(turn.expectAction ? [
+    { kind: "助手动作", actionId: turn.expectAction }, { kind: "同实例任务通知" },
+    ...turn.expectPageChecks.map(step => ({ ...step, phase: "assistant" })), { kind: "助手操作后画面更新" }] : [])];
+}
+
 export function candidateChecks(steps: BrowserCheck[], assistant?: AssistantCheck): BrowserCheckResult[] {
   return [
     ...["页面桥握手", "主内容渲染", "隐藏状态"].map(kind => ({ kind })),
     ...steps, ...(steps.length ? [{ kind: "交互后主内容" }] : []),
-    ...(assistant ? [{ kind: "助手页面快照" }, { kind: "助手回复" }] : []),
-    ...(assistant?.expectAction ? [{ kind: "助手动作", actionId: assistant.expectAction }, { kind: "同实例任务通知" },
-      ...assistant.expectPageChecks.map(step => ({ ...step, phase: "assistant" })), { kind: "助手操作后画面更新" }] : []),
+    ...assistantTurns(assistant).flatMap((turn, index) => turnRows(turn).map(row => (
+      assistant?.version === 2 ? { ...row, turn: index + 1 } : row))),
     { kind: "页面运行错误" },
   ].map(row => ({ ...row, status: "not_run" }));
 }
@@ -183,8 +196,7 @@ export async function recordCheck(row: BrowserCheckResult, inspect: () => Promis
   finally { row.elapsedMs = Math.round(performance.now() - start); }
 }
 
-export async function inspectCandidatePage(page: Page, host: BrowserHost, stateVersion: number, steps: BrowserCheck[], rows: BrowserCheckResult[],
-  assistant?: AssistantCheck, screenshots?: Buffer[]) {
+export async function mountCandidatePage(page: Page, host: BrowserHost, stateVersion: number, rows: BrowserCheckResult[]) {
   let frame: Frame;
   await recordCheck(rows[0]!, async () => {
     await page.locator("body[data-context-revision]").waitFor({ state: "attached", timeout });
@@ -204,17 +216,27 @@ export async function inspectCandidatePage(page: Page, host: BrowserHost, stateV
     rows[0]!.observed = { instanceId: host.instanceId, stateVersion: state.stateVersion, sandbox: "allow-scripts",
       contextRevision: Number(await page.locator("body").getAttribute("data-context-revision")) };
   });
-  await inspectFrameChecks(frame!, steps, rows);
+  return frame!;
+}
+
+export async function inspectCandidatePage(page: Page, host: BrowserHost, stateVersion: number, steps: BrowserCheck[], rows: BrowserCheckResult[],
+  assistant?: AssistantCheck, screenshots?: Buffer[]) {
+  const frame = await mountCandidatePage(page, host, stateVersion, rows);
+  await inspectFrameChecks(frame, steps, rows);
   async function capture() {
     if (!screenshots) return;
-    const png = await page.locator("iframe").screenshot({ type: "png", timeout, animations: "disabled",
-      style: "body[data-context-revision] > #candidate-assistant { visibility: hidden !important }" });
+    const png = await capturePageFrame(frame, timeout);
     const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
     if (!screenshots[0] || digest(screenshots[0]) !== digest(png)) screenshots.push(png);
   }
   await capture();
   if (assistant) {
-    await inspectAssistant(page, frame!, host, assistant, rows.slice(3 + steps.length + Number(steps.length > 0)));
+    let offset = 3 + steps.length + Number(steps.length > 0), revision = -1;
+    for (const turn of assistantTurns(assistant)) {
+      await inspectAssistant(page, frame, host, turn, rows.slice(offset), revision);
+      revision = Number(rows[offset]!.observed!.revision);
+      offset += turnRows(turn).length;
+    }
     await capture();
   }
 }
@@ -223,17 +245,20 @@ async function beforeAssertion(frame: Frame, step: BrowserAssertion, baselines: 
   const target = frame.locator("css=" + step.selector);
   if (step.kind === "assert-changed") { baselines.set(step.selector, await pixels(target)); return false; }
   const visible = await isRenderedVisible(target);
-  const matched = step.kind === "assert-text" ? visible && (await target.textContent())?.includes(step.value) === true
+  const matched = step.kind === "assert-number" || step.kind === "assert-line" ? visible && await measure(target, step, true).then(() => true, () => false)
+    : step.kind === "assert-text" ? visible && (await renderedText(target)).includes(step.value)
     : step.kind === "assert-visible" ? visible : !visible;
   if (matched && visible) baselines.set(step.selector, await pixels(target));
   return matched;
 }
 
-async function inspectAssistant(page: Page, frame: Frame, host: BrowserHost, check: AssistantCheck, rows: BrowserCheckResult[]) {
+async function inspectAssistant(page: Page, frame: Frame, host: BrowserHost, check: AssistantTurn, rows: BrowserCheckResult[], previous: number) {
   const panel = page.locator("#candidate-assistant"), output = panel.locator("output");
   await recordCheck(rows[0]!, async () => {
     try { await page.locator("body[data-assistant-context]").waitFor({ state: "attached", timeout }); }
     catch { throw new Error("候选页面没有用 assistant.setContext 发布当前视图快照。"); }
+    if (previous >= 0) await until(async () => Number(await page.locator("body").getAttribute("data-context-revision")) > previous,
+      "追问前没有收到同一页面的新视图修订。");
   });
   // Observe at the receiving end of the actual iframe bridge. Earlier page-action tasks cannot satisfy the turn.
   const events = await frame.evaluateHandle(() => {
@@ -299,8 +324,6 @@ async function inspectAssistant(page: Page, frame: Frame, host: BrowserHost, che
   } finally { await events.evaluate(observer => observer.unsubscribe()).catch(() => {}); await events.dispose(); }
 }
 
-const isInteraction = (step: BrowserCheck) => ["click", "fill", "range", "action"].includes(step.kind);
-
 function* interactionSegments(steps: BrowserCheck[]) {
   let start = 0;
   for (let index = 1; index < steps.length; index++) {
@@ -312,7 +335,12 @@ function* interactionSegments(steps: BrowserCheck[]) {
   yield steps.slice(start);
 }
 
-export async function inspectFrameChecks(frame: Frame, steps: BrowserCheck[], rows: BrowserCheckResult[]) {
+export interface CheckObserver {
+  before(index: number): Promise<void>;
+  after(index: number, row: BrowserCheckResult): Promise<void>;
+}
+
+export async function inspectFrameChecks(frame: Frame, steps: BrowserCheck[], rows: BrowserCheckResult[], observer?: CheckObserver) {
   await recordCheck(rows[1]!, () => until(() => visibleContent(frame), "页面主内容区未出现可见内容"));
   await recordCheck(rows[2]!, () => checkHidden(frame));
   let index = 3;
@@ -321,7 +349,8 @@ export async function inspectFrameChecks(frame: Frame, steps: BrowserCheck[], ro
     const baselines = new Map<string, string>();
     for (const step of segment) {
       const row = rows[index++]!;
-      await recordCheck(row, async () => {
+      await observer?.before(index - 4);
+      try { await recordCheck(row, async () => {
         if (isInteraction(step)) {
           for (const selector of targets) {
             if (baselines.has(selector)) continue;
@@ -332,7 +361,7 @@ export async function inspectFrameChecks(frame: Frame, steps: BrowserCheck[], ro
         const observed = await runStep(frame, step, baselines);
         if (observed) row.observed = observed;
         await checkHidden(frame);
-      });
+      }); } finally { await observer?.after(index - 4, row); }
     }
   }
   if (steps.length) await recordCheck(rows[steps.length + 3]!, async () => {

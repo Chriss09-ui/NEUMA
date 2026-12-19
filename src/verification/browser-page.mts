@@ -1,5 +1,6 @@
 import type { Page, Request } from "playwright-core";
 import { runBrowserSession } from "./browser-session.mjs";
+import { candidateMask } from "./browser-visibility.mjs";
 import { selectBrowser, type BrowserChoice, type BrowserSelection } from "./browser-discovery.mjs";
 
 interface PageMessage { message: string; sourceUrl: string }
@@ -30,6 +31,7 @@ export type BrowserPageOptions = ({ browser: BrowserSelection; browserPath?: nev
   checksFailed?: () => boolean;
   signal?: AbortSignal;
   failFast?: boolean;
+  isolated?: boolean;
 };
 
 function resource(request: Request): Resource {
@@ -55,6 +57,7 @@ export async function runBrowserPage<T = void>(url: string, options: BrowserPage
     options.signal?.throwIfAborted();
     await runBrowserSession(browser, timeoutMs, async instance => {
       const context = await instance.newContext({ viewport: options.viewport ?? { width: 1440, height: 900 },
+        ...(options.isolated && { serviceWorkers: "block", acceptDownloads: false }),
         reducedMotion: options.reducedMotion ?? "no-preference" });
       context.setDefaultTimeout(timeoutMs);
       const page = await context.newPage();
@@ -108,12 +111,15 @@ export async function runBrowserPage<T = void>(url: string, options: BrowserPage
         try {
           if (options.screenshotPath && (!options.screenshotOnFailureOnly || !completed || report.pageErrors.length ||
             report.consoleErrors.length || report.requestFailures.length || report.httpErrors.length)) {
-            await page.screenshot({ path: options.screenshotPath });
+            const frames = page.mainFrame().childFrames();
+            await page.screenshot({ path: options.screenshotPath,
+              ...(options.isolated && { ...candidateMask(frames.length ? frames : [page.mainFrame()]),
+                style: "body[data-context-revision] > #candidate-assistant { visibility: hidden !important }" }) });
             report.screenshots.push(options.screenshotPath);
           }
         } finally { collecting = false; }
       }
-    });
+    }, options.signal);
   } catch (error) { report.runError = error instanceof Error ? error.message : String(error); }
   report.elapsedMs = Math.round(performance.now() - started);
   report.ok = report.runError === undefined && !options.checksFailed?.() && ![report.pageErrors, report.consoleErrors, report.requestFailures, report.httpErrors].some(items => items.length);

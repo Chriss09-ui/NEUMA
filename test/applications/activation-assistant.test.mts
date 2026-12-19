@@ -2,10 +2,53 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { NeumaTool, SessionEvent } from "../../src/runtime/execution-port.mjs";
 import { InputError } from "../../src/requirements/core.mjs";
-import { CandidateAssistantMismatch, runCandidateAssistant, type CandidateSessionFactory } from "../../src/verification/activation-assistant-turn.mjs";
+import { CandidateAssistantMismatch, CandidateConversation, runCandidateAssistant, type CandidateSessionFactory } from "../../src/verification/activation-assistant-turn.mjs";
 import { callFixture } from "../helpers/m7-test-boundaries.mjs";
 
 const action = "run_application_action";
+
+for (const mode of ["old-task", "old-revision", "changed-instance", "wrong-view", "wrong-answer", "wrong-state", "valid"]) {
+  test("页面追问逐轮核对新任务、状态和答案 · " + mode, async () => {
+    const conversation = new CandidateConversation();
+    const original = { instanceId: "frame", deliveryVersion: "v1", revision: 1,
+      snapshot: { viewId: "year", title: "看板", summary: "全年" } };
+    let context = original, calls = 0, opened = 0, disposed = 0;
+    const tasks: { id: string; actionId: string; status: string; source: { kind: string; applicationContext: typeof context } }[] = [];
+    const tool: NeumaTool = { name: action, label: "切换", description: "", parameters: {}, async execute() {
+      const id = tasks.length && mode === "old-task" ? tasks[0]!.id : "task-" + tasks.length;
+      tasks.push({ id, actionId: "switch", status: "completed", source: { kind: "conversation", applicationContext: context } });
+      return { content: [{ type: "text", text: '{"status":"completed"}' }], details: {} };
+    } };
+    const application = { conversationContext: async () => ({ context, prompt: "当前视图" }),
+      agents: { storage: { directory: async () => "workspace" } }, tools: async () => [tool],
+      store: { list: async () => tasks, getState: async () => ({ state: { period: tasks.length === 2 && mode !== "wrong-state" ? "year" : "month" } }) } };
+    const open: CandidateSessionFactory = async ({ onModelCall, customTools }) => {
+      opened++;
+      const messages: { role: string; stopReason: string }[] = [];
+      return { messages, async prompt() {
+        await onModelCall!(); calls++;
+        await customTools![0]!.execute(String(calls), {});
+        messages.push({ role: "assistant", stopReason: "stop" });
+      }, getLastAssistantText: () => calls === 1 ? "月度数量为 4" : mode === "wrong-answer" ? "全年数量为 12.5" : "全年数量为 12",
+      abort() {}, dispose() { disposed++; } };
+    };
+    const run = (period: "month" | "year") => callFixture(runCandidateAssistant, undefined,
+      [application, "demo", period, context, "data", open, new AbortController().signal, () => false, [],
+        { conversation, stateVersion: 1, expected: { prompt: period, expectAction: "switch", expectState: { key: "period", value: period },
+          expectReply: period === "month" ? "4" : "12", expectViewId: period === "month" ? "year" : "month" } }]);
+    try {
+      assert.equal((await run("month")).taskId, "task-0");
+      context = { ...original, instanceId: mode === "changed-instance" ? "other" : original.instanceId,
+        revision: mode === "old-revision" ? 1 : 2, snapshot: { ...original.snapshot, viewId: mode === "wrong-view" ? "year" : "month" } };
+      if (mode === "valid") assert.equal((await run("year")).taskId, "task-1");
+      else await assert.rejects(run("year"), CandidateAssistantMismatch);
+      assert.equal(conversation.previous?.revision, mode === "valid" ? 2 : 1);
+      assert.equal(calls, ["old-revision", "changed-instance", "wrong-view"].includes(mode) ? 1 : 2);
+    } finally { await conversation.close(); }
+    assert.equal(opened, 1);
+    assert.equal(disposed, 1);
+  });
+}
 type Script = (request: (retryAttempt?: number) => Promise<void>, execute: () => Promise<unknown>, emit: (event: SessionEvent) => void) => Promise<void>;
 
 function fixture(script: Script, outcome: "completed" | "failed" | "throw" = "completed") {
