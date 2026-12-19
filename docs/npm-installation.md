@@ -189,7 +189,7 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 - **隔离实盘**要求场景标记 `mode: "live"` 并显式传入 `--live`。NEUMA 从当前进程的环境变量解析模型运行配置，服务使用新建的临时业务目录。请在已配置模型环境变量的终端运行；实际模型调用按服务商计费。上线前验收使用真实研发交付的页面清单，上线后的工作台检查使用场景所描述控件的 CSS 选择器。
 - **证据**包含 `journey-report.json` 和本次运行子目录中的 PNG。隔离旅程保存独立的 `activation.json`，候选被浏览器拦截时还会保存验收失败截图。省略 `--out` 时报告写入系统临时目录。重复使用输出目录会更新顶层报告，每次的截图使用独立目录。浏览器无法启动时，报告记录探活原因。
 
-场景文件使用 UTF-8 JSON。话术为 2 至 20 轮，`timeoutMs` 为一次旅程的时间预算，可设为 10,000 至 1,800,000 毫秒。页面检查沿用候选清单的 `browserChecks`，包含至少一次操作和一次 `assert-changed`。下面的场景把要验证的选择器写进了需求。
+场景文件使用 UTF-8 JSON。话术为 2 至 20 轮，`timeoutMs` 为一次旅程的时间预算，可设为 10,000 至 1,800,000 毫秒。页面检查沿用候选清单的 `browserChecks`，包含至少一次操作和一次 `assert-changed`。操作可用点击、填写、滑块、动作、悬停、按键、滚轮和拖动。还可用 `assert-number` 核对读数，用 `assert-line` 核对 SVG 线段。画面变化单独判定。下面的场景把要验证的选择器写进了需求。
 
 ```json
 {
@@ -215,7 +215,7 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 
 请求签名覆盖接口、消息、工具定义和参数。运行时引用按本次编号和路径匹配，兼容旧录制样本的临时工作目录。自研运行时不再将工作目录附加到系统提示。用户话术仍逐字核对。请求错序、额外调用或正常停点仍有未消费条目时，报告给出交互序号、期望与实际摘要。意外提前停止时保留实际原因和消费数量。
 
-仓库中的两份样本于 2026-12-14 用临时工作台和本地模拟模型重新录制，保留原场景、模型响应和预期停点。`pass` 核对画面变化和浏览器错误。`blocked` 在填写备注后检查 `#plot` 隐藏，候选仍显示该图形时退出码为 1，报告指向候选失败截图。样本和旅程工具随源码提供。[样本格式](../test/journey/cassette.mts) · [场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
+仓库中的两份样本在 2026-12-14 录制的基础上，于 2026-12-18 用临时工作台和本机回环模拟模型更新。新平台能力、交互契约与试用工具改变了请求。沿用原话术、页面断言和预期停点。当前放行、拦截样本分别有 24、28 条交互。按各自样本核对完整消费与零上游请求。`pass` 核对画面变化和浏览器错误。`blocked` 在填写备注后检查 `#plot` 隐藏，候选仍显示该图形时退出码为 1，报告指向候选失败截图。样本和旅程工具随源码提供。[样本格式](../test/journey/cassette.mts) · [场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
 
 源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发续测](node-flow-and-fields.md#研发续测)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
 

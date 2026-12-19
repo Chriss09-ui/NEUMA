@@ -68,9 +68,9 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 ```
 
 第一份应通过。第二份应返回 1，在上线前验收指出 `#plot` 应隐藏却仍可见。用该节点、失败断言和候选截图核对是否重现。其他原因造成的退出码 1 仍算回归失败。
-`--replay` 只可搭配 `--out`。核对 `observed.cassette` 的 `upstreamRequests` 为 0，预期停点的 `consumed` 等于 `total`。
+`--replay` 只可搭配 `--out`。核对 `observed.cassette` 的 `upstreamRequests` 为 0，预期停点的 `consumed` 等于 `total`。 2026-12-18 的放行和拦截样本分别有 24、28 条交互。复查时以当次样本为准，勿跳过工具声明、短进度或平台快照的差异。
 
-**录制自己的样本**时，准备 `$e2e_dir/live.json`，设 `mode` 为 `live`，写入 2–20 轮话术，页面检查至少含一次交互和一次 `assert-changed`。可复制[场景 JSON 示例](../../../docs/npm-installation.md#完整桌面用户旅程)。
+**录制自己的样本**时，准备 `$e2e_dir/live.json`，设 `mode` 为 `live`，写入 2–20 轮话术，页面检查至少含一次交互和一次 `assert-changed`。可复制[场景 JSON 示例](../../../docs/npm-installation.md#完整桌面用户旅程)。 `hover`、`press`、`wheel` 和 `drag` 可作为交互。用 `assert-number` 核对可见读数及容差，`assert-line` 核对 SVG 线段。只看绘制摘要不能判定计算正确。
 使用可公开的业务话术和页面内容。录制会调用当前进程配置的上游，付费服务按实际请求计费。需要凭据时，请用户通过环境变量提供。
 
 ```sh
@@ -123,6 +123,8 @@ node -e 'const r=require(process.argv[1]); console.log(r.ok, r.diagnostic ?? r.o
 
 - 画面没变或元素不显示时，对照 `page-before.png`、`page-after.png` 与目标区域的绘制摘要。
 - 候选被拦时先看 `activation.json` 中的错误数组和 `checks`，再打开 `evidence.activationScreenshot` 指向的 `activation.png`。无图时查候选报告的 `screenshotUnavailableReason`。
+- 看 `mechanicalPassed`、`visualStatus`、`pendingEvidence` 与 `visualReview` 分辨操作失败和缺少视觉依据。`requiredVisual` 仍待验时保留候选。`checks[].sceneId` 标识经独立确认的回归，正式放行看 `browserVerified` 和对应活动版本。
+- 制作详情里的 `pageChecks.trials` 是隔离试用记录。先对照批次、版本、已确认步骤、失败与修复后重放，再核对正式报告。旧记录没有这些字段就按原证据解释。试用图仅通过[本机受控入口](../../../docs/connections-guide.md#制作详情的页面试用图片)按需读。
 - 工作台中途失败看 `failure.png`。只读加载活动页面看 `observed.png`。只读且无活动页面、关闭页面检查或浏览器未启动时可能没有截图。
 
 ## 故障速查
@@ -132,7 +134,7 @@ node -e 'const r=require(process.argv[1]); console.log(r.ok, r.diagnostic ?? r.o
 | 缺可用浏览器 | 看跳过原因，确认指定的是可执行文件。修正路径或安装 Chromium 缓存后重试。 |
 | 回放报告第 N 条交互漂移 | 比较诊断中的期望与实际摘要、角色和工具。提示词、[模型消息转换](../../../src/runtime/model-messages.mts)和[请求参数](../../../src/runtime/model-adapter.mts)的改动都可能改变请求。先在样本对应的干净提交回放，确认有意变更后才另录新样本。 |
 | 候选 SVG 隐藏失败或白屏 | 对照候选截图和失败选择器。`SVGElement.hidden` 赋值可能未改变绘制，核实实际 CSS、可见内容和像素变化，修复候选页面。 |
-| 助手回答了但画面没更新 | 在 `activation.json` 的 `checks` 依次查助手页面快照、助手回复、助手动作、同实例任务通知和结果断言。按 `instanceId`、`taskId`、快照修订号及断言前后的摘要定位，并查看失败截图。 |
+| 助手回答了但画面没更新 | 对照 `activation.json` 的 `checks[].turn`。按轮查同一实例、更新的视图修订、预期回复与状态、本轮动作任务编号、`tasks.changed` 完成通知及变化后的读数。上一轮通知不能证明本轮更新。 |
 | 候选资源 404 或控制台报错 | 按 `activation.json` 的 `httpErrors`、`pageErrors`、`consoleErrors`、`requestFailures` 定位资源或脚本。候选验收失败会拦住激活，原活动版本继续保留。 |
 | 研发自测反复同因失败 | 同任务、同冻结计划下，同用例连续 3 次同签名失败，或开发提出有效用例异议，可进入规划仲裁。代码错按指引修复，用例错由规划订正并独立评审。按指引仍同因失败或仲裁额度耗尽时，查原报告和裁决。 |
 

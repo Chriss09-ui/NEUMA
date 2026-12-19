@@ -566,6 +566,22 @@ v2/v3 规划者只在独立的 `development/workspaces/<runId>/planning/` 目录
 
 开发者收到当前任务、写入授权、对应需求和用例、上一轮反馈及[直接依赖交接](../src/development/development-handoff.mts)。可读取同一研发代码区内的上游实现，只能写本次 `task.files`。拥有页面资源的任务和整合任务直接收到 `pageAcceptance` 中的冻结选择器、步骤与已启用的助手声明。页面使用同一组选择器，SVG 显隐通过属性或 CSS 实现。
 
+#### 开发试用与独立复测
+
+新研发批次的架构同时具有页面交互和 `browserProbeVersion: 1` 时，控制器创建 `pageProbes`。有页面资源写入职责的开发者可用 [`probe_page`](../src/development/page-probe.mts)。`run_development_checks` 仍执行原有逻辑自测。工作助手、规划和评审均没有试用工具。旧批次保留已有授权、历史、冻结计划及计数。
+
+| 请求 | 控制器核对和返回 |
+| --- | --- |
+| `{"mode":"observe"}` | 按当前快照和获准依赖离线构建，在临时宿主打开页面。返回 `sceneId`、`state`、可见控件编号、读数和结果。未装好入口或组件时说明待整合或环境阻塞。 |
+| `act` | 带上一次观察的 `sceneId`、`state` 和 `steps`。每步使用 `control`，例如 `{"kind":"click","control":"c2"}`。重建前序动作并核实状态和控件，定位过期就重新观察。一批 1–6 步，失败即停。禁止自定网址、脚本、文件路径或跨页定位。 |
+| `frozen`、`replay` | 开发者可运行冻结的 `browserChecks`，或按本任务的 `sceneId` 在新实例重放。历史步骤可供换版复测，旧结果仅证明原版本。重复失败须改变代码、输入或说明新的 `hypothesis`。 |
+| `close` | 用 `sceneId` 结束当前试用的续接。每批结束均回收浏览器、服务与临时状态。 |
+| `image`、历史读取 | 可请求 `latest` 或 `pair`。权限、目标模型和上下文均允许时，仅在紧跟该工具的请求中附上最多两张遮挡后的图。`read_development_history` 从 `pageTrialIndex` 取本任务的最新索引，再按 `pageTrials` 的 `/trial_…` 指针读取原始步骤、逐步回执、任务和图片索引。网页和作者假设均不提供授权。 |
+
+开发任务提交进入验收时，控制器补查对应快照的核心路径。资源不齐或仅前端可用时交整合补验，缺包走批准过的依赖准备流程。`pageTrials` 给评审最近结果和未解决的失败。预览和正式候选共用[构建逻辑](../src/development/development-release.mts)，各自使用独立描述和状态。预览只接隔离动作和测试数据，不启动候选助手对话。一个本机浏览器队列串行执行试用和正式验收，后者优先。取消等待者不会停止其他助手。
+
+复杂页面的冻结路径通过后，[独立探索](../src/development/page-exploration.mts)用临时只读会话先收确认需求和验收目标。仅能观察、操作和结束。断言必须给出 `acceptanceId`。首轮有操作且全部通过后才补充已有失败。失败断言按截至失败点的步骤在新实例重放，比较源码、构建、锁、测试数据、视口、运行时、浏览器和结果。两次吻合的 `pageFindings` 含 `sceneId, acceptanceId, replayId, steps, actual`。整合评审确认违反原目标时，退回阻断代码问题并引用场景编号。控制器重查报告及评审对象，把确认路径绑定到交付包的 `pageRegressionHash`，修复后复测，正式验收再次独立运行。与需求冲突的检查仍走规划仲裁。
+
 编码中发现缺库或版本冲突时，开发者保存进度并以 `continue:false` 单独提交 `dependencyRequest`，不能同时提出用例异议。拥有对应文件的代码修复组可在 `submit_repair_patch` 使用同字段和空 `updates`。其他组的已收补丁仍按原范围合并，申请随检查点保留。每次以一个冻结基底处理一项变更。
 
 [控制器](../src/development/development-dependencies.mts)在交接中绑定来源任务、源码和原计划，传给规划的 `dependencyRevision` 包含任务、申请和可改范围。重新规划只允许调整 `application.page.build` 或 `application.service.dependencies`。保留原任务、权限、业务用例、浏览器断言及助手检查。新计划独立评审通过后重验相关任务，保留会话、用量和退回次数。重复申请、基底变化或越界修订受到拦截。
@@ -801,6 +817,10 @@ NEUMA 的[会话循环](../src/runtime/execution-runtime.mts)负责单个角色�
 
 研发角色及研发 v4 修复组在同一次任务请求中保留首包。首次提交前，预读和编辑的完整往返都可见。终止工具所在回复的全部调用收到结果后，从该回复起保留最近提交、回执和后续读取。正常结束的文本回复后有宿主续交提醒时，从该回复起保留文本与提醒。投影直接使用原助手消息及签名内容块。压缩移走开场消息时，宿主补回首包并保留当前续交提醒及可配对回执。历史提交、读取和计数保存在原会话与检查点，可用 `read_development_history` 或修复组的 `read_repair_context` 按需查取。
 
+[开发主会话](../src/runtime/work-round-memory.mts)在工作轮筛选后组装请求。`taskProgress` 取本任务的计划、当前代码摘要、作者交接、最新自测、页面试用及下一步。已在同轮工具结果里的回执不再复制。当前事实由[控制器](../src/development/development-progress.mts)重建，按工具往返刷新。修复组只收到分配任务的进度和冻结基底，合并后内容变化会标明。评审依据客观报告，角色各自保有工具和权限。
+
+计入系统提示、工具、图片、输出空间和可用实测用量后，只有需要移出有用的开发说明才做摘要。`earlierExperience` 包含 `source`、`lesson`、`next` 或缺口说明。累计来源、保留起点、摘要与绑定摘要一起校验。摘要不读取隐藏推理或工具参数，不修改原始签名消息。无来源旧摘要留在历史。空结果、超时或无效结构保留上次有效经验和原回执。关键材料压缩和分页后仍放不下时，停止并说明缺口。取消和权限变化不会转成成功。
+
 首包先按角色投影，字符额度为 `min(角色上限, max(4096, floor(contextWindow / 2)))`：开发24,000字符，规划/评审64,000字符，未知窗口按32,768处理。规划接收确认需求、通过的架构、平台与执行契约、验收及后续验证义务、当前计划或草稿、已完成任务、上轮反馈和未解决问题。开发优先保留当前任务、直接依赖、反馈、活动阻断和相关需求与用例。长交接保留 taskId、pointer 和 needsRead，空间允许时再展开。评审优先被评对象、复审轮次和真实报告。`contextSections` 把完整字段标为 `full`，子集或摘要标为 `summary`，未投递标为 `paged`。原文通过 `read_development_context` 读取：每项最多10,000字符，一次最多8项、合计24,000字符，nextRequest绑定来源，旧分页调用兼容。研发新投递不借已裁掉的旧消息省略资料。
 
 例如当前交接的 `pointer` 为 `/0` 时，用 `read_development_context` 提交 `{"requests":[{"section":"handoffs","pointer":"/0"}]}`。若该项的 `verification.history` 指向报告 `/2`，用 `read_development_history` 提交 `{"requests":[{"section":"reports","pointer":"/2"}]}`。两个索引各按所属材料解释，不能互换。续读沿用回执里的 `nextRequest`。同轮首次读历史时固定快照，下次派发刷新。历史工具提供本会话原文及控制器保存的计划、评审、报告与交接。
@@ -827,7 +847,8 @@ NEUMA 的[会话循环](../src/runtime/execution-runtime.mts)负责单个角色�
 |---|---|
 | 责任任务的内容退回 | 规划、每个开发任务和整体验收/交付启动的集成任务分别累计 5 次。前 4 次修正，第 5 次停止。一次正式交回责任任务计一次，意见条数或新增修复子任务不改变归属。 |
 | 输出或工具参数格式错误 | 首次错误先向原会话反馈。此后针对同一待纠正工具给 3 次实际纠正机会，同一回复只计一轮。有效调用关闭该项，合法正式提交关闭本任务剩余格式事项。独立的新问题另行反馈。普通读取和连接重试不扣机会。读取工具的参数错误按[共用读取规则](../ARCHITECTURE.md#读取参数纠正)处理。 |
-| 模型请求、读取、自测与压缩 | 只记录实际用量，不设累计请求上限，也无末轮提交预留 |
+| 常规研发模型请求、读取、自测与压缩 | 按原策略记录实际用量，常规研发不设累计请求上限或末轮提交预留。摘要请求在 `sessions[绑定键].summaryCalls` 单列，试用发图数记入 `previewImages`。 |
+| 可选独立探索 | 每个研发批次最多 3 轮、共 6 次新请求，含重试。每个源码版本最多 4 批操作、共 24 步、120 秒。`pageProbes.rounds[].calls` 在发送前登记，记录状态、耗时、用量和图片数。限额耗尽时说明未测项，冻结检查、已确认回归及正式验收照常执行。 |
 | 整次研发的额外总纠错上限 | 取消；不再由旧6次总量提前截断多个任务 |
 
 评审意见先经本组JEV判定后汇总，真正交回责任任务一次才增加一次内容退回；JEV撤销的意见不计，格式错误不计入内容退回。程序能判定的规划内容缺项及修复合并拒绝也记录对应责任任务。退回凭据防止同一次提交重复扣数。请求在发送前持久累计，重启、恢复或换组不清零。模型连接重试只记发送用量，沿用[模型输出、等待与重试](../ARCHITECTURE.md#模型输出等待与重试)的传输策略。
@@ -874,6 +895,8 @@ NEUMA 的[会话循环](../src/runtime/execution-runtime.mts)负责单个角色�
 
 研发检查点写入失败会停止本轮正常执行。控制器保留原修订号校验，并单独尝试保存失败或取消的终态；存储持续不可用时，已有检查点供重启恢复。
 
+[试用记录](../src/development/page-probe-record.mts)按助手、研发批次、计划、任务、角色和版本绑定。先登记试用和 `pendingStep`，再执行操作，先写不可变证据，再以原修订号提交索引。重启保留已确认步骤，未确认项标为 `unknown`，旧会话不能补交成功。重新获准继续后，可在隔离状态重建可重复操作。模型调用保留已发生计数。同一失败不靠反复提交消费额度。
+
 续跑时比较工作区和检查点的文件清单。已验收的任务若所属文件变化，将重验本任务、直接和间接依赖它的任务及适用的整合任务，最后重做整体检查。无法确定变动归属时重新核对全部任务。计划调整后核对任务定义和冻结用例，公共入口、运行方式或应用契约改变时全体重验。保留既有报告、交接和计数。分组恢复仍用原字段和原说明验证绑定，本轮实际指令按当前职责及权限生成。
 
 分组工作检查点 v2 的材料摘要不包含会随退回变化的 `remaining`，其余任务、契约和资料继续核验。旧 v1 在实际恢复入口核对原完整摘要；必要时只读原绑定会话的开场计量，精确匹配后保存 `originalAccounting` 并升级外层版本，旧绑定、原生文件、调度用量及已完成结果不变。历史配额策略沿原来源核验。普通读取不升级，无法证明同源则停止；不通过删除次数恢复。旧派单用当时的未解决问题列表及字段形态重建原材料，哈希吻合才恢复。实际派发使用当前计数和最近完整评审的阻断问题。
@@ -890,6 +913,7 @@ NEUMA 的[会话循环](../src/runtime/execution-runtime.mts)负责单个角色�
 | `development/planning-snapshots/<hash>/` | 正式规划材料快照 |
 | `development/planning-draft-snapshots/` | 未接受规划的私有历史草稿 |
 | `development/sessions/<runId>/<bindingHash>/` | 私有 JSONL 会话及绑定 |
+| `development/probes/<runId>/` | 按内容摘要保存试用步骤与轨迹 JSON、遮挡后的 PNG。每批次最多 24 张不同图片，每张不超过 2 MiB。原始会话和工具回执不含试用图片字节。 |
 | `development/repair-sessions/<runId>/<batchHash>/` | 修复子 Agent 的独立会话 |
 | `development/repair-planning/<runId>/<candidateHash>/` | 合并规划的材料暂存，正式结果仍封存到 planning-snapshots |
 
@@ -931,23 +955,32 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 ### 候选页面浏览器验收
 
-有 `application.page` 的交付在正式切换和手动回退前运行 `host-browser`。控制器以研发批次、交付包、计划和代码摘要绑定候选快照。两台短生命周期的回环服务分别提供验证宿主和经 SHA-256 复核的资源。宿主通过 `sandbox="allow-scripts"` 的跨源 iframe 接收 `document.ready`，经正式页面桥读取该候选的状态。动作经正式应用 HTTP 路由和隔离执行器运行。验证中的任务、草稿、业务状态和文件写入临时目录。
+有 `application.page` 的交付在正式切换和手动回退前运行 `host-browser`。控制器以研发批次、交付包、计划和代码摘要绑定候选快照。两台短生命周期的回环服务分别提供验证宿主和经 SHA-256 复核的资源。宿主通过 `sandbox="allow-scripts"` 的跨源 iframe 接收 `document.ready`，经正式页面桥读取该候选的状态。动作经正式应用 HTTP 路由和隔离执行器运行。验证中的任务、草稿、业务状态和文件写入临时目录。 试用、探索和开发自报均不能签发放行凭据。正式验收先逐条重放已确认的回归场景，再开新实例核实完整冻结路径。
 
-每个页面都要出现有布局盒的主内容，隐藏属性与实际显示须一致。页面异常、控制台错误、请求失败或 HTTP 400 及以上响应都会拦住候选。新页面规划须在 `application.page.browserChecks` 声明至少一个交互及其结果断言。支持 CSS 选择器的 `wait-visible`、`click`、`fill`、`range`、`assert-visible`、`assert-hidden`、`assert-text` 和 `assert-changed`。`action` 使用 `actionId` 和 `input` 通过页面桥提交并等待动作完成。例如：
+每个页面须有可见主内容，隐藏属性与实际显示一致。页面异常、控制台错误、请求失败或 HTTP 400 及以上响应会拦住候选。新页面的 `application.page.browserChecks` 至少含一次核心交互和后续结果断言。[契约](../src/applications/browser-check-contract.mts)保留 `wait-visible, click, fill, range, assert-visible, assert-hidden, assert-text, assert-changed`。`action` 按 `actionId` 与 `input` 通过页面桥提交，不能证明按钮可点击。`hover, press, wheel, drag` 在目标内执行真实手势。`at, from, to` 使用相对坐标 0–1，`deltaY` 指定滚轮增量。`assert-number` 按 `value±tolerance` 检查可见读数。`assert-line` 按两个参照点检查 SVG 线段，容差为像素。下例要求画面变化后同时核实斜率。
 
 ```json
-[{"kind":"range","selector":"#period","value":6},{"kind":"assert-changed","selector":"#chart"}]
+[
+  {"kind":"wheel","selector":"#graph","at":{"x":0.5,"y":0.5},"deltaY":-160},
+  {"kind":"drag","selector":"#graph","from":{"x":0.666667,"y":0.125},"to":{"x":0.416667,"y":0.5}},
+  {"kind":"assert-changed","selector":"#graph"},
+  {"kind":"assert-number","selector":"#slope","value":-2,"tolerance":0.04}
+]
 ```
 
-`assert-text` 等待可见元素的文本包含 `value`。`assert-changed` 比较该元素在整组操作开始前后的渲染截图。历史交付省略该数组时仍运行通用体检，读取保留冻结摘要、证据和计数。无页面交付沿原路径激活。
+`assert-text` 等待可见元素的文本包含 `value`。`assert-changed` 比较该元素在整组操作开始前后的渲染截图。比较时暂时隐藏文字选区的高亮，避免把拖动时选中了坐标文字误判为图形变化。原页面的选区和留存截图不变。历史交付省略该数组时仍运行通用体检，读取保留冻结摘要、证据和计数。无页面交付沿原路径激活。
 
-启用助手的新页面同时执行冻结的 `assistantCheck`。验证浮窗在发话时取得页面发布的快照。候选工作模型在独立临时目录内回答，仅有隔离的候选应用动作可用。一轮限 45 秒，最多两次模型请求和一次动作。问答核对正常结束、有内容的回复；更新型助手还要成功执行 `expectAction`，iframe 收到同一任务、交付和快照修订号的 `tasks.changed` 完成事件，`expectPageChecks` 的目标须实际发生变化。`assert-changed` 的基线取自发话前。报告可分别定位快照、回复、动作、事件和画面失败。历史清单没有助手声明时沿用原有页面检查。
+启用助手的新页面执行冻结的 `assistantCheck`。验证浮窗在发话时取得页面发布的快照。候选工作模型只可使用隔离的候选应用动作。每轮限 45 秒、最多 4 次模型请求（含重试及动作后的答复）、一次动作。旧单轮声明继续核对正常结束和有内容的答复。无助手声明的历史清单沿用原检查。
+
+`version: 2` 让首次发话和 1–3 条 `followUps` 共用同一实例与临时会话。每轮都有 `prompt`、`expectViewId` 和 `expectReply`，追问须有新的视图修订。答复核对指定片段及数字边界。可用 `expectState: {"key":"period","value":"month"}` 核实隔离业务状态。更新型发话须成对声明 `expectAction` 和 `expectPageChecks`。iframe 必须收到同一任务、交付和本轮快照修订的 `tasks.changed` 完成通知，目标显示也必须变化。`assert-changed` 的基线取自发话前。上轮回执和迟到通知不能充当本轮结果。
 
 运行层把结果交回 `runtimeCheck`，研发控制器同步到 `deliveries[].runtimeCheck`。其中 `deliveryId`、`packageId`、`deliveryVersion`、`architectureRef`、`planHash`、`codeHash` 标明对象，`evidenceId` 和 `reportPath` 指向智能体数据目录下的 `development/verification/browser_<UUID>.json`。报告记录浏览器名称、路径、探活来源及跳过项、耗时、分项结果、四类错误、截图位置和中文原因。页面可截图时，失败 PNG 与报告同目录。缺少浏览器时记录探活原因和无法截图的原因。
 
+`mechanicalPassed` 表示实际交互检查结果，`visualStatus` 记录有执行条件时的截图复核结果。新计划把必须看图才能判断的核心要求写入 `application.page.requiredVisual`。无法判断就保留候选，`pendingEvidence` 标记待验。通常的可选视觉复核无结论时仍保留机械结果。有明确视觉缺陷时退回修复。`browserVerified` 只有在所有必需依据满足时为真。
+
 当前源码构建的 Windows x64 和 Apple 芯片 Mac 安装包默认启动随包的 Chrome Headless Shell，验收报告和版本历史中的 `browser.channel` 记为 `bundled`。随包浏览器探活失败会拦住切换并在报告中提示重装。源码运行仍按本机候选和 Playwright 缓存探活。
 
-主工作台和自测工具通过智能体详情或研发查询读取同一个浏览器回执摘要。对于 `host-browser`，`development.runtimeCheck` 包含 `adapterId`、`deliveryId`、`deliveryVersion`、`codeHash`、`status`、`evidenceId`、`browserVerified` 与 `summary`。隔离旅程将证据编号与当前活动版本交叉核对，并在移除临时目录前保存对应报告。历史记录只展示实际保存的字段。
+主工作台和自测工具通过智能体详情或研发查询读取同一个浏览器回执摘要。对于 `host-browser`，`development.runtimeCheck` 包含 `adapterId`、`deliveryId`、`deliveryVersion`、`codeHash`、`status`、`evidenceId`、`browserVerified` 与 `summary`。隔离旅程将证据编号与当前活动版本交叉核对，并在移除临时目录前保存对应报告。历史记录只展示实际保存的字段。新批次还可读取 `development.pageChecks`。其中 `formal`、`verification`、`exploration` 和 `trials` 分别表示正式结果、已取得的检查依据、独立探索和各版本的试用。探索状态仅取本版同计划的记录，轮次耗尽后注明本版未测。试用记录中的 `formal` 仅在当版已形成对应交付包时提供，保留之前被拦截的结果。截图只在展开对应记录后按批次和编号读取，见[本机图片接口](connections-guide.md#制作详情的页面试用图片)。
 
 离线回放使用样本中的模型 HTTP 响应重新制作候选页面。上线前浏览器验收在本次候选上执行，生成新的 `evidenceId`、验收报告和可取得的失败截图。[录制与回放](npm-installation.md#完整桌面用户旅程)
 
