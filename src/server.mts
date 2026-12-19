@@ -461,6 +461,15 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
         return sendJson(response, 200, await prototypeAgents.cancel!((await readJson(request)).sessionId as string));
       }
       if (request.method === "GET" && path === "/api/agent-profiles") return sendJson(response, 200, await prototypeAgents.getProfiles!());
+      const trialImage = path.match(/^\/api\/agents\/([\w-]+)\/development\/(dev_[a-f0-9]{32})\/(trial_[a-f0-9]{32})\/([01])\.png$/);
+      if (request.method === "GET" && trialImage && prototypeAgents.readDevelopmentImage) {
+        const [, agent, run, trial, index] = trialImage;
+        const bytes = await prototypeAgents.readDevelopmentImage(agent!, run!, trial!, Number(index)).catch(() => null);
+        if (!bytes) return sendJson(response, 404, { error: "无法读取这次检查的截图" });
+        response.writeHead(200, { "content-type": "image/png", "content-length": bytes.length, "cache-control": "no-store",
+          "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin" });
+        return response.end(bytes);
+      }
       const developmentQuery = path.match(/^\/api\/agents\/([\w-]+)\/development(?:\/(stream|cancel|page-library))?$/);
       if (developmentQuery) {
         const [, id, action] = developmentQuery as [string, string, string?];

@@ -224,9 +224,54 @@ test("微积分预览在交付前发现旧斜率，压缩重启后重放并拦�
   await assert.rejects(readProbeImage(f.agents.storage, record, "other", record.id, first, 0));
   await assert.rejects(readProbeImage(f.agents.storage, record, id, "other", first, 0));
   assert.equal((await readProbeImage(f.agents.storage, record, id, record.id, first, 0)).subarray(1, 4).toString(), "PNG");
+  const response = await fetch(`${f.base}${f.route}/development?runId=${record.id}`);
+  const { development } = await response.json();
+  assert.equal(development.pageChecks.trials[0].repairedIn, 3);
+  assert.deepEqual(development.pageChecks.trials.map((trial: { formal?: string }) => trial.formal), [undefined, undefined, "未通过", "已通过"]);
+  assert.match(development.pageChecks.trials[0].detail, /预期 -2.*实测 4/);
+  assert.match(development.pageChecks.trials[2].detail, /预期线段.*不超过 2 像素，实测最大偏差 [\d.]+ 像素/);
+  assert.doesNotMatch(JSON.stringify(development.pageChecks), /#slope|#tangent|data:image|核对事件提交点|http:|private/);
+  assert.equal(development.pageChecks.formal, "已通过");
+  const url = `${f.base}${f.route}/development/${record.id}/${first}/0.png`;
+  const loaded: string[] = [];
+  const desktop = await runBrowserPage(f.url, { browser, timeoutMs: 24_000, viewport: { width: 1440, height: 900 } }, async page => {
+    page.setDefaultTimeout(8500);
+    page.on("request", request => { if (request.url().includes("/trial_")) loaded.push(request.url()); });
+    await page.getByRole("button", { name: "切线实验室的设置" }).click();
+    await page.getByText("需求与运行设置", { exact: true }).click();
+    const panel = page.getByRole("region", { name: "智能体设置" });
+    await panel.getByText(/页面检查.*正式验收已通过/).click();
+    await panel.getByText(/开发复测 · 版本 1 · 未通过/).waitFor();
+    const failure = panel.getByText(/开发试用 · 版本 1 · 未通过.*版本 3 已修复并复测/);
+    await failure.waitFor();
+    assert.equal(loaded.length, 0);
+    await failure.click();
+    await failure.locator("..").getByText(/第 10 步未通过，还有 3 步未确认/).waitFor();
+    await failure.locator("..").getByText(/预期 -2.*实测 4/).waitFor();
+    for (const label of ["操作前", "操作后"]) {
+      const image = panel.getByRole("img", { name: "版本 1 · " + label });
+      await image.scrollIntoViewIfNeeded();
+      await image.evaluate(node => (node as HTMLImageElement).decode());
+    }
+    await failure.scrollIntoViewIfNeeded();
+    assert.deepEqual(loaded.sort(), [url, url.replace("/0.png", "/1.png")]);
+  });
+  assert.equal(desktop.ok, true, desktop.runError ?? desktop.pageErrors[0]?.message);
+  const image = await fetch(url);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get("content-type"), "image/png");
+  assert.equal(image.headers.get("cache-control"), "no-store");
+  assert.equal(Buffer.from(await image.arrayBuffer()).subarray(1, 4).toString(), "PNG");
+  for (const invalid of [url.replace(f.route, "/api/agents/another"), url.replace(first, "trial_" + "0".repeat(32)),
+    url.replace(record.id, "dev_" + "0".repeat(32)), url.replace("/0.png", "/2.png")])
+    assert.equal((await fetch(invalid)).status, 404);
+  assert.equal((await fetch(url, { headers: { origin: "https://invalid.example" } })).status, 403);
   const directory = await f.agents.storage.directory(id, `development/probes/${record.id}`, { create: false });
   assert.equal(await verifiedPreview(f.agents.storage, record, record.snapshot!), true);
   assert.equal(await verifiedPreview(f.agents.storage, record, { ...record.snapshot!, hash: "f".repeat(64) }), false);
+  const file = `${directory}/${trials[0]!.images[0]}.png`;
+  await writeFile(file, Buffer.from("replaced"));
+  assert.equal((await fetch(url)).status, 404);
   await writeFile(`${directory}/${trials.at(-1)!.events[0]}.json`, "replaced");
   await assert.rejects(verifiedPreview(f.agents.storage, record, record.snapshot!), /证据已变化/);
 });

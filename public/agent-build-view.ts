@@ -75,12 +75,14 @@ export function agentMakingState(agent: MakingAgent, state: MakingState) {
   const failed = !waitingForLibrary && (["failed", "error", "infeasible", "needs_changes", "needs_evidence", "blocked"].includes(state.status)
     || ["failed", "blocked", "interrupted"].includes(development.record?.status!));
   const activeHeadline = usingInstructionStages ? "正在更新工作指令" : "正在制作你的 Agent";
+  const trial = development.record?.pageChecks?.trials.at(-1);
+  const checking = active && trial?.status === "检查中" ? `正在后台进行${trial.title}…` : "";
   const headline = stopping ? "正在终止生成" : reading ? "正在读取制作进度" : active ? activeHeadline
     : waitingForLibrary ? "请确认本次使用的页面组件" : stopped ? "生成已终止" : failed ? "制作暂未完成" : development.canResume ? "等待继续制作"
       : state.status === "needs_connection" ? "等待连接所需能力" : "准备制作你的 Agent";
   const summary = stopping ? "正在停止当前操作并保存进度，请稍候。"
     : reading ? "正在核实这个智能体已保存的状态。"
-      : waitingForLibrary ? development.summary : (!active && state.buildError) || (!active && recovery?.message) || state.error || (active ? operation?.label || state.label : development.visible ? development.summary : state.label)
+      : waitingForLibrary ? development.summary : (!active && state.buildError) || (!active && recovery?.message) || state.error || (active ? operation?.label || checking || state.label : development.visible ? development.summary : state.label)
         || "需求已经确认，可以开始设计与检查。";
   const index = steps.findIndex(([id]) => id === phase);
   const stages = steps.map(([id, title], position) => {

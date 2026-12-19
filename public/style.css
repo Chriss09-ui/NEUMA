@@ -1557,6 +1557,17 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .development-summary { max-height: 96px; overflow-y: auto; color: var(--text-2); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
 .development-tasks { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
 .development-tasks summary { cursor: pointer; color: var(--text-2); font-size: 11px; }
+.development-checks > summary { font-weight: 600; }
+.development-checks summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.development-trial { margin-top: 8px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); }
+.development-trial summary { font-size: 12px; line-height: 1.65; }
+.development-trial p { margin: 8px 0 0; font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.development-trial-steps, .development-trial figcaption { color: var(--text-2); }
+.development-trial-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; margin-top: 12px; }
+.development-trial figure { min-width: 0; margin: 0; }
+.development-trial figure a { display: block; cursor: zoom-in; }
+.development-trial figcaption { margin-top: 4px; font-size: 11px; }
+.development-trial img { width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .development-task-list { display: grid; gap: 8px; padding: 12px 0 0; margin: 0; max-height: 180px; overflow-y: auto; list-style: none; }
 .development-task { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; color: var(--text-2); font-size: 11px; line-height: 1.7; }
 .development-task > span:first-child { min-width: 0; overflow-wrap: anywhere; }

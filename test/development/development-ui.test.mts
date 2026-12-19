@@ -101,6 +101,27 @@ test("研发进度用文字呈现五阶段、验收数和任务状态，组件�
   assert.match(text(view.root), /接收设计.*拆分任务.*开发任务.*检查验收.*整理交付/);
   assert.match(text(view.root), /1\/2 已通过.*读取资料.*已通过.*输出报告.*开发中/s);
   assert.match(text(view.root), /<script>不可执行<\/script>/);
+  const trial = { id: "trial_" + "b".repeat(32), version: 1, title: "开发试用", status: "未通过",
+    detail: "预期 -2，实测 4", steps: ["缩放", "拖动", "核对读数"], confirmed: 2, failedStep: 3, images: 2, repairedIn: 2, formal: "未通过" };
+  const tested = { ...record, id: "dev_" + "a".repeat(32), pageChecks: { trials: [trial], formal: "待验", exploration: "未进行",
+    verification: "操作检查已通过，模型不支持图片，核心视觉要求仍待验。" } };
+  const progress = createDevelopmentView(agentDevelopmentState(agent, { architecture, development: tested }), {}, document);
+  const descendants = (node:Element):Element[] => [node, ...node.children.flatMap(descendants)];
+  const items = () => descendants(progress.root);
+  assert.match(text(progress.root), /开发试用.*版本 1.*未通过.*版本 2.*预期 -2，实测 4/s);
+  assert.match(text(progress.root), /操作检查已通过.*核心视觉要求仍待验/);
+  assert.match(text(progress.root), /本版正式验收未通过/);
+  assert.doesNotMatch(text(progress.root), /trial_|dev_/);
+  assert.equal(items().filter(item => item.tag === "img").length, 0);
+  const details = items().find(item => item.tag === "details" && item.listeners.has("toggle"))!;
+  details.open = true;
+  details.listeners.get("toggle")!();
+  details.listeners.get("toggle")!();
+  const images = items().filter(item => item.tag === "img");
+  assert.equal(images.length, 2);
+  assert.ok(images[0]!.attributes.get("src")?.endsWith(`/development/${tested.id}/${trial.id}/0.png`));
+  images[1]!.listeners.get("error")!();
+  assert.match(text(progress.root), /截图.*无法读取/);
   assert.equal(view.root.children[1]!.children[2]!.attributes.get("aria-current"), "step");
   assert.equal(view.stop!.textContent, "停止研发"); assert.equal(view.start, null);
   const stopped = createDevelopmentView(state, { stopping: true }, document);

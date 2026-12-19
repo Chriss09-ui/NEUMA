@@ -32,6 +32,7 @@ export interface ServerAgents extends ForwardedMethods, Omit<MainAgentAgents, "s
   attachmentRaw?: PrototypeAgents["attachmentRaw"];
   attachmentPreview?: PrototypeAgents["attachmentPreview"];
   attachmentImage?: PrototypeAgents["attachmentImage"];
+  readDevelopmentImage?: PrototypeAgents["readDevelopmentImage"];
   uploadAttachment?: PrototypeAgents["uploadAttachment"];
   downloadFile?: PrototypeAgents["downloadFile"];
   readTaskArtifact?: PrototypeAgents["readTaskArtifact"];

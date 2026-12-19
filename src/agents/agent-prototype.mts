@@ -23,6 +23,7 @@ import { assertNewDeliveryScope, checkedStoredArchitectureRecord, checkedPassedA
 import { deliveryVersionFor, validateDeliverySnapshot } from "../development/development-release.mjs";
 import { approvedPageRegressions } from "../development/page-exploration.mjs";
 import { readDevelopmentRunRecord, readDevelopmentDeliveryRecord } from "../development/development-record.mjs";
+import { readProbeImage } from "../development/page-probe-record.mjs";
 import { checkedAgentDefinition, checkedActivationTransaction, checkedDeliveryHistory } from "./prototype-storage-boundary.mjs";
 import { createWorkspaceTools, workspaceTarget, readWorkspaceBytes, readWorkspaceText, safeText, forbiddenName } from "./agent-workspace.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -385,6 +386,13 @@ export class PrototypeAgents {
     if (this.agents.get(id) !== agent || this.removing.has(id)) return null;
     return { architecture, development, application };
   }
+  async readDevelopmentImage(id: string, runId: string, trialId: string, index: number) {
+    validId(id);
+    const record = await this.readDevelopmentRun(runId);
+    if (!record || record.agentId !== id) throw new InputError("没有对应的页面试用记录");
+    return readProbeImage(this.storage, record, id, runId, trialId, index);
+  }
+
   async getDevelopment(id: string, runId?: string) {
     validId(id);
     const run = runId === undefined ? null : await this.readDevelopmentRun(runId);

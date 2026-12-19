@@ -1,10 +1,63 @@
-interface DevelopmentElement<E> {className:string;textContent:string|null;setAttribute(key:string,value:string):unknown;append(...nodes:E[]):unknown;addEventListener(name:"click",listener:()=>unknown):unknown;type?:string;disabled?:boolean;open?:boolean}
+interface DevelopmentElement<E> {className:string;textContent:string|null;setAttribute(key:string,value:string):unknown;append(...nodes:E[]):unknown;addEventListener(name:"click"|"toggle"|"error",listener:()=>unknown):unknown;type?:string;disabled?:boolean;open?:boolean}
 interface DevelopmentDocument<E> {createElement(tag:string):E}
 import type { agentDevelopmentState } from "./agent-runtime.js";
 import type { FileView, DevelopmentView } from "./ui-types.js";
 import { developmentPhases } from "./agent-runtime.js";
 
 export const agentIconChoices = [["📚", "书籍"], ["✍️", "写作"], ["🔎", "研究"], ["💼", "工作"], ["🧩", "工具"], ["💡", "灵感"]] as const;
+
+export function pageCheckDetails<E extends DevelopmentElement<E>>(record: DevelopmentView, make: (tag: keyof HTMLElementTagNameMap, cls: string, text?: string) => E) {
+  const checks = record.pageChecks;
+  if (!checks?.trials.length) return null;
+  const panel = make("details", "development-tasks development-checks");
+  const latest = checks.trials.at(-1)!;
+  panel.append(make("summary", "", `页面检查 · 最近一次${latest.title}${latest.status} · 正式验收${checks.formal}`),
+    make("p", "development-summary", `${checks.verification ?? ""}独立探索${checks.exploration}。共 ${checks.trials.length} 次记录，最近的在最前。`));
+  for (const trial of checks.trials.slice().reverse()) {
+    const details = make("details", "development-trial");
+    const repaired = trial.repairedIn ? ` · 版本 ${trial.repairedIn} 已修复并复测` : "";
+    details.append(make("summary", "", `${trial.title} · 版本 ${trial.version} · ${trial.status}${repaired}`));
+    if (trial.steps.length) {
+      const ended = trial.failedStep ?? trial.confirmed;
+      const remaining = Math.max(0, trial.steps.length - ended);
+      const progress = trial.failedStep ? `第 ${trial.failedStep} 步未通过` : `已确认 ${trial.confirmed} 步`;
+      const pending = remaining ? `，还有 ${remaining} 步未确认` : "";
+      const steps = trial.steps.slice(0, ended).join(" → ");
+      details.append(make("p", "development-trial-steps", `${steps}（${progress}${pending}）`));
+    }
+    details.append(make("p", "development-trial-result", trial.detail));
+    if (trial.formal) details.append(make("p", "development-trial-result", `本版正式验收${trial.formal}。`));
+    if (trial.images) {
+      let loaded = false;
+      details.addEventListener("toggle", () => {
+        if (!details.open || loaded) return;
+        loaded = true;
+        const pictures = make("div", "development-trial-images");
+        const prefix = `/api/agents/${encodeURIComponent(record.agentId)}/development/${encodeURIComponent(record.id)}/${encodeURIComponent(trial.id)}`;
+        for (let i = 0; i < Math.min(2, trial.images); i++) {
+          const label = trial.images === 1 ? "检查截图" : i === 0 ? "操作前" : "操作后";
+          const figure = make("figure", ""), caption = make("figcaption", "", label + " · 点击查看原图"), image = make("img", "");
+          image.setAttribute("alt", `版本 ${trial.version} · ${label}`);
+          image.addEventListener("error", () => {
+            image.setAttribute("hidden", "");
+            caption.textContent = `${label}截图暂时无法读取，请重新核实本次检查。`;
+          });
+          image.setAttribute("src", `${prefix}/${i}.png`);
+          const link = make("a", "");
+          link.setAttribute("href", `${prefix}/${i}.png`);
+          link.setAttribute("target", "_blank");
+          link.setAttribute("rel", "noopener noreferrer");
+          link.setAttribute("title", "打开原图");
+          link.append(image);
+          figure.append(link, caption); pictures.append(figure);
+        }
+        details.append(pictures);
+      });
+    }
+    panel.append(details);
+  }
+  return panel;
+}
 
 export function createDevelopmentView<E extends DevelopmentElement<E>=HTMLElement>(state: ReturnType<typeof agentDevelopmentState>, { phase, label, busy = false, stopping = false, tasksOpen, onStart, onStop, onLibraryDecision, showActions = true }: { phase?: string | undefined; label?: string | undefined; busy?: boolean | undefined; stopping?: boolean | undefined; tasksOpen?: boolean | undefined; onStart?: (() => unknown) | undefined; onStop?: (() => unknown) | undefined; onLibraryDecision?: (approved:boolean)=>Promise<void>; showActions?: boolean | undefined } = {}, documentRef:DevelopmentDocument<E> = document as DevelopmentDocument<E>) {
   const make = (tag:keyof HTMLElementTagNameMap, className: string, text = "") => {
@@ -44,6 +97,8 @@ export function createDevelopmentView<E extends DevelopmentElement<E>=HTMLElemen
     }
     details.append(list); root.append(details);
   }
+  const checkDetails = record && pageCheckDetails(record, make);
+  if (checkDetails) root.append(checkDetails);
   const proposal = record?.pageProposal;
   if (proposal) {
     const prompt = make("section","development-library");
@@ -83,7 +138,7 @@ export function createDevelopmentView<E extends DevelopmentElement<E>=HTMLElemen
     start.addEventListener("click", onStart!); actions.append(start);
   }
   if (start || stop) root.append(actions);
-  return { root, start, stop, taskDetails };
+  return { root, start, stop, taskDetails, checkDetails, checks: record?.pageChecks, runId: record?.id };
 }
 
 function sizeText(bytes:number) {

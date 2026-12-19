@@ -15,7 +15,7 @@ import { addUserMessage, createReplyView, recoverInput, renderUserMessage } from
 import { formatQuotedMessage, normalizeChatQuotes, type ChatQuote } from "./chat-quotes.js";
 import { chatQuoteGroup, installChatSelection } from "./chat-quote-view.js";
 import { agentBuildState, agentDevelopmentState, agentHistory, agentSourceKey, createAgentRuntime, developmentPhases } from "./agent-runtime.js";
-import { createDevelopmentView, describeEnvironment } from "./agent-details-view.js";
+import { createDevelopmentView, describeEnvironment, pageCheckDetails } from "./agent-details-view.js";
 import type { AgentMakingView } from "./agent-build-view.js";
 import { agentMakingState, createAgentMakingView, rememberArchitectureThought } from "./agent-build-view.js";
 import { avatarColors, installAvatarMotion, renderAgentAvatar, resolveAgentAvatar, setAgentAvatarActivity } from "./agent-avatar.js";
@@ -596,6 +596,7 @@ function renderDevelopment(agent: AgentRequirement, development = agentDevelopme
   const focusedAction = developmentView?.agentId === agent.id
     ? document.activeElement === developmentView.start ? "start" : document.activeElement === developmentView.stop ? "stop" : null : null;
   const tasksOpen = developmentView?.agentId === agent.id ? developmentView.taskDetails?.open : undefined;
+  const previous = developmentView?.agentId === agent.id && developmentView.runId === development.record?.id ? developmentView : null;
   developmentView = { ...createDevelopmentView(development, { phase: operation?.phase, label: operation?.label, tasksOpen,
     onLibraryDecision: async approved => {
       const record = development.record;
@@ -612,6 +613,12 @@ function renderDevelopment(agent: AgentRequirement, development = agentDevelopme
     busy: Boolean(operation), stopping: Boolean(operation?.stopping || operation?.controller.signal.aborted),
     showActions: false,
     onStart: () => developAgent(agent.id), onStop: () => operation?.kind === "build" ? stopAgent(agent.id) : stopDevelopment(agent.id) }), agentId: agent.id };
+  if (previous?.checkDetails && developmentView.checkDetails) {
+    if (JSON.stringify(previous.checks) === JSON.stringify(developmentView.checks)) {
+      developmentView.checkDetails.replaceWith(previous.checkDetails);
+      developmentView.checkDetails = previous.checkDetails;
+    } else developmentView.checkDetails.open = previous.checkDetails.open ?? false;
+  }
   container.replaceChildren(developmentView.root);
   if (focusedAction) (developmentView[focusedAction] || developmentView.start || developmentView.stop || developmentView.root).focus({ preventScroll: true });
 }
@@ -686,6 +693,8 @@ function renderArchitecture(agent: AgentRequirement, brief: HTMLElement) {
     const row = element("div", "draft-field", "");
     row.append(element("div", "field-label", development.label), element("div", "field-value", development.summary));
     details.append(row);
+    const checks = pageCheckDetails<HTMLElement>(development.record, element);
+    if (checks) brief.append(checks);
     const environment = development.record.environment;
     if (environment) {
       const section = element("details","agent-requirements-details","");
