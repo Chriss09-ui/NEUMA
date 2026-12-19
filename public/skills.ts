@@ -259,11 +259,14 @@ async function confirmImport() {
 function requestTrash(action = "skill", locationId?: string) {
   guardDraft(async () => {
     const id = selectedId, sequence = ++deleteSequence; deletePreview = null;
-    openDialog("delete"); errorTarget("skills-delete-error");
-    byId("skills-delete-title").textContent = action === "link" ? "移除此入口" : "移至回收站";
-    byId("skills-delete-note").textContent = action === "link" ? "仅移除所选软链接入口，其他入口与原技能文件保留。" : "回收整个技能目录。请确认以下子技能与共享入口的影响。";
+    const name = detail?.name || "未命名技能";
+    errorTarget("skills-delete-error");
+    byId("skills-delete-title").textContent = action === "link" ? "移除此入口？" : "将技能移至回收站？";
+    byId("skills-delete-note").textContent = action === "link" ? `仅移除“${name}”的这个软链接入口，其他入口与原技能文件保留。`
+      : `“${name}”的整个目录将移至回收站，可从回收站恢复。请核对受影响的子技能和共享入口。`;
     byId("skills-delete-impact").textContent = "正在确认影响范围…"; byId("skills-delete-confirm").disabled = true;
-    byId("skills-delete-confirm").textContent = action === "link" ? "确认移除此入口" : "确认移至回收站";
+    byId("skills-delete-confirm").textContent = action === "link" ? "移除此入口" : "移至回收站";
+    openDialog("delete");
     try {
       const result = await api<SkillImpact>(`${skillPath(id)}/trash/preview`, { action, ...(locationId ? { locationId } : {}) });
       if (sequence !== deleteSequence || !byId("skills-delete-dialog").open) return;

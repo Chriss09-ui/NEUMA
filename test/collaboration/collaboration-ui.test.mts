@@ -1,6 +1,7 @@
 import { mainOperationFixture } from "../helpers/main-operation-fixture.mjs";
 import { observeOperation } from "../../public/operation-view.js";
 import {pageElement} from "../../public/page-elements.js";
+import type { Confirmation } from "../../public/confirm-dialog.js";
 import {errorInfo,objectFields} from "../../public/ui-types.js";
 import type { Group, GroupTask, GroupMessage, MemberCard, GroupArtifact } from "../../src/contracts/collaboration.mjs";
 import test from "node:test";
@@ -41,8 +42,8 @@ interface FixtureEvent {
 }
 interface EventsTarget { dispatchEvent(event: FixtureEvent): Promise<unknown[]> }
 function setup(source: string, request: (path: string, options?: RequestInit) => unknown,
-  initialStorage: [string, string][] = [], { confirm = (_message: string) => false, panelMotion = false, reduceMotion = false, richText, nativeOperations = false }:
-  { confirm?: (message: string) => boolean; panelMotion?: boolean; reduceMotion?: boolean; nativeOperations?: boolean;
+  initialStorage: [string, string][] = [], { confirm = () => false, panelMotion = false, reduceMotion = false, richText, nativeOperations = false }:
+  { confirm?: (options: Confirmation) => boolean | Promise<boolean>; panelMotion?: boolean; reduceMotion?: boolean; nativeOperations?: boolean;
     richText?: (container:RichElement, content:string, document:RichDocument)=>void } = {}) {
   class Events {
     declare parent: Element | null | undefined;
@@ -65,7 +66,7 @@ function setup(source: string, request: (path: string, options?: RequestInit) =>
       return Promise.all(pending); }
   }
   interface Events { querySelector(selector: string): Element | null | undefined }
-  const document = new Events(), nodes = new Map<string, Element>(), timers = new Map<number, () => unknown>(), stored = new Map<string, string>(initialStorage), renderedReplies: ({ "container": ({ textContent: string; classes: Set<string>; className: string; }); "content": (string); })[] = [], confirmations: ((string))[] = [];
+  const document = new Events(), nodes = new Map<string, Element>(), timers = new Map<number, () => unknown>(), stored = new Map<string, string>(initialStorage), renderedReplies: ({ "container": ({ textContent: string; classes: Set<string>; className: string; }); "content": (string); })[] = [], confirmations: Confirmation[] = [];
   const motion = Object.assign(new Events(), { matches: reduceMotion }), timeouts: ((() => unknown))[] = [], clearedTimeouts = new Set<number>(), geometryFinishes: ((number))[] = [], layoutReads: { target: Element; open: boolean; panelHidden: boolean }[] = [];
   let settingsWidth = 0;
   class Element extends Events {
@@ -177,8 +178,8 @@ function setup(source: string, request: (path: string, options?: RequestInit) =>
   let serial = 0;
   const context = vm.createContext({ document, pageElement,errorInfo,objectFields, Event, CustomEvent: Event, crypto: { randomUUID: () => `mutation-${++serial}` },
     window: { innerWidth: 1440, innerHeight: 900, addEventListener() {}, matchMedia: () => motion,
-      ...(panelMotion ? { getComputedStyle: () => ({ transitionDuration: motion.matches ? "0s" : "0.42s" }) } : {}),
-      confirm(message: string) { confirmations.push(message); return confirm(message); } },
+      ...(panelMotion ? { getComputedStyle: () => ({ transitionDuration: motion.matches ? "0s" : "0.42s" }) } : {}) },
+    async confirmAction(options: Confirmation) { confirmations.push(options); return confirm(options); },
     renderRichText(container: RichElement, content: string) { renderedReplies.push({ container, content });
       if (richText) richText(container, content, document); else container.textContent = content;
       container.classes.add("rich-text"); container.className = [...new Set([...container.className.split(/\s+/).filter(Boolean), "rich-text"])].join(" "); },
@@ -943,7 +944,8 @@ test("群历史删除菜单支持键盘和独立列表滚动关闭，取消确�
     await ui.get(id).dispatchEvent({ type: "scroll" }); assert.equal(menu.hidden, true);
   }
   await removeGroupHistory(ui, "history/to-remove");
-  assert.equal(ui.confirmations.length, 1); assert.match(ui.confirmations[0]!, /完整的待删除话题/);
+  assert.equal(ui.confirmations.length, 1); assert.match(ui.confirmations[0]!.subject!, /完整的待删除话题/);
+  assert.equal(ui.confirmations[0]!.tone, "danger");
   assert.equal(ui.requests.some(({ settings }) => settings.method === "POST"), false);
   assert.equal(sidebarGroupRows(ui).length, 2); assert.equal(ui.get("group-message").value, "尚未发送的群草稿");
   assert.equal(selectedGroupTask(ui), "kept-conversation");
@@ -2656,7 +2658,8 @@ test("主历史垃圾桶直接要求确认完整对话标题，取消后保留�
   const remove = mainHistoryDelete(ui, conversation.id);
   assert.equal(remove.getAttribute("aria-label"), `删除对话：${conversation.title}`);
   remove.focus(); await remove.click(); await settle();
-  assert.equal(ui.confirmations.length, 1); assert.match(ui.confirmations[0]!, /完整的历史对话标题/);
+  assert.equal(ui.confirmations.length, 1); assert.match(ui.confirmations[0]!.subject!, /完整的历史对话标题/);
+  assert.equal(ui.confirmations[0]!.tone, "danger");
   assert.equal(ui.document.activeElement, remove);
   assert.equal(requests.some(({ method }) => method !== "GET"), false);
   assert.equal(mainHistoryItems(ui).length, 1); assert.equal(ui.get("main-message").value, "尚未发送的草稿");
@@ -2678,7 +2681,7 @@ test("删除非当前主历史只移除指定身份，保留当前消息和草�
   assert.equal(writes.length, 1); assert.equal(writes[0]!.path, "/api/main/conversations/history%2Fto-remove/remove");
   const body = JSON.parse(String(writes[0]!.options.body));
   assert.equal(body.confirm, true); assert.equal(body.expectedVersion, 7); assert.ok(body.mutationId);
-  assert.match(ui.confirmations[0]!, /要删除的旧工作/);
+  assert.match(ui.confirmations[0]!.subject!, /要删除的旧工作/);
   assert.deepEqual(mainHistoryItems(ui).map((item) => item.textContent), ["当前工作"]);
   assert.equal(ui.stored.get("neuma.main.active-conversation.v1"), "main-current");
   assert.match(ui.text("main-messages"), /当前工作内容/); assert.equal(ui.get("main-message").value, "当前草稿");

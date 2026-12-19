@@ -4,6 +4,7 @@ interface LocalAgent extends AgentRequirement { localBackup?: boolean | undefine
 interface RequirementReply extends ReplyResult { draft: RequirementDraft; status: string; requirementSessionId: string; requirementVersion: number; confirmed: boolean; systemReviewPending?: boolean; question?: string | undefined; confirmationQuestion?: string | undefined; jev: RequirementSession["jev"]; summary: string;
   displayFields?: RequirementSession["displayFields"] }
 import { pageElement, type PageElements } from "./page-elements.js";
+import { confirmAction } from "./confirm-dialog.js";
 import { errorInfo } from "./ui-types.js";
 import { agentDisplayDescription, agentDisplayName, blankSession, clearSession, deleteAgentConversationBackups, deleteAgentPreview, deleteRequirement, initializeSession, loadSavedRequirements,
   loadSavedAgentConversation, loadSession, normalizeAgentRequirement, recentUserMessages, saveAgentConversationBackup, saveRequirement, saveSession, startNewConversation,
@@ -273,7 +274,7 @@ function renderAgentCards() {
     more.popoverTargetElement = menu;
     const exportButton = button("ghost-button", "导出", () => downloadJson(`${name}.json`,
       { name: agent.name, draft: agent.draft, updatedAt: agent.updatedAt, exportedAt: new Date().toISOString() }));
-    const deleteButton = button("ghost-button danger", "删除", () => removeAgent(agent.id), `删除 ${name} 的需求`);
+    const deleteButton = button("ghost-button danger", "删除", () => removeAgent(agent.id, more), `删除 ${name} 的需求`);
     for (const item of [exportButton, deleteButton]) {
       item.popoverTargetElement = menu;
       item.popoverTargetAction = "hide";
@@ -490,12 +491,17 @@ async function saveAgent(id: string): Promise<boolean> {
   return saving;
 }
 
-async function removeAgent(id: string) {
+async function removeAgent(id: string, trigger: HTMLButtonElement) {
   if (busy) return;
   await libraryReady;
-  if (removingAgentIds.has(id)) return;
+  if (busy || removingAgentIds.has(id)) return;
   const agent = agents.find((item) => item.id === id);
-  if (!agent || !window.confirm(`删除“${agentDisplayName(agent)}”及其需求？会停止它的任务，移除保存的对话，保留专属目录中的文件。${activeAgentId === id ? "当前打开的对话也会清空。" : ""}`)) return;
+  if (!agent) return;
+  trigger.focus({ preventScroll: true });
+  if (!await confirmAction({
+    tone: "danger", title: "删除智能体？", subject: agentDisplayName(agent), action: "删除智能体",
+    message: `将停止它的任务，删除相关需求和已保存的对话。${activeAgentId === id ? "当前打开的对话也会清空。" : ""}\n专属目录中的文件会保留。`,
+  }) || busy || removingAgentIds.has(id) || removedAgentIds.has(id)) return;
   removingAgentIds.add(id);
   try {
     await requirementSaves.get(id)?.promise;
@@ -700,10 +706,13 @@ saveEl.addEventListener("click", () => {
   render();
 });
 
-restoreEl.addEventListener("click", () => {
+restoreEl.addEventListener("click", async () => {
   if (busy || (!hasSavedCopy && !pendingLegacy)) return;
-  if ((session.draft || session.messages.length)
-    && !window.confirm("用已有记录替换当前页面的对话和草稿？")) return;
+  if ((session.draft || session.messages.length || inputEl.value) && !await confirmAction({
+    tone: "warning", title: "恢复已存对话？", action: "恢复并替换",
+    message: "已保存的记录将替换当前对话和草稿，未保存的内容会丢失。",
+  })) return;
+  if (busy) return;
   const restored = hasSavedCopy ? loadSession(browserStorage) : pendingLegacy;
   if (!restored || (!restored.draft && !restored.messages.length)) {
     showError("已保存记录无法读取，请删除后重新开始");
@@ -727,8 +736,12 @@ restoreEl.addEventListener("click", () => {
   render();
 });
 
-deleteSavedEl.addEventListener("click", () => {
-  if (busy) return;
+deleteSavedEl.addEventListener("click", async () => {
+  if (busy || (!hasSavedCopy && !pendingLegacy)) return;
+  if (!await confirmAction({
+    tone: "danger", title: "删除已存对话？", action: "删除已存对话",
+    message: "将删除此浏览器中保存的对话和需求草稿。\n当前页面上的内容会保留。",
+  }) || busy) return;
   if (!clearSession(browserStorage)) {
     showError("浏览器无法删除已保存记录");
     return;
@@ -768,10 +781,13 @@ diagnosticsEl.addEventListener("click", () => {
   });
 });
 
-resetEl.addEventListener("click", () => {
+resetEl.addEventListener("click", async () => {
   if (busy) return;
-  if ((session.draft || session.messages.length)
-    && !window.confirm("开启新对话？当前对话和草稿会清空，手动保存的记录仍会保留。")) return;
+  if ((session.draft || session.messages.length || inputEl.value) && !await confirmAction({
+    tone: "warning", title: "开启新对话？", action: "清空并新建",
+    message: "当前对话和草稿会清空，手动保存的记录会保留。",
+  })) return;
+  if (busy) return;
   const fresh = startNewConversation(browserStorage);
   pendingLegacy = null;
   session = fresh.session;

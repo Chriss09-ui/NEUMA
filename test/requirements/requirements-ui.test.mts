@@ -1,11 +1,12 @@
 import { pageElement } from "../../public/page-elements.js";
+import type { Confirmation } from "../../public/confirm-dialog.js";
 import { errorInfo } from "../../public/ui-types.js";
 import type { Message, AgentProfile } from "../../public/ui-types.js";
 interface LegacyRequirement {id:string;name:string;draft:{name?:{value:string;source?:string};goal:{value:string;source?:string}};profile?:Partial<AgentProfile>;updatedAt?:string;persisted?:boolean;dirty?:boolean;pendingSync?:boolean;localBackup?:boolean}
 interface RequirementBody {name:string;draft:LegacyRequirement["draft"];updatedAt:string;importOnly?:boolean;messages:Message[];userMessages:string[];mutationId:string}
 interface LegacyConversation {schemaVersion:number;messages:Message[]}
 interface HistoryRecord {id:string;agentId:string;schemaVersion?:number;messages?:Message[];title?:string;createdAt?:string;updatedAt?:string;saveVersion?:number;mutationId?:string;deletedAt?:string}
-interface HarnessOptions {stored?:Map<string,string>;requirements?:LegacyRequirement[];conversations?:Map<string,LegacyConversation>;historyConversations?:Map<string,HistoryRecord>;storageRequest?:(path:string,body:RequirementBody,options:RequestInit)=>Response|Promise<Response>|null|undefined}
+interface HarnessOptions {confirm?: (options: Confirmation) => boolean | Promise<boolean>;stored?:Map<string,string>;requirements?:LegacyRequirement[];conversations?:Map<string,LegacyConversation>;historyConversations?:Map<string,HistoryRecord>;storageRequest?:(path:string,body:RequirementBody,options:RequestInit)=>Response|Promise<Response>|null|undefined}
 interface FixtureEvent {type:string;detail?:{id?:string;profile?:AgentProfile;profiles?:(AgentProfile&{id:string})[];action?:string;items?:LegacyRequirement[]};preventDefault?:()=>void}
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -37,7 +38,7 @@ function stream() {
   };
 }
 
-function setup(turn:(options:RequestInit & {signal:AbortSignal})=>Response|Promise<Response>, { stored = new Map(), requirements = [], conversations = new Map(), historyConversations = new Map(), storageRequest }:HarnessOptions = {}) {
+function setup(turn:(options:RequestInit & {signal:AbortSignal})=>Response|Promise<Response>, { confirm = () => true, stored = new Map(), requirements = [], conversations = new Map(), historyConversations = new Map(), storageRequest }:HarnessOptions = {}) {
   class Events {
     listeners = new Map<string,((event:FixtureEvent)=>unknown)[]>();
 declare activeElement:Element;
@@ -72,7 +73,7 @@ declare src:string;
   const requests: {body:RequirementBody;path:string;headers?:HeadersInit;signal?:AbortSignal|null}[] = [], persistenceRequests: {body:RequirementBody;path:string;headers?:HeadersInit;signal?:AbortSignal|null}[] = [], serverRequirements = new Map(requirements.map((item) => [item.id, item]));
   const context = vm.createContext({
     renderRichText: (container: { textContent: string; }, content: unknown) => { container.textContent = String(content || ""); },
-    ...state, pageElement, errorInfo, document, window: { confirm: () => true, localStorage: {
+    ...state, pageElement, errorInfo, document, confirmAction: confirm, window: { localStorage: {
       getItem: (key:string) => stored.get(key) ?? null, setItem: (key:string,value:string) => stored.set(key, value), removeItem: (key:string) => stored.delete(key),
     } },
     Event, CustomEvent: Event, AbortController, TextDecoder, TextEncoder, structuredClone, performance,
@@ -598,6 +599,28 @@ for (const previousOutcome of ["success", "failure"]) test(`旧需求保存${pre
   assert.equal(confirmedBackup.name, "新需求 B");
   assert.equal(confirmedBackup.pendingSync, undefined);
   assert.deepEqual(builds, ["one"]);
+});
+
+test("已存对话的替换与清空提示未保存内容，删除副本需单独确认且不清空当前对话", async () => {
+  let accept = false;
+  const prompts: Confirmation[] = [];
+  const ui = setup(async () => Response.json(result()), {
+    confirm: prompt => { prompts.push(prompt); return accept; },
+  });
+  await ui.ready();
+  await ui.submit("保存这一版"); await ui.get("save").click();
+  const storage = { getItem: (key: string) => ui.stored.get(key) ?? null };
+  const current = ui.session();
+  ui.get("message").value = "尚未发送";
+  await ui.get("restore").click(); await ui.get("reset").click(); await ui.get("delete-saved").click();
+  assert.deepEqual(prompts.map(prompt => prompt.tone), ["warning", "warning", "danger"]);
+  assert.equal(ui.get("message").value, "尚未发送");
+  assert.equal(state.hasSavedSession(storage), true);
+  accept = true;
+  await ui.get("delete-saved").click();
+  assert.equal(state.hasSavedSession(storage), false);
+  assert.equal(ui.session(), current);
+  assert.equal(ui.get("message").value, "尚未发送");
 });
 
 test("删除等待旧保存时阻止排队的新需求再保存或构建", async () => {

@@ -4,6 +4,7 @@ import type { GroupMessageView, MainConversation, MainPanelContext } from "./ui-
 interface MainObservation { id: string; controller: AbortController; reply?: GroupMessageView | undefined; reference?: OperationReference; cancelRequested?: boolean }
 interface MutationRequest { mutationId: string; [key: string]: unknown }
 import { pageElement, type PageElements } from "./page-elements.js";
+import { confirmAction } from "./confirm-dialog.js";
 import { errorInfo } from "./ui-types.js";
 import { createCollaborationApi } from "./collaboration-api.js";
 import { createMainMaterials } from "./main-materials.js";
@@ -195,9 +196,13 @@ async function removeConversation(id: string) {
   const originalFocus = document.activeElement;
   const restoreFocus = () => document.activeElement === originalFocus || document.activeElement === document.body;
   const record = records.find((item) => item.id === id);
-  if (!record || !window.confirm(`删除“${record.title || "新对话"}”？此对话的消息和未确认需求草稿将被删除，已创建的智能体、群组和成果不受影响。`)) return;
+  if (!record) return;
   const version = selected?.id === id ? selected.version : record.version;
   if (!Number.isSafeInteger(version)) return showRecovery("对话版本尚未确认，请重新加载后删除。", true, "main-history-status");
+  if (!await confirmAction({
+    tone: "danger", title: "删除对话？", subject: record.title || "新对话", action: "删除对话",
+    message: "这段对话的消息和未确认的需求草稿将一并删除。\n已创建的智能体、群组和成果不受影响。",
+  }) || busy() || removedIds.has(id)) return;
   const request = removalRetries.get(id)?.expectedVersion === version ? removalRetries.get(id)!
     : { confirm: true, expectedVersion: version, mutationId: crypto.randomUUID() };
   removalRetries.set(id, request); removing = id; historyRevision++; sequence++; activationSequence++;

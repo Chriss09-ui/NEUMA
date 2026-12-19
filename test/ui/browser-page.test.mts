@@ -18,6 +18,50 @@ async function serve(t: test.TestContext, handler: RequestListener) {
 }
 const head = '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">';
 
+test("工作台删除确认默认取消，完整显示标题，仅在明确选择删除时提交一次", { timeout: 40_000 }, async t => {
+  const browser = await testBrowser(t);
+  if (!browser) return;
+  const fixture = await startUnifiedWorkspaceFixture({ port: 0 });
+  t.after(() => fixture.close());
+  const title = "微积分 <em>练习</em> " + "A".repeat(140);
+  const { conversation } = await fixture.main.createConversation({ title });
+  const removals: string[] = [];
+  const report = await runBrowserPage(fixture.url + "/#chat", { browser, timeoutMs: 25_000 }, async page => {
+    page.setDefaultTimeout(4500);
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/remove")) removals.push(new URL(request.url()).pathname);
+    });
+    const remove = page.getByRole("button", { name: `删除对话：${title}`, exact: true });
+    const dialog = page.getByRole("alertdialog", { name: "删除对话？" });
+    const cancel = dialog.getByRole("button", { name: "取消" });
+    const approve = dialog.getByRole("button", { name: "删除对话" });
+    await remove.click();
+    await dialog.waitFor();
+    assert.ok((await dialog.innerText()).includes(title));
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await cancel.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+    assert.ok(await remove.evaluate(el => el === document.activeElement));
+    await remove.press("Enter");
+    await dialog.waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await remove.click();
+    await cancel.click();
+    await remove.click();
+    await dialog.waitFor();
+    assert.deepEqual(removals, []);
+    await page.keyboard.press("Tab");
+    assert.ok(await approve.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Enter");
+    await remove.waitFor({ state: "detached" });
+    assert.deepEqual(removals, [`/api/main/conversations/${conversation.id}/remove`]);
+  });
+  assert.ok(report.ok, JSON.stringify(report));
+  assert.equal((await fixture.main.listConversations()).conversations.length, 0);
+});
+
 test("工作助手私聊可查看流程、切换讲解、保存图和继续追问", { timeout: 55_000 }, async t => {
   const browser = await testBrowser(t);
   if (!browser) return;

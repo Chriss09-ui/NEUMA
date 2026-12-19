@@ -1,4 +1,5 @@
 import { pageElement } from "../../public/page-elements.js";
+import type { Confirmation } from "../../public/confirm-dialog.js";
 import { errorInfo } from "../../public/ui-types.js";
 import type { Message, StreamEvent } from "../../public/ui-types.js";
 import type { ProjectView } from "../../public/ui-project-types.js";
@@ -14,7 +15,7 @@ interface ProjectOptions {
   cancel?:(body:ProjectBody)=>ProjectReply|Response|Promise<ProjectReply|Response>;
   projectAction?:(action:string,id:string,body:ProjectBody)=>ProjectReply|Promise<ProjectReply>;
   readList?:(records:HarnessProject[])=>ProjectReply|Promise<ProjectReply>;
-  ignoreAddAbort?:boolean;progress?:StreamEvent[];confirm?:(message:string)=>boolean;
+  ignoreAddAbort?:boolean;progress?:StreamEvent[];confirm?:(options: Confirmation) => boolean | Promise<boolean>;
 }
 interface FixtureEvent {type:string;detail?:{page:string;projectView?:string;agentId?:string};preventDefault?:()=>void}
 interface ProjectListFixture {projects:HarnessProject[];onSelect(id:string):unknown;onRemove(id:string):unknown;busy:boolean;removeDisabled:boolean;selectedId?:string;addition?:import("../../public/ui-project-types.js").ProjectAddition|null;onAction?(action:string):Promise<unknown>;onInspect(id:string):Promise<unknown>;onDismissAddition():unknown;onViewAddition():unknown;onCancelAddition():unknown}
@@ -72,7 +73,7 @@ declare versions:number; hidden = false; attributes = new Map();
   document.addEventListener("neuma:navigate", ({ detail }) => { navigations.push(detail!); route(detail!); });
   class Event { declare type:string; constructor(type:string, fields = {}) { this.type = type; Object.assign(this, fields); } }
   vm.runInNewContext(source, {
-    document, pageElement, errorInfo, window: { confirm }, crypto: { randomUUID: () => `test-session-${++nextId}` }, AbortController, Event, CustomEvent: Event,
+    document, pageElement, errorInfo, confirmAction: confirm, crypto: { randomUUID: () => `test-session-${++nextId}` }, AbortController, Event, CustomEvent: Event,
     setInterval: (callback:()=>unknown) => { interval = callback; },
     node: (_tag:string, className:string, textContent:string) => Object.assign(new Element(), { className, textContent }),
     mountWelcome: (container:Element, welcome:Element) => container.append(welcome),
@@ -171,14 +172,35 @@ test("列表删除针对点击的项目，确认说明保留文件，取消时�
   const cancelled = await setup({ confirm: () => false });
   await cancelled.remove("two");
   assert.equal(cancelled.requests.some((request) => request.path.endsWith("/remove")), false);
-  let confirmation!: string;
+  let confirmation!: Confirmation;
   const ui = await setup({ confirm: (message) => { confirmation = message; return true; } });
   ui.select("one"); await ui.remove("two");
-  assert.match(confirmation, /会议纪要/); assert.match(confirmation, /文件不会删除/);
+  assert.equal(confirmation.subject, "会议纪要"); assert.match(confirmation.message, /文件不会删除/);
+  assert.equal(confirmation.tone, "danger");
   assert.deepEqual(ui.requests.find((request) => request.path.endsWith("/remove")),
     { path: "/api/projects/two/remove", body: { confirm: true }, signal: undefined });
   assert.equal(ui.list().projects.map((project) => project.id).join(), "one");
   assert.equal(ui.renders.at(-1)!.project.id, "one");
+});
+
+test("移除确认期间项目刚开始运行，旧选择不能授权停止，重新确认须说明影响", async () => {
+  let running = false, decide!: (approved: boolean) => void;
+  const prompts: Confirmation[] = [];
+  const ui = await setup({
+    readList: records => ({ projects: records.map(project => ({ ...project, canStop: running })) }),
+    confirm: prompt => { prompts.push(prompt); return new Promise(resolve => { decide = resolve; }); },
+  });
+  ui.route("list");
+  const removal = ui.remove("one");
+  running = true;
+  ui.document.visibilityState = "visible"; ui.poll(); await settle();
+  decide(true); await removal;
+  assert.equal(ui.requests.some(request => request.path.endsWith("/remove")), false);
+  assert.match(ui.get("manage-error").textContent, /重新选择/);
+  const retry = ui.remove("one");
+  assert.match(prompts[1]!.message, /停止运行/);
+  decide(true); await retry;
+  assert.equal(ui.requests.filter(request => request.path.endsWith("/remove")).length, 1);
 });
 
 test("删除当前项目后回到助手、清除关联并保留草稿，迟到轮询不会恢复已删项目", async () => {
@@ -205,10 +227,11 @@ test("停止失败后明确确认仅移除记录，取消时保留项目，成�
   assert.equal(confirmations, 2); assert.equal(cancelled.list().projects.length, 2);
   assert.equal(cancelled.requests.filter((request) => request.body?.removeOnly).length, 0);
   assert.match(cancelled.get("manage-error").textContent, /已保留项目/);
-  const prompts: string[] = [];
+  const prompts: Confirmation[] = [];
   const ui = await setup({ remove, confirm: (message) => { prompts.push(message); return true; } });
   await ui.remove("two");
-  assert.match(prompts[1]!, /停止脚本不存在/); assert.match(prompts[1]!, /仅从 NEUMA 中移除/);
+  assert.match(prompts[1]!.message, /停止脚本不存在/); assert.match(prompts[1]!.message, /仅从 NEUMA 中移除/);
+  assert.equal(prompts[1]!.tone, "danger"); assert.equal(prompts[1]!.action, "仅移除记录");
   assert.deepEqual(ui.requests.filter((request) => request.path.endsWith("/remove")).map((request) => request.body),
     [{ confirm: true }, { confirm: true, removeOnly: true }]);
   assert.equal(ui.list().projects.length, 1); assert.match(ui.get("project-feedback").textContent, /服务可能仍在运行/);

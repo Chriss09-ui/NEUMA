@@ -444,12 +444,14 @@ a { color: inherit; }
   border: 0; border-radius: 8px; padding: 6px 10px; background: transparent; color: var(--text-2); font-size: 12.5px; font-weight: 500;
 }
 .ghost-button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.ghost-button.danger { color: var(--danger); }
+.ghost-button.danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
 .link-button, .inline-button {
   border: 0; padding: 0; background: none; color: var(--muted); font-size: 12px; text-decoration: underline;
   text-underline-offset: 3px; text-decoration-color: var(--border-strong);
 }
-.link-button:hover:not(:disabled), .inline-button:hover { color: var(--text); }
-.link-button.danger:hover:not(:disabled), .inline-button.danger { color: var(--danger); }
+:is(.link-button, .inline-button):hover:not(:disabled, .danger) { color: var(--text); }
+.link-button.danger, .inline-button.danger { color: var(--danger); }
 .inline-button { color: var(--brand); margin-left: 4px; }
 .text-link { color: var(--brand); font-size: 12.5px; text-decoration: none; font-weight: 500; }
 .text-link:hover { text-decoration: underline; }
@@ -863,6 +865,36 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .skills-impact-list { display: grid; gap: 6px; margin: 0; padding-left: 20px; overflow-wrap: anywhere; }
 #skills-unsaved-error, #skills-delete-impact { margin-top: 16px; }
 
+/* ---------- Action confirmations ---------- */
+.confirmation-dialog {
+  width: min(456px, calc(100vw - 64px)); max-height: calc(100dvh - 64px); padding: 24px;
+  border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--text);
+  box-shadow: 0 24px 80px #00000026; overflow-wrap: anywhere;
+}
+.confirmation-dialog::backdrop { background: #20202033; backdrop-filter: blur(3px); }
+#confirm-dialog { padding: 0; }
+#confirm-dialog > form { padding: 24px; }
+#skills-delete-dialog { width: min(640px, calc(100vw - 64px)); }
+.confirmation-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.confirmation-heading h2 { font-size: 18px; line-height: 1.5; font-weight: 600; }
+.confirmation-icon {
+  flex: none; width: 36px; height: 36px; padding: 8px; border-radius: var(--radius-sm);
+  stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8;
+  color: var(--warn); background: var(--warn-soft);
+}
+.confirmation-dialog[data-tone="danger"] .confirmation-icon { color: var(--danger); background: var(--danger-soft); }
+.confirmation-dialog[data-tone="danger"] .confirmation-warning,
+.confirmation-dialog[data-tone="warning"] .confirmation-trash { display: none; }
+#confirm-content, #skills-delete-impact { max-height: 50dvh; overflow: auto; }
+.confirmation-subject { font-size: 14px; font-weight: 500; line-height: 1.6; margin-bottom: 8px; }
+.confirmation-message { font-size: 13.5px; line-height: 1.75; color: var(--text-2); white-space: pre-line; }
+.confirmation-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 24px; }
+.confirmation-actions button { min-height: 38px; min-width: 76px; font-size: 13px; }
+.confirmation-dialog[data-tone="danger"] .primary { --accent: var(--danger); --accent-hover: #9c362f; --accent-ring: #b4443a1a; }
+@media (prefers-reduced-motion: no-preference) {
+  .confirmation-dialog[open] { animation: workspace-in 160ms ease-out both; }
+}
+
 /* ---------- Manage ---------- */
 .manage-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 24px; align-items: start; }
 .list-card { padding: 0; display: grid; gap: 16px; position: sticky; top: 24px; border: 0; box-shadow: none; background: transparent; }
@@ -946,8 +978,6 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   .agent-card-menu { inset: auto; position-area: bottom span-left; justify-self: end; margin: 4px 0; position-try-fallbacks: flip-block; }
 }
 .agent-card-menu .ghost-button { display: block; width: 100%; padding: 8px 12px; text-align: left; }
-.agent-card-menu .danger { color: var(--danger); }
-.agent-card-menu .danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 .agent-description { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .agent-description:empty { display: none; }
 .agent-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: auto; color: var(--muted); font-size: 11px; }
@@ -1013,9 +1043,9 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .project-list-inspect:hover:not(:disabled) { background: var(--accent-soft); }
 .project-list-delete {
   position: absolute; top: 10px; right: 4px; min-height: 28px; padding: 4px 6px;
-  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 11px;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--danger); font-size: 11px;
 }
-.project-list-delete:hover:not(:disabled) { color: var(--danger); background: var(--surface-2); }
+.project-list-delete:is(:hover, :focus-visible):not(:disabled) { background: var(--danger-soft); }
 .project-actions .project-delete { margin-left: auto; }
 .library-empty { padding: 24px 10px; display: grid; justify-items: start; gap: 12px; font-size: 12px; color: var(--muted); }
 .library-empty strong { font-weight: 500; color: var(--text-2); }

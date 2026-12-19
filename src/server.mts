@@ -70,6 +70,7 @@ const PUBLIC = new Map<string, [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/page-elements.js", ["page-elements.js", "text/javascript; charset=utf-8"]],
+  ["/confirm-dialog.js", ["confirm-dialog.js", "text/javascript; charset=utf-8"]],
   ["/ui-types.js", ["ui-types.js", "text/javascript; charset=utf-8"]],
   ["/agents.js", ["agents.js", "text/javascript; charset=utf-8"]],
   ["/agent-conversations.js", ["agent-conversations.js", "text/javascript; charset=utf-8"]],

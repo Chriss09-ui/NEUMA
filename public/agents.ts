@@ -7,6 +7,7 @@ interface AgentInspection { sequence: number; sourceKey: string; controller: Abo
 interface AgentState extends RuntimeState { sourceKey: string; sequence: number; inspection?: AgentInspection | null; needsInspection: boolean; inspectionError: boolean; rebuildRequested: boolean; error: string; buildError: string; label: string; operation: AgentOperation | null }
 type SidebarHistory = ReturnType<typeof createSidebarHistory<HistoryItem>>;
 import { pageElement, type PageElements } from "./page-elements.js";
+import { confirmAction } from "./confirm-dialog.js";
 import { errorInfo } from "./ui-types.js";
 import { agentDisplayDescription, agentDisplayName, deleteAgentPreview } from "./state.js";
 import { AgentConversationHistory } from "./agent-conversations.js";
@@ -242,8 +243,14 @@ async function selectConversation(id: string, cid: string) {
 
 async function deleteConversation(id: string, cid: string) {
   const item = history.state(id).items.get(cid);
-  if (!item || !window.confirm(history.isDraft(id, item) ? `放弃“${historyTitle(id, item)}”及其待发送附件？`
-    : `删除“${item.title}”？删除后无法恢复对话，已生成的文件仍可在产物中查看。`)) return;
+  if (!item || item.deleting) return;
+  const draft = history.isDraft(id, item);
+  if (!await confirmAction({
+    tone: "danger", title: draft ? "放弃草稿？" : "删除对话？", subject: historyTitle(id, item),
+    action: draft ? "放弃草稿" : "删除对话",
+    message: draft ? "草稿内容和待发送的附件将一并移除。" : "删除后无法恢复这段对话。\n已生成的文件仍可在产物中查看。",
+  })) return;
+  if (history.states.get(id)?.items.get(cid) !== item || item.deleting || history.isDraft(id, item) !== draft) return;
   historyActionErrors.delete(id);
   const selected = conversation(id) === item;
   await stopConversation(id, item);

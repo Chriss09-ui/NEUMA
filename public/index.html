@@ -627,7 +627,7 @@
                 <textarea id="skills-editor" class="skills-editor" spellcheck="false" aria-describedby="skills-edit-status" readonly></textarea>
                 <div id="skills-conflict" class="skills-conflict" hidden>
                   <p>原文件已更新。你的修改仍保留，请先查看磁盘版本。</p>
-                  <div class="skills-action-row"><button id="skills-conflict-view" class="secondary" type="button">查看磁盘版本</button><button id="skills-conflict-reload" class="ghost-button" type="button">放弃修改并重新读取</button></div>
+                <div class="skills-action-row"><button id="skills-conflict-view" class="secondary" type="button">查看磁盘版本</button><button id="skills-conflict-reload" class="ghost-button danger" type="button">放弃修改并重新读取</button></div>
                   <pre id="skills-disk-content" class="skills-raw" hidden></pre>
                 </div>
                 <div class="skills-action-row"><button id="skills-save" class="primary" type="button" hidden disabled>保存说明</button><button id="skills-edit-cancel" class="secondary" type="button" hidden>取消编辑</button><button id="skills-delete" class="ghost-button danger" type="button" hidden>移至回收站</button></div>
@@ -636,11 +636,18 @@
             </section>
           </div>
 
-          <dialog id="skills-unsaved-dialog" class="skills-dialog" aria-labelledby="skills-unsaved-title">
-            <div class="skills-dialog-heading"><h2 id="skills-unsaved-title">保存当前修改？</h2></div>
-            <p class="muted-note">当前 SKILL.md 有未保存的修改。保存成功后继续操作，或放弃这些修改。</p>
+          <dialog id="skills-unsaved-dialog" class="confirmation-dialog" data-tone="warning" role="alertdialog" aria-labelledby="skills-unsaved-title" aria-describedby="skills-unsaved-note">
+            <div class="confirmation-heading">
+              <svg class="confirmation-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.25 4.7a2 2 0 0 1 3.5 0l7.5 13.3a2 2 0 0 1-1.75 3H4.5a2 2 0 0 1-1.75-3ZM12 10v4m0 3h.01"/></svg>
+              <h2 id="skills-unsaved-title">保存当前修改？</h2>
+            </div>
+            <p id="skills-unsaved-note" class="confirmation-message">当前 SKILL.md 有未保存的修改。放弃后将丢失本次编辑的内容。</p>
             <div id="skills-unsaved-error" class="error" role="alert" hidden></div>
-            <div class="skills-dialog-actions"><button id="skills-unsaved-cancel" class="secondary" type="button">取消</button><button id="skills-unsaved-discard" class="ghost-button" type="button">放弃修改并继续</button><button id="skills-unsaved-save" class="primary" type="button">保存并继续</button></div>
+            <div class="confirmation-actions">
+              <button id="skills-unsaved-cancel" class="secondary" type="button" autofocus>取消</button>
+              <button id="skills-unsaved-discard" class="ghost-button danger" type="button">放弃修改并继续</button>
+              <button id="skills-unsaved-save" class="primary" type="button">保存并继续</button>
+            </div>
           </dialog>
 
           <dialog id="skills-sources-dialog" class="skills-dialog skills-dialog-wide" aria-labelledby="skills-sources-title">
@@ -661,10 +668,18 @@
             </form>
           </dialog>
 
-          <dialog id="skills-delete-dialog" class="skills-dialog skills-dialog-wide" aria-labelledby="skills-delete-title">
-            <div class="skills-dialog-heading"><h2 id="skills-delete-title">移至回收站</h2><button class="ghost-button" type="button" data-skills-close="skills-delete-dialog" aria-label="取消回收">关闭</button></div>
-            <p id="skills-delete-note" class="muted-note"></p><div id="skills-delete-error" class="error" role="alert" hidden></div><div id="skills-delete-impact" class="skills-impact"></div>
-            <div class="skills-dialog-actions"><button class="secondary" type="button" data-skills-close="skills-delete-dialog">取消</button><button id="skills-delete-confirm" class="primary" type="button" disabled>确认移至回收站</button></div>
+          <dialog id="skills-delete-dialog" class="confirmation-dialog" data-tone="danger" role="alertdialog" aria-labelledby="skills-delete-title" aria-describedby="skills-delete-note">
+            <div class="confirmation-heading">
+              <svg class="confirmation-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>
+              <h2 id="skills-delete-title">移至回收站？</h2>
+            </div>
+            <p id="skills-delete-note" class="confirmation-message"></p>
+            <div id="skills-delete-error" class="error" role="alert" hidden></div>
+            <div id="skills-delete-impact" class="skills-impact" aria-live="polite"></div>
+            <div class="confirmation-actions">
+              <button class="secondary" type="button" data-skills-close="skills-delete-dialog" autofocus>取消</button>
+              <button id="skills-delete-confirm" class="primary" type="button" disabled>移至回收站</button>
+            </div>
           </dialog>
 
           <dialog id="skills-trash-dialog" class="skills-dialog skills-dialog-wide" aria-labelledby="skills-trash-title">
@@ -774,6 +789,25 @@
     </div>
 
     <dialog id="application-material-dialog" class="agent-details-dialog" aria-labelledby="application-material-title"><header class="agent-details-header"><h2 id="application-material-title">选择应用材料</h2><button id="application-material-close" class="ghost-button" type="button">关闭</button></header><div id="application-material-list" class="agent-detail-section"></div><footer class="application-material-footer"><button id="application-material-confirm" class="primary" type="button">使用选中材料</button></footer></dialog>
+    <dialog id="confirm-dialog" class="confirmation-dialog" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-subject confirm-message">
+      <form method="dialog">
+        <div class="confirmation-heading">
+          <svg class="confirmation-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path class="confirmation-trash" d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>
+            <path class="confirmation-warning" d="M10.25 4.7a2 2 0 0 1 3.5 0l7.5 13.3a2 2 0 0 1-1.75 3H4.5a2 2 0 0 1-1.75-3ZM12 10v4m0 3h.01"/>
+          </svg>
+          <h2 id="confirm-title"></h2>
+        </div>
+        <div id="confirm-content">
+          <p id="confirm-subject" class="confirmation-subject" dir="auto" hidden></p>
+          <p id="confirm-message" class="confirmation-message"></p>
+        </div>
+        <div class="confirmation-actions">
+          <button class="secondary" type="submit" autofocus>取消</button>
+          <button id="confirm-action" class="primary" type="submit"></button>
+        </div>
+      </form>
+    </dialog>
     <script type="module" src="/shell.js"></script>
     <script type="module" src="/app.js"></script>
     <script type="module" src="/main-agent.js"></script>

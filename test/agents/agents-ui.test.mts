@@ -6,6 +6,7 @@ import { formatQuotedMessage, normalizeChatQuotes } from "../../public/chat-quot
 import type { Flowchart } from "../../public/flowchart-data.js";
 import { operationApiFixture } from "../helpers/operation-api-fixture.mjs";
 import { pageElement } from "../../public/page-elements.js";
+import type { Confirmation } from "../../public/confirm-dialog.js";
 import { errorInfo, objectFields } from "../../public/ui-types.js";
 import type { ConversationRecord, Message, RuntimeState, StreamEvent, AgentProfile } from "../../public/ui-types.js";
 import type { HistoryItem } from "../../public/agent-conversations.js";
@@ -32,7 +33,7 @@ interface HarnessOptions {
   attachmentRequest?: (path:string,body:HarnessBody,options:RequestInit)=>Response|Promise<Response>|undefined;
   savedConversations?: Map<string,{schemaVersion:number;messages:Message[]}>;
   records?: Map<string,HarnessRecord>; stored?: Map<string,string>; clock?:number;
-  confirm?: (message:string)=>boolean;
+  confirm?: (options: Confirmation) => boolean | Promise<boolean>;
   initialItems?: (typeof requirements[number] & {profile?:Partial<AgentProfile>})[]; initialAgentId?:string|null;
 }
 interface FixtureEvent {
@@ -261,6 +262,8 @@ test("离开失败上传后能从侧栏返回草稿重试或放弃，并释放�
     await rowFor(id).children[1]!.click();
     assert.match(treeText(ui.get("agent-history-delete")), /放弃草稿/);
     await ui.get("agent-history-delete").click();
+    assert.equal(ui.confirmations.at(-1)!.action, "放弃草稿");
+    assert.equal(ui.confirmations.at(-1)!.tone, "danger");
     assert.equal(ui.attachments().state("one", id).items.length, 0);
   }
   assert.equal(historyRows(ui).length, 0);
@@ -442,7 +445,7 @@ declare id: string;
     focus() { if (!this.disabled) document.activeElement = this; }
     click() { return this.dispatchEvent({ type: "click", bubbles: true }); }
   }
-  const nodes = new Map<string,Element>(), requests: {path:string;body:HarnessBody;signal:AbortSignal|null|undefined;headers:HeadersInit|undefined}[] = [], runtimeEvents: RuntimeChanged[] = [], profileEvents: {id?:string;profile?:AgentProfile;profiles?:(AgentProfile&{id:string})[]}[] = [], timers = new Map<number,()=>unknown>(), materials = new Map<string,{id:string;name:string;size:number;mimeType:string;kind:string;status:string}>(), confirmations: string[] = [];
+  const nodes = new Map<string,Element>(), requests: {path:string;body:HarnessBody;signal:AbortSignal|null|undefined;headers:HeadersInit|undefined}[] = [], runtimeEvents: RuntimeChanged[] = [], profileEvents: {id?:string;profile?:AgentProfile;profiles?:(AgentProfile&{id:string})[]}[] = [], timers = new Map<number,()=>unknown>(), materials = new Map<string,{id:string;name:string;size:number;mimeType:string;kind:string;status:string}>(), confirmations: Confirmation[] = [];
   let timerId = 0;
   const get = (id: string) => {
     if (!nodes.has(id)) nodes.set(id, Object.assign(new Element(), { id, ...(id === "agent-history-menu" ? { hidden: true } : {}) }));
@@ -476,7 +479,8 @@ declare type: string; constructor(type: string, fields = {}) { this.type = type;
     renderAgentAvatar: (target: Element, agent: DisplayAgent | null | undefined, options?: { motion?: boolean; activity?: string }) => renderAgentAvatar(target, agent, { ...options, document }), avatarColors, resolveAgentAvatar, installAvatarMotion, setAgentAvatarActivity,
     setTimeout: (callback:()=>unknown) => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: (id:number) => timers.delete(id),
-    window: Object.assign(window, { innerHeight: 900, confirm: (message: string) => { confirmations.push(message); return confirm(message); }, localStorage: {
+    async confirmAction(options: Confirmation) { confirmations.push(options); return confirm(options); },
+    window: Object.assign(window, { innerHeight: 900, localStorage: {
       getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key),
     } }),
     crypto: { randomUUID: () => `session-${++ids}` },
@@ -1780,12 +1784,13 @@ test("菜单删除保留明确确认，取消不发请求，确认只删除菜�
   await ui.submit("保留的对话"); const kept = ui.item().id;
   await ui.sidebar().newChat.click(); await ui.submit("删除的对话"); const removed = ui.item().id;
   await historyMore(ui, kept)!.click(); await ui.get("agent-history-delete").click();
-  assert.match(ui.confirmations[0]!, /保留的对话/);
+  assert.match(ui.confirmations[0]!.subject!, /保留的对话/);
+  assert.equal(ui.confirmations[0]!.tone, "danger");
   assert.equal(ui.requests.some((request) => request.path.endsWith("/remove")), false);
   assert.equal(ui.history().length, 2);
   approve = true;
   await historyMore(ui, removed)!.click(); await ui.get("agent-history-delete").click();
-  assert.match(ui.confirmations.at(-1)!, /删除的对话/);
+  assert.match(ui.confirmations.at(-1)!.subject!, /删除的对话/);
   assert.equal(ui.requests.filter((request) => request.path.endsWith("/remove")).length, 1);
   assert.equal(ui.requests.find((request) => request.path.endsWith("/remove"))!.path, `/api/agents/one/conversations/${removed}/remove`);
   assert.equal(ui.item().id, kept);

@@ -154,6 +154,12 @@ export interface PageElements {
   "chat-requirements": HTMLElementTagNameMap["div"];
   "chat-subtitle": HTMLElementTagNameMap["p"];
   "chat-title": HTMLElementTagNameMap["h1"];
+  "confirm-action": HTMLElementTagNameMap["button"];
+  "confirm-content": HTMLElementTagNameMap["div"];
+  "confirm-dialog": HTMLElementTagNameMap["dialog"];
+  "confirm-message": HTMLElementTagNameMap["p"];
+  "confirm-subject": HTMLElementTagNameMap["p"];
+  "confirm-title": HTMLElementTagNameMap["h2"];
   "conversation-tools": HTMLElementTagNameMap["details"];
   "delete-saved": HTMLElementTagNameMap["button"];
   "diagnostics": HTMLElementTagNameMap["button"];
@@ -480,6 +486,7 @@ export interface PageElements {
   "skills-unsaved-dialog": HTMLElementTagNameMap["dialog"];
   "skills-unsaved-discard": HTMLElementTagNameMap["button"];
   "skills-unsaved-error": HTMLElementTagNameMap["div"];
+  "skills-unsaved-note": HTMLElementTagNameMap["p"];
   "skills-unsaved-save": HTMLElementTagNameMap["button"];
   "skills-unsaved-title": HTMLElementTagNameMap["h2"];
   "skills-warning-panel": HTMLElementTagNameMap["details"];

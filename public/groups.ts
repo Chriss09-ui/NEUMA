@@ -7,6 +7,7 @@ interface HistoryInput { group: { id: string; updatedAt?: string | number | unde
 interface SettingsFocus { kind: "members" | "tasks"; id: string; first: boolean; element: HTMLElement | null }
 type GroupSidebar = ReturnType<typeof createSidebarHistory<GroupConversationView>>;
 import { pageElement, type PageElements } from "./page-elements.js";
+import { confirmAction } from "./confirm-dialog.js";
 import { errorInfo } from "./ui-types.js";
 import { createCollaborationApi } from "./collaboration-api.js";
 import { createGroupMaterials } from "./group-materials.js";
@@ -222,9 +223,13 @@ function openHistoryMenu(groupId: string, conversation: GroupConversationView, t
   if (focusItem) remove.focus({ preventScroll: true });
 }
 async function removeConversation(groupId: string, conversationId: string) {
-  if (removingHistories.has(groupId) || (sending && retry?.id === groupId)) return;
+  const blocked = () => removingHistories.has(groupId) || (sending && retry?.id === groupId);
+  if (blocked()) return;
   const conversation = groupConversations(taskHistories.get(groupId)?.tasks || []).find((item) => item.id === conversationId);
-  if (!conversation || !window.confirm(`删除“${conversation.goal || "协作任务"}”？此对话的全部消息和执行记录将被删除，群组、共享资料与成果文件保留。`)) return;
+  if (!conversation || !await confirmAction({
+    tone: "danger", title: "删除群组对话？", subject: conversation.goal || "协作任务", action: "删除对话",
+    message: "这段对话的全部消息和执行记录将一并删除。\n群组、共享资料和成果文件会保留。",
+  }) || blocked()) return;
   const originalFocus = document.activeElement, key = `${groupId}/${conversationId}`;
   const body = removalRetries.get(key) || { mutationId: crypto.randomUUID() };
   removalRetries.set(key, body); removingHistories.set(groupId, conversationId); historyActionErrors.delete(groupId);

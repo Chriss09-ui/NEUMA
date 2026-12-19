@@ -23,6 +23,7 @@
 | 开发试用、探索和恢复 | [试用检查点](../test/development/page-probe.test.mts)、[进度与按需取图](../test/development/development-ui.test.mts) | 分别在登记、执行、证据落盘、提交后中断。核对已确认步骤、未知结果、跨助手拒绝、探索停用、重试计数和额度。 |
 | 手势、独立复测与多轮对话 | [真实浏览器](../test/applications/activation-browser.test.mts)、[对话判定](../test/applications/activation-assistant.test.mts) | 使用[微积分夹具](../test/helpers/calculus-page.mts)分开核对直接输入、缩放后拖动的读数、绘制变化和几何。确认错误切线在正式验收被拦截，修复后重新验收。确认拖动只选中坐标文字时静止图形不算重绘。另查复位反例、通知迟到、换版回归、隔离撤销、遮挡和旧版保留。固定脚本不衡量真实模型发现率。 |
 | 桌面布局、交互和富文本 | [布局操作](../test/ui/panel-resize.test.mts)、[富文本](../test/ui/rich-text.test.mts)、[协作界面](../test/collaboration/collaboration-ui.test.mts) | 涉及焦点、绘制、滚动与跨源错误时，用[侧栏布局](../test/ui/sidebar-layout.test.mts)和[真实浏览器](../test/ui/browser-page.test.mts)核对。 |
+| 工作台确认框 | [主聊与群组](../test/collaboration/collaboration-ui.test.mts)、[私聊与草稿](../test/agents/agents-ui.test.mts)、[已存对话](../test/requirements/requirements-ui.test.mts)、[技能回收](../test/installation/skills-ui.test.mts) | [真实浏览器](../test/ui/browser-page.test.mts)验证默认取消、焦点恢复、快速重开和只提交一次。[项目界面](../test/projects/projects-ui.test.mts)验证等待确认时状态改变，以及停止失败后单独确认仅移除记录。 |
 | 本机项目与进程 | [检查与启动方案](../test/projects/project-inspection.test.mts)、[项目界面](../test/projects/projects-ui.test.mts) | 涉及启停、进程归属和端口时，查[项目管理](../test/projects/projects.test.mts)、[平台进程](../test/project-platform.test.mts)与[运行快照](../test/project-runtime.test.mts)。 |
 | 研发选库、页面构建和运行环境 | [本地打包、目录与并发缓存](../test/applications/page-bundle.test.mts)、[规划交接与直接依赖](../test/development/development-context.test.mts)、[后台解析与恢复](../test/services/service-dependencies.test.mts) | 变更补库、修复或用户决定时检查[修复调度](../test/runtime/repair-scheduler.test.mts)和[进度详情](../test/development/development-ui.test.mts)。交付变更要跑[内置后台与受管页面激活](../test/applications/activation-browser.test.mts)、[资源宿主](../test/applications/application-resources.test.mts)和两份旅程回放，改构建器再查[工具导入登记](../test/build/hygiene-graph.test.mts)和[实际安装包](npm-installation.md#agent-build-environment)的共享依赖、独立安装两条路径。 |
 | 服务、连接、授权和迁移 | [网关](../test/services/service-gateway.test.mts)、[协议与取消](../test/services/connections-protocols.test.mts)、[迁移回退](../test/services/service-data-migrations.test.mts) | 涉及进程、真实序列化或文件传输时，加[托管服务](../test/services/managed-services.test.mts)和[Python 网关](../test/services/python-gateway-integration.test.mts)。 |
@@ -46,7 +47,7 @@ node --expose-gc --test --test-name-pattern="通用结构化提交通道保留" 
 
 - `--list` 返回文件。用 `--test-name-pattern` 过滤后核对实际命中的标题和数量，零匹配不能算通过。修订后还要完整跑相应文件，防止只测到某种排列。
 - 单元与集成分层命令清除外部浏览器开关。直接运行编译文件会继承环境。浏览器层有普通断言和真实页面两类用例，核对实际浏览器、跳过原因与候选报告。
-- `--expose-gc` 供[界面消息释放](../test/agents/agents-ui.test.mts#L212)和[动态提交规则释放](../test/development/conversation-verification.test.mts#L42)使用。[分层运行器](../scripts/run-tests.mts)已开启。Apple 芯片 Mac 的 `NEUMA_TEST_SERVICE_PYTHON` 指向准备好的运行环境根目录，设置方式见[安装指南](npm-installation.md#5-构建测试与打包)。
+- `--expose-gc` 供[界面消息释放](../test/agents/agents-ui.test.mts#L218)和[动态提交规则释放](../test/development/conversation-verification.test.mts#L42)使用。[分层运行器](../scripts/run-tests.mts)已开启。Apple 芯片 Mac 的 `NEUMA_TEST_SERVICE_PYTHON` 指向准备好的运行环境根目录，设置方式见[安装指南](npm-installation.md#5-构建测试与打包)。
 - [工作台自检](../test/helpers/unified-workspace-fixture.mts)用 `node dist/ts-build/package/test/helpers/unified-workspace-fixture.mjs --self-check` 检查主聊确认、群组分工、两份文件和取消。[桌面旅程](npm-installation.md#完整桌面用户旅程)另验实际页面与激活，两者不可互相代替。
 - 仓库样本放行时核对交付版本、页面绘制变化和错误数组。拦截时退出 1 还须命中上线前浏览器验收、`#plot` 仍可见和候选截图。两条路径都应完整消费样本且零上游请求。不要通过直接更新摘要消除未知漂移。
 - 本地全量回归按[开发约定](../AGENTS.md#验证)执行。报告区分已通过、失败、跳过和未运行。远端工作流定义、实跑日志、本机安装包和已发布版本分别取证。
@@ -62,7 +63,7 @@ node --expose-gc --test --test-name-pattern="通用结构化提交通道保留" 
 | B4 [异常集合](../test/build/hygiene-tests.test.mts#L7)与[真实登记](../test/build/hygiene-tests.test.mts#L25) | 1 | 两处都包含合法跨层文件，去掉单独放行用例。用非空发现集和登记差异替代文件数大于 240 的门槛，仍检查漏登、失效、重复及例外过期。 |
 | B6 [文件库弹窗](../test/agents/agent-details.test.mts#L876) | 1 | 两条静态结构检查合为一条，核对控件唯一性、弹窗归属和可访问标签指向的真实标题。[关闭与焦点恢复](../test/agents/agent-details.test.mts#L939)独立保留。 |
 | B7 [模型画像与预算](../test/runtime/model-profile.test.mts#L129) | 1 | 纯计算在一处检查官方目录、显式配置、未知与错配模型，补充超额申请封顶。执行循环仍检查[实际请求和短探针](../test/runtime/agent-loop.test.mts#L95)。 |
-| B2 [群聊气泡](../test/collaboration/collaboration-ui.test.mts#L1402) | 0 | 去掉类名整串相等要求。继续核对角色、归属、发送者、接收者及正文顺序。 |
+| B2 [群聊气泡](../test/collaboration/collaboration-ui.test.mts#L1390) | 0 | 去掉类名整串相等要求。继续核对角色、归属、发送者、接收者及正文顺序。 |
 | B5 [确认需求](../test/collaboration/main-requirements.test.mts#L28)与[主聊交接](../test/collaboration/main-agent.test.mts#L545) | 0 | 去掉底层两条重复文案断言。底层核对先确认再保存、保存一次及需求绑定，主聊核对用户看到的提示和动作目标。 |
 
 **全量结果。** 按用户要求运行一次 `npm test`，在 Apple 芯片 Mac 上启用本机 Google Chrome 与托管 Python。3,787 项全部通过，失败、取消、跳过、待办均为 0。测试阶段耗时 958.92 秒。逐一核对了 3,592 个顶层标题及 53 个父项下的 195 个子测试。未运行真实模型、Windows 或远端 CI。
@@ -85,7 +86,7 @@ node --expose-gc --test --test-name-pattern="通用结构化提交通道保留" 
 | A2 [范围复核损坏回执与额度](../test/architecture/requirement-fidelity-recovery.test.mts#L234) | 原测试声称两次用尽。缺失、错误、截断和重复回执分别触发了一次 `charge`。回调自己抛错，测试仍通过。显式使用旧模式 `meterRequests: false` 后同一用例通过且未进入回调。[计数实现](../src/architecture/requirement-fidelity.mts#L414)在该回调之后累计。 | 初始、中断、恢复使用一致的额度模式。旧模式在回调外检查零新增记账尝试、零新请求、无有效结果。现行模式单独核对坏回执不能直接恢复成功。保留[有真实回执时免重跑](../test/architecture/requirement-fidelity-recovery.test.mts#L197)。实验只观察到回调进入，未产生真实扣费。 |
 | A3 [工作进程输入字节](../test/requirements/input-framing-integration.test.mts#L57) | 将[发送端](../src/services/managed-service-manager.mts#L100)行尾从 LF 换成 CRLF，测试仍通过。子进程按行读取，去掉换行后自行补上 LF。 | 子进程直接累计原始字节到首个 LF，按独立构造的协议字段、动态请求编号与一个 LF 比对。CRLF、多余字段和编码错误应失败。保留[输入上界](../test/requirements/input-framing.test.mts)验证。 |
 | A4 [头像资源路由](../test/server.test.mts#L230) | 模拟将六个遮罩请求都送到同一张 `core.png`，测试仍通过。当前只查状态、类型与解码后的文本长度。 | 用响应 `body` 与每个目标资产的原始字节对照。调换两张图应失败。保留 MIME、未知路径和越界拒绝。[素材本身的解码与尺寸](../test/agents/agent-avatar.test.mts#L35)仍有独立价值。 |
-| A5 [关闭服务等待正在执行的请求](../test/runtime/model-connection-api.test.mts#L142)，另见同文件第 253、315 行 | 在内存中移除[等待活动请求](../src/server.mts#L686-L691)这一步，三项仍通过。观测到四次关闭执行到此时活动请求数均已归零。`Promise.all` 验证最终都结束，无法证明先后关系。 | 让探针收到取消后等待受控放行。先验证关闭尚未完成，再释放探针、核对服务退出和新请求 503。三条路由保留各自的取消和迟到响应检查。 |
+| A5 [关闭服务等待正在执行的请求](../test/runtime/model-connection-api.test.mts#L142)，另见同文件第 253、315 行 | 在内存中移除[等待活动请求](../src/server.mts#L687-L692)这一步，三项仍通过。观测到四次关闭执行到此时活动请求数均已归零。`Promise.all` 验证最终都结束，无法证明先后关系。 | 让探针收到取消后等待受控放行。先验证关闭尚未完成，再释放探针、核对服务退出和新请求 503。三条路由保留各自的取消和迟到响应检查。 |
 
 **复验顺序。** 先证明原输入可通过，再让错误实现或错误条件确实到达被测位置，补强断言，确认同一错误能让用例失败，最后用原始实现重跑。A2 要先决定该用例验证当前模式还是旧版兼容规则，不能把旧额度加回现行流程。
 
@@ -99,7 +100,7 @@ B1–B7 的[改动和保留位置](#本次精简与全量回归)已更新。合�
 
 | 范围 | 下一步检查 |
 | --- | --- |
-| [项目切页保留启动草稿](../test/projects/projects-ui.test.mts#L347) | 当前只看列表版本和渲染次数。用[有启动表单的项目](../public/project-view.ts#L119)实际输入未提交参数，轮询与切页后检查原值或最终提交。单独保留列表无变化时不重建。 |
+| [项目切页保留启动草稿](../test/projects/projects-ui.test.mts#L370) | 当前只看列表版本和渲染次数。用[有启动表单的项目](../public/project-view.ts#L119)实际输入未提交参数，轮询与切页后检查原值或最终提交。单独保留列表无变化时不重建。 |
 | [连接探针时限](../test/helpers/connection-probe.mts#L76) | 两组共享用例只能证明完全停滞时会取消。对照[普通模型持续有正文仍成功](../test/runtime/model-connection.test.mts#L153)，给 [Jev](../test/requirements/jev-connection.test.mts) 增加持续来数据但累计超时的受控时钟用例。共享标题改为描述停滞。 |
 | [Skill 恢复冲突](../test/installation/skills-boundaries.test.mts#L251) | 当前接受任意拒绝。匹配真实冲突原因，模拟无关的权限错误时应失败。保留新旧目录内容与回收记录验证，对照[重启恢复](../test/installation/skills.test.mts#L191)。 |
 | [用尽旧预算](../test/runtime/execution-runtime.test.mts#L43) | 除了最后一次请求和零提交，核对拒绝来自轮次耗尽，而非无关异常。对照[正式续交](../test/architecture/architecture-submission-continuation.test.mts#L107)确认累计用量与续交次数。 |
@@ -112,7 +113,7 @@ B1–B7 的[改动和保留位置](#本次精简与全量回归)已更新。合�
 | 看起来相似的测试 | 各自能发现的故障 |
 | --- | --- |
 | [网关授权](../test/services/service-gateway.test.mts#L339)和[读取后复查](../test/services/service-gateway.test.mts#L266) | 初始授权正确也可能在等待磁盘时被撤销。产物、单任务、列表走不同读取路径，任一路遗漏二次核验都可能返回旧数据。 |
-| [旧版重启](../test/agents/agent-active-runtime.test.mts#L28)、[版本判定](../test/agents/agent-runtime.test.mts#L127)和[工作台](../test/agents/agents-ui.test.mts#L2077) | 分别发现重启丢绑定、错误放行、界面丢失失败进度或输入草稿。 |
+| [旧版重启](../test/agents/agent-active-runtime.test.mts#L28)、[版本判定](../test/agents/agent-runtime.test.mts#L127)和[工作台](../test/agents/agents-ui.test.mts#L2111) | 分别发现重启丢绑定、错误放行、界面丢失失败进度或输入草稿。 |
 | [页面来源和幂等](../test/applications/application-ui.test.mts#L186)、[重载后的在途响应](../test/applications/application-context-ui.test.mts#L90)和[激活浏览器](../test/applications/activation-browser.test.mts#L908) | 分别检测伪造来源、旧文档响应进入新页面、正确数据在真实浏览器中没有绘制。 |
 | [工作进程](../test/services/managed-services.test.mts#L39)和[完整 Python 网关](../test/services/python-gateway-integration.test.mts#L243) | 前者检查同一进程连续调用与隔离，后者跨 HTTP、MCP 和文件边界检查完整字节、分页及下载。 |
 | [协议录制](../test/journey/cassette.test.mts#L16)、[离线重放](../test/journey/cassette-browser.test.mts#L16)与[桌面旅程](../test/journey/desktop.test.mts#L84) | 前者保护隐私和匹配规则，第二项验证关闭上游后仍可在新目录重走，第三项覆盖当前流程、失败证据和服务清理。旧样本与新流程可分别失效。 |
@@ -208,7 +209,7 @@ node --expose-gc --test --test-name-pattern='^真实源码树的测试登记完�
 | [提交续接 124](../test/architecture/architecture-submission-continuation.test.mts#L124) / [未提交草稿 336](../test/architecture/architecture-unsubmitted-draft.test.mts#L336) | 额外新建无用会话 | 虚增草稿次数。只有截断分支实际收到了完整 JSON，错误和取消分支不能代替它 |
 | 已解决问题复用 [95](../test/architecture/architecture-feedback-closure-reuse.test.mts#L95) / [102](../test/architecture/architecture-feedback-closure-reuse.test.mts#L102) | 只按旧编号找，改名后误判 | 改名且移动后按全局同文错误复用 |
 | 群内追问 [145](../test/collaboration/group-replies.test.mts#L145) / [157](../test/collaboration/group-replies.test.mts#L157) | 多允许一层自动接话 | 禁止向前一个发言者正常追问 |
-| 需求删除 [471](../test/requirements/requirements-ui.test.mts#L471) / [485](../test/requirements/requirements-ui.test.mts#L485) | 忽略导入记录的删除标记 | 忽略待同步状态的删除标记 |
+| 需求删除 [491](../test/requirements/requirements-ui.test.mts#L491) / [505](../test/requirements/requirements-ui.test.mts#L505) | 忽略导入记录的删除标记 | 忽略待同步状态的删除标记 |
 | 服务错误 [110](../test/runtime/model-connection-api.test.mts#L110) / [222](../test/runtime/model-connection-api.test.mts#L222) | 主模型路由暴露合成的内部错误 | Jev 路由暴露合成的内部错误 |
 | 关闭取消 [142](../test/runtime/model-connection-api.test.mts#L142) / [253](../test/runtime/model-connection-api.test.mts#L253) | 主模型探针漏传取消信号 | Jev 探针漏传取消信号。两者都不能证明关闭等待顺序，见 A5 |
 | 模型设置 [105](../test/runtime/settings-ui.test.mts#L105) / [117](../test/runtime/settings-ui.test.mts#L117) | Vertex 项目名残留首尾空格 | OpenAI 发出错误认证标记 |

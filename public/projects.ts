@@ -8,6 +8,7 @@ interface ProjectsTurnResult extends ProjectOperationResult { projects: ProjectV
 interface ProjectReply extends Message { projectId?: string | undefined; cancelRequested?: boolean | undefined }
 interface AddingTask extends ProjectAddition { controller: AbortController; path: string; description: string; progress: string; cancelRequested: boolean; projectId?: string | undefined }
 import { pageElement, type PageElements } from "./page-elements.js";
+import { confirmAction } from "./confirm-dialog.js";
 import { errorInfo } from "./ui-types.js";
 import { node, nuemaText, renderProjectDetails, renderProjectList, STATUS_LABELS, updateProjectStatus } from "./project-view.js";
 import { addUserMessage, createReplyView, mountWelcome, readReply, renderUserMessage } from "./chat-ui.js";
@@ -238,7 +239,21 @@ async function refresh() {
 async function runAction(action: string, body = {}, actionId = selectedId) {
   if (busy || !actionId) return;
   const target = projects.find((project) => project.id === actionId);
-  if (action === "remove" && (!target || !window.confirm(`删除项目“${target!.name}”？\n\n只从 NEUMA 中移除，电脑上的项目文件不会删除。${target.canStop ? "\n由 NEUMA 启动的这个项目也会停止运行。" : ""}${target.setup?.status === "checking" ? "\n当前项目检查也会停止。" : ""}`))) return;
+  if (action === "remove") {
+    if (!target || !await confirmAction({
+      tone: "danger", title: "移除项目？", subject: target.name, action: "移除项目",
+      message: ["将从 NEUMA 中移除项目记录，电脑上的项目文件不会删除。",
+        target.canStop && "由 NEUMA 启动的项目也会停止运行。",
+        target.setup?.status === "checking" && "正在进行的项目检查也会停止。"].filter(Boolean).join("\n"),
+    })) return;
+    const current = projects.find(project => project.id === actionId);
+    if (!current || busy) return;
+    if (current.name !== target.name || current.path !== target.path || (current.canStop && !target.canStop)
+      || (current.setup?.status === "checking" && target.setup?.status !== "checking")) {
+      showError("manage-error", "项目状态已更新，请核对后重新选择移除。");
+      return;
+    }
+  }
   if (action === "inspect") {
     if (!target || target.canStop || target.setup?.status === "checking") return;
     openProject(actionId); inspectingId = actionId;
@@ -248,9 +263,11 @@ async function runAction(action: string, body = {}, actionId = selectedId) {
     let result: ProjectCommandResult;
     try { result = await api<ProjectCommandResult>(`/api/projects/${actionId}/${action}`, action === "remove" ? { confirm: true } : body); }
     catch (caught) { const failure = errorInfo(caught);
-      if (action !== "remove" || failure.code !== "PROJECT_REMOVE_STOP_FAILED") throw failure;
-      const message = `无法停止“${target!.name}”。\n\n${nuemaText(failure.message)}\n\n是否仅从 NEUMA 中移除这个项目？本地文件不会删除。`;
-      if (!window.confirm(message)) {
+      if (action !== "remove" || !target || failure.code !== "PROJECT_REMOVE_STOP_FAILED") throw failure;
+      if (!await confirmAction({
+        tone: "danger", title: "项目未能停止，仍要移除记录？", subject: target.name, action: "仅移除记录",
+        message: `${nuemaText(failure.message)}\n仅从 NEUMA 中移除记录后，服务可能仍在运行。本地文件不会删除。`,
+      })) {
         showError("manage-error", "已保留项目记录。停止未完成，可以修复停止脚本后重试，或再次删除并选择仅移除记录。");
         return;
       }

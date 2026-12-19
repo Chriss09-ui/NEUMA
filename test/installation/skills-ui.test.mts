@@ -352,6 +352,7 @@ test("同名导入错误保留输入且不执行复制，迟到预览不能重�
 
 test("实体回收确认列出嵌套技能和关联别名，确认请求绑定预览版本", async () => {
   const ui = await setup(); await ui.route("skills"); await ui.select("one"); await ui.click("skills-delete");
+  assert.match(ui.get("skills-delete-note").textContent, /技能 one/);
   assert.equal(ui.get("skills-delete-dialog").open, true); assert.match(ui.get("skills-delete-impact").textContent, /子技能/); assert.match(ui.get("skills-delete-impact").textContent, /alias\/one/);
   assert.equal(ui.requests.some((request) => request.path === "/api/skills/one/trash"), false);
   await ui.click("skills-delete-confirm");
@@ -362,7 +363,7 @@ test("叶级链接动作明确仅移除此入口，回收恢复冲突不覆盖",
   const linked = fixture("one", { locations: [{ id: "leaf", path: "/demo/link/one", label: "Codex", sourceId: "common", isLink: true, canRemoveLink: true }] });
   const ui = await setup({ initialSkills: [linked], onRequest: ({ path }) => path.endsWith("/restore") ? Response.json({ error: "原位置已占用" }, { status: 409 }) : undefined });
   await ui.route("skills"); await ui.select("one"); await ui.get("skills-locations").children[0]!.children[1]!.click(); await settle();
-  assert.equal(ui.get("skills-delete-title").textContent, "移除此入口"); assert.match(ui.get("skills-delete-note").textContent, /原技能文件保留/);
+  assert.equal(ui.get("skills-delete-confirm").textContent, "移除此入口"); assert.match(ui.get("skills-delete-note").textContent, /原技能文件保留/);
   assert.equal(ui.requests.find((request) => request.path.endsWith("/trash/preview"))!.body.locationId, "leaf");
   assert.doesNotMatch(ui.get("skills-delete-impact").textContent, /同时失效/);
   await ui.click("close-delete"); await ui.click("skills-trash-open"); await ui.get("skills-trash-list").children[0]!.children[1]!.click(); await settle();
