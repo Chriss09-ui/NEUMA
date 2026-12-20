@@ -39,6 +39,7 @@ import { groupConversationId, groupConversationTasks } from "./group-conversatio
 import { groupMentionIds, validateGroupMentions } from "./group-mentions.mjs";
 import { stopPublicReplyRelay } from "./group-replies.mjs";
 import { groupDirective } from "./group-routing.mjs";
+import { changeDecision, removeOrphanDecisions } from "./group-decisions.mjs";
 
 const publicGroup = ({ creationId, creationHash, ...group }: Group) => group;
 const publicArtifact = ({ content, ...artifact }: GroupArtifact) => artifact;
@@ -98,10 +99,10 @@ export class CollaborationService {
     return memberIds.map((value) => id(value, "成员"));
   }
   async listGroups() { await this.ready; return { groups: (await this.store.list()).map(publicGroup) }; }
-  async getGroup(groupId: string) {
+  async getGroup(groupId: string, { userSettings = false } = {}) {
     const record = await this.store.get(groupId), cards = await this.cards({ agentIds: record.group.memberIds });
     const members = memberCards(record, cards);
-    return { group: publicGroup(record.group), members, tasks: record.tasks, messages: publicGroupMessages(record),
+    return { group: publicGroup(record.group), members, ...(userSettings ? { decisions: record.decisions ?? [] } : {}), tasks: record.tasks, messages: publicGroupMessages(record),
       materials: (await this.materials.list(groupId)).attachments.filter((value) => record.group.materialIds.includes(value.id)), artifacts: record.artifacts.map(publicArtifact), lastSequence: record.group.lastSequence };
   }
   async createGroup(input: Record<string, unknown> = {}) {
@@ -124,6 +125,7 @@ export class CollaborationService {
         const taskIds = new Set<string | null | undefined>(tasks.map((task) => task.id));
         record.tasks = record.tasks.filter((task) => !taskIds.has(task.id));
         record.messages = record.messages.filter((value) => !taskIds.has(value.taskId));
+        removeOrphanDecisions(record);
         record.events = record.events.filter((value) => !taskIds.has(value.taskId));
         if (taskIds.has(record.group.activeTaskId)) record.group.activeTaskId = null;
         record.deletedConversations ??= [];
@@ -134,7 +136,8 @@ export class CollaborationService {
       return result;
     });
   }
-  async updateGroup(groupId: string, input: Record<string, unknown> = {}) {
+  async updateGroup(groupId: string, input: Record<string, unknown> = {}, { userSettings = false } = {}) {
+    if (input.decision !== undefined && (!userSettings || Object.keys(input).some((key) => !["decision", "expectedVersion", "mutationId"].includes(key)))) throw new InputError("群决定只能由用户在群设置中单独确认、更正或撤回");
     const archived = input.archived;
     const memberIds = input.memberIds === undefined ? undefined : await this.members(input.memberIds);
     const mutationId = id(input.mutationId, "操作"), hash = fingerprint(input);
@@ -144,6 +147,7 @@ export class CollaborationService {
     await this.store.change(groupId, (record) => {
       if (this.replay(record, mutationId, hash)) return;
       if (record.group.version !== input.expectedVersion) throw conflict("群已被修改，请刷新后再保存");
+      if (input.decision !== undefined) changeDecision(record, input.decision);
       if (input.name !== undefined) record.group.name = text(input.name, "群名称", 120);
       if (input.purpose !== undefined) record.group.purpose = text(input.purpose, "群用途", 2000, true);
       const removed = record.group.memberIds.filter((value) => memberIds && !memberIds.includes(value));
@@ -156,7 +160,7 @@ export class CollaborationService {
       record.mutations.push({ id: mutationId, hash, result: { groupId } });
     });
     for (const taskId of interrupted) this.abort(groupId, taskId);
-    return this.getGroup(groupId);
+    return this.getGroup(groupId, { userSettings });
   }
   replay(record: GroupRecord, mutationId: string, hash: string) {
     const prior = record.mutations.find((value) => value.id === mutationId);

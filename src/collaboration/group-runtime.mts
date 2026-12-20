@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { InputError } from "../requirements/core.mjs";
 import { event, message, now, fingerprint } from "./group-store.mjs";
 import { GROUP_SYSTEM, intentTool, replyTool, groupTools, memberCapabilityTool, groupTaskAllowsNetwork, groupTurnMessages } from "./group-tools.mjs";
+import { groupBackground } from "./group-decisions.mjs";
 import { boundedContext, contextTool } from "./group-context.mjs";
 import { groupConversationId, groupConversationMessages } from "./group-conversations.mjs";
 import { publicGroupMessages } from "./group-messages.mjs";
@@ -63,13 +64,13 @@ async function routeReply(service: CollaborationService, groupId: string, taskId
     const member = task.participants[0]!;
     const previousIds = [...previousSpeakers(history, source.id)];
     const payload = { goal: task.goal, conversationId: groupConversationId(task), triggeringMessage: source, recentMessages: history,
-      groupPurpose: record.group.purpose, previousSpeakerId: previousIds.length === 1 && task.participants.some((item) => item.id === previousIds[0]) ? previousIds[0] : undefined,
+      ...groupBackground(record), previousSpeakerId: previousIds.length === 1 && task.participants.some((item) => item.id === previousIds[0]) ? previousIds[0] : undefined,
       members: (await service.groupMemberCards(groupId, task)).map(({ id, name, ready, description, task }) => ({ id, name, ready, description, task })),
       instruction: "只确定谁来回应。普通直答优先 answer，明确承接上文用 followup，真实任务、工具操作和把握不足时保留 default。全员由平台展开。" };
     await service.agents.executeCollaboration!({ agentId: member.id, revision: member.revision, capabilityVersion: member.capabilityVersion,
       role: "routing", taskAllowNetwork: false, sessionId: randomUUID(), allowBusinessTools: false, maxTurns: 3,
       scope: { groupId, taskId }, systemContext: GROUP_ROUTING_SYSTEM, message: JSON.stringify(boundedContext(payload)),
-      customTools: [routingTool((value) => { route = value; }), contextTool(payload)] }, () => {}, { signal });
+      customTools: [routingTool((value) => { route = value; }), contextTool(payload, () => service.store.get(groupId))] }, () => {}, { signal });
     if (!route) throw new InputError("暂时未能确定回复对象，请明确点名后重试");
   }
   route = dialogueRoute(route, source.content, task.participants);
@@ -186,7 +187,7 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
           await service.store.change(groupId, (record) => { service.guard(record, taskId, member.id, generation).intents!.find((value) => value.agentId === member.id)!.round = round; });
           return;
         }
-        const payload = { goal: task.goal, groupPurpose: currentRecord.group.purpose, conversationId: groupConversationId(currentTask), members: await service.groupMemberCards(groupId, currentTask), previousIntents: routing.format ? [] : task.intents!, memberId: member.id,
+        const payload = { goal: task.goal, ...groupBackground(currentRecord), conversationId: groupConversationId(currentTask), members: await service.groupMemberCards(groupId, currentTask), previousIntents: routing.format ? [] : task.intents!, memberId: member.id,
           selectedMaterialIds: currentTask.attachmentIds, requestedRecipientIds: requestedRecipients(currentTask),
           requiresArtifact: currentTask.requiresArtifact, ...(reviewRequired ? { reviewRequired } : {}), ...(coordinationIssue ? { coordinationIssue } : {}),
           replyRouting: currentTask.replyRouting,
@@ -199,7 +200,7 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
         await service.agents.executeCollaboration!({ agentId: member.id, revision: member.revision, capabilityVersion: member.capabilityVersion, taskAllowNetwork, sessionId: randomUUID(), allowBusinessTools: false, maxTurns: 3,
           scope: { groupId, taskId }, systemContext: `${GROUP_SYSTEM}\n这是第 ${round} 轮交互判断与认领协商，仅可读取成员能力卡、分页读取本轮资料并使用 submit_group_intent 提交意向或直接对话回复，不能执行业务。成员卡的 callable 不表示认领轮拥有业务权限。`,
           message: JSON.stringify(boundedContext(payload)),
-          customTools: [intentTool((value) => { intent = value; }), contextTool(payload), memberCapabilityTool(service, { groupId, taskId, agentId: member.id, generation, signal })] }, () => {}, { signal });
+          customTools: [intentTool((value) => { intent = value; }), contextTool(payload, () => service.store.get(groupId)), memberCapabilityTool(service, { groupId, taskId, agentId: member.id, generation, signal })] }, () => {}, { signal });
         if (!intent) throw new InputError("成员没有提交认领意向");
         if (routing.format && intent.interaction !== "conversation") throw new InputError("讨论不能执行工作");
         if (!routing.format && (currentTask.requiresArtifact || reviewRequired) && intent.interaction === "conversation" && intent.replyStatus !== "needs_input") throw new InputError("交付须有实际工作或说明缺口");
@@ -408,7 +409,7 @@ async function executeJob(service: CollaborationService, groupId: string, taskId
     if (!canRun) return;
     const record = await service.store.get(groupId); task = record.tasks.find((value) => value.id === taskId)!;
     const member = task.participants.find((value) => value.id === job.agentId)!, shared = await service.sharedMaterials(groupId);
-    const prompt = { goal: task.goal, groupPurpose: record.group.purpose, conversationId: groupConversationId(task), kind: job.kind, memberId: job.agentId, integratorId: task.ownerId,
+    const prompt = { goal: task.goal, ...groupBackground(record), conversationId: groupConversationId(task), kind: job.kind, memberId: job.agentId, integratorId: task.ownerId,
       workDirectory: ".", requiresArtifact: task.requiresArtifact, pendingRequests: task.requests.filter((item) => item.status === "needs_user"),
       child: task.children.find((value) => value.id === job.childId) ?? null, members: await service.groupMemberCards(groupId, task),
       tasks: task.children, selectedMaterialIds: task.attachmentIds,
@@ -423,14 +424,14 @@ async function executeJob(service: CollaborationService, groupId: string, taskId
     if (job.kind === "update" && job.routeResolved && !job.intentChecked) {
       let intent: GroupIntent | undefined;
       const input = prompt.triggeringMessage!;
-      const context = { goal: task.goal, groupPurpose: prompt.groupPurpose, kind: "update", conversationId: prompt.conversationId, memberId: member.id,
+      const context = { goal: task.goal, ...groupBackground(record), kind: "update", conversationId: prompt.conversationId, memberId: member.id,
         members: prompt.members, triggeringMessage: input, replyRouting: input.replyRouting,
         recentMessages: groupConversationMessages(record, task, publicGroupMessages(record)).filter((value) => value.seq <= input.seq),
         instruction: "判断 triggeringMessage 这条最新原话：点名打招呼、介绍或普通问答用 conversation，直接提交你本人的 reply；不要把它当作原业务的补充，也不要替同伴传话。确实修改或继续原业务的指令才用 task。此处只读判断，不能执行或声称已执行业务。" };
       const output = await service.agents.executeCollaboration!({ agentId: member.id, revision: member.revision, capabilityVersion: member.capabilityVersion,
         taskAllowNetwork: false, sessionId: randomUUID(), scope: { groupId, taskId }, maxTurns: Math.min(3, reserved), allowBusinessTools: false,
         systemContext: GROUP_SYSTEM, message: JSON.stringify(boundedContext(context)),
-        customTools: [intentTool((value) => { intent = value; }), contextTool(context),
+        customTools: [intentTool((value) => { intent = value; }), contextTool(context, () => service.store.get(groupId)),
           memberCapabilityTool(service, { groupId, taskId, agentId: member.id, generation, signal })] }, () => {}, { signal });
       turns = intentTurns = Math.max(1, output.turns ?? 1);
       if (!intent) throw new InputError("成员没有提交明确的交互判断");
@@ -456,7 +457,7 @@ async function executeJob(service: CollaborationService, groupId: string, taskId
     turns = reserved;
     const output = await service.agents.executeCollaboration!({ agentId: job.agentId, revision: member.revision, capabilityVersion: member.capabilityVersion, taskAllowNetwork: groupTaskAllowsNetwork(record, task),
       sessionId: randomUUID(), scope: { groupId, taskId }, maxTurns: reserved - intentTurns, systemContext: GROUP_SYSTEM, allowBusinessTools: job.kind !== "claim",
-      message: JSON.stringify(boundedContext(prompt)), customTools: [...groupTools(service, { groupId, taskId, agentId: job.agentId, generation, job, signal, capture: (value) => { submitted = value; } }), contextTool(prompt)] }, () => {}, { signal });
+      message: JSON.stringify(boundedContext(prompt)), customTools: [...groupTools(service, { groupId, taskId, agentId: job.agentId, generation, job, signal, capture: (value) => { submitted = value; } }), contextTool(prompt, () => service.store.get(groupId))] }, () => {}, { signal });
     turns = intentTurns + Math.max(1, output.turns ?? 1);
     if (!submitted) throw new InputError("成员未提交明确工作结果");
     signal.throwIfAborted(); await finishJob(service, groupId, taskId, generation, job, submitted);
@@ -517,7 +518,7 @@ async function answerPublicReplyQueue(service: CollaborationService, groupId: st
       if (!request.reservedTurns) throw new InputError("本轮已达到自动回复次数限制");
       record = await service.store.get(groupId); task = service.guard(record, taskId, request.recipientId, generation);
       const member = task.participants.find((value) => value.id === request.recipientId)!;
-      const prompt = { kind: "public_reply", goal: task.goal, groupPurpose: record.group.purpose, conversationId: groupConversationId(task), memberId: member.id,
+      const prompt = { kind: "public_reply", goal: task.goal, ...groupBackground(record), conversationId: groupConversationId(task), memberId: member.id,
         members: await service.groupMemberCards(groupId, task),
         triggeringMessage: record.messages.find((value) => value.id === request.sourceMessageId),
         replyRequest: request, recentMessages: groupConversationMessages(record, task, publicGroupMessages(record)),
@@ -525,7 +526,7 @@ async function answerPublicReplyQueue(service: CollaborationService, groupId: st
       const output = await service.agents.executeCollaboration!({ agentId: member.id, revision: member.revision, capabilityVersion: member.capabilityVersion,
         taskAllowNetwork: false, sessionId: randomUUID(), scope: { groupId, taskId }, allowBusinessTools: false,
         maxTurns: request.reservedTurns, systemContext: PUBLIC_REPLY_SYSTEM, message: JSON.stringify(boundedContext(prompt)),
-        customTools: [replyTool((value) => { submitted = value; }), contextTool(prompt)] }, () => {}, { signal });
+        customTools: [replyTool((value) => { submitted = value; }), contextTool(prompt, () => service.store.get(groupId))] }, () => {}, { signal });
       usedTurns = Math.max(1, output.turns ?? 1);
       if (!submitted) throw new InputError("成员没有提交明确的公开答复");
       await validateMembers(service, task); signal.throwIfAborted();

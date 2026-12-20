@@ -38,6 +38,7 @@ const task = object({ toolReceipts: optional(array(object({ id: string, hash: st
   replyRelay: optional(relay), replyRelayHistory: optional(array(relay)), replyAudience: optional(audience), replyRouting: optional(routing),
   continuationState: optional(object(completion)), integrationSignature: optional(nullString) });
 const record = object({ schemaVersion: (value) => value === 1,
+  decisions: optional(array(object({ id: string, sourceMessageId: string, text: string, confirmedAt: string, expiresAt: maybeString }))),
   group: object({ id: string, name: string, purpose: string, memberIds: strings, archived: boolean, materialIds: optional(strings), version: number,
     createdAt: string, updatedAt: string, lastSequence: number, activeTaskId: nullString, creationId: string, creationHash: string }),
   tasks: array(task), messages: array(object({ id: string, sender, content: string, taskId: nullString, recipientId: nullString,

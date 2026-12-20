@@ -88,6 +88,44 @@ test("群API提供独立持久任务、能力卡、事件续读和全局活动�
   assert.deepEqual(result.at(-1).result.context, result[1].context);
 });
 
+test("群决定只接受设置页确认的本人原话，支持版本校验、更正、撤回、恢复和删除来源", async (t) => {
+  const { invoke, collaboration, root } = await fixture(t);
+  const { group } = (await invoke("POST", "/api/groups", { name: "文案", memberIds: ["analyst"], mutationId: "new" })).json();
+  const path = `/api/groups/${group.id}`;
+  const original = (await invoke("POST", path + "/messages", { content: "后续使用含税价。附带说明仅本话题使用。", mutationId: "input" })).json();
+  await collaboration.idle(group.id);
+  const agentReply = (await invoke("GET", path)).json().messages.at(-1);
+  const confirm = { action: "confirm", sourceMessageId: original.message.id, text: "采用含税价" };
+  const change = (decision: unknown, expectedVersion = group.version, mutationId = "confirm") =>
+    invoke("POST", path, { decision, expectedVersion, mutationId });
+  await assert.rejects(collaboration.updateGroup(group.id, { decision: confirm, expectedVersion: group.version, mutationId: "agent" }), /用户/);
+  for (const bad of [{ ...confirm, sourceMessageId: agentReply.id }, { ...confirm, sourceMessageId: "missing" },
+    { ...confirm, text: " " }, { ...confirm, text: "x".repeat(501) }, { ...confirm, expiresAt: "yesterday" },
+    { ...confirm, expiresAt: "2000-01-01T00:00:00.000Z" }, { ...confirm, allowNetwork: true }, { ...confirm, action: "import" }])
+    assert.equal((await change(bad)).status, 400);
+  const saved = (await change(confirm)).json(), decision = saved.decisions[0];
+  assert.equal(decision.text, confirm.text); assert.equal(decision.sourceMessageId, original.message.id);
+  assert.ok(decision.confirmedAt); assert.equal(saved.group.version, group.version + 1);
+  assert.deepEqual((await change(confirm)).json().decisions, [decision]);
+  assert.ok(!JSON.stringify((await invoke("GET", "/api/groups")).json()).includes(confirm.text));
+  const edit = { action: "edit", id: decision.id, text: "采用不含税价", expiresAt: new Date(Date.now() + 3600000).toISOString() };
+  assert.equal((await change(edit, group.version, "stale")).status, 409);
+  const edited = (await change(edit, saved.group.version, "edit")).json();
+  assert.equal(edited.decisions[0].id, decision.id); assert.equal(edited.decisions[0].sourceMessageId, original.message.id);
+  assert.equal(edited.decisions[0].text, edit.text); assert.equal(edited.decisions[0].expiresAt, edit.expiresAt);
+  const reopened = new GroupStore({ dataDir: root }); await reopened.ready;
+  assert.deepEqual(Reflect.get(await reopened.get(group.id), "decisions"), edited.decisions);
+  const revoked = (await change({ action: "revoke", id: decision.id }, edited.group.version, "undo")).json();
+  assert.deepEqual(revoked.decisions, []); assert.deepEqual((await change(confirm)).json().decisions, []);
+  const pinned = (await change(confirm, revoked.group.version, "pinagain")).json();
+  assert.equal(pinned.decisions.length, 1);
+  assert.equal((await invoke("POST", path + "/conversations/" + original.task.id + "/remove", { mutationId: "delete" })).status, 200);
+  const latest = (await invoke("GET", path)).json();
+  assert.equal(latest.group.version, pinned.group.version + 1); assert.deepEqual(latest.decisions, []);
+  assert.ok(!JSON.stringify(await collaboration.store.get(group.id)).includes(confirm.text));
+  assert.equal((await change(confirm, latest.group.version, "late")).status, 400);
+});
+
 test("群会话删除 API 持久移除全部续轮，保护同群其他会话并拒绝迟到提交和跨来源操作", async (t) => {
   const { invoke, collaboration } = await fixture(t);
   const group = (await invoke("POST", "/api/groups", { name: "删除测试", memberIds: ["analyst"], mutationId: "create" })).json().group;

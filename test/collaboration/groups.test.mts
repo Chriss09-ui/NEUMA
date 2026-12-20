@@ -38,7 +38,7 @@ const conversationIntent = (reply: string, replyStatus = "complete") => ({ inter
 const toolsFor = (service: CollaborationService, groupId: string, taskId: string, agentId: string, job = { kind: "work", childId: null, id: "manual" }) => Object.fromEntries(groupTools(service,
   { groupId, taskId, agentId, generation: 1, job, signal: new AbortController().signal, capture: () => {} }).map((tool) => [tool.name, tool]));
 
-interface GroupPayload { kind?: string; goal?: string; conversationId?: string; child?: GroupChild | null; members: TestCard[]; recentMessages: GroupMessage[]; triggeringMessage: GroupMessage; requestedRecipientIds?: string[]; contextTruncated?: boolean; contextNotice?: string; groupPurpose?: string; previousSpeakerId?: string }
+interface GroupPayload { kind?: string; goal?: string; conversationId?: string; child?: GroupChild | null; members: TestCard[]; recentMessages: GroupMessage[]; triggeringMessage: GroupMessage; requestedRecipientIds?: string[]; contextTruncated?: boolean; contextNotice?: string; groupPurpose?: string; confirmedDecisions?: { text: string }[]; previousSpeakerId?: string }
 interface GroupCall { options: CollaborationOptions; payload: GroupPayload; tools: Record<string, NeumaTool>; call(name: string, input: unknown): Promise<ToolResult> }
 interface GroupContext extends GroupCall { service: CollaborationService; signal: AbortSignal; cards: TestCard[]; hold(): ReturnType<typeof deferred> }
 interface GroupFixtureOptions { run?: (context: GroupContext) => unknown; intent?: (context: GroupContext) => unknown; route?: (context: GroupContext) => unknown; limits?: Partial<CollaborationLimits> }
@@ -85,6 +85,50 @@ async function fixture(t: test.TestContext, { run, intent, route, limits }: Grou
   const lifecycle = async (value: { type: string; agentId: string }) => { await Promise.all([...listeners].map((listener) => listener(value))); };
   return { root, service, agents, cards, calls, routeCalls, capabilityCalls, create, post, lifecycle };
 }
+
+test("跨话题只投递用户确认的决定，过期、撤回及已开始的分页补读都不再提供旧决定", async (t) => {
+  const { service, create, post, calls, routeCalls } = await fixture(t, {
+    route: () => ({ mode: "answer", memberIds: ["a"] }), intent: () => conversationIntent("成员建议仅供参考")
+  });
+  const { group } = await create("make", ["a"]);
+  const input = await post(group.id, "保持三位小数，原话中的其他细节不可跨话题传递"); await service.idle(group.id);
+  const transferred = await service.postMessage(group.id, { content: "主助理转交的文字", mutationId: "main" }, { source: "main" }); await service.idle(group.id);
+  const apply = (decision: unknown, expectedVersion: number, mutationId: string) => service.updateGroup(group.id, { mutationId, expectedVersion, decision }, { userSettings: true });
+  const confirm = { action: "confirm", sourceMessageId: input.message!.id, text: "数值保留三位小数" };
+  await assert.rejects(apply({ ...confirm, sourceMessageId: transferred.message!.id }, group.version, "fake"), /来源/);
+  const saved = await apply(confirm, group.version, "pin");
+  const active = saved.decisions![0]!;
+  await post(group.id, "本次只保留两位，不联网", "other"); await service.idle(group.id);
+  for (const entry of [routeCalls.at(-1)!, calls.at(-1)!]) {
+    assert.deepEqual(entry.payload.confirmedDecisions, [active]);
+    assert.doesNotMatch(String(entry.options.message), /其他细节不可|主助理转交的文字|成员建议仅供参考/);
+    assert.equal(entry.options.taskAllowNetwork, false); assert.equal(entry.options.allowBusinessTools, false);
+  }
+  const read = async () => parsed(await calls.at(-1)!.call("read_group_turn_context", { section: "confirmedDecisions" })).text;
+  assert.match(await read(), /数值保留三位/);
+  const revoked = await apply({ action: "revoke", id: active.id }, saved.group.version, "undo");
+  assert.doesNotMatch(await read(), /数值保留三位/);
+  await apply(confirm, revoked.group.version, "again");
+  assert.doesNotMatch(await read(), /数值保留三位/);
+  await service.store.change(group.id, (record) => { record.decisions![0]!.expiresAt = "2000-01-01T00:00:00.000Z"; });
+  await post(group.id, "最后一个新话题", "expired"); await service.idle(group.id);
+  assert.deepEqual(calls.at(-1)!.payload.confirmedDecisions, []); assert.deepEqual(routeCalls.at(-1)!.payload.confirmedDecisions, []);
+});
+
+test("相同问题按群用途分流，当轮点名覆盖群用途", async (t) => {
+  const { create, service, post, calls, routeCalls } = await fixture(t, {
+    route: ({ payload }) => ({ mode: "answer", memberIds: [payload.groupPurpose === "成本分析" ? "a" : "b"] }),
+    intent: ({ options }) => conversationIntent(`${options.agentId} 的意见`)
+  });
+  for (const purpose of ["成本分析", "文案评估"]) {
+    const { group } = await create(purpose === "成本分析" ? "cost" : "copy");
+    await service.updateGroup(group.id, { purpose, expectedVersion: group.version, mutationId: "purpose" });
+    await post(group.id, "评估一下这个方案"); await service.idle(group.id);
+    await post(group.id, "评估一下这个方案", "named", { recipientId: "a" }); await service.idle(group.id);
+  }
+  assert.deepEqual(calls.map((row) => row.options.agentId), ["a", "a", "b", "a"]);
+  assert.deepEqual(routeCalls.map((row) => row.payload.groupPurpose), ["成本分析", "文案评估"]);
+});
 
 test("五人群按职责与用途只选一人，追问沿用答复者，换话题重新选人", async (t) => {
   const { service, cards, create, post, calls, routeCalls } = await fixture(t, {
