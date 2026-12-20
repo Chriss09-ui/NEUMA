@@ -186,6 +186,11 @@ test("本地服务提供测试页面、配置状态和需求接口", async () =>
   const capabilities = await invoke(handler, "GET", "/group-capabilities.js");
   assert.equal(capabilities.status, 200);
   assert.match(checkedText(capabilities.headers!["content-type"]), /javascript/);
+  for (const module of ["/group-context.js", "/group-context-items.js"]) {
+    const script = await invoke(handler, "GET", module);
+    assert.equal(script.status, 200, module);
+    assert.match(checkedText(script.headers!["content-type"]), /javascript/);
+  }
   const mentions = await invoke(handler, "GET", "/group-mention-composer.js");
   assert.equal(mentions.status, 200);
   assert.match(checkedText(mentions.headers!["content-type"]), /javascript/);

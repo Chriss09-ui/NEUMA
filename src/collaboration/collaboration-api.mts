@@ -18,6 +18,9 @@ export async function routeCollaboration({ request, response, address, getCollab
     if (method === "GET") return send(await groups.listGroups!());
     if (method === "POST") return send(await groups.createGroup!(await readBody()));
   }
+  const context = path.match(/^\/api\/groups\/([\w-]+)\/tasks\/([\w-]+)\/members\/([\w-]+)\/context$/);
+  if (context && (method === "GET" || method === "POST"))
+    return send(await groups.memberContext!(context[1]!, context[2]!, context[3]!, method === "POST" ? await readBody() : undefined));
   const groupConversation = path.match(/^\/api\/groups\/([\w-]+)\/conversations\/([\w-]+)\/remove$/);
   if (method === "POST" && groupConversation)
     return send(await groups.removeConversation!(groupConversation[1]!, groupConversation[2]!, await readBody()));

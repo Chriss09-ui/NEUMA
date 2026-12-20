@@ -61,4 +61,4 @@ type MainForwarded = "submit" | "operation" | "activateRequirements" | "cancel" 
 export type ServerMainPort = { [K in MainForwarded]?: (...args: Parameters<MainAgent[K]>) => unknown | Promise<unknown> } & {
   ready?: Promise<unknown>; close?: MainAgent["close"]; materials?: MainAgentMaterials;
 };
-export type ServerCollaborationPort = Partial<Pick<CollaborationService, "activity" | "artifact" | "cancelTask" | "cards" | "createGroup" | "events" | "getGroup" | "listGroups" | "postMessage" | "removeConversation" | "requireMaterial" | "share" | "updateGroup" | "uploadMaterial" | "ready" | "materials" | "close" | "importMaterial">>;
+export type ServerCollaborationPort = Partial<Pick<CollaborationService, "activity" | "artifact" | "cancelTask" | "cards" | "createGroup" | "events" | "getGroup" | "listGroups" | "memberContext" | "postMessage" | "removeConversation" | "requireMaterial" | "share" | "updateGroup" | "uploadMaterial" | "ready" | "materials" | "close" | "importMaterial">>;

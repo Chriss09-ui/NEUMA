@@ -395,9 +395,9 @@ export function restoreDevelopmentContext(messages: SessionMessage[], payload: D
     : messages.map((message, index) => index === target ? { ...message, content: [{ type: "text", text: full }] } : message);
 }
 
-export function createContextReadTool(getPayload: () => unknown | Promise<unknown>): NeumaTool {
+export function createContextReadTool(getPayload: () => unknown | Promise<unknown>, batchLimit?: () => number): NeumaTool {
   if (typeof getPayload !== "function") throw new InputError("上下文读取工具需要当前任务上下文入口");
-  const reader = createModelContextReader(async () => checkedPayload(await getPayload()));
+  const reader = createModelContextReader(async () => checkedPayload(await getPayload()), { batchLimit });
   const legacy = reader.parameters.properties!.requests!.items!;
   return { ...reader, name: "read_development_context", label: "读取当前研发资料",
     description: "读取当前研发完整资料，每项最多10000字符；requests可同时读取1至8项、合计24000字符。续读原样使用nextRequest，绑定原文版本。兼容旧section/pointer/offset/limit；不访问文件或网络。",

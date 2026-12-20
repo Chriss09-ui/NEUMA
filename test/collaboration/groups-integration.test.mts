@@ -27,6 +27,16 @@ test("工作台实跑单人直答、跨话题群决定、定向讨论与交付�
   assert.deepEqual(records.slice(start).map(({ role }) => role), ["routing", "intent"]);
   assert.equal(records.at(-1)!.memberId, "reviewer");
   const path = fixture.url + "/api/groups/" + group.id;
+  const ledger = (await collaboration.store.get(group.id)).context?.calls ?? [];
+  assert.equal(ledger.length, records.length - start);
+  assert.ok(ledger.every(row => row.target === 256000 && row.estimated <= row.input && row.status === "completed"));
+  assert.equal(new Set(ledger.map(call => call.id)).size, ledger.length);
+  const endpoint = path + "/tasks/" + first.task!.id + "/members/reviewer/context";
+  const response = await fetch(endpoint);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.calls.length, ledger.filter(call => call.agentId === "reviewer").length);
+  assert.ok(data.items.some((row: { protected?: string }) => row.protected));
   const confirm = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
     expectedVersion: group.version, mutationId: "pin", decision: { action: "confirm", text: "先写风险，再列证据", sourceMessageId: first.message!.id }
   }) });

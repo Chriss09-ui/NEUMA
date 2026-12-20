@@ -3,7 +3,10 @@ import { activeDecisions } from "./group-decisions.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { createContextReadTool } from "../development/development-context.mjs";
 
-interface TurnContext extends Record<string, unknown> {
+export interface TurnContext extends Record<string, unknown> {
+  materialExcerpts?: import("./group-sources.mjs").MaterialExcerpt[] | undefined;
+  handoff?: { from: string[]; files: { id: string; childId?: string | undefined; name?: string | undefined; hash: string }[];
+    updateMessageIds: string[]; answerIds: string[] };
   child?: GroupChild | null | undefined; members?: MemberCard[] | undefined; tasks?: GroupChild[] | undefined;
   previousIntents?: StoredIntent[] | undefined; recentMessages?: GroupMessage[] | undefined;
   triggeringMessage?: GroupMessage | null | undefined;
@@ -12,14 +15,15 @@ interface TurnContext extends Record<string, unknown> {
 }
 
 const excerpt = (value: unknown, length: number) => typeof value === "string" && value.length > length ? value.slice(0, length) + "…[已截断]" : value;
-export const contextTool = (payload: TurnContext, latest: () => Promise<GroupRecord>) => ({ ...createContextReadTool(async () => {
+export const contextTool = (payload: TurnContext, latest: () => Promise<GroupRecord>, batchLimit?: () => number) => ({ ...createContextReadTool(async () => {
+    const currentRecord = await latest();
     if (!payload.confirmedDecisions?.length) return payload;
     // A paged read can lose a revoked entry but cannot gain a new decision in the middle of a turn.
-    const active = activeDecisions(await latest());
+    const active = activeDecisions(currentRecord);
     const confirmedDecisions = payload.confirmedDecisions.filter((entry) => active.some((current) => current.id === entry.id
       && current.confirmedAt === entry.confirmedAt && current.text === entry.text && current.expiresAt === entry.expiresAt));
     return { ...payload, confirmedDecisions };
-  }), name: "read_group_turn_context", label: "分页读取本轮完整协作资料",
+  }, batchLimit), name: "read_group_turn_context", label: "分页读取本轮完整协作资料",
   description: "按 contextSections 的 section 分页读取本轮完整字段，不访问其他群、文件或原型属性。" });
 
 export function boundedContext(payload: TurnContext, maxChars = 14_000) {
@@ -33,7 +37,7 @@ export function boundedContext(payload: TurnContext, maxChars = 14_000) {
       confirmedDecisions: length >= 600 ? payload.confirmedDecisions : undefined,
       replyRouting: payload.replyRouting, discussionFocus: payload.discussionFocus,
       materialExcerpts: length >= 600 ? payload.materialExcerpts : undefined,
-      replyRequest: payload.replyRequest,
+      replyRequest: payload.replyRequest, handoff: length >= 120 ? payload.handoff : undefined,
       goal: excerpt(payload.goal, length * 2), instruction: payload.instruction,
       requiresArtifact: payload.requiresArtifact, reviewRequired: payload.reviewRequired, coordinationIssue: payload.coordinationIssue,
       child: payload.child ? { id: payload.child.id, title: excerpt(payload.child.title, length), description: excerpt(payload.child.description, length),

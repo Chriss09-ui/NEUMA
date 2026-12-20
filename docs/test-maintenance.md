@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | 需求澄清、预评估 | [草稿状态](../test/requirements/core.test.mts)、[候选与复核](../test/requirements/requirement-consultation.test.mts) | 确认、恢复、版本绑定改变时，验证[主聊交接与跨对话冲突](../test/collaboration/main-context-integration.test.mts)及[独立会话](../test/requirements/requirement-sessions.test.mts)。正文不变时，分别检查[新返需选择和等价重评](../test/collaboration/main-requirements.test.mts)。 |
 | 主聊、群组、材料 | [主聊行为](../test/collaboration/main-agent.test.mts)、[群组控制](../test/collaboration/groups.test.mts) | 成员权限、文件分享或中断改变时，跑[群协作集成](../test/collaboration/groups-integration.test.mts)，核对成员可见范围、产物和停止状态。 |
+| 群成员上下文、补读和压缩 | [预算与局部选择](../test/collaboration/group-context.test.mts)、[来源、并发与恢复](../test/collaboration/group-replies.test.mts) | 改请求时加[窗口](../test/runtime/model-context.test.mts)、[准入和结算](../test/runtime/session-state.test.mts)。改桌面时加[群界面](../test/collaboration/collaboration-ui.test.mts)、[静态入口](../test/server.test.mts)和[选测规则](../test/build/test-impact.test.mts) |
 | 群内选人、讨论、审阅与群决定 | [消息寻址](../test/collaboration/group-routing.test.mts)、[独立意见和接话](../test/collaboration/group-replies.test.mts)、[分工与交付](../test/collaboration/groups.test.mts) | 用[协作接口](../test/collaboration/collaboration-api.test.mts)查用户确认与版本，用[工作台交互](../test/collaboration/collaboration-ui.test.mts)查草稿、打断和文件预览。改动态加载入口时核对[选测映射](../scripts/test-impact.mts)和[选测测试](../test/build/test-impact.test.mts)。 |
 | 模型、工具、执行循环 | [协议适配](../test/runtime/model-adapter.test.mts)、[字节流](../test/runtime/model-stream-bounds.test.mts)、[会话状态](../test/runtime/session-state.test.mts) | 改动实际请求、记账、重试或工具副作用时，跑[模型与工具往返](../test/runtime/agent-loop.test.mts)。工具内抛错可能被捕获，在回调外核对次数、参数和回执。 |
 | 历史、分支、压缩 | [历史读写](../test/runtime/execution-history.test.mts) | 改动角色投递、历史复用或压缩后首包时，查看[研发会话恢复](../test/development/development-session-recovery.test.mts)和[会话状态](../test/runtime/session-state.test.mts)，比对原文件和适配层实际收到的消息。核对二次压缩来源、完整工具配对、旧授权隔离、同一回执一次、摘要故障和请求前记账。 |
@@ -76,7 +77,9 @@ node --expose-gc --test --test-name-pattern="通用结构化提交通道保留" 
 - 单元与集成分层命令清除外部浏览器开关。直接运行编译文件会继承环境。浏览器层有普通断言和真实页面两类用例，核对实际浏览器、跳过原因与候选报告。
 - `--expose-gc` 供[界面消息释放](../test/agents/agents-ui.test.mts#L218)和[动态提交规则释放](../test/development/conversation-verification.test.mts#L42)使用。[分层运行器](../scripts/run-tests.mts)已开启。Apple 芯片 Mac 的 `NEUMA_TEST_SERVICE_PYTHON` 指向准备好的运行环境根目录，设置方式见[安装指南](npm-installation.md#5-构建测试与打包)。
 - [工作台自检](../test/helpers/unified-workspace-fixture.mts)用 `node dist/ts-build/package/test/helpers/unified-workspace-fixture.mjs --self-check` 检查主聊确认、群组分工、两份文件和取消。[桌面旅程](npm-installation.md#完整桌面用户旅程)另验实际页面与激活，两者不可互相代替。
+- [成员交接与去重](group-collaboration-plan.md#handoff-plan)改动先跑[群工作](../test/collaboration/groups.test.mts)和[提问链](../test/collaboration/group-question.test.mts)。检查实际启动顺序、每次的工具权限、文件归属、同一条答复只恢复一次、嵌套追问先答后恢复、本人重领不重新开工、用户改稿与旧任务兼容。把模型请求、任务启动和交付文件分开计数，见[三人群复测](group-collaboration-plan.md#handoff-trial)。
 - [群协作集成](../test/collaboration/groups-integration.test.mts)使用本机回环模拟模型，经过真实控制器与文件存储。核对普通直答、跨话题决定、首轮意见、定向追问与总结，再查缺少用户选择时零产物、补充后的文件引用。对照样本和验证边界见[群组实施记录](group-collaboration-plan.md#rollout)。
+- [离线压力对照](../test/helpers/group-context-scenarios.mts)由群上下文用例调用，固定短问答、重复讨论、成组回执和独立历史，变动证据位置与读取策略。核对保留内容和真实送入的调用配对。这里的 token 是估算值。真实模型的请求、返修与交付见[实测记录](group-context-plan.md#rollout)，日常选测不会付费重跑。
 - 仓库样本放行时核对交付版本、页面绘制变化和错误数组。拦截时退出 1 还须命中上线前浏览器验收、`#plot` 仍可见和候选截图。两条路径都应完整消费样本且零上游请求。不要通过直接更新摘要消除未知漂移。
 - 本地全量回归按[开发约定](../AGENTS.md#验证)执行。报告区分已通过、失败、跳过和未运行。远端工作流定义、实跑日志、本机安装包和已发布版本分别取证。
 

@@ -1,6 +1,6 @@
 import { objectFields } from "../runtime/type-boundary.mjs";
 import type { MaterialUpload } from "../materials/material-port.mjs";
-import type { Group, GroupArtifact, GroupTask, GroupMember, GroupRecord, GroupChild, WorkRequest, MemberCard, CollaborationLimits } from "../contracts/collaboration.mjs";
+import type { GroupBudget, GroupPolicy, Group, GroupArtifact, GroupTask, GroupMember, GroupRecord, GroupChild, WorkRequest, MemberCard, CollaborationLimits } from "../contracts/collaboration.mjs";
 import type { CollaborationOptions, MaterialTool } from "../agents/prototype-port.mjs";
 import type { Progress } from "../runtime/execution-port.mjs";
 import type { RawMaterial, MaterialDescriptor } from "../contracts/material.mjs";
@@ -25,7 +25,11 @@ export interface CollaborationMaterials {
   preview?: MaterialStore["preview"];
   image?: MaterialStore["image"];
 }
-export interface GroupWorker { controller: AbortController; taskId: string | null; promise?: Promise<void> | undefined; persistenceFailed?: boolean | undefined }
+export interface GroupWorker {
+  controller: AbortController; taskId: string | null; promise?: Promise<void> | undefined; persistenceFailed?: boolean | undefined;
+  discussion?: { taskId: string; generation: number; messageId: string; members: string[];
+    materials: { id: string; name: string; version: string; truncated: true; nextOffset: 0 }[] };
+}
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
@@ -40,6 +44,8 @@ import { groupConversationId, groupConversationTasks } from "./group-conversatio
 import { groupMentionIds, validateGroupMentions } from "./group-mentions.mjs";
 import { stopPublicReplyRelay } from "./group-replies.mjs";
 import { groupDirective } from "./group-routing.mjs";
+import { applyContext, contextView, previewContext, type LiveContext } from "./group-context-history.mjs";
+import { validBudget, validPolicy } from "./group-record.mjs";
 import { changeDecision, removeOrphanDecisions } from "./group-decisions.mjs";
 
 const publicGroup = ({ creationId, creationHash, ...group }: Group) => group;
@@ -63,9 +69,12 @@ const rootTask = (record: GroupRecord, taskId: unknown) => {
 
 export class CollaborationService {
   agents: CollaborationAgents; store: GroupStore; limits: CollaborationLimits; materials: CollaborationMaterials;
+  readonly automaticHandoffs: boolean;
+  readonly liveContexts = new Map<string, LiveContext>();
   workers: Map<string, GroupWorker>; closed: boolean; ready: Promise<unknown>;
   unsubscribeLifecycle: (() => void) | undefined;
-  constructor({ dataDir, agents, store = new GroupStore({ dataDir }), materials, limits = {} }: { dataDir: string; agents: CollaborationAgents; store?: GroupStore; materials?: CollaborationMaterials; limits?: Partial<CollaborationLimits> | undefined }) {
+  constructor({ dataDir, agents, store = new GroupStore({ dataDir }), materials, limits = {}, automaticHandoffs = true }: { dataDir: string; automaticHandoffs?: boolean; agents: CollaborationAgents; store?: GroupStore; materials?: CollaborationMaterials; limits?: Partial<CollaborationLimits> | undefined }) {
+    this.automaticHandoffs = automaticHandoffs;
     this.agents = agents; this.store = store; this.limits = { ...GROUP_LIMITS, ...limits };
     this.materials = materials ?? new MaterialStore({ storage: store.storage });
     this.workers = new Map(); this.closed = false;
@@ -106,6 +115,16 @@ export class CollaborationService {
     return { group: publicGroup(record.group), members, ...(userSettings ? { decisions: record.decisions ?? [] } : {}), tasks: record.tasks, messages: publicGroupMessages(record),
       materials: (await this.materials.list(groupId)).attachments.filter((value) => record.group.materialIds.includes(value.id)), artifacts: record.artifacts.map(publicArtifact), lastSequence: record.group.lastSequence };
   }
+  async memberContext(groupId: string, taskId: string, agentId: string, body?: Record<string, unknown>) {
+    id(taskId, "任务"); id(agentId, "成员");
+    if (body && (typeof body.action !== "string" || typeof body.revision !== "string"
+      || body.confirmation !== undefined && typeof body.confirmation !== "string" || Object.keys(body).some(key => !["action", "revision", "ids", "confirmation"].includes(key))))
+      throw new InputError("工作上下文请求无效");
+    if (body?.confirmation !== undefined) return this.store.change(groupId, async record =>
+      applyContext(record, await contextView(this, record, taskId, agentId, body), body));
+    const record = await this.store.get(groupId), view = await contextView(this, record, taskId, agentId, body);
+    return body ? previewContext(record, view, body).preview : view;
+  }
   async createGroup(input: Record<string, unknown> = {}) {
     if (this.closed) throw new InputError("协作服务正在关闭");
     const group = await this.store.create({ name: text(input.name, "群名称", 120), purpose: text(input.purpose, "群用途", 2000, true),
@@ -127,6 +146,10 @@ export class CollaborationService {
         record.tasks = record.tasks.filter((task) => !taskIds.has(task.id));
         record.messages = record.messages.filter((value) => !taskIds.has(value.taskId));
         removeOrphanDecisions(record);
+        if (record.context) {
+          record.context.edits = record.context.edits.filter(item => !taskIds.has(item.taskId));
+          record.context.calls = record.context.calls.filter(item => !taskIds.has(item.taskId));
+        }
         record.events = record.events.filter((value) => !taskIds.has(value.taskId));
         if (taskIds.has(record.group.activeTaskId)) record.group.activeTaskId = null;
         record.deletedConversations ??= [];
@@ -139,6 +162,12 @@ export class CollaborationService {
   }
   async updateGroup(groupId: string, input: Record<string, unknown> = {}, { userSettings = false } = {}) {
     if (input.decision !== undefined && (!userSettings || Object.keys(input).some((key) => !["decision", "expectedVersion", "mutationId"].includes(key)))) throw new InputError("群决定只能由用户在群设置中单独确认、更正或撤回");
+    if (input.contextBudget !== undefined || input.contextPolicy !== undefined) {
+      if (!userSettings || Object.keys(input).some(key => !["contextBudget", "contextPolicy", "expectedVersion", "mutationId"].includes(key)))
+        throw new InputError("群上下文只能由用户在群设置中单独修改");
+      if (input.contextBudget !== undefined && !validBudget(input.contextBudget) || input.contextPolicy !== undefined && !validPolicy(input.contextPolicy))
+        throw new InputError("群上下文预算或整理方式无效");
+    }
     const archived = input.archived;
     const memberIds = input.memberIds === undefined ? undefined : await this.members(input.memberIds);
     const mutationId = id(input.mutationId, "操作"), hash = fingerprint(input);
@@ -149,10 +178,17 @@ export class CollaborationService {
       if (this.replay(record, mutationId, hash)) return;
       if (record.group.version !== input.expectedVersion) throw conflict("群已被修改，请刷新后再保存");
       if (input.decision !== undefined) changeDecision(record, input.decision);
+      if (input.contextBudget !== undefined) record.group.contextBudget = input.contextBudget as GroupBudget;
+      if (input.contextPolicy !== undefined) record.group.contextPolicy = input.contextPolicy as GroupPolicy;
       if (input.name !== undefined) record.group.name = text(input.name, "群名称", 120);
       if (input.purpose !== undefined) record.group.purpose = text(input.purpose, "群用途", 2000, true);
       const removed = record.group.memberIds.filter((value) => memberIds && !memberIds.includes(value));
       if (memberIds) record.group.memberIds = memberIds;
+      if (removed.length && record.context) {
+        record.context.edits = record.context.edits.filter(item => !removed.includes(item.agentId));
+        // A new membership must not silently restore an earlier member's derived selections.
+        for (const call of record.context.calls) if (removed.includes(call.agentId)) delete call.quote;
+      }
       if (archived !== undefined) record.group.archived = archived;
       for (const task of record.tasks.filter(unfinished)) if (record.group.archived || removed.some((value) => task.participants.some((member) => member.id === value))) {
         this.interrupt(record, task, record.group.archived ? "群已归档" : "群成员已变更，请检查成果后重新分配"); interrupted.push(task.id);
@@ -170,7 +206,10 @@ export class CollaborationService {
     return prior.result;
   }
   queue(task: GroupTask, agentId: string, { childId = null, kind = "work", messageId = null }: { childId?: string | null | undefined; kind?: string; messageId?: string | null | undefined } = {}) {
-    if (task.jobs.some((job) => ["queued", "running"].includes(job.status) && job.agentId === agentId && job.childId === childId && job.kind === kind && job.messageId === messageId)) return;
+    const byChild = task.handoffVersion && kind === "work";
+    if (byChild && !task.children.some(child => child.id === childId && child.assigneeId === agentId && child.status === "queued")) return;
+    if (task.jobs.some(job => ["queued", "running"].includes(job.status) && job.agentId === agentId && job.childId === childId
+      && job.kind === kind && (byChild || task.handoffVersion && kind === "integration" || job.messageId === messageId))) return;
     task.jobs.push({ id: randomUUID(), agentId, childId, kind, messageId, status: "queued", createdAt: now() });
   }
   makeChild(task: GroupTask, { title, description = title, assigneeId = null, required = true, dependsOn = [], capabilityId, capabilityVersion, inputs, expectedOutput, acceptance }: WorkRequest & { title: unknown; description?: unknown; assigneeId?: string | null; required?: boolean; dependsOn?: string[] }): GroupChild {
@@ -245,7 +284,7 @@ export class CollaborationService {
         const timestamp = now();
         const taskId = randomUUID(), inheritedMaterialIds = (previous?.attachmentIds ?? []).filter((value) => record.group.materialIds.includes(value));
         const networkPolicy = previous && !groupTaskAllowsNetwork(record, previous) ? false : taskAllowNetwork;
-        task = { id: taskId, conversationId: previous ? groupConversationId(previous) : taskId, groupId, goal: content, status: "queued", phase: "negotiation", ownerId: null,
+        task = { id: taskId, ...(this.automaticHandoffs ? { handoffVersion: 1 } : {}), conversationId: previous ? groupConversationId(previous) : taskId, groupId, goal: content, status: "queued", phase: "negotiation", ownerId: null,
           participants: cards.filter((card) => record.group.memberIds.includes(card.id) && card.ready).map((card) => ({ id: card.id, revision: card.revision!, name: card.name,
             ...(card.capabilityVersion ? { capabilityVersion: card.capabilityVersion } : {}) })),
           requestedRecipientId: recipientId, ...(requestedRecipientIds.length ? { requestedRecipientIds } : {}),
@@ -428,12 +467,12 @@ export class CollaborationService {
       record.mutations.push({ id: mutationId, hash, result }); return result;
     }); } catch (error) { if (uploaded) await this.discardMaterial(groupId, uploaded); throw error; }
   }
-  addArtifact(record: GroupRecord, agentId: string, taskId: string | null, path: string, content: string) {
+  addArtifact(record: GroupRecord, agentId: string, taskId: string | null, path: string, content: string, childId?: string) {
     const hash = fingerprint(content);
-    const prior = record.artifacts.find((value) => value.agentId === agentId && value.taskId === taskId && value.path === path && value.hash === hash);
+    const prior = record.artifacts.find((value) => value.agentId === agentId && value.taskId === taskId && value.childId === childId && value.path === path && value.hash === hash);
     if (prior) return prior;
-    const artifact: GroupArtifact = { id: randomUUID(), name: path.split("/").at(-1), path, agentId, taskId, content, hash, size: Buffer.byteLength(content), createdAt: now() };
-    record.artifacts.push(artifact); event(record, "artifact", { artifactId: artifact.id, taskId, agentId }); return artifact;
+    const artifact: GroupArtifact = { id: randomUUID(), ...(childId ? { childId } : {}), name: path.split("/").at(-1), path, agentId, taskId, content, hash, size: Buffer.byteLength(content), createdAt: now() };
+    record.artifacts.push(artifact); event(record, "artifact", { artifactId: artifact.id, taskId, agentId, ...(childId ? { childId } : {}) }); return artifact;
   }
   async prepareArtifact(groupId: string, taskId: string, agentId: string, generation: number, path: unknown, signal?: AbortSignal) {
     signal?.throwIfAborted();
@@ -450,13 +489,17 @@ export class CollaborationService {
     this.guard(await this.store.get(groupId), taskId, agentId, generation);
     return { relativePath, content: file.content, check };
   }
-  async publishArtifact(groupId: string, taskId: string, agentId: string, generation: number, path: unknown, signal?: AbortSignal) {
+  async publishArtifact(groupId: string, taskId: string, agentId: string, generation: number, path: unknown, signal?: AbortSignal, jobId?: string) {
     const { relativePath, content, check } = await this.prepareArtifact(groupId, taskId, agentId, generation, path, signal);
     if (check.issues.length) throw new InputError("文件未发布，请修正后重试。" + check.issues.join("。"));
     return this.store.change(groupId, (record) => {
       signal?.throwIfAborted();
-      this.guard(record, taskId, agentId, generation);
-      const artifact = this.addArtifact(record, agentId, taskId, relativePath, content);
+      const task = this.guard(record, taskId, agentId, generation);
+      const job = task.jobs.find(item => item.id === jobId && item.agentId === agentId && item.status === "running");
+      if (task.handoffVersion && (!job || !["work", "integration"].includes(job.kind)
+        || job.kind === "work" && !task.children.some(item => item.id === job.childId && item.assigneeId === agentId && item.status === "running")))
+        throw new InputError("只有当前正式工作或整合轮次可以发布成果");
+      const artifact = this.addArtifact(record, agentId, taskId, relativePath, content, task.handoffVersion ? job?.childId ?? undefined : undefined);
       const { verifiedReferences, uncheckedReferences, timing } = check;
       if (verifiedReferences || uncheckedReferences.length || timing) artifact.verification ??= {
         verifiedReferences, uncheckedReferences, ...(timing ? { timing: { seconds: timing.seconds, characters: timing.characters } } : {}) };

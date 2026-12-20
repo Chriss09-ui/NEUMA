@@ -184,6 +184,8 @@
               <section id="group-details-profile" class="agent-detail-section" aria-label="群组基本资料">
                 <p class="muted-note">设置群组的名称、共同目标与参与成员。</p>
                 <div class="panel-actions"><button id="group-edit" class="secondary" type="button">编辑群组</button><button id="group-archive" class="ghost-button" type="button">归档</button></div>
+                <div class="collaboration-rail-heading group-decision-heading"><h2>工作上下文</h2><button id="group-context-settings" class="text-link link-button" type="button">调整预算</button></div>
+                <p id="group-context-current" class="muted-note small"></p>
                 <div class="collaboration-rail-heading group-decision-heading"><h2>群决定</h2><button id="group-decision-add" class="text-link link-button" type="button">从我的发言添加</button></div>
                 <p class="muted-note small">只在本群跨话题沿用你确认的内容，最多保存 12 条。</p>
                 <div id="group-decisions"></div>
@@ -195,6 +197,14 @@
           </div>
         </section>
 
+        <dialog id="group-context-dialog" class="collaboration-dialog" aria-labelledby="group-context-title">
+          <div class="collaboration-dialog-heading">
+            <h2 id="group-context-title">工作上下文</h2>
+            <button id="group-context-close" class="ghost-button" type="button" aria-label="关闭工作上下文">×</button>
+          </div>
+          <div id="group-context-body"></div>
+          <p id="group-context-status" class="muted-note" role="status" hidden></p>
+        </dialog>
         <dialog id="group-decision-dialog" class="collaboration-dialog" aria-labelledby="group-decision-title">
           <header class="collaboration-dialog-heading">
             <h2 id="group-decision-title">添加群决定</h2>

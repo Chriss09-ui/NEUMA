@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
-import { createExecutionSession, classifyModelFailure } from "../../src/runtime/execution-runtime.mjs";
+import { createExecutionSession, classifyModelFailure, requestBudget } from "../../src/runtime/execution-runtime.mjs";
 import { dispatchTools } from "../../src/runtime/tool-dispatch.mjs";
 import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 
@@ -39,6 +39,98 @@ async function fixture(t: test.TestContext, respond: (body: FixtureModelRequest,
   };
   return { root, requests, create, config };
 }
+
+test("群上下文预算用模型窗口和目标的较小值，固定开销与输出均只扣一次", () => {
+  assert.deepEqual(requestBudget(1050000, 256000, 131072, 32000), { window: 1050000, target: 256000,
+    output: 131072, fixed: 32000, input: 256000 });
+  assert.equal(requestBudget(262144, 256000, 15360, 32000).input, 245760);
+  assert.equal(requestBudget(32768, 256000, 7168, 22000).input, 24576);
+  assert.equal(requestBudget(1050000, "model", 131072, 32000).input, 917904);
+  for (const fixed of [6144, 6145, 9000]) assert.throws(() => requestBudget(8192, 6144, 256, fixed), /系统与工具/);
+  assert.throws(() => requestBudget(1024, 256000, 256, 0), /可用输入 0/);
+});
+
+test("群上下文摘要不带业务工具，业务重试重读设置，逐次先预留再发送和结算", async t => {
+  const { requests, create } = await fixture(t, (_body, n) => n === 1 ? { content: '{"keep":[0]}' }
+    : n === 2 ? { status: 429 } : { content: "完成", usage: { prompt_tokens: 121, completion_tokens: 15, total_tokens: 136 } });
+  const log: unknown[] = [], sizes: number[] = [];
+  let summarized = "";
+  const session = await create({
+    customTools: [{ name: "business", label: "业务", description: "示例", parameters: { type: "object", properties: {} },
+      async execute() { throw new Error("摘要禁止业务工具"); } }],
+    onModelCall(event) { log.push([event?.purpose, event?.retryAttempt, requests.length, event?.estimated! <= event?.budget?.input!]); },
+    requestProjection: {
+      target: () => requests.length < 2 ? 6000 : 5000,
+      async select(input) {
+        sizes.push(input.budget.input);
+        if (!summarized) summarized = await input.summarize("仅摘要片段");
+        return input.messages;
+      },
+      async settled({ status, usage }) { log.push([status, requests.length, usage?.input]); }
+    }
+  });
+  await session.prompt("这是业务指令");
+  assert.equal(summarized, '{"keep":[0]}'); assert.equal(requests.length, 3);
+  assert.deepEqual(sizes, [6000, 5000]);
+  assert.deepEqual(log.slice(0, 1), [["compaction", 0, 0, true]]);
+  assert.deepEqual(log.slice(2), [["agent", 0, 1, true], ["failed", 2, undefined], ["agent", 1, 2, true], ["completed", 3, 121]]);
+  assert.doesNotMatch(JSON.stringify(requests[0]), /business|这是业务指令/);
+  assert.match(JSON.stringify(requests[2]), /business/);
+  assert.doesNotMatch(JSON.stringify(session.messages), /仅摘要片段/);
+});
+
+test("群上下文在图片注入后检查总预算，原始会话不追加图片或重复工作", async t => {
+  const { requests, create, config } = await fixture(t, (_body, n) => n === 1 ? { tool: { name: "read_page", arguments: "{}" } } : { content: "完成" });
+  const events: { images: number; estimate: number; budget: number }[] = [];
+  let runs = 0;
+  const session = await create({ config: { ...config, modelProfile: { schemaVersion: 1,
+    target: { chatUrl: config.chatUrl, model: config.model }, api: "openai-completions",
+    contextWindow: 8192, maxOutputTokens: 1024, reasoning: false, input: ["text", "image"] } }, maxOutputTokens: 1024,
+    customTools: [{ name: "read_page", label: "读取", description: "读取页面", parameters: { type: "object", properties: {} },
+      async execute() { runs++; return { content: [{ type: "text", text: "图表一" }], details: {} }; },
+      async requestImages() { return [Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")]; } }],
+    onModelCall(event) { events.push({ images: event?.images ?? 0, estimate: event!.estimated!, budget: event!.budget!.input }); },
+    requestProjection: { target: () => 256000, async select(input) { return input.messages; }, async settled() {} } });
+  await session.prompt("请看图");
+  assert.equal(runs, 1); assert.equal(requests.length, 2);
+  assert.deepEqual(events.map(e => e.images), [0, 1]);
+  assert.ok(events.every(event => event.budget === 6144 && event.estimate <= event.budget));
+  assert.ok(events[1]!.estimate >= events[0]!.estimate + 2048);
+  assert.match(JSON.stringify(requests[1]), /image_url/); assert.doesNotMatch(JSON.stringify(session.messages), /base64/);
+});
+
+test("提供方回传的非缓存、缓存读写共同校准下一轮，不沿用其他会话估计", async t => {
+  const { create } = await fixture(t, (_body, n) => n === 1 ? { content: "确认", usage: {
+    prompt_tokens: 400, prompt_tokens_details: { cached_tokens: 380 }, completion_tokens: 2, total_tokens: 402
+  } } : { content: "完成" });
+  const estimates: number[] = [];
+  const options: Partial<ExecutionOptions> = { onModelCall(event) { estimates.push(event!.estimated!); },
+    requestProjection: { target: () => 20000, async select(input) { return input.messages; }, async settled() {} } };
+  const session = await create(options);
+  await session.prompt("首次"); await session.prompt("继续");
+  await (await create(options)).prompt("首次");
+  assert.ok(estimates[0]! < 400);
+  assert.ok(estimates[1]! > 400);
+  assert.equal(estimates[0], estimates[2]);
+});
+
+test("群上下文超限和预留失败均不出站，预留后撤权或取消有且只有一份真实状态", async t => {
+  const { requests, create } = await fixture(t);
+  for (const mode of ["over", "persist", "revoked", "abort"]) {
+    const statuses: string[] = [];
+    let admitted = 0;
+    const session = await create({ onModelCall() {
+      if (mode === "persist") throw new Error("保存失败");
+      admitted++; if (mode === "abort") void session.abort();
+    }, beforeModelRequest() { if (mode === "revoked") throw new Error("已撤销"); },
+    requestProjection: { target: () => 4000, async select(input) { return input.messages; },
+      async settled({ status }) { statuses.push(status); } } });
+    await session.prompt(mode === "over" ? "必要指令".repeat(4000) : "开始").catch(() => {});
+    assert.equal(requests.length, 0, mode);
+    assert.equal(admitted, ["over", "persist"].includes(mode) ? 0 : 1);
+    assert.deepEqual(statuses, mode === "revoked" ? ["denied"] : mode === "abort" ? ["cancelled"] : []);
+  }
+});
 
 test("同任务恢复记录模型能力摘要的变更，保留原生历史与宿主累计预算", async (t) => {
   const { root, requests, create, config } = await fixture(t);

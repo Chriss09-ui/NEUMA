@@ -331,10 +331,11 @@ export function renderMembers(target: HTMLElement, members: MemberView[]) {
   if (!members.length) target.append(node("p", "muted-note", "还没有加入成员，请编辑群组。"));
 }
 interface TaskActions {
+  onContext?: (id: string) => void;
   onSelect: (id: string) => unknown; onStop: (id: string) => unknown; members?: MemberIdentity[] | undefined;
   artifacts?: Pick<GroupArtifact, "id" | "name" | "taskId">[] | undefined; onArtifact?: ((id: string) => void) | undefined;
 }
-export function renderTasks(target: HTMLElement, tasks: GroupTaskView[], selected: string, { onSelect, onStop, members = [], artifacts = [], onArtifact }: TaskActions) {
+export function renderTasks(target: HTMLElement, tasks: GroupTaskView[], selected: string, { onSelect, onStop, members = [], artifacts = [], onArtifact, onContext }: TaskActions) {
   target.replaceChildren();
   if (!tasks.length) target.append(node("p", "muted-note", "从一项明确的任务开始。"));
   for (const task of [...tasks].reverse()) {
@@ -369,6 +370,7 @@ export function renderTasks(target: HTMLElement, tasks: GroupTaskView[], selecte
     }
     if (task.result) card.append(node("p", "muted-note small", task.result));
     if (task.reason && task.reason !== task.result) card.append(node("p", "group-task-wait", task.reason));
+    if (onContext && task.participants?.length) card.append(button("工作上下文", () => onContext(task.id), "text-link link-button"));
     if (!terminalTask(task)) card.append(button("停止任务", () => onStop(task.id), "text-link link-button"));
     target.append(card);
   }

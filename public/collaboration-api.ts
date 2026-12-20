@@ -23,8 +23,12 @@ export function createCollaborationApi(request: BrowserRequest = fetch): Collabo
     return result;
   }
   const groupPath = (id: string) => `/api/groups/${part(id)}`;
+  const contextPath = (id: string, task: string, member: string) => `${groupPath(id)}/tasks/${part(task)}/members/${part(member)}/context`;
   return {
     groups: () => json("/api/groups"),
+    memberContext: (id, task, member) => json(contextPath(id, task, member)),
+    previewContext: (id, task, member, input) => json(contextPath(id, task, member), input),
+    applyContext: (id, task, member, input) => json(contextPath(id, task, member), input),
     agents: () => json("/api/collaboration/agents"),
     group: (id, options) => json(groupPath(id), undefined, options),
     createGroup: (body) => json("/api/groups", body),
@@ -41,7 +45,7 @@ export function createCollaborationApi(request: BrowserRequest = fetch): Collabo
       if (!response.ok) throw new Error(result.error || "材料上传失败，请重试。");
       return result;
     },
-    materialPreview: (id, materialId) => json(`${groupPath(id)}/materials/${part(materialId)}/preview`),
+    materialPreview: (id, materialId, offset = 0) => json(`${groupPath(id)}/materials/${part(materialId)}/preview${offset ? "?offset=" + offset : ""}`),
     materialUrl: (id, materialId, download = false) => `${groupPath(id)}/materials/${part(materialId)}/raw${download ? "?download=1" : ""}`,
     artifact: (id, artifactId) => json(`${groupPath(id)}/artifacts/${part(artifactId)}`),
     agentMaterials: (id) => json(`/api/agents/${part(id)}/attachments`),

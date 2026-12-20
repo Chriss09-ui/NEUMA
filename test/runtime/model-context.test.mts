@@ -8,6 +8,20 @@ import { toolInputValidation } from "../../src/runtime/tool-input-diagnostics.mj
 
 const read = async (tool: NeumaTool, requests: { section: string; pointer?: string; limit?: number; offset?: number; expectedHash?: unknown; cursor?: string }[], signal?: AbortSignal) => JSON.parse(String(toolText((await tool.execute("read", { requests }, signal))))).results;
 
+test("群工作字段补读受当轮余量约束，跨页按原始坐标恢复，空间不足不空转", async () => {
+  let limit = 219;
+  const source = { text: "教学表格😀".repeat(200), title: "后续" };
+  const reader = createModelContextReader(() => source, { batchLimit: () => limit });
+  const [page, deferred] = await read(reader, [{ section: "text" }, { section: "title" }]);
+  assert.ok(page.text.length <= 219); assert.equal(deferred.reason, "batch_limit");
+  limit = 501;
+  const [next] = await read(reader, [page.nextRequest]);
+  assert.ok(next.text.length <= 501);
+  assert.equal(page.text + next.text, JSON.stringify(source.text).slice(0, next.nextOffset));
+  limit = 0;
+  await assert.rejects(read(reader, [next.nextRequest]), /可用空间不足/);
+});
+
 test("真实失败的8500字符续读及10000边界可通过公开契约，超限仍拒绝", async () => {
   const source = { candidateSchema: "x".repeat(16038) }, tool = createModelContextReader(() => source);
   for (const limit of [8500, 10000]) {

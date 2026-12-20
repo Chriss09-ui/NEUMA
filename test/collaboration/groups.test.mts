@@ -41,8 +41,8 @@ const toolsFor = (service: CollaborationService, groupId: string, taskId: string
 interface GroupPayload { kind?: string; goal?: string; conversationId?: string; child?: GroupChild | null; members: TestCard[]; recentMessages: GroupMessage[]; triggeringMessage: GroupMessage; requestedRecipientIds?: string[]; contextTruncated?: boolean; contextNotice?: string; groupPurpose?: string; confirmedDecisions?: { text: string }[]; previousSpeakerId?: string }
 interface GroupCall { options: CollaborationOptions; payload: GroupPayload; tools: Record<string, NeumaTool>; call(name: string, input: unknown): Promise<ToolResult> }
 interface GroupContext extends GroupCall { service: CollaborationService; signal: AbortSignal; cards: TestCard[]; hold(): ReturnType<typeof deferred> }
-interface GroupFixtureOptions { run?: (context: GroupContext) => unknown; intent?: (context: GroupContext) => unknown; route?: (context: GroupContext) => unknown; limits?: Partial<CollaborationLimits> }
-async function fixture(t: test.TestContext, { run, intent, route, limits }: GroupFixtureOptions = {}) {
+interface GroupFixtureOptions { automaticHandoffs?: boolean; run?: (context: GroupContext) => unknown; intent?: (context: GroupContext) => unknown; route?: (context: GroupContext) => unknown; limits?: Partial<CollaborationLimits> }
+async function fixture(t: test.TestContext, { run, intent, route, limits, automaticHandoffs = true }: GroupFixtureOptions = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-groups-")), calls: ({ "options": (CollaborationOptions); "payload": (GroupPayload); "tools": ({ [k: string]: import("../../src/agents/prototype-port.mjs").MaterialTool; }); "call": ((name: string, input: unknown) => Promise<ToolResult>); })[] = [], routeCalls: ({ "options": (CollaborationOptions); "payload": (GroupPayload); "tools": ({ [k: string]: import("../../src/agents/prototype-port.mjs").MaterialTool; }); "call": ((name: string, input: unknown) => Promise<ToolResult>); })[] = [], capabilityCalls: (({ agentIds?: string[]; } | undefined))[] = [], holds: ({ "promise": (Promise<unknown>); "resolve": ((value?: unknown) => void); "reject": ((reason?: unknown) => void); })[] = [], listeners = new Set<(event: { type: string; agentId: string }) => unknown>();
   const cards = [card("a"), card("b"), card("outside")];
   let service: CollaborationService, toolCalls = 0;
@@ -77,7 +77,7 @@ async function fixture(t: test.TestContext, { run, intent, route, limits }: Grou
       return { reply: "", turns: 1 };
     },
   };
-  service = new CollaborationService({ dataDir: root, agents, materials, ...(limits ? { limits } : {}) });
+  service = new CollaborationService({ dataDir: root, agents, materials, automaticHandoffs, ...(limits ? { limits } : {}) });
   t.after(async () => { for (const held of holds) held.resolve!(); await service.close(); await rm(root, { recursive: true, force: true }); });
   await service.ready;
   const create = (mutationId = "create-one", memberIds = ["a", "b"]) => service.createGroup({ name: "长期团队", purpose: "共同处理材料", memberIds, mutationId });
@@ -182,6 +182,209 @@ test("限定名单约束求助、接话、认领和交付，普通点名仍允�
 
 const workIntent = (agentId: string, details: Record<string, unknown> = {}) => ({
   interaction: "task", participate: true, contribution: `${agentId} 的贡献`, willingToIntegrate: agentId === "a", integratorId: "a", ...details
+});
+
+test("交接改造：先到的通知不启动模型，作者和审阅人按依赖各开工一次，成果只归实际子任务", async t => {
+  const seen: string[] = [], rejects: string[] = [], files: string[] = [], notifications: boolean[] = [];
+  const { service, create, post, calls } = await fixture(t, {
+    intent: ({ options: { agentId } }) => workIntent(agentId, { requiresArtifact: true,
+      ...(agentId === "a" ? { afterMemberIds: ["b"] } : agentId === "outside" ? { reviewOfMemberId: "a" } : {}) }),
+    run: async ({ options: { agentId }, payload, call }) => {
+      seen.push(payload.kind === "work" ? agentId : payload.kind!);
+      const done = (artifactIds: string[], extra = {}) => call("submit_group_turn", { status: "complete", result: "核对了实际材料", artifactIds, ...extra });
+      if (payload.kind === "integration") return done(files);
+      if (payload.kind !== "work") return done([]);
+      const file = parsed(await call("publish_group_artifact", { path: agentId + ".md" }));
+      files.push(file.id);
+      if (agentId !== "outside") {
+        const recipientId = agentId === "b" ? "a" : "outside";
+        const notice = { recipientId, purpose: "notice", content: "文件供下游核对" };
+        notifications.push(parsed(await call("send_group_message", notice)).queued);
+        await call("send_group_message", { ...notice, content: "保留反例 I04" });
+        if (agentId === "a") await done(files).catch((e: Error) => rejects.push(e.message));
+      } else {
+        await call("read_group_artifact", { id: files[1] });
+        await done([file.id], { reviewDecision: "approve" }).catch((e: Error) => rejects.push(e.message));
+        await call("read_group_artifact", { id: files[0] });
+        return done([file.id], { reviewDecision: "approve" });
+      }
+      return done([file.id]);
+    }
+  });
+  const { group } = await create("members", ["a", "b", "outside"]);
+  await post(group.id, "先交证据再写稿，由第三位独立审阅，交付三份文件"); await service.idle(group.id);
+  const view = await service.getGroup(group.id), task = view.tasks[0]!;
+  assert.deepEqual(seen, ["b", "a", "outside", "integration"]);
+  assert.equal(task.status, "completed"); assert.equal(task.turnsUsed, 4);
+  assert.deepEqual(notifications, [false, false]); assert.equal(task.jobs.length, 4);
+  assert.equal(rejects.length, 2); assert.match(rejects[0]!, /本子任务/); assert.match(rejects[1]!, /读完/);
+  assert.deepEqual(task.artifactIds, files);
+  for (const file of view.artifacts) {
+    const child = task.children.find(item => item.assigneeId === file.agentId)!;
+    assert.deepEqual(child.artifactIds, [file.id]); assert.equal(Reflect.get(file, "childId"), child.id);
+  }
+  const writing = calls.find(c => c.payload.kind === "work" && c.options.agentId === "a")!;
+  const handoff = Reflect.get(writing.payload, "handoff");
+  assert.equal(handoff.files.length, 1); assert.equal(handoff.files[0].id, files[0]);
+  assert.equal(handoff.files[0].hash, view.artifacts[0]!.hash);
+  assert.ok(writing.payload.recentMessages.some(m => m.content === "保留反例 I04"));
+  const record = await service.store.get(group.id);
+  assert.doesNotThrow(() => checkedGroupRecord(JSON.parse(JSON.stringify(record))));
+});
+
+test("交接改造：需协调只能核对和答复，缺用途、非法关联和循环协调均拒绝", async t => {
+  const errors: string[] = [], permissions: boolean[] = [], phases: string[] = [];
+  const { service, create, post } = await fixture(t, {
+    intent: ({ options: { agentId } }) => workIntent(agentId, { participate: agentId === "a" }),
+    run: async ({ payload, call, tools, options }) => {
+      phases.push(payload.kind!);
+      if (payload.kind === "work") {
+        const directed = { recipientId: "b", content: "请核对口径" };
+        for (const fields of [{}, { purpose: "notice", targetChildId: payload.child!.id }, { purpose: "other" }])
+          await call("send_group_message", { ...directed, ...fields }).catch((e: Error) => errors.push(e.message));
+        await call("send_group_message", { ...directed, purpose: "coordinate" });
+      } else if (payload.kind === "message") {
+        permissions.push(!!options.allowBusinessTools, !!tools.publish_group_artifact);
+        await call("send_group_message", { recipientId: "a", content: "继续核对", purpose: "coordinate" }).catch((e: Error) => errors.push(e.message));
+      }
+      await call("submit_group_turn", { status: "complete", result: "已核对口径" });
+    }
+  });
+  const { group } = await create(); await post(group.id); await service.idle(group.id);
+  const task = (await service.getGroup(group.id)).tasks[0]!;
+  assert.deepEqual(phases, ["work", "message", "integration"]);
+  assert.deepEqual(permissions, [false, false]); assert.equal(errors.length, 4); assert.equal(task.status, "completed");
+});
+
+test("交接改造：相同开放委托只认领一次，说明不同的工作分开", async t => {
+  const { service, create, post } = await fixture(t); service.start = () => {};
+  const { group } = await create(), input = await post(group.id);
+  const tools = toolsFor(service, group.id, input.task!.id, "a");
+  const propose = async (call: string, description: string) => parsed(await tools.propose_group_task!.execute(call, { title: "核对", description })).taskId;
+  const first = await propose("one", "按年核算");
+  assert.equal(await propose("two", " 按年核算 "), first);
+  assert.notEqual(await propose("three", "按月核算"), first);
+  assert.equal((await service.getGroup(group.id)).tasks[0]!.children.length, 2);
+});
+
+test("交接改造：本人重复认领不会改写执行中或缺输入的状态，也不再启动相同工作", async t => {
+  const claims: unknown[] = [];
+  let taskId = "";
+  const { service, create, post } = await fixture(t, {
+    run: async ({ payload, call }) => {
+      if (payload.child) taskId = payload.child.id;
+      const claim = parsed(await call("claim_group_task", { taskId }));
+      claims.push([claim.claimed, claim.status]);
+      return call("submit_group_turn", { status: payload.kind === "work" ? "needs_input" : "waiting", result: "请提供原表" });
+    }
+  });
+  const { group } = await create("claim-retry", ["a"]);
+  await post(group.id); await service.idle(group.id);
+  const task = (await service.getGroup(group.id)).tasks[0]!;
+  assert.deepEqual(task.jobs.map(job => job.kind), ["work", "integration"]);
+  assert.deepEqual(claims, [[false, "running"], [false, "needs_input"]]);
+  assert.equal(task.children[0]!.status, "needs_input");
+  assert.equal(task.status, "needs_input");
+});
+
+test("交接改造：写稿期间连续更新只使用最新版，独立前置不重跑，旧稿不能交付", async t => {
+  const release = deferred(), drafts: string[] = [], errors: string[] = [], inputs: string[] = [];
+  const work: string[] = []; let current = "", proof = "";
+  const { service, create, post, agents } = await fixture(t, {
+    intent: ({ options: { agentId } }) => workIntent(agentId, agentId === "a" ? { afterMemberIds: ["b"], requiresArtifact: true }
+      : agentId === "outside" ? { reviewOfMemberId: "a" } : {}),
+    run: async ({ options: { agentId }, payload, call }) => {
+      const submit = (fields = {}) => call("submit_group_turn", { status: "complete", result: "按最新要求核对", ...fields });
+      if (payload.kind === "update") {
+        await submit({ affectedChildIds: ["invalid"] }).catch((e: Error) => errors.push(e.message));
+        return submit({ affectedChildIds: [current] });
+      }
+      if (payload.kind === "integration") {
+        await submit({ artifactIds: [drafts[0]] }).catch((e: Error) => errors.push(e.message));
+        return submit({ artifactIds: [drafts.at(-1)] });
+      }
+      work.push(agentId);
+      if (agentId === "b") return submit();
+      if (agentId === "outside") {
+        proof = Reflect.get(payload, "handoff").files[0].id;
+        await call("read_group_artifact", { id: proof });
+        return submit({ reviewDecision: "approve" });
+      }
+      current = payload.child!.id;
+      if (!drafts.length) await release.promise;
+      else inputs.push(...Reflect.get(payload, "handoff").updateMessageIds);
+      const file = parsed(await call("publish_group_artifact", { path: "稿.md" }));
+      drafts.push(file.id); return submit({ artifactIds: [file.id] });
+    }
+  });
+  agents.file = async (_id, path) => ({ path, content: drafts.length ? "三分钟稿" : "五分钟稿", truncated: false });
+  const { group } = await create("change", ["a", "b", "outside"]);
+  const first = await post(group.id, "整理资料，起草五分钟稿并独立审阅");
+  const updates = [];
+  try {
+    await until(() => !!current);
+    for (const [index, content] of ["改成四分钟", "改成三分钟", "改成三分钟"].entries()) {
+      const response = await post(group.id, content, "next-" + index, { taskId: first.task!.id, recipientId: "a" });
+      updates.push(response.message!.id);
+    }
+  } finally { release.resolve(); }
+  await service.idle(group.id);
+  const task = (await service.getGroup(group.id)).tasks[0]!;
+  assert.deepEqual(work, ["b", "a", "a", "outside"]); assert.equal(task.status, "completed");
+  assert.deepEqual(inputs, updates.slice(0, 2)); assert.equal(errors.length, 4); assert.match(errors.at(-1)!, /旧版/);
+  assert.equal(proof, drafts[1]); assert.deepEqual(task.artifactIds, [drafts[1]]);
+  const versions = task.jobs.filter(job => job.childId === current).map(job => Reflect.get(job, "inputVersion"));
+  assert.equal(versions.length, 2); assert.ok(versions.every(Boolean)); assert.notEqual(versions[0], versions[1]);
+});
+
+test("交接改造：无版本任务仍按原语义定向唤醒，不能给旧任务补写版本", async t => {
+  const seen: string[] = [], permissions: boolean[] = [];
+  const { service, create, post } = await fixture(t, { automaticHandoffs: false,
+    intent: ({ options: { agentId } }) => workIntent(agentId, { participate: agentId === "a" }),
+    run: async ({ payload, call, options, tools }) => {
+      seen.push(payload.kind!);
+      if (payload.kind === "work") await call("send_group_message", { recipientId: "b", content: "按原约定检查" });
+      if (payload.kind === "message") permissions.push(!!options.allowBusinessTools, !!tools.publish_group_artifact);
+      await call("submit_group_turn", { status: "complete", result: "已经核对金额" });
+    }
+  });
+  const { group } = await create(); await post(group.id); await service.idle(group.id);
+  const raw = await service.store.get(group.id), task = checkedGroupRecord(JSON.parse(JSON.stringify(raw))).tasks[0]!;
+  assert.equal("handoffVersion" in task, false); assert.equal(task.status, "completed");
+  assert.deepEqual(seen, ["work", "message", "integration"]); assert.deepEqual(permissions, [true, true]);
+  for (const invalid of [2, "1", null])
+    assert.throws(() => checkedGroupRecord({ ...raw, tasks: [{ ...task, handoffVersion: invalid }] }), /群记录格式无效/);
+});
+
+test("交接改造：同一成员负责多项工作时文件不串项，重复协调只启动一轮", async t => {
+  const errors: string[] = [], snapshots: string[] = [];
+  const { service, create, post, calls } = await fixture(t, {
+    intent: ({ options: { agentId } }) => workIntent(agentId, agentId === "b" ? { afterMemberIds: ["a"] } : {}),
+    run: async ({ payload, call, options: { agentId } }) => {
+      if (payload.kind === "work" && agentId === "a" && !snapshots.length) {
+        await call("request_group_help", { agentId: "b", title: "补充查询", description: "核对账期" });
+        const send = (args: Record<string, unknown>) => call("send_group_message", { recipientId: "b", content: "核对日期", ...args });
+        await send({ purpose: "notice" }).catch((e: Error) => errors.push(e.message));
+        const args = { purpose: "coordinate", targetChildId: Reflect.get(payload, "tasks").find((c: GroupChild) => c.assigneeId === "b").id };
+        await send(args); await send(args);
+        return call("submit_group_turn", { status: "waiting", result: "等待补充查询" });
+      }
+      if (payload.kind === "work" && agentId === "b") {
+        const id = parsed(await call("publish_group_artifact", { path: "结果.md" })).id;
+        snapshots.push(id);
+        if (snapshots.length === 2) await call("submit_group_turn", { status: "complete", result: "日期已核实", artifactIds: [snapshots[0]] })
+          .catch((e: Error) => errors.push(e.message));
+        return call("submit_group_turn", { status: "complete", result: "日期已核实", artifactIds: [id] });
+      }
+      await call("submit_group_turn", { status: "complete", result: "完成核对" });
+    }
+  });
+  const { group } = await create(); await post(group.id); await service.idle(group.id);
+  const view = await service.getGroup(group.id);
+  assert.equal(view.tasks[0]!.status, "completed"); assert.equal(snapshots.length, 2);
+  assert.notEqual(snapshots[0], snapshots[1]); assert.equal(errors.length, 2);
+  assert.match(errors[0]!, /targetChildId/); assert.match(errors[1]!, /本子任务/);
+  assert.equal(calls.filter(c => c.payload.kind === "message").length, 1);
 });
 
 test("初始分工按输入并行，等数据和审阅都齐备才允许汇总", async (t) => {
@@ -1669,6 +1872,27 @@ test("群产物发布只接本任务相对路径，公开结果为真实文件�
   assert.equal((await service.artifact(group.id, view.artifacts![0]!.id)).content, "实际文件内容");
 });
 
+test("群成员能力卡按当前请求剩余空间分页，用量不足不误记为完整读卡", async t => {
+  const { service, cards, create, post } = await fixture(t); service.start = () => {};
+  cards[0] = capabilityCard("a"); cards[1] = capabilityCard("b");
+  cards[1].boundaries = ["条件".repeat(1800)];
+  const { group } = await create(), posted = await post(group.id);
+  const pages = { limit: 512, coverage: [], reads: 0 };
+  const tool = groupTools(service, { groupId: group.id, taskId: posted.task!.id, agentId: "a",
+    generation: 1, job: { kind: "work", childId: null }, signal: new AbortController().signal, capture: () => {}, pages })
+    .find(t => t.name === "read_group_member_capabilities")!;
+  const first = parsed(await tool.execute("page", { agentId: "b" }));
+  assert.equal(first.nextOffset, 512); assert.equal(pages.reads, 1);
+  pages.limit = 0;
+  await assert.rejects(tool.execute("blocked", { agentId: "b", offset: first.nextOffset }), /可用空间不足/);
+  assert.equal(pages.reads, 1);
+  pages.limit = 8000;
+  const last = parsed(await tool.execute("final", { agentId: "b", offset: first.nextOffset }));
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual(JSON.parse(String(first.text) + String(last.text)).boundaries, cards[1].boundaries);
+  assert.equal(pages.reads, 2);
+});
+
 test("显式能力求助完整读卡后才排队，保留交接信息并拒绝不可调用能力", async (t) => {
   const { service, cards, create, post } = await fixture(t); service.start = () => {};
   cards[0] = capabilityCard("a"); cards[1] = capabilityCard("b");
@@ -1759,7 +1983,9 @@ test("长群资料保留全部成员及未就绪成员索引，完整边界可�
   } });
   cards.splice(0, cards.length, ...Array.from({ length: 27 }, (_, index) => capabilityCard(`member-${index}`)));
   cards.at!(-1)!.ready = false; cards.at!(-1)!.boundaries = ["不能读取私聊".repeat(2500)];
-  const { group } = await create("many-members", cards.map((value) => value.id)); await post(group.id); await service.idle(group.id);
+  const { group } = await create("many-members", cards.map((value) => value.id));
+  await service.updateGroup(group.id, { expectedVersion: group.version, mutationId: "legacy", contextPolicy: "legacy" }, { userSettings: true });
+  await post(group.id); await service.idle(group.id);
   assert.equal(recovered, true); assert.equal((await service.getGroup(group.id)).tasks![0]!.status, "needs_input");
 });
 
@@ -1853,7 +2079,9 @@ test("长子任务摘要保留能力引用及截断交接，完整输入输出�
     await call("submit_group_turn", { status: "complete", result: "已经读取完整交接并完成" });
   } });
   cards[0] = capabilityCard("a"); cards[1] = capabilityCard("b"); service.start = () => {};
-  const { group } = await create(), posted = await post(group.id);
+  const { group } = await create();
+  await service.updateGroup(group.id, { expectedVersion: group.version, mutationId: "legacy", contextPolicy: "legacy" }, { userSettings: true });
+  const posted = await post(group.id);
   await service.store.change(group.id, (record) => {
     const task = record.tasks[0]; task!.ownerId! = "a"; task!.phase! = "execution";
     const child = service.makeChild(task!, { title: "长交接核对", description: "核对说明".repeat(1000), assigneeId: "a", capabilityId: "action:verify", capabilityVersion: cards[0]!.capabilityVersion,
@@ -1950,7 +2178,9 @@ test("64个合法长ID长名称成员使用完整安全索引，名称可从详�
     return { participate: false, contribution: "", willingToIntegrate: false, integratorId: "" };
   } });
   cards.splice(0, cards.length, ...Array.from({ length: 64 }, (_, index) => ({ ...capabilityCard(`member-${String(index).padStart(3, "0")}${"x".repeat(70)}`), name: `${"名".repeat(117)}${String(index).padStart(3, "0")}` })));
-  const { group } = await create("max-members", cards.map((member) => member.id)); await post(group.id); await service.idle(group.id);
+  const { group } = await create("max-members", cards.map((member) => member.id));
+  await service.updateGroup(group.id, { expectedVersion: group.version, mutationId: "legacy", contextPolicy: "legacy" }, { userSettings: true });
+  await post(group.id); await service.idle(group.id);
   const task = (await service.getGroup(group.id)).tasks[0];
   assert.equal(restoredName, true); assert.equal(task!.status!, "needs_input"); assert.equal(task!.negotiationRound!, 2);
   assert.equal(task!.intents!.length, 64); assert.equal(task!.intents!.some((intent) => intent.failed), false); assert.equal(calls.length, 128);

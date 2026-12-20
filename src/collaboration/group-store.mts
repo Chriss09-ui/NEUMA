@@ -141,6 +141,9 @@ export class GroupStore {
       }
       record.group.materialIds ??= [];
       let changed = false;
+      for (const call of record.context?.calls ?? []) if (call.status === "reserved") {
+        call.status = "unknown"; changed = true;
+      }
       for (const task of record.tasks) if (["queued", "running", "negotiating", "waiting"].includes(task.status)) {
         task.status = "interrupted"; task.reason = "服务已重启，请检查已有成果后创建新任务继续"; task.updatedAt = now(); task.generation++;
         for (const job of task.jobs) if (["queued", "running"].includes(job.status)) job.status = "interrupted";

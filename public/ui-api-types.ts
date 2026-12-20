@@ -1,6 +1,6 @@
 import type { AgentDefinition, AgentProfile, AgentRequirement, ApplicationContext, ApplicationInstance, ApplicationView, ArchitectureView, ConversationRecord, ConversationRequest, DevelopmentView, FileView, Material, Message, ReplyResult, RequestOptions, RuntimeResult, StreamOptions, TaskView, ValueSchema } from "./ui-types.js";
 import type { ConnectionDefinition, ConnectionVersion } from "../src/contracts/connection.mjs";
-import type { Group, GroupChild, GroupDecision, GroupArtifact, GroupMention, GroupTask, MemberCard, GroupMessage } from "../src/contracts/collaboration.mjs";
+import type { GroupContextView, GroupContextPreview, Group, GroupChild, GroupDecision, GroupArtifact, GroupMention, GroupTask, MemberCard, GroupMessage } from "../src/contracts/collaboration.mjs";
 import type { MainRecord, MainContext } from "../src/contracts/main.mjs";
 export type { Group, GroupDecision, GroupArtifact, GroupMention, GroupTask, MemberCard, GroupMessage, MainRecord, MainContext };
 export interface AttachmentPreview { text?: string | undefined; nextOffset: number|null }
@@ -95,9 +95,15 @@ export type LinkAction = string | { type?: string | undefined; href?: string | u
 export interface MemberView extends MemberCard { profile?: AgentProfile | undefined; input?: unknown; output?: unknown; boundaries?: unknown; hardBoundaries?: unknown; capabilities?: (NonNullable<MemberCard["capabilities"]>[number] & { label?: string | undefined; description?: string | undefined; requirements?: unknown; verification?: { status: string; checkedAt?: string | undefined; description?: string | undefined } | undefined })[] | undefined }
 export interface GroupView { lastSequence?: number | undefined; group: Group; decisions?: GroupDecision[] | undefined; members: MemberView[]; tasks: GroupTask[]; messages: GroupMessageView[]; artifacts: GroupArtifact[]; materials?: Material[] | undefined; [key: string]: unknown }
 export interface SharedFile { id?: string | undefined; name?: string | undefined; path?: string | undefined; size?: number | undefined }
-export interface ArtifactPreview { text?: string | undefined; content?: string | undefined; preview?: { text?: string | undefined; content?: string | undefined } | undefined; material?: Material | undefined; truncated?: boolean | undefined }
+export interface ArtifactPreview { nextOffset?: number | null; warnings?: string[]; text?: string | undefined; content?: string | undefined; preview?: { text?: string | undefined; content?: string | undefined } | undefined; material?: Material | undefined; truncated?: boolean | undefined }
 export interface ShareFilesResult { files?: SharedFile[] | undefined; attachments?: SharedFile[] | undefined; materials?: SharedFile[] | undefined; truncated?: boolean | undefined }
+export interface GroupContextChange {
+  revision: string; action: "compact" | "lock" | "unlock" | "restore" | "undo"; ids?: string[];
+}
 export interface CollaborationApi {
+ memberContext(id: string, taskId: string, memberId: string): Promise<GroupContextView>;
+ previewContext(id: string, taskId: string, memberId: string, change: GroupContextChange): Promise<GroupContextPreview>;
+ applyContext(id: string, taskId: string, memberId: string, change: GroupContextChange & { confirmation: string }): Promise<{ applied: true; count: number }>;
  groups(): Promise<{ groups: Group[] }>;
  agents(): Promise<{ agents: MemberView[] }>;
  group(id: string, options?: RequestOptions): Promise<GroupView>;
@@ -109,7 +115,7 @@ export interface CollaborationApi {
  events(id: string, after?: number): Promise<{ events: unknown[]; lastSequence: number }>;
  share(id: string, body: unknown): Promise<unknown>;
  upload(id: string, file: File): Promise<{ material?: Material | undefined; attachment?: Material | undefined }>;
- materialPreview(id: string, materialId: string): Promise<ArtifactPreview>;
+ materialPreview(id: string, materialId: string, offset?: number): Promise<ArtifactPreview>;
  materialUrl(id: string, materialId: string, download?: boolean): string;
  artifact(id: string, artifactId: string): Promise<ArtifactPreview>;
  agentMaterials(id: string): Promise<ShareFilesResult>;

@@ -63,7 +63,7 @@ export function applyReview(service: CollaborationService, task: GroupTask, chil
   // One automatic revision. Keep both attempts in the existing internal result messages.
   if (author.reviewFeedback) { child.status = "needs_input"; return; }
   author.reviewFeedback = submission.result;
-  author.supersededArtifactIds = author.artifactIds;
+  author.supersededArtifactIds = [...new Set([...author.supersededArtifactIds ?? [], ...author.artifactIds])];
   author.artifactIds = []; author.status = "queued"; author.updatedAt = now();
   child.status = "waiting";
   service.queue(task, author.assigneeId, { childId: author.id });

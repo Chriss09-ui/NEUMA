@@ -240,6 +240,41 @@
 .group-summary-label { margin-left: 9px; color: var(--accent-hover); font-weight: 500; font-size: 11px; }
 .group-discussion-controls { display: flex; gap: 14px; margin: 4px 0 1px; }
 .group-discussion-controls .link-button { font-size: 12px; }
+#group-context-dialog { width: min(940px, calc(100vw - 80px)); }
+#group-context-body, .context-section, .context-confirm { display: grid; gap: 14px; min-width: 0; }
+#group-context-body { font-size: 13px; line-height: 1.6; }
+#group-context-dialog .collaboration-dialog-heading { margin-bottom: 14px; }
+.context-apply { position: sticky; top: -1px; z-index: 1; background: var(--surface); padding: 6px 0; }
+@media (max-height: 820px) {
+  #group-context-dialog { padding-block: 18px; max-height: calc(100dvh - 32px); }
+  #group-context-body, #group-context-body .context-section { gap: 8px; }
+  #group-context-body .context-metrics > div { padding-block: 8px; }
+}
+#group-context-body [hidden] { display: none; }
+#group-context-body h3 { margin: 0; font-size: 14px; font-weight: 550; }
+#group-context-body select, .context-filters input, .context-text { min-width: 0; padding: 8px 10px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; }
+.context-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.context-actions select { max-width: 420px; }
+.context-actions .muted-note { flex: 1; margin: 0; }
+.context-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--border); }
+.context-metrics > div { display: grid; gap: 4px; padding: 14px 16px; background: var(--surface-2); color: var(--muted); font-size: 12px; }
+.context-metrics strong { font-size: 19px; color: var(--text); font-weight: 550; font-variant-numeric: tabular-nums; }
+.context-meter { width: 100%; height: 6px; accent-color: var(--accent); }
+.context-filters { display: grid; grid-template-columns: 1fr 1fr 1.5fr 1.7fr 1.7fr; gap: 8px; font-size: 12px; }
+.context-list, .context-disclosure[open] { max-height: 32vh; overflow: auto; scrollbar-width: thin; }
+.context-list { border-block: 1px solid var(--border); padding: 4px 0; }
+.context-disclosure > summary { cursor: pointer; color: var(--text-2); font-size: 12px; font-weight: 500; }
+.context-disclosure[open] > summary { margin-bottom: 10px; }
+.context-disclosure pre, .context-disclosure p { font: inherit; font-size: 12px; margin: 0; padding: 8px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.context-row { padding: 10px; border-radius: 8px; }
+.context-row:has(input:checked), .context-row:hover { background: var(--surface-2); }
+.context-row .context-disclosure { margin: 4px 0 0 26px; }
+.context-choice { display: flex; align-items: flex-start; gap: 12px; cursor: pointer; }
+.context-choice input { width: 14px; height: 14px; flex: none; margin-top: 3px; accent-color: var(--accent); }
+.context-meta { display: flex; gap: 6px 16px; flex-wrap: wrap; color: var(--muted); overflow-wrap: anywhere; font-size: 12px; }
+.context-meta strong { color: var(--text); font-weight: 550; }
+.context-text { display: block; width: 100%; margin-top: 8px; resize: vertical; }
+#group-context-status { margin-top: 12px; }
 .group-decision-heading { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border); }
 #group-decisions { display: grid; gap: 12px; margin-top: 12px; }
 .group-decision { display: grid; gap: 7px; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); overflow-wrap: anywhere; }

@@ -72,12 +72,22 @@ export interface ExecutionSession {
 export type VerificationSessionPort = Pick<ExecutionSession, "prompt"> & Partial<Pick<ExecutionSession,
   "abort" | "dispose" | "subscribe" | "setAutoCompactionEnabled" | "messages" | "modelCallAccounting" | "sessionBindingHash" | "sessionFile">>;
 export type VerificationSessionFactory = (options: ExecutionOptions) => VerificationSessionPort | Promise<VerificationSessionPort>;
+export interface RequestBudget {
+  window: number; target: number; output: number; input: number; fixed: number;
+}
+export interface RequestProjection {
+  /** Invoked again on retry. The execution layer still validates every retained protocol message. */
+  target(): number | "model" | Promise<number | "model">;
+  select(input: { messages: ContextEvent["messages"]; budget: RequestBudget; estimate: (messages: SessionMessage[]) => number;
+    signal: AbortSignal; overflow: boolean; summarize: (prompt: string) => Promise<string> }): Promise<ContextEvent["messages"]>;
+  settled(result: { status: "completed" | "failed" | "cancelled" | "denied" | "unknown"; elapsedMs: number; usage?: ModelOutputUsage }): Promise<void>;
+}
 export interface ExecutionOptions {
   config: TransportModelConfig; cwd: string; dataDir: string; manager?: ProjectManagerPort; turn?: ProjectTurn; customTools?: RegisteredTool[];
   systemPrompt?: string; maxOutputTokens?: number; reasoningMode?: "off" | "auto";
   sessionStorage?: SessionStorage;
   beforeModelRequest?: (event: { signal?: AbortSignal | null | undefined }) => unknown | Promise<unknown>;
-  onModelCall?: (event?: { signal?: AbortSignal | undefined; purpose?: string; retryAttempt?: number; images?: number }) => unknown | Promise<unknown>;
+  onModelCall?: (event?: { signal?: AbortSignal | undefined; purpose?: string; retryAttempt?: number; images?: number; budget?: RequestBudget; estimated?: number }) => unknown | Promise<unknown>;
   onOutputLimit?: (reportedUsage: ModelOutputUsage) => void;
   stopAfterTurn?: () => boolean;
   toolAvailability?: (event: { purpose: string; retryAttempt: number }) => readonly string[];
@@ -85,6 +95,7 @@ export interface ExecutionOptions {
   toolErrorResult?: (input: RawToolInput) => (ToolResult & { details: JsonValue }) | undefined | Promise<(ToolResult & { details: JsonValue }) | undefined>;
   rawInputValidators?: Record<string, (input: RawToolInput) => RawDecision | Promise<RawDecision>>;
   transformContext?: (messages: ContextEvent["messages"]) => ContextEvent["messages"] | undefined | Promise<ContextEvent["messages"] | undefined>;
+  requestProjection?: RequestProjection;
   /** Bound work sessions only. The opening and progress are request views, never new history messages. */
   workRound?: {
     progress: (retained: readonly SessionMessage[]) => unknown;

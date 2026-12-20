@@ -55,7 +55,7 @@ const rules: [RegExp, string, string[]][] = [
   [/^public\/(?:index\.html|style\.css|confirm-dialog\.ts|page-elements\.ts)$/, "共享页面与确认操作",
     ["ui/browser-page", "ui/sidebar-layout", "ui/shell", "agents/agents-ui", "collaboration/collaboration-ui",
       "projects/projects-ui", "requirements/requirements-ui", "installation/skills-ui", "server"]],
-  [/^public\/(?:groups|group-(?:decisions|materials|capabilities|view))\.ts$/, "群组工作台动态加载",
+  [/^public\/(?:groups|group-(?:decisions|context(?:-items)?|materials|capabilities|view))\.ts$/, "群组工作台动态加载",
     ["collaboration/collaboration-ui"]],
   [/^public\/(?:app|agents|main-agent|groups|projects|skills|flowchart[^/]*)\.ts$|^public\/assets\//, "桌面工作台",
     ["ui/browser-page", "ui/shell"]],

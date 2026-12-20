@@ -2,8 +2,9 @@ import { objectFields as fields } from "../runtime/type-boundary.mjs";
 import type { NeumaTool } from "../runtime/execution-port.mjs";
 import type { ToolSchema, ToolResult } from "../contracts/tools.mjs";
 import type { GroupRecord, GroupTask, GroupSender, GroupJob, GroupChild, WorkRequest, GroupCapability, MemberCard, GroupIntent, ReplyRequest, ReplySubmission, TurnSubmission } from "../contracts/collaboration.mjs";
+import { materialVersion, safeSlice, type ReadBudget } from "./group-sources.mjs";
 import type { CollaborationService } from "./groups.mjs";
-interface GroupToolContext { groupId: string; taskId: string; agentId: string; generation: number; signal: AbortSignal }
+interface GroupToolContext { handoffVersion?: 1 | undefined; pages?: ReadBudget | undefined; groupId: string; taskId: string; agentId: string; generation: number; signal: AbortSignal }
 interface CapabilityPage { agentId: string; capabilityVersion: string | null; offset: number; nextOffset: number | null }
 import { randomUUID } from "node:crypto";
 import { InputError } from "../requirements/core.mjs";
@@ -13,6 +14,7 @@ import { networkAllowed } from "../runtime/web-capabilities.mjs";
 import { groupConversationTasks, groupConversationMessages } from "./group-conversations.mjs";
 import { publicGroupMessages } from "./group-messages.mjs";
 import { documentTiming, lineIndex } from "./group-evidence.mjs";
+import { affectedChildren, handoffSources, readyDependencies, validateOutputs, workVersion } from "./group-handoff.mjs";
 import { deliveryGap, verifyArtifacts } from "./group-work.mjs";
 
 const string = (maxLength = 4000) => ({ type: "string", maxLength });
@@ -60,7 +62,7 @@ export const GROUP_SYSTEM = `你是长期协作群的平等成员。群外的主
 只有 update 收到用户或主助理的新材料，确实解决了 pendingRequests 中的调配请求时，才能在 complete 同时提交 resolvedRequestIds，列出已解决的请求编号及实际依据，不能把其他消息当作解决或授权。
 请求协助与提问只会排入队列，不会在本次工具调用中得到对方答案。需要等待时用 submit_group_turn 提交 waiting 并结束本轮。不要反复轮询，也不要假装收到答案。
 回复对象由平台中立寻址后写入 replyRouting；你不决定用户这一轮由谁发言，replyAudience 是旧协议兼容字段，不再改变名单。普通消息通常由一位成员简洁回复；明确请多位、全员或其他成员时，由平台列出的成员各自用第一人称答复，包括你自己。不要替同伴回答或解释他们不用回应，不推断别人离线，也不要写“用户喊你”“我帮你叫他”“我不叫人”。每位成员的 reply 只写自己本人的实际答复，不重复前置 @名字或署名。replyRecipientId 仅表示回复中引用哪位成员，平台显示其头像和名称；正文里的 @ 及普通引用不会唤起成员。
-公开回复中明确向另一成员提问、交接或要求确认时，可以提交 replyRequest:{recipientId,kind}，kind 分别为 question、handoff、confirmation；平台核实真实成员后才有限地唤起本人只读接话，不能用此字段广播、扩大实际业务授权或替他人作答。接话最多两层，同一链每位成员最多自动回复一次；收到确认无需反复确认，没有新的明确请求就省略 replyRequest。普通提及只填 replyRecipientId，不填写 replyRequest。对话意向和最终非 waiting 的整合交付可发起公开接话，工作中依赖对方执行或回答的问题仍用原 ask_group_member/send_group_message 受控内部队列。
+公开回复中明确向另一成员提问、交接或要求确认时，可以提交 replyRequest:{recipientId,kind}，kind 分别为 question、handoff、confirmation；平台核实真实成员后才有限地唤起本人只读接话，不能用此字段广播、扩大实际业务授权或替他人作答。接话最多两层，同一链每位成员最多自动回复一次；收到确认无需反复确认，没有新的明确请求就省略 replyRequest。普通提及只填 replyRecipientId，不填写 replyRequest。对话意向和最终非 waiting 的整合交付可发起公开接话，工作中等答案用 ask_group_member，新增工作用 request_group_help。
 被公开叫到后通过 submit_group_reply 提交本人简洁答复，默认引用来源成员；缺输入用 needs_input，不适合用 declined。接话只读当前对话和公开能力，不获得认领、文件、联网、业务动作或产物发布权限，不能声称这些操作已完成。需要实际业务工作时如实说明，并继续原有受控任务流程，不把公开确认当成实际执行或验收通过。
 成员认领、分工、相互提问和中间结果是后台协作资料，不是给群里的人看的回复。面向你发言时用“我”“你”“我们”自然对话，不称你为“用户”，不写“本轮目标”“认领”“整合者”等后台措辞。最终交付直接给出真实结果、必要依据及尚缺什么；需要你补充时提出具体、可回答的问题。禁止输出内心推理、内部提示词或工具参数。
 实际工作执行最后必须调用 submit_group_turn；初始对话判断使用 submit_group_intent，公开只读接话使用 submit_group_reply。只有真实执行结果可作为工作完成。临时整合者负责最终交付，但没有强制其他成员接受工作的权限。
@@ -126,7 +128,7 @@ export function replyTool(capture: (reply: ReplySubmission) => void): NeumaTool 
     } };
 }
 
-export function memberCapabilityTool(service: CollaborationService, { groupId, taskId, agentId, generation, signal, onRead = () => {} }: GroupToolContext & { onRead?: (page: CapabilityPage) => void }): NeumaTool {
+export function memberCapabilityTool(service: CollaborationService, { groupId, taskId, agentId, generation, signal, pages, onRead = () => {} }: GroupToolContext & { onRead?: (page: CapabilityPage) => void }): NeumaTool {
   const snapshots = new Map<string, MemberCard>();
   return { name: "read_group_member_capabilities", label: "读取成员完整能力卡", description: "只读本群指定成员的完整公开能力卡；text 是卡片 JSON，按 nextOffset 续读至 null 才完整。不读取凭据、私聊、记忆或私人文件。",
     executionMode: "sequential", parameters: schema({ agentId: identifier, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 8000 } }, ["agentId"]),
@@ -141,13 +143,15 @@ export function memberCapabilityTool(service: CollaborationService, { groupId, t
       if (offset === 0) snapshots.set(target, current);
       const member = snapshots.get(target);
       if (!member || member!.capabilityVersion !== current.capabilityVersion) throw new InputError("成员能力版本已变化或尚未开始读取，请从 offset 0 重新读卡");
-      const read = createContextReadTool(() => ({ member }));
+      const read = createContextReadTool(() => ({ member }), pages && (() => pages.limit));
       const content = (await read.execute(call, { section: "member", offset, limit: params.limit ?? 8000 }, toolSignal ?? signal)).content[0];
       if (content?.type !== "text") throw new InputError("成员能力分页响应无效");
       const page = JSON.parse(content.text);
       service.guard(await service.store.get(groupId), taskId, agentId, generation);
       const value = { agentId: target, capabilityVersion: member!.capabilityVersion ?? null, ...page };
-      onRead(value); return result(value);
+      onRead(value);
+      if (pages) pages.reads++;
+      return result(value);
     } };
 }
 
@@ -170,11 +174,14 @@ const checkCapability = (member: MemberCard | undefined, request: WorkRequest) =
   return capability;
 };
 
-export function groupTools(service: CollaborationService, { groupId, taskId, agentId, generation, job, signal, capture }: GroupToolContext & { job: Pick<GroupJob, "kind" | "childId"> & Partial<Pick<GroupJob, "id" | "messageId">>; capture: (value: TurnSubmission) => void }): NeumaTool[] {
-  let receipt: { id: string; hash: string } | null | undefined;
+export function groupTools(service: CollaborationService, { groupId, taskId, agentId, generation, job, signal, capture, pages, handoffVersion }: GroupToolContext & { job: Pick<GroupJob, "kind" | "childId"> & Partial<Pick<GroupJob, "id" | "messageId">>; capture: (value: TurnSubmission) => void }): NeumaTool[] {
   const artifactProgress = new Map<string, number | null>();
+  const pageLimit = () => {
+    if (pages && pages.limit < 128) throw new InputError("本轮没有足够空间容纳新页，请提交已核实部分并注明缺口");
+    return pages?.limit ?? 24000;
+  };
   const completeReads = new Map<string, string | null>(), readProgress = new Map<string, { version: string | null; nextOffset: number | null }>();
-  const memberTool = memberCapabilityTool(service, { groupId, taskId, agentId, generation, signal, onRead: (page) => {
+  const memberTool = memberCapabilityTool(service, { groupId, taskId, agentId, generation, signal, pages, onRead: (page) => {
     if (page.offset === 0) { completeReads.delete(page.agentId); readProgress.set(page.agentId, { version: page.capabilityVersion, nextOffset: 0 }); }
     const current = readProgress.get(page.agentId);
     if (!current || current.version !== page.capabilityVersion || current.nextOffset !== page.offset) return;
@@ -184,22 +191,24 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
   const checkRead = (target: string, request: WorkRequest) => {
     if (request.capabilityId && completeReads.get(target) !== request.capabilityVersion) throw new InputError("请先分页读取接收成员的完整当前能力卡，再引用能力派发");
   };
-  const mutate = (action: (record: GroupRecord, task: GroupTask, sender: GroupSender) => unknown) => service.store.change(groupId, (record) => {
+  type Mutation = (action: (record: GroupRecord, task: GroupTask, sender: GroupSender) => unknown) => Promise<unknown>;
+  const mutation = (receipt: { id: string; hash: string } | null): Mutation => action => service.store.change(groupId, (record) => {
     signal.throwIfAborted(); const task = service.guard(record, taskId, agentId, generation);
     task.toolReceipts ??= [];
-    const currentReceipt = receipt;
-    const prior = currentReceipt && task.toolReceipts.find((value) => value.id === currentReceipt.id);
-    if (prior) { if (prior.hash !== currentReceipt!.hash) throw conflict("工具调用标识内容冲突"); return prior.result; }
+    const prior = receipt && task.toolReceipts.find(value => value.id === receipt.id);
+    if (prior) { if (prior.hash !== receipt.hash) throw conflict("工具调用标识内容冲突"); return prior.result; }
+    if (task.handoffVersion && task.jobs.some(item => item.id === job.id && item.status !== "running"))
+      throw new InputError("该工作轮次已结束，不能再安排协作");
     const sender = { type: "agent", id: agentId, name: task.participants.find((value) => value.id === agentId)!.name };
     const value = action(record, task, sender);
     if (receipt) task.toolReceipts.push({ ...receipt, result: value });
     return value;
   });
-  const tool = (name: string, description: string, properties: Record<string, ToolSchema>, required: string[], action: (params: Record<string, unknown>) => unknown): NeumaTool => ({ name, label: description, description, executionMode: "sequential", parameters: schema(properties, required),
+  const tool = (name: string, description: string, properties: Record<string, ToolSchema>, required: string[], action: (params: Record<string, unknown>, mutate: Mutation) => unknown): NeumaTool => ({ name, label: description, description, executionMode: "sequential", parameters: schema(properties, required),
     execute: async (call, params, toolSignal) => {
       signal.throwIfAborted(); toolSignal?.throwIfAborted();
-      receipt = call ? { id: `${job.id}:${call}`, hash: fingerprint({ name, params }) } : null;
-      try { return result(await action(fields(params))); } finally { receipt = null; }
+      const receipt = call ? { id: `${job.id}:${call}`, hash: fingerprint({ name, params }) } : null;
+      return result(await action(fields(params), mutation(receipt)));
     } });
   const requireMember = (record: GroupRecord, task: GroupTask, target: string) => {
     id(target, "接收成员");
@@ -218,24 +227,72 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
       if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new InputError("消息位置无效");
       const record = await service.store.get(groupId), task = service.guard(record, taskId, agentId, generation), history = groupTurnMessages(record, task);
       const messages = history.filter((value) => value.seq > after).slice(0, 30);
+      if (pages?.available !== undefined) {
+        let remaining = pages.available - 80;
+        for (const [index, row] of messages.entries()) {
+          remaining -= JSON.stringify(row).length + 1;
+          if (remaining < 0) {
+            if (!index) throw new InputError("单条消息超过剩余空间，请按编号 " + row.id + " 补读或按字段取原文");
+            messages.length = index;
+            break;
+          }
+        }
+      }
       return { messages, nextAfter: messages.at(-1)?.seq ?? after, more: history.some((value) => value.seq > (messages.at(-1)?.seq ?? after)) };
     }),
-    tool("send_group_message", "在后台给群内指定成员发工作信息；省略 recipientId 仅记录内部协作资料，不唤醒全员。面向你的结果请通过 submit_group_turn 最终交付。", { content: string(), recipientId: identifier }, ["content"], ({ content, recipientId }) => mutate((record, task, sender) => {
+    tool("send_group_message", handoffVersion
+      ? "工作交接由提交自动完成。定向时必须选 purpose。notice 只留记录，coordinate 仅请对方核对或答复。需要答案请用 ask_group_member，需要实际工作请用 request_group_help。"
+      : "在后台给指定成员发工作信息。省略 recipientId 仅记录内部协作资料。", {
+      content: string(), recipientId: identifier, ...(handoffVersion ? {
+        purpose: { type: "string", enum: ["notice", "coordinate"] }, targetChildId: identifier
+      } : {})
+    }, ["content"], ({ content, recipientId, purpose, targetChildId }, mutate) => mutate((record, task, sender) => {
       const target = recipientId ? id(recipientId, "接收成员") : null; if (target) requireMember(record, task, target);
-      const posted = message(record, sender, text(content, "群消息", 4000), { taskId, recipientId: target, visibility: "internal", kind: "coordination" });
-      if (target && target !== agentId) service.queue(task, target, { kind: "message", messageId: posted.id });
-      return { messageId: posted.id, queued: Boolean(target && target !== agentId) };
+      const directed = target !== null && target !== agentId;
+      const body = text(content, "群消息", 4000);
+      let associated: string | undefined;
+      if (task.handoffVersion) {
+        if ((directed || purpose !== undefined) && purpose !== "notice" && purpose !== "coordinate")
+          throw new InputError("定向消息须选择 purpose 为 notice（仅通知）或 coordinate（请对方核对）。交接文件直接提交即可。");
+        if (purpose === "coordinate" && (!directed || job.kind === "message"))
+          throw new InputError("协调只发给其他成员。处理协调消息时直接提交答复，不能互相唤醒。");
+        const children = task.children.filter(item => item.assigneeId === target);
+        if (targetChildId !== undefined && (!directed || !children.some(item => item.id === targetChildId)))
+          throw new InputError("targetChildId 必须是接收成员在本次工作中负责的子任务");
+        if (directed && children.length > 1 && targetChildId === undefined)
+          throw new InputError("该成员负责多项工作，请用 targetChildId 指定对应的子任务");
+        associated = typeof targetChildId === "string" ? targetChildId : directed ? children[0]?.id : undefined;
+      }
+      if (task.handoffVersion && purpose === "coordinate") {
+        const prior = record.messages.findLast(row => row.taskId === taskId && row.sender.id === agentId && row.recipientId === target
+          && row.purpose === "coordinate" && row.content === body && row.targetChildId === associated);
+        if (prior && task.jobs.some(item => item.messageId === prior.id && ["queued", "running"].includes(item.status)))
+          return { messageId: prior.id, queued: true };
+      }
+      const posted = message(record, sender, body, { taskId, recipientId: target, visibility: "internal", kind: "coordination" });
+      if (task.handoffVersion) {
+        posted.purpose = purpose === "coordinate" ? "coordinate" : "notice";
+        if (associated) posted.targetChildId = associated;
+      }
+      const queued = directed && posted.purpose !== "notice";
+      if (queued) service.queue(task, target, { kind: "message", messageId: posted.id });
+      return { messageId: posted.id, queued };
     })),
-    tool("ask_group_member", "向本群成员询问信息；答案随后返回。需要答案才能继续时结束本轮并等待。", { agentId: identifier, question: string() }, ["agentId", "question"], ({ agentId: rawTarget, question }) => mutate((record, task, sender) => {
+    tool("ask_group_member", "向本群成员询问信息；答案随后返回。需要答案才能继续时结束本轮并等待。", { agentId: identifier, question: string() }, ["agentId", "question"], ({ agentId: rawTarget, question }, mutate) => mutate((record, task, sender) => {
       const target = id(rawTarget, "接收成员");
       requireMember(record, task, target); if (target === agentId) throw new InputError("不能向自己排入提问");
-      const posted = message(record, sender, text(question, "问题", 4000), { taskId, recipientId: target, visibility: "internal", kind: "coordination" });
-      const child = childFor(task); if (child) child.pendingQuestions.push(posted.id);
-      task.questions ??= []; task.questions.push({ id: posted.id, askerId: agentId, recipientId: target, childId: child?.id ?? null,
-        parentQuestionId: job.kind === "question" ? job.messageId! : null, status: "waiting" });
+      const body = text(question, "问题", 4000), child = childFor(task), childId = child?.id ?? null;
+      const parentQuestionId = job.kind === "question" ? job.messageId! : null;
+      const prior = task.handoffVersion && task.questions?.find(item => item.status === "waiting" && item.askerId === agentId
+        && item.recipientId === target && item.childId === childId && item.parentQuestionId === parentQuestionId
+        && record.messages.some(row => row.id === item.id && row.content === body));
+      if (prior) return { questionId: prior.id, queued: true };
+      const posted = message(record, sender, body, { taskId, recipientId: target, visibility: "internal", kind: "coordination" });
+      if (child) child.pendingQuestions.push(posted.id);
+      task.questions ??= []; task.questions.push({ id: posted.id, askerId: agentId, recipientId: target, childId, parentQuestionId, status: "waiting" });
       service.queue(task, target, { kind: "question", messageId: posted.id }); return { questionId: posted.id, queued: true };
     })),
-    tool("request_group_help", "请求本群成员承担一个明确的协助子任务；接收者自愿接受、需输入或 declined。显式能力须先完整读卡并引用当前版本。", { agentId: identifier, title: string(500), description: string(), required: { type: "boolean" }, ...requestProperties }, ["agentId", "title", "description"], async ({ agentId: rawTarget, title, description, required = true, ...fields }) => {
+    tool("request_group_help", "请求本群成员承担一个明确的协助子任务；接收者自愿接受、需输入或 declined。显式能力须先完整读卡并引用当前版本。", { agentId: identifier, title: string(500), description: string(), required: { type: "boolean" }, ...requestProperties }, ["agentId", "title", "description"], async ({ agentId: rawTarget, title, description, required = true, ...fields }, mutate) => {
       const target = id(rawTarget, "接收成员");
       const request = { title: text(title, "子任务", 500), description: text(description, "子任务说明", 4000), required: required !== false, ...workRequest(fields) };
       const cards = await service.validateTaskCapabilities(groupId, taskId, generation);
@@ -244,23 +301,30 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
         requireMember(record, task, target); if (target === agentId) throw new InputError("自己的任务请用 propose_group_task 后认领");
         checkTaskNetwork(record, task, request.capabilityId, capability);
         const parent = childFor(task);
-        let child = task.children.find((value) => value.requesterId === agentId && value.assigneeId === target && requestMatches(value, request) && !["failed", "declined"].includes(value.status));
+        let child = task.children.find(value => (value.requesterId === agentId || task.handoffVersion && !value.reviewOf)
+          && value.assigneeId === target && requestMatches(value, request) && !["failed", "declined", "cancelled", "interrupted"].includes(value.status));
         if (!child) {
           child = service.makeChild(task, { ...request, assigneeId: target }); child.requesterId = agentId;
           message(record, sender, `请协助：${child.title}\n${child.description}`, { taskId, recipientId: target, visibility: "internal", kind: "coordination" });
           service.queue(task, target, { childId: child.id });
-        } else if (child.status === "needs_input") {
+        } else if (child.status === "needs_input" && !(task.handoffVersion && task.jobs.some(item => item.childId === child!.id && item.inputVersion))) {
           child.status = "queued"; service.queue(task, target, { childId: child.id });
         }
         if (parent && parent.id !== child.id && !parent.dependsOn.includes(child.id)) {
           const reaches = (node: GroupChild | undefined, visited = new Set<string>()): boolean => node?.id === parent.id || !!node && !visited.has(node.id) && (visited.add(node.id), node.dependsOn.some((ref) => reaches(task.children.find((value) => value.id === ref), visited)));
           if (reaches(child)) throw new InputError("任务依赖会互相等待，请改为提问或调整分工");
           parent.dependsOn.push(child.id);
+          if (task.handoffVersion && child.status === "completed") {
+            const current = task.jobs.find(item => item.id === job.id && item.status === "running" && item.kind === "work");
+            if (current) current.inputVersion = workVersion(record, task, parent);
+          }
         }
-        event(record, "task", { taskId, childId: child.id }); return { taskId: child.id, queued: child.status !== "completed", status: child.status };
+        event(record, "task", { taskId, childId: child.id });
+        return { taskId: child.id, queued: !["completed", "needs_input"].includes(child.status), status: child.status,
+          ...(task.handoffVersion && child.status === "completed" ? { result: child.result, artifactIds: child.artifactIds } : {}) };
       });
     }),
-    tool("propose_group_task", "提出待自愿认领子任务。可引用 capabilityId 筛可调用成员；不指定版本允许不同成员认领，指定 capabilityVersion 则仅限该版本。显式能力需先完整读过合适候选。", { title: string(500), description: string(), required: { type: "boolean" }, dependsOn: { type: "array", items: identifier, maxItems: 30 }, ...requestProperties }, ["title", "description"], async ({ title, description, required = true, dependsOn = [], ...fields }) => {
+    tool("propose_group_task", "提出待自愿认领子任务。可引用 capabilityId 筛可调用成员；不指定版本允许不同成员认领，指定 capabilityVersion 则仅限该版本。显式能力需先完整读过合适候选。", { title: string(500), description: string(), required: { type: "boolean" }, dependsOn: { type: "array", items: identifier, maxItems: 30 }, ...requestProperties }, ["title", "description"], async ({ title, description, required = true, dependsOn = [], ...fields }, mutate) => {
       const request = workRequest(fields), cards = await service.validateTaskCapabilities(groupId, taskId, generation);
       return mutate((record, task, sender) => {
         if (!Array.isArray(dependsOn) || dependsOn.some((ref) => !task.children.some((value) => value.id === ref))) throw new InputError("依赖必须引用已有子任务");
@@ -273,16 +337,23 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
         });
         if (request.capabilityId && !candidates.length && !groupTaskAllowsNetwork(record, task) && cards.some((member) => member.capabilities?.some((capability) => capability.id === request.capabilityId && requiresNetwork(request.capabilityId, capability)))) throw new InputError("本次用户任务禁止联网，没有可派发该能力的离线成员");
         if (request.capabilityId && (!candidates.length || !candidates.some((member) => completeReads.get(member.id) === cards.find((value) => value.id === member.id)?.capabilityVersion))) throw new InputError("没有已完整读取且符合条件的可调用成员，请读卡后调整能力请求");
-        const child = service.makeChild(task, { title, description, required: required !== false, dependsOn: [...new Set(dependsOn)], ...request });
+        const agreed = { title: text(title, "子任务", 500), description: text(description, "子任务说明", 4000),
+          required: required !== false, dependsOn: [...new Set<string>(dependsOn)], ...request };
+        const key = task.handoffVersion && fingerprint({ ...agreed, dependsOn: [...agreed.dependsOn].sort() });
+        const prior = key && task.children.find(item => item.proposalKey === key && !["cancelled", "failed", "declined"].includes(item.status));
+        if (prior) return { taskId: prior.id, status: prior.status, assigneeId: prior.assigneeId, artifactIds: prior.artifactIds };
+        const child = service.makeChild(task, agreed);
+        if (key) child.proposalKey = key;
         message(record, sender, `待认领：${child.title}\n${child.description}`, { taskId, visibility: "internal", kind: "coordination" });
         for (const member of candidates) service.queue(task, member.id, { childId: child.id, kind: "claim" });
         event(record, "task", { taskId, childId: child.id }); return { taskId: child.id };
       });
     }),
-    tool("claim_group_task", "自愿认领尚未分配的子任务；显式能力需先完整读取自己的当前卡，已被认领则返回真实执行者。", { taskId: identifier }, ["taskId"], async ({ taskId: childId }) => {
+    tool("claim_group_task", "自愿认领尚未分配的子任务；显式能力需先完整读取自己的当前卡，已被认领则返回真实执行者。", { taskId: identifier }, ["taskId"], async ({ taskId: childId }, mutate) => {
       const cards = await service.validateTaskCapabilities(groupId, taskId, generation);
       return mutate((record, task) => {
         const child = task.children.find((value) => value.id === id(childId, "子任务")); if (!child) throw new InputError("子任务不存在");
+        if (task.handoffVersion && child.assigneeId) return { claimed: false, assigneeId: child.assigneeId, status: child.status };
         if (child.assigneeId && child.assigneeId !== agentId) return { claimed: false, assigneeId: child.assigneeId };
         if (["completed", "cancelled"].includes(child.status)) return { claimed: false, status: child.status };
         if (child.capabilityId) {
@@ -296,25 +367,32 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
     }),
     tool("check_group_document", "只读检查本人本任务已写文件，不发布。返回 issues、未核验编号、文件 sha256 及计数。Markdown 按「## 段名（估算 N 秒）」统计口播正文，遇下个标题结束。", { path: string(1000) }, ["path"],
       async ({ path }) => (await service.prepareArtifact(groupId, taskId, agentId, generation, path, signal)).check),
-    tool("publish_group_artifact", "核对后将本人实际生成的工作文件发布为只读快照。遇到明确错引或计算错误请改正后重发。", { path: string(1000) }, ["path"], ({ path }) => service.publishArtifact(groupId, taskId, agentId, generation, path, signal)),
+    tool("publish_group_artifact", "核对后将本人实际生成的工作文件发布为只读快照。遇到明确错引或计算错误请改正后重发。", { path: string(1000) }, ["path"], ({ path }) => service.publishArtifact(groupId, taskId, agentId, generation, path, signal, job.id)),
     tool("read_group_artifact", "按 id 读取本群已分享的成果；长文本用 nextOffset 续读。", { id: identifier, offset: { type: "integer", minimum: 0 } }, ["id"], async ({ id: artifactId, offset = 0 }) => {
       if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new InputError("读取位置无效");
       const { artifact, content } = await service.artifact(groupId, id(artifactId, "产物"));
       if (offset > content.length) throw new InputError("读取位置超出产物长度");
-      const nextOffset = offset + 24000 < content.length ? offset + 24000 : null;
+      const text = safeSlice(content.slice(offset), pageLimit()), end = offset + text.length;
+      const nextOffset = end < content.length ? end : null;
+      if (pages) {
+        pages.reads++;
+        pages.coverage.push({ id: artifact.id, version: artifact.sha256, start: offset, end, truncated: nextOffset !== null, warningCount: 0 });
+      }
       if (offset === 0 || offset === artifactProgress.get(artifact.id)) artifactProgress.set(artifact.id, nextOffset);
-      return { artifact, content: content.slice(offset, offset + 24000), nextOffset, ...(offset === 0 ? { timing: documentTiming(content) } : {}) };
+      return { artifact, content: text, nextOffset, ...(offset === 0 ? { timing: documentTiming(content) } : {}) };
     }),
-    tool("request_external_help", "向用户和群外主 Agent 留下能力调配请求；不会自行调用群外 Agent。", { capability: string(500), reason: string() }, ["capability", "reason"], ({ capability, reason }) => mutate((record, task, sender) => {
+    tool("request_external_help", "向用户和群外主 Agent 留下能力调配请求；不会自行调用群外 Agent。", { capability: string(500), reason: string() }, ["capability", "reason"], ({ capability, reason }, mutate) => mutate((record, task, sender) => {
       const request = { id: randomUUID(), agentId, capability: text(capability, "所需能力", 500), reason: text(reason, "调配原因", 4000), status: "needs_user", createdAt: now() };
       const posted = message(record, sender, `需要调配：${request.capability}\n${request.reason}`, { taskId, recipientId: "main", visibility: "internal", kind: "coordination" });
       task.requests.push({ ...request, messageId: posted.id }); return { requestId: request.id, status: request.status };
     })),
     { name: "submit_group_turn", label: "提交工作结果", description: "结束本轮。complete 必须有实际结果；waiting 表示等待已发出的请求；needs_input 或 declined 说明缺口。整合者可用 partial 明确交付部分结果。只有最终整合的非 waiting 公开交付可填 replyRecipientId 引用成员，或在明确提出新问题、交接、要求确认时填 replyRequest 请求其只读接话；工作中的依赖问题继续使用内部 ask_group_member 队列。", executionMode: "sequential",
-      parameters: schema({ status: { type: "string", enum: ["complete", "waiting", "needs_input", "declined", "partial"] }, result: string(12000), reason: string(2000), resolvedRequestIds: { type: "array", items: identifier, maxItems: 30 }, reviewDecision: { type: "string", enum: ["approve", "revise"] }, artifactIds: { type: "array", items: identifier, maxItems: 30 }, replyRecipientId: identifier, replyRequest: replyRequestSchema }, ["status", "result"]),
+      parameters: schema({ status: { type: "string", enum: ["complete", "waiting", "needs_input", "declined", "partial"] }, result: string(12000), reason: string(2000),
+        ...(handoffVersion && job.kind === "update" ? { affectedChildIds: { type: "array", items: identifier, maxItems: 64 } } : {}),
+        resolvedRequestIds: { type: "array", items: identifier, maxItems: 30 }, reviewDecision: { type: "string", enum: ["approve", "revise"] }, artifactIds: { type: "array", items: identifier, maxItems: 30 }, replyRecipientId: identifier, replyRequest: replyRequestSchema }, ["status", "result"]),
       execute: async (_call, value, toolSignal) => {
         signal.throwIfAborted(); toolSignal?.throwIfAborted();
-        objectFields(value, ["status", "result", "reason", "artifactIds", "reviewDecision", "resolvedRequestIds", "replyRecipientId", "replyRequest"], "工作提交");
+        objectFields(value, ["status", "result", "reason", "artifactIds", "reviewDecision", "resolvedRequestIds", "affectedChildIds", "replyRecipientId", "replyRequest"], "工作提交");
         if (typeof value.status !== "string" || !["complete", "waiting", "needs_input", "declined", "partial"].includes(value.status)) throw new InputError("提交状态无效");
         const references = replyReferences(value);
         if ((references.replyRecipientId || references.replyRequest) && (job.kind !== "integration" || value.status === "waiting")) throw new InputError("只有最终整合的非 waiting 公开交付可以引用成员或请求公开接话；工作依赖请继续使用内部提问队列");
@@ -328,6 +406,26 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
         }
         verifyArtifacts(record, task, artifactIds);
         const child = childFor(task);
+        if (task.handoffVersion && job.kind === "question" && value.status === "complete"
+          && task.questions?.some(item => item.parentQuestionId === job.messageId && item.status !== "answered"))
+          throw new InputError("还有追问尚未得到答复，请提交 waiting，等对方回答后再核对");
+        let affected: string[] | undefined;
+        if (value.affectedChildIds !== undefined) {
+          if (!task.handoffVersion || job.kind !== "update" || value.status !== "complete"
+            || !record.messages.some(m => m.id === job.messageId && m.taskId === task.id && ["user", "main"].includes(m.sender.type)))
+            throw new InputError("只有确认用户实际补充要求后才能指出受影响的子任务");
+          affected = affectedChildren(task, agentId, value.affectedChildIds);
+        }
+        if (task.handoffVersion && job.kind === "work" && child) {
+          validateOutputs(record, task, child, artifactIds);
+          if (value.status === "waiting" && readyDependencies(task, child)
+            && task.jobs.find(item => item.id === job.id)?.inputVersion === workVersion(record, task, child))
+            throw new InputError("没有待答问题或未完成的前置工作，不能空等待。已做完请提交 complete，审阅由系统安排。缺用户信息请提交 needs_input。");
+        }
+        if (task.handoffVersion && job.kind === "integration" && artifactIds.some(ref => {
+          const file = record.artifacts.find(item => item.id === ref)!;
+          return file.childId && !task.children.some(item => item.id === file.childId && item.artifactIds.includes(ref) && item.status === "completed");
+        })) throw new InputError("请引用已正式提交的当前文件，未提交的过程文件不能作为交付。");
         if (job.kind === "integration" && agentId !== task.ownerId) throw new InputError("只有本任务临时整合者可以提交最终成果");
         const review = job.kind === "work" && child?.reviewOf && value.status === "complete";
         const decision = value.reviewDecision;
@@ -337,8 +435,10 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
           throw new InputError("请复核新版本，发布本次审阅记录，不能沿用上次退回时的审阅文件");
         if (decision === "approve") {
           const draft = task.children.find((item) => item.id === child?.reviewOf);
-          if (!draft || draft.status !== "completed" || draft.artifactIds.some((ref) => artifactProgress.get(ref) !== null))
-            throw new InputError("请先读完原稿引用的全部文件，再确认审阅通过");
+          const required = task.handoffVersion ? handoffSources(task, child!).flatMap(item => item.artifactIds) : draft?.artifactIds ?? [];
+          const unread = required.filter(ref => artifactProgress.get(ref) !== null);
+          if (!draft || draft.status !== "completed" || unread.length)
+            throw new InputError("请先读完原稿引用的全部文件及交接依据，再确认审阅通过。" + (unread.length ? "待核对 " + unread.join("、") : ""));
         }
         const resolved = value.resolvedRequestIds;
         if (resolved !== undefined) {
@@ -361,12 +461,14 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
         if (value.status === "complete" && job.kind === "work" && child?.requiresArtifact
           && !record.artifacts.some((file) => file.agentId === agentId && artifactIds.includes(file.id))) throw new InputError("请引用本人在本任务发布的有效文件");
         if (value.status === "complete" && job.kind === "work" && child && (child.pendingQuestions.length || child.dependsOn.some((ref) => task.children.find((value) => value.id === ref)?.status !== "completed"))) throw new InputError("仍在等待信息或依赖结果，请提交 waiting");
-        capture({ status: value.status, result: body, reason: text(value.reason, "原因", 2000, true), artifactIds, ...(resolved ? { resolvedRequestIds: resolved } : {}), ...(decision === "approve" || decision === "revise" ? { reviewDecision: decision } : {}), ...references });
+        capture({ status: value.status, result: body, reason: text(value.reason, "原因", 2000, true), artifactIds, ...(affected ? { affectedChildIds: affected } : {}), ...(resolved ? { resolvedRequestIds: resolved } : {}), ...(decision === "approve" || decision === "revise" ? { reviewDecision: decision } : {}), ...references });
         return { ...result({ submitted: true }), terminate: true };
       } },
   ];
   const rename: Record<string, string> = { list_materials: "list_group_materials", read_material: "read_group_material", read_material_image: "read_group_material_image" };
-  return [...tools, ...service.materials.tools!(groupId).map((value) => ({ ...value, name: rename[value.name]!, description: value.description.replaceAll("当前 Agent", "当前群"),
+  const available = handoffVersion && !["work", "integration"].includes(job.kind)
+    ? tools.filter(item => !["publish_group_artifact", "check_group_document"].includes(item.name)) : tools;
+  return [...available, ...service.materials.tools!(groupId).map((value) => ({ ...value, name: rename[value.name]!, description: value.description.replaceAll("当前 Agent", "当前群"),
     ...(value.name === "read_material" ? { resolveFile: async (id: string, callSignal?: AbortSignal) => {
       callSignal?.throwIfAborted(); signal.throwIfAborted();
       service.guard(await service.store.get(groupId), taskId, agentId, generation);
@@ -377,11 +479,23 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
       if (value.name === "list_materials") return result(await service.sharedMaterials(groupId));
       const material = await service.requireMaterial(groupId, id(fields(args[1]).id, "材料"));
       const output = await value.execute(...args);
-      if (value.name === "read_material" && material.kind === "text" && output.content?.[0]?.type === "text") {
+      if (value.name === "read_material" && output.content?.[0]?.type === "text") {
         const page = fields(JSON.parse(output.content[0].text)), source = fields(page.sourceInfo);
-        if (typeof page.text === "string" && typeof source.lineStart === "number") {
-          const index = lineIndex(page.text, source.lineStart);
-          if (Object.keys(index).length) return result({ ...page, sourceInfo: { ...source, lineIndex: index } });
+        if (typeof page.text === "string" && typeof source.offset === "number") {
+          const version = materialVersion(material);
+          if (materialVersion(await service.requireMaterial(groupId, material.id)) !== version) throw new InputError("材料版本已变化，请重新选择");
+          const text = safeSlice(page.text, pageLimit()), end = source.offset + text.length;
+          const shortened = text.length < page.text.length, truncated = shortened || !!page.truncated;
+          if (pages) {
+            pages.reads++;
+            pages.coverage.push({ id: material.id, version, start: source.offset, end, truncated,
+              warningCount: Array.isArray(page.warnings) ? page.warnings.length : 0 });
+          }
+          const lines = typeof source.lineStart === "number" ? { lineEnd: source.lineStart + text.split(/\r\n|\r|\n/).length - 1,
+            lineIndex: lineIndex(text, source.lineStart) } : {};
+          const locations = Array.isArray(source.locations) ? source.locations.filter(row => Number(fields(row).start) < end) : undefined;
+          return result({ ...page, text, truncated, nextOffset: shortened ? end : page.nextOffset,
+            sourceInfo: { ...source, end, locations, ...lines } });
         }
       }
       return output;

@@ -175,6 +175,13 @@ export interface PageElements {
   "group-chat-form": HTMLElementTagNameMap["form"];
   "group-compose-status": HTMLElementTagNameMap["div"];
   "group-conversation": HTMLElementTagNameMap["section"];
+  "group-context-settings": HTMLElementTagNameMap["button"];
+  "group-context-current": HTMLElementTagNameMap["p"];
+  "group-context-dialog": HTMLElementTagNameMap["dialog"];
+  "group-context-title": HTMLElementTagNameMap["h2"];
+  "group-context-close": HTMLElementTagNameMap["button"];
+  "group-context-body": HTMLElementTagNameMap["div"];
+  "group-context-status": HTMLElementTagNameMap["p"];
   "group-decision-add": HTMLElementTagNameMap["button"];
   "group-decision-close": HTMLElementTagNameMap["button"];
   "group-decision-dialog": HTMLElementTagNameMap["dialog"];

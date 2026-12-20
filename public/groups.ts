@@ -11,6 +11,7 @@ import { confirmAction } from "./confirm-dialog.js";
 import { errorInfo } from "./ui-types.js";
 import { createCollaborationApi } from "./collaboration-api.js";
 import { createGroupMaterials } from "./group-materials.js";
+import { createGroupContext } from "./group-context.js";
 import { createGroupDecisions } from "./group-decisions.js";
 import { renderAgentAvatar } from "./agent-avatar.js";
 import { renderGroupAvatar } from "./group-avatar.js";
@@ -40,6 +41,7 @@ const removedConversations = new Map<string, Set<string>>(), removedTasks = new 
 let historyMenu: { groupId: string; conversationId: string; trigger: HTMLButtonElement; row: HTMLElement } | null = null;
 let pendingSidebarTask: { groupId: string; taskId?: string | undefined; newConversation?: boolean } | null = null;
 const materials = createGroupMaterials({ api, current: () => data, refresh: load, changed: controls });
+const groupContext = createGroupContext(api, () => data, async (id) => { await load(id); await list(); });
 const groupDecisions = createGroupDecisions(api, () => data, async (id) => { await load(id); await list(); });
 let pendingControl: { id: string; taskId: string; content: string; mutationId: string } | null = null;
 const memberCapabilities = createGroupCapabilities(byId("group-members"));
@@ -533,7 +535,8 @@ function render() {
     { artifacts: data.artifacts ?? [], onArtifact: materials.showArtifact, onDownload: materials.downloadArtifact });
   memberCapabilities.render(data.members || [], group.id);
   groupDecisions.render(data);
-  renderTasks(byId("group-tasks"), data.tasks || [], selectedTask, { onSelect: chooseTask, onStop: stop, members: data.members || [], artifacts: data.artifacts || [], onArtifact: materials.showArtifact });
+  groupContext.render(data);
+  renderTasks(byId("group-tasks"), data.tasks || [], selectedTask, { onSelect: chooseTask, onStop: stop, onContext: groupContext.open, members: data.members || [], artifacts: data.artifacts || [], onArtifact: materials.showArtifact });
   for (const [index, task] of [...(data.tasks || [])].reverse().entries()) (byId("group-tasks").children[index] as HTMLElement).dataset.taskId = task.id;
   materials.render(); controls(); renderSidebarGroups(); restoreSettingsFocus(focused);
 }
@@ -762,7 +765,9 @@ document.addEventListener("neuma:route", (event) => {
     drafts.set(route.groupId, mentionComposer.snapshot()); newTaskDrafts.set(route.groupId, newTask);
     if (!newTask) rememberConversation(route.groupId!, selectedTask);
   }
-  const previous = route.groupId; route = event.detail; clearInterval(pollTimer ?? undefined); pollTimer = null; requestSequence++;
+  const previous = route.groupId; route = event.detail;
+  if (previous !== route.groupId || route.page !== "group") groupContext.close();
+  clearInterval(pollTimer ?? undefined); pollTimer = null; requestSequence++;
   if (route.page !== "group" || previous !== route.groupId) memberCapabilities.reset();
   if (pendingSidebarTask && (route.page !== "group" || route.groupId !== pendingSidebarTask.groupId)) pendingSidebarTask = null;
   renderLibrary();

@@ -14,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollaborationService } from "../../src/collaboration/groups.mjs";
 import { message } from "../../src/collaboration/group-store.mjs";
+import { messageRef, contextData } from "../../src/collaboration/group-context-history.mjs";
+import { priorChoices } from "../../src/collaboration/group-input.mjs";
 import { groupTaskAllowsNetwork } from "../../src/collaboration/group-tools.mjs";
 import type { GroupRecord } from "../../src/contracts/collaboration.mjs";
 import type { MemberCard,GroupTask } from "../../src/contracts/collaboration.mjs";
@@ -92,6 +94,271 @@ test("点名总结与只听一人均保持只读，重复附和不让整群接�
   assert.ok(f.calls.every((item) => !item.options.allowBusinessTools && !item.options.taskAllowNetwork));
 });
 
+test("群上下文：总结和定向追问只补读首轮明选的同版原件，不复制整段或取得工作权限", async t => {
+  let selected = "", hidden = "";
+  const phases: string[] = [], reads: string[] = [], blocked: string[] = [];
+  const f = await fixture(t, { route: { mode: "panel", memberIds: ["a", "b", "c"], format: "discussion" },
+    intent: ({ options }) => conversation("建议-" + options.agentId),
+    reply: async ({ payload, options, tools, call }) => {
+      phases.push(String(payload.kind));
+      if (tools.read_group_sources) {
+        const read = async (id: string) => toolText(await call("read_group_sources", { requests: [{ kind: "material", id, query: "V07" }] }));
+        reads.push(await read(selected));
+        try { await read(hidden); } catch (error) { blocked.push(String(error)); }
+        assert.equal(options.taskAllowNetwork, false); assert.equal(options.allowBusinessTools, false);
+        assert.equal(tools.read_group_material, undefined); assert.equal(tools.publish_group_artifact, undefined);
+      }
+      return payload.kind === "public_reply" ? { reply: "只有新客受影响。" }
+        : payload.recentMessages?.some(m => m.content.includes("只有新客")) ? { reply: "已查过原句。" }
+          : { reply: "原文描述的受影响人群是什么？", replyRequest: request("b", "question") };
+    } });
+  const { MaterialStore } = await import("../../src/materials/material-store.mjs");
+  f.service.materials = new MaterialStore({ storage: f.service.store.storage });
+  const upload = async (text: string) => (await f.service.uploadMaterial(f.groupId,
+    { name: "原件.txt", mimeType: "text/plain", source: Buffer.from(text) })).attachment.id;
+  hidden = await upload("V07 未选同名材料。");
+  selected = await upload("不要重复投递原件头部。" + "甲".repeat(24500) + "\nV07 试点仅覆盖新客。");
+  await f.post("互相讨论方案", "review", { recipientId: undefined, attachmentIds: [selected] });
+  const view = await f.finish();
+  assert.deepEqual(phases, ["summary", "public_reply", "summary"]);
+  assert.equal(reads.length, 3); assert.equal(blocked.length, 3);
+  assert.ok(reads.every(v => v.includes("试点仅覆盖新客") && !v.includes("未选同名")));
+  assert.ok(blocked.every(v => v.includes("明选")));
+  assert.ok(f.calls.slice(3).every(ctx => !JSON.stringify(ctx.payload).includes("重复投递原件头部")));
+  assert.equal(view.tasks[0]!.status, "completed");
+});
+
+test("群上下文：超出旧首包长度的历史仍带上早期用户限制和本轮更正", async (t) => {
+  const f = await fixture(t, { intent: () => conversation("已记录") });
+  const first = await f.post("仅限内部教学，不得外发。");
+  await f.finish();
+  await f.service.store.change(f.groupId, record => {
+    for (let i = 0; i < 23; i++) message(record, { type: "agent", id: "a" }, i + "文".repeat(700),
+      { taskId: first.task!.id, kind: "reply", visibility: "public" });
+  });
+  await f.post("继续，表格保留两位小数。", "next", { taskId: first.task!.id }); await f.finish();
+  const call = f.calls.at(-1)!;
+  assert.ok(call.options.message.includes("仅限内部教学，不得外发。"));
+  assert.ok(call.options.message.includes("保留两位小数"));
+  const page = toolText(await call.call("read_group_turn_context", { section: "recentMessages", pointer: "/0/content" }));
+  assert.match(page, /不得外发/);
+});
+
+test("群上下文：独立首轮读到明选简报后段的编号和两个时长", async (t) => {
+  const f = await fixture(t, { intent: () => conversation("已核对") });
+  const { MaterialStore } = await import("../../src/materials/material-store.mjs");
+  f.service.materials = new MaterialStore({ storage: f.service.store.storage });
+  const source = "例".repeat(6800) + "\nI04 通勤 40 分钟，提醒只提前 30 分钟。";
+  const { attachment } = await f.service.uploadMaterial(f.groupId, { name: "模拟简报.txt", mimeType: "text/plain", source: Buffer.from(source) });
+  await f.post("大家各自评价简报中的时间冲突", "example", { recipientId: undefined, attachmentIds: [attachment.id] });
+  await f.finish();
+  assert.equal(f.calls.length, 3);
+  for (const call of f.calls) {
+    assert.ok(call.options.message.includes("I04 通勤 40 分钟，提醒只提前 30 分钟。"));
+    assert.equal(call.options.allowBusinessTools, false);
+  }
+});
+
+test("群上下文：同一回复中的分页补读共享剩余空间，下次准备请求后才重新计算", async t => {
+  const observed: string[] = [];
+  const f = await fixture(t, { intent: async ({ options, call, signal }) => {
+    const prepare = () => options.context!.projection.select({ signal, overflow: false, estimate: () => 61568,
+      messages: [{ role: "user", content: options.message }], summarize: async () => "",
+      budget: { window: 70000, target: 256000, input: 64000, fixed: 1000, output: 4976 } });
+    const read = async () => toolText(await call("read_group_turn_context", { section: "goal", limit: 4000 }));
+    await prepare();
+    const page = JSON.parse(await read());
+    observed.push(String(page.nextOffset));
+    try { await read(); observed.push("再次读到整页"); } catch (error) { observed.push(String(error)); }
+    await prepare();
+    observed.push(String(JSON.parse(await read()).nextOffset));
+    return conversation("只确认传入的范围。");
+  } });
+  await f.post("请查阅" + "早期条件。".repeat(610));
+  await f.finish();
+  assert.equal(observed.length, 3); assert.equal(observed[0], "1200");
+  assert.match(observed[1]!, /空间不足/); assert.equal(observed[2], "1200");
+});
+
+test("群上下文：独立首答按词找跨页原件，禁止未选同名附件和同轮答复", async t => {
+  let selected = "", other = "";
+  const reports: string[] = [], denied: string[] = [];
+  const f = await fixture(t, { limits: { concurrentMembers: 1 }, intent: async ({ options, call }) => {
+    const read = async (requests: unknown[]) => toolText(await call("read_group_sources", { requests }));
+    const report = await read([{ kind: "directory" }, { kind: "material", id: selected, query: "I04" },
+      { kind: "material", id: selected, offset: 24001 }]);
+    reports.push(report);
+    try { await read([{ kind: "material", id: other, query: "越权" }]); }
+    catch (error) { denied.push(String(error)); }
+    return conversation("同轮首答-" + options.agentId);
+  } });
+  const { MaterialStore } = await import("../../src/materials/material-store.mjs");
+  f.service.materials = new MaterialStore({ storage: f.service.store.storage });
+  const upload = async (text: string) => (await f.service.uploadMaterial(f.groupId, {
+    name: "同名.txt", mimeType: "text/plain", source: Buffer.from(text) })).attachment.id;
+  selected = await upload("甲".repeat(23998) + "I04 通勤 40 分钟，提醒 30 分钟。\n计量单位为分钟。");
+  other = await upload("越权原文不可见");
+  await f.post("大家各自独立评价时间冲突", "cross", { recipientId: undefined, attachmentIds: [selected] });
+  await f.finish();
+  assert.equal(reports.length, 3); assert.equal(denied.length, 3);
+  for (const reply of reports) {
+    assert.match(reply, /群说明/); assert.match(reply, /I04 通勤 40 分钟/); assert.match(reply, /"hit":23998/);
+    assert.match(reply, /"lineStart":1/); assert.match(reply, /计量单位为分钟/);
+    assert.doesNotMatch(reply, /越权|同轮首答/); assert.equal(reply.includes(other), false);
+  }
+  assert.ok(denied.every(value => value.includes("明选")));
+  await assert.rejects(f.calls[0]!.call("read_group_sources", { requests: [{ kind: "directory" }] }), /已停止/);
+});
+
+test("群上下文：成员预览与确认独立，过期拒绝，写入失败保留旧版，重启恢复和删除无重放", async t => {
+  const f = await fixture(t, { intent: () => conversation("调研结论。" + "现场情况。".repeat(200) + "仅限试点。") });
+  const first = await f.post("请大家各自独立评价", "test", { recipientId: undefined });
+  const result = await f.finish(), taskId = first.task!.id;
+  const view = async (service: CollaborationService, member: string) => {
+    const data = await service.memberContext(f.groupId, taskId, member);
+    assert.ok("items" in data); return data;
+  };
+  const post = (body: Record<string, unknown>, service = f.service) => service.memberContext(f.groupId, taskId, "a", body);
+  const before = await view(f.service, "a"), original = before.items.find(row => row.kind === "reply")!;
+  assert.equal(before.target, 256000); assert.equal(before.policy, "auto"); assert.ok(original);
+  assert.equal(before.calls.length, 0);
+  const compact = { revision: before.revision, action: "compact", ids: [original.id, result.messages.find(m => m.sender.type === "user")!.id] };
+  const preview = await post(compact);
+  assert.ok("confirmation" in preview); assert.equal(preview.count, 1); assert.equal(preview.skipped.length, 1);
+  assert.ok(preview.savings > 0); assert.equal((await view(f.service, "a")).revision, before.revision);
+  const change = { ...compact, confirmation: preview.confirmation };
+  await assert.rejects(f.service.memberContext(f.groupId, taskId, "b", change), /重新预览/);
+  await assert.rejects(post({ ...change, ids: [before.items.at(-1)!.id] }), /重新预览/);
+  const storage = f.service.store.storage, write = storage.writeJson.bind(storage);
+  storage.writeJson = async () => { throw new Error("模拟写入失败"); };
+  try { await assert.rejects(post(change), /写入失败/); } finally { storage.writeJson = write; }
+  assert.equal((await view(f.service, "a")).revision, before.revision);
+  await post(change); await assert.rejects(post(change), /重新预览/);
+  const own = await view(f.service, "a");
+  assert.equal(own.items.find(i => i.id === original.id)?.mode, "compact");
+  assert.equal((await view(f.service, "b")).items.find(i => i.id === original.id)?.mode, "default");
+  assert.match(own.directory, /我的整理记录[\s\S]*已压缩/);
+  assert.doesNotMatch((await view(f.service, "b")).directory, /我的整理记录/);
+  const undo = { action: "undo", revision: own.revision }, plan = await post(undo);
+  assert.ok("confirmation" in plan);
+  await f.service.store.change(f.groupId, record => {
+    message(record, { type: "user", id: "user" }, "先停一下", { taskId, visibility: "public" });
+  });
+  await assert.rejects(post({ ...undo, confirmation: plan.confirmation }), /重新预览/);
+  const count = f.calls.length;
+  await f.service.close();
+  const restarted = new CollaborationService({ dataDir: f.root, agents: f.agents, materials: f.materials });
+  try {
+    await restarted.ready;
+    const recovered = await view(restarted, "a");
+    assert.equal(recovered.items.find(i => i.id === original.id)?.mode, "compact");
+    const restore = { revision: recovered.revision, action: "restore", ids: [original.id] };
+    const reviewed = await post(restore, restarted); assert.ok("confirmation" in reviewed);
+    await post({ ...restore, confirmation: reviewed.confirmation }, restarted);
+    assert.equal((await view(restarted, "a")).items.find(i => i.id === original.id)?.mode, "restored");
+    assert.equal((await restarted.getGroup(f.groupId)).messages.find(m => m.id === original.id)?.content, result.messages.find(m => m.id === original.id)!.content);
+    await restarted.removeConversation(f.groupId, first.task!.conversationId ?? taskId, { mutationId: "remove" });
+    await assert.rejects(view(restarted, "a"), /可用范围/);
+    assert.deepEqual((await restarted.store.get(f.groupId)).context?.edits, []); assert.equal(f.calls.length, count);
+  } finally { await restarted.close(); }
+});
+
+test("群上下文：重启只复用本人同版本原句索引，预留未结算的请求保留为未知", async t => {
+  const f = await fixture(t, { intent: () => conversation("甲的铺垫。保存这句。仅试点 5 个百分点。尾段。") });
+  const first = await f.post("请给出建议", "test", { recipientId: undefined });
+  const result = await f.finish(), taskId = first.task!.id;
+  const row = result.messages.find(m => m.kind === "reply")!;
+  const ref = messageRef(row);
+  await f.service.store.change(f.groupId, record => {
+    const calls = contextData(record).calls;
+    const example = { sessionId: "session", agentId: "a", taskId, generation: 1, phase: "work", createdAt: row.createdAt,
+      retry: 0, window: 300000, target: 256000, input: 256000, output: 8192, fixed: 128, estimated: 1024, before: 1024,
+      level: 0, omitted: 0, images: 0, reads: 0 };
+    calls.push({ ...example, id: "first", purpose: "compaction", status: "completed", quote: { ...ref, keep: [1] } },
+      { ...example, id: "second", purpose: "agent", status: "reserved" });
+  });
+  await f.service.close();
+  const restored = new CollaborationService({ dataDir: f.root, agents: f.agents, materials: f.materials });
+  try {
+    await restored.ready;
+    const record = await restored.store.get(f.groupId);
+    assert.equal(record.context?.calls.at(-1)?.status, "unknown");
+    const source = { recentMessages: [row] };
+    const old = priorChoices(record, source, "a");
+    assert.ok(old.attempted.has(ref.version));
+    assert.equal(old.quotes.get(ref.version), "保存这句。 … 仅试点 5 个百分点。");
+    assert.equal(priorChoices(record, source, "b").quotes.size, 0);
+    assert.equal(priorChoices(record, { recentMessages: [{ ...row, content: "修正原句。" }] }, "a").quotes.size, 0);
+    assert.equal(priorChoices(record, {}, "a").quotes.size, 0);
+    const removed = await restored.updateGroup(f.groupId, { expectedVersion: record.group.version,
+      mutationId: "remove-a", memberIds: record.group.memberIds.filter(id => id !== "a") });
+    await assert.rejects(restored.memberContext(f.groupId, taskId, "a"), /可用范围/);
+    await restored.updateGroup(f.groupId, { expectedVersion: removed.group.version, mutationId: "readd-a", memberIds: record.group.memberIds });
+    const again = await restored.store.get(f.groupId);
+    assert.equal(priorChoices(again, source, "a").quotes.size, 0);
+    assert.deepEqual(again.context?.calls.map(row => row.status), ["completed", "unknown"]);
+  } finally { await restored.close(); }
+});
+
+test("群上下文：明选材料选段锁定须经原件确认，可单独解锁并撤销，超范围或未选拒绝", async t => {
+  const f = await fixture(t, { intent: () => conversation("收到") });
+  const { MaterialStore } = await import("../../src/materials/material-store.mjs");
+  f.service.materials = new MaterialStore({ storage: f.service.store.storage });
+  const upload = async () => (await f.service.uploadMaterial(f.groupId, {
+    name: "报价.txt", mimeType: "text/plain", source: Buffer.from("第一行\n第二行\n第三行仅限内部报价 50 元") })).attachment.id;
+  const selected = await upload(), other = await upload();
+  const first = await f.post("大家独立评价报价", "case", { recipientId: undefined, attachmentIds: [selected] });
+  await f.finish();
+  const read = async () => {
+    const data = await f.service.memberContext(f.groupId, first.task!.id, "a");
+    assert.ok("items" in data); return data;
+  };
+  const submit = (body: Record<string, unknown>) => f.service.memberContext(f.groupId, first.task!.id, "a", body);
+  const revision = (await read()).revision;
+  await assert.rejects(submit({ revision, action: ["lock"], ids: ["none"] }), /请求无效/);
+  for (const key of [`range:${other}:8:12`, `range:${selected}:8:99`, `range:${selected}:8:7`]) {
+    await assert.rejects(submit({ action: "lock", ids: [key], revision }), /明选|已选|原文/);
+  }
+  const id = `range:${selected}:8:15`;
+  const edit = async (action: string) => {
+    const body = { action, revision: (await read()).revision, ...(action === "undo" ? {} : { ids: [id] }) };
+    const preview = await submit(body);
+    assert.ok("confirmation" in preview);
+    if (action === "lock") assert.match(preview.samples.join(""), /第三行仅限内部/);
+    await submit({ ...body, confirmation: preview.confirmation });
+    return (await read()).items.find(item => item.id === id);
+  };
+  assert.equal((await edit("lock"))?.mode, "locked");
+  assert.equal(await edit("unlock"), undefined);
+  assert.equal((await edit("undo"))?.mode, "locked");
+  await f.service.store.change(f.groupId, record => { record.group.materialIds = [other]; });
+  const revoked = await read();
+  assert.doesNotMatch(JSON.stringify(revoked), /第三行仅限内部/);
+  await assert.rejects(submit({ action: "restore", revision: revoked.revision, ids: [id] }), /不可用/);
+});
+
+test("工作预算仅用户可改，旧群按默认上限执行，四档与随模型可回退且只改变工作设置", async t => {
+  const f = await fixture(t, { intent: () => conversation("已收到") });
+  await f.post("请大家各自独立评价", "base", { recipientId: undefined });
+  const old = await f.finish(), original = JSON.stringify(old.messages);
+  const change = async (budget: unknown, policy: unknown, userSettings = true) => {
+    const { group } = await f.read();
+    return f.service.updateGroup(f.groupId, { expectedVersion: group.version, mutationId: "set-" + group.version,
+      contextBudget: budget, contextPolicy: policy }, { userSettings });
+  };
+  await assert.rejects(change(128000, "select", false));
+  for (const value of [0, 14000, "256000", 300000, -1]) await assert.rejects(change(value, "auto"));
+  await assert.rejects(change(256000, "skip_auth"));
+  for (const [budget, policy] of [[64000, "select"], [128000, "extract"], ["model", "legacy"], [512000, "auto"], [256000, "auto"]]) {
+    await change(budget, policy);
+    const view = await f.service.memberContext(f.groupId, old.tasks[0]!.id, "b");
+    assert.ok("items" in view); assert.equal(view.target, budget); assert.equal(view.policy, policy);
+    if (policy === "legacy") await assert.rejects(f.service.memberContext(f.groupId, old.tasks[0]!.id, "b",
+      { action: "lock", revision: view.revision, ids: [view.items[0]!.id] }), /兼容模式/);
+    assert.equal(JSON.stringify((await f.read()).messages), original);
+  }
+});
+
 test("讨论里把附和误标成问题也不继续唤醒，直接总结", async (t) => {
   const f = await fixture(t, {
     intent: ({ options }) => conversation(options.agentId === "a" ? "收到，同意。" : "同意。",
@@ -111,7 +378,7 @@ test("群组复测：讨论按职责分视角，只给同一轮明选附件的�
     { name: "资料.txt", mimeType: "text/plain", source: Buffer.from(text) })).attachment.id;
   const prior = await upload("仅上轮选择的材料");
   await upload("群里未选择的材料");
-  const selected = await upload("标题\n\nV07　“走路要四十分钟。”\n" + "长".repeat(9000) + "不可假装已读尾部");
+  const selected = await upload("标题\n\nV07　“走路要四十分钟。”\n" + "长".repeat(26000) + "不可假装已读尾部");
   const first = await f.post("各自评价", "first", { recipientId: undefined, attachmentIds: [prior] });
   await f.finish(); f.calls.length = 0;
   await f.post("大家一起讨论这份材料", "again", { recipientId: undefined, attachmentIds: [selected], taskId: first.task!.id });
@@ -524,6 +791,31 @@ test("最终交付后的确认不重跑整合，不覆盖原部分交付和待�
     assert.deepEqual(publicReplies(view).map((value) => value.sender.id), ["a", "b"]);
     assert.equal(f.calls.filter((value) => value.payload.kind === "integration").length, 1);
   }
+});
+
+test("群上下文：待答接话在预览中跳过，收到回答后可重新选择", { timeout: 5000 }, async t => {
+  const release = deferred();
+  const f = await fixture(t, {
+    intent: () => conversation("请核对报价。" + "准备材料。".repeat(120) + "按出厂价还是到岸价？", { replyRequest: request("b", "question") }),
+    reply: async () => { await release.promise; return { reply: "到岸价。" }; }
+  });
+  const taskId = (await f.post()).task!.id;
+  const preview = async () => {
+    const view = await f.service.memberContext(f.groupId, taskId, "b");
+    assert.ok("items" in view);
+    const item = view.items.find(item => item.kind === "reply")!;
+    const value = await f.service.memberContext(f.groupId, taskId, "b", { action: "compact", revision: view.revision, ids: [item.id] });
+    assert.ok("confirmation" in value);
+    return value;
+  };
+  try {
+    await until(() => f.calls.some(c => c.payload.kind === "public_reply"));
+    const pending = await preview();
+    assert.equal(pending.count, 0);
+    assert.equal(pending.skipped.length, 1);
+  } finally { release.resolve(); }
+  await f.finish();
+  assert.equal((await preview()).count, 1);
 });
 
 test("服务重启将未完成接话标为中断，保留公开原话且不自动重放模型", { timeout: 5000 }, async (t) => {
