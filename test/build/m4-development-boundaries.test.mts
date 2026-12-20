@@ -63,4 +63,6 @@ test("只读交付投影接受旧包，不能据此声称拥有研发恢复预�
   assert.throws(() => readDevelopmentRunRecord(delivery), { reason: "development_record_invalid",
     diagnostic: { path: "/", keyword: "required" } });
   assert.throws(() => readDevelopmentDeliveryRecord({ ...delivery, planHash: 42 }), /应用交付与当前/);
+  assert.throws(() => readDevelopmentDeliveryRecord({ ...delivery, pendingPlan: { plan: {}, planHash: "next" } }), /应用交付与当前/);
+  assert.throws(() => readDevelopmentDeliveryRecord({ ...delivery, feedback: { rejectedPlan: { schemaVersion: 3 } } }), /应用交付与当前/);
 });
