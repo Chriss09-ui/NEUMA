@@ -405,6 +405,113 @@ test("仅确认收到不能替代工作交付，允许说明尚缺资料的部�
   assert.equal(rejected.length, 1); assert.equal((await service.getGroup(group.id)).tasks[0]!.status, "partial");
 });
 
+test("群组复测：工作文件发布前核对材料行号、引文、计算和有效口播，发布与读取使用同一文件摘要", async (t) => {
+  const { createHash } = await import("node:crypto");
+  let source = "", current = "", final = "", metrics, readBack, sourceIndex, delivered;
+  const errors: string[] = [];
+  const good = "## 结论（估算 20 秒）\nA馆 3/12=25%。\n\n## 体验（估算 10 秒）\nB2说：“下雨也来。”\n\n## 来源\nB1–B2 第 3–4 行\n总计 30 秒。";
+  const { service, create, post, agents } = await fixture(t, {
+    intent: ({ options }) => workIntent(options.agentId, { requiresArtifact: true }),
+    run: async ({ payload, call }) => {
+      if (payload.kind === "work") {
+        const material = parsed(await call("read_group_material", { id: source }));
+        sourceIndex = material.sourceInfo?.lineIndex;
+        for (current of ["B1–B2 第 2–3 行", "| “平时不来。” | B1，第 4 行 |", "B2 说：“平时不来。”", "3/12=35%",
+          good.replace("总计 30", "总计 35"), good + "\n口播正文共 300 个字符",
+          "| 标准（简报第 4–5 行） | 审阅 |\n| --- | --- |\n| B1 记录 | 通过 |\n| B2 记录 | 通过 |",
+          "B1-B2 第 4-5 行", "分段 35+20=45 秒"]) {
+          try { await call("publish_group_artifact", { path: "稿件.md" }); }
+          catch (err) { errors.push((err as Error).message); }
+        }
+        current = good;
+        const doc = parsed(await call("check_group_document", { path: "稿件.md" }));
+        metrics = doc.timing;
+        const artifact = parsed(await call("publish_group_artifact", { path: "稿件.md" }));
+        delivered = artifact.sha256; final = artifact.id;
+      } else readBack = parsed(await call("read_group_artifact", { id: final })).artifact.sha256;
+      await call("submit_group_turn", { status: "complete", result: "依据简报提交口播", artifactIds: [final] });
+    }
+  });
+  const { MaterialStore } = await import("../../src/materials/material-store.mjs");
+  service.materials = new MaterialStore({ storage: service.store.storage });
+  agents.file = async (_id, path) => ({ path, content: current, truncated: false });
+  const { group } = await create("check", ["a"]);
+  source = (await service.uploadMaterial(group.id, { source: Buffer.from("标题\r\n\r\nB1　“平时不来。”\r\nB2　“下雨也来。”\r\n"),
+    name: "访谈.txt", mimeType: "text/plain" })).attachment.id;
+  await post(group.id, "请制作可以下载的讲稿文件", "proof", { attachmentIds: [source] });
+  await service.idle(group.id); const view = await service.getGroup(group.id);
+  assert.equal(errors.length, 9, JSON.stringify(errors)); assert.match(errors[0]!, /3.*4/); assert.match(errors[2]!, /B2/);
+  assert.deepEqual(sourceIndex, { B1: 3, B2: 4 });
+  assert.equal(view.tasks[0]?.status, "completed"); assert.equal(view.artifacts.length, 1);
+  assert.equal(delivered, createHash("sha256").update(good).digest("hex")); assert.equal(readBack, delivered);
+  assert.deepEqual(metrics, { seconds: 30, characters: 14, sections: [
+    { title: "结论", seconds: 20, characters: 7 }, { title: "体验", seconds: 10, characters: 7 }] });
+});
+
+test("群组复测：重号不猜来源，保留未核验编号，不能把快照内部指纹标成文件 SHA-256", async (t) => {
+  const errors: string[] = [];
+  let content = "", ref = "", fileSha = "";
+  const { service, agents, create, post } = await fixture(t, {
+    intent: ({ options }) => workIntent(options.agentId, { requiresArtifact: true }),
+    run: async ({ payload, call }) => {
+      if (payload.kind === "work") {
+        content = "X7，第 5 行。\nX8，第 2 行。\n\n~~~\nX8，第 100 行。3/12=70%\n~~~";
+        const initial = parsed(await call("publish_group_artifact", { path: "简报.md" }));
+        ref = initial.id; fileSha = initial.sha256;
+        content = "成果 " + ref + " 的 SHA-256 为 " + initial.hash;
+        await call("publish_group_artifact", { path: "附录.md" }).catch((err: Error) => errors.push(err.message));
+      }
+      await call("submit_group_turn", { status: "complete", result: "重号待核对", artifactIds: [ref] });
+    }
+  });
+  const { MaterialStore } = await import("../../src/materials/material-store.mjs");
+  service.materials = new MaterialStore({ storage: service.store.storage });
+  agents.file = async (_id, path) => ({ path, content, truncated: false });
+  const { group } = await create("check", ["a"]);
+  const upload = async (name: string, text: string) => (await service.uploadMaterial(group.id,
+    { source: Buffer.from(text), name, mimeType: "text/plain" })).attachment.id;
+  const attachmentIds = [await upload("一.txt", "X7　第一条\nX8　第二条"), await upload("二.txt", "X7　重号")];
+  await post(group.id, "核对两份材料，生成文件", "proof", { attachmentIds }); await service.idle(group.id);
+  const view = await service.getGroup(group.id);
+  assert.equal(view.tasks[0]?.status, "completed"); assert.equal(errors.length, 1); assert.ok(errors[0]?.includes(fileSha));
+  assert.equal(view.artifacts.length, 1);
+  assert.deepEqual(view.artifacts[0]?.verification,
+    { verifiedReferences: 1, uncheckedReferences: ["X7"] });
+});
+
+test("群组复测：复审中的临时状态不能写入交付稿，旧审阅记录不能混进最终交付", async (t) => {
+  let version = 1, content = "", draft = "", review = "", old = "";
+  const errors: string[] = [];
+  const { service, agents, create, post } = await fixture(t, {
+    intent: ({ options }) => workIntent(options.agentId, options.agentId === "a" ? { requiresArtifact: true }
+      : { reviewOfMemberId: "a", requiresArtifact: true }),
+    run: async ({ call, payload, options }) => {
+      const submit = (artifactIds: string[], fields = {}) => call("submit_group_turn", { status: "complete", result: "核算完毕", artifactIds, ...fields });
+      const publish = async (path: string) => parsed(await call("publish_group_artifact", { path })).id;
+      if (payload.kind === "integration") {
+        await submit([draft, old, review]).catch((err: Error) => errors.push(err.message));
+        await submit([draft, review]); return;
+      }
+      if (options.agentId === "a") {
+        if (version === 2) {
+          content = "# 演讲稿\n\n**返修稿，待独立复核。**\n内容";
+          await publish("稿件.md").catch((err: Error) => errors.push(err.message));
+        }
+        content = "第 " + version + " 版口播"; draft = await publish("稿件.md"); await submit([draft]); return;
+      }
+      await call("read_group_artifact", { id: draft });
+      content = "审阅第 " + version + " 版"; review = await publish("检查.md");
+      if (version === 1) old = review;
+      await submit([review], { reviewDecision: version++ === 1 ? "revise" : "approve" });
+    }
+  });
+  agents.file = async (_id, path) => ({ path, content, truncated: false });
+  const { group } = await create(); await post(group.id, "制作讲稿，另一人独立审阅并交付审阅文件"); await service.idle(group.id);
+  const task = (await service.getGroup(group.id)).tasks[0]!;
+  assert.equal(errors.length, 2); assert.match(errors[0]!, /复核/); assert.match(errors[1]!, /旧版/);
+  assert.equal(task.status, "completed"); assert.deepEqual(task.artifactIds, [draft, review]);
+});
+
 test("文件复核要读完原稿，退回后不接受旧稿，交付保留通过审阅的版本", async (t) => {
   const rejected: string[] = [], published: string[] = [];
   let version = 1;

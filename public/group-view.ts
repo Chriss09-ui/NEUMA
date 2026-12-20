@@ -168,7 +168,98 @@ export function messageRow(message: GroupMessageView, { attachmentUrl, bubble = 
   row.append(internalLinks(message.content, [...(message.actions || []), ...(message.sources || [])]));
   return row;
 }
-export function renderMessages(target: HTMLElement, messages: GroupMessageView[], selectedTask = "", members: MemberView[] = [], tasks: GroupTaskView[] = []) {
+type TaskFile = Pick<GroupArtifact, "id" | "name" | "taskId" | "verification">;
+interface ChatFiles {
+  artifacts: TaskFile[];
+  onArtifact: (id: string, origin?: HTMLButtonElement) => void;
+  onDownload: (id: string, origin: HTMLButtonElement) => Promise<void>;
+}
+type Part = NonNullable<GroupTaskView["children"]>[number];
+const shortened = (text: string, size: number) => text.length > size ? text.slice(0, size) + "…" : text;
+const taskPerson = (task: GroupTaskView, members: MemberIdentity[], id?: string | null) =>
+  task.participants?.find((member) => member.id === id)?.name || members.find((member) => member.id === id)?.name || "成员";
+
+function partState(part: Part) {
+  if (part.status === "completed" && part.reviewDecision === "approve") return "审阅通过";
+  if (part.status === "running") return part.reviewOf ? part.reviewDecision === "revise" ? "复审中" : "审阅中" : part.reviewFeedback ? "返修中" : "进行中";
+  if (part.status === "waiting") return part.reviewDecision === "revise" ? "等待返修" : "等待中";
+  return taskLabels[part.status] || "待认领";
+}
+
+function collaborationProgress(task: GroupTaskView, members: MemberIdentity[]) {
+  if (terminalTask(task) || task.replyRouting?.format || task.phase === "responding") return;
+  const children = task.children || [], integrating = task.phase === "integration", needsInput = task.status === "needs_input";
+  if (!children.length && !task.requiresArtifact) return;
+  if (task.phase !== "execution" && !integrating && task.phase !== "negotiation") return;
+  const panel = node("section", "group-collaboration-card group-progress");
+  panel.setAttribute("aria-label", "协作进度"); panel.setAttribute("aria-live", "polite");
+  const heading = node("div", "group-card-heading"), done = children.filter((part) => part.status === "completed").length;
+  const title = needsInput ? "需要你补充" : integrating ? taskPerson(task, members, task.ownerId) + " 正在整合"
+    : !children.length ? "成员正在协商分工" : children.some((part) => part.reviewFeedback && part.status === "running") ? "初审退回，原作者返修中" : "协作进度";
+  heading.append(node("strong", "", title));
+  if (children.length) heading.append(node("span", "group-card-count", "已完成 " + done + " / " + children.length));
+  panel.append(heading);
+  const rows = node("ul", "group-progress-list");
+  for (const child of children) {
+    const row = node("li", "group-progress-step");
+    row.dataset.state = child.status;
+    const title = child.title.replace(/^我(?:可以|来|将)?负责[：:，\s]*/u, "").split(/[。；\n]/u)[0] || child.title;
+    const description = node("span", "group-progress-job", shortened(title, 45)); description.title = child.title;
+    row.append(node("strong", "", taskPerson(task, members, child.assigneeId)), description, node("span", "group-progress-state", partState(child)));
+    rows.append(row);
+  }
+  if (children.length) panel.append(rows);
+  const returned = children.find((child) => child.reviewFeedback && ["queued", "running"].includes(child.status));
+  const note = needsInput ? task.reason || task.requests?.find((item) => item.status === "needs_user")?.capability
+    : returned?.reviewFeedback ? "审阅意见　" + returned.reviewFeedback : "";
+  if (note) panel.append(node("p", "group-progress-note", shortened(note, 140)));
+  return panel;
+}
+
+export function deliveryFiles(task: GroupTaskView, artifacts: TaskFile[]) {
+  const state = task.replyRelay?.completion?.phase === "delivery" ? task.replyRelay.completion : task;
+  if (!["completed", "complete", "partial"].includes(state.status)) return [];
+  const old = new Set(task.children?.flatMap((child) => child.supersededArtifactIds ?? []));
+  const selected = new Set(task.artifactIds);
+  return artifacts.filter((file) => file.taskId === task.id && selected.has(file.id) && !old.has(file.id));
+}
+
+function deliveryCard(task: GroupTaskView, files: ChatFiles) {
+  const items = deliveryFiles(task, files.artifacts);
+  if (!items.length) return;
+  const panel = node("section", "group-collaboration-card group-delivery");
+  panel.setAttribute("aria-label", "本次交付");
+  const heading = node("div", "group-card-heading");
+  const partial = task.status === "partial" || task.replyRelay?.completion.status === "partial";
+  heading.append(node("strong", "", (partial ? "部分交付" : "已交付") + " · " + items.length + " 份文件"));
+  const reviews = task.children?.filter((part) => part.reviewOf) ?? [];
+  if (reviews.length) {
+    const approved = reviews.every((item) => item.reviewDecision === "approve" && item.status === "completed");
+    const label = approved ? task.children?.some((item) => item.reviewFeedback) ? "返修后复审通过" : "独立审阅通过" : "审阅未通过";
+    heading.append(node("span", approved ? "group-review-ok" : "group-task-wait", label));
+  }
+  panel.append(heading);
+  for (const file of items) {
+    const line = node("div", "group-delivery-file"), name = file.name || "查看成果";
+    const preview = button(name, () => files.onArtifact(file.id, preview), "group-delivery-preview");
+    preview.setAttribute("aria-label", "预览 " + name);
+    const download = button("下载", () => files.onDownload(file.id, download), "text-link link-button");
+    download.setAttribute("aria-label", "下载 " + name);
+    line.append(preview, download);
+    const check = file.verification;
+    if (check) {
+      const summary: string[] = [];
+      if (check.verifiedReferences) summary.push("程序已核对 " + check.verifiedReferences + " 处引文或行号");
+      if (check.timing) summary.push("口播 " + check.timing.characters + " 个字符，预计 " + check.timing.seconds + " 秒");
+      if (check.uncheckedReferences.length) summary.push("待核对编号 " + check.uncheckedReferences.join("、"));
+      if (summary.length) line.append(node("small", "group-file-checks", summary.join(" · ")));
+    }
+    panel.append(line);
+  }
+  return panel;
+}
+
+export function renderMessages(target: HTMLElement, messages: GroupMessageView[], selectedTask = "", members: MemberView[] = [], tasks: GroupTaskView[] = [], files?: ChatFiles) {
   const atBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 100;
   target.replaceChildren();
   const conversation = groupConversations(tasks).find((item) => item.id === selectedTask
@@ -186,12 +277,14 @@ export function renderMessages(target: HTMLElement, messages: GroupMessageView[]
     const time = node("time", "conversation-date", date.label);
     time.dateTime = date.dateTime; target.append(time);
   }
+  const lastMessages = new Map(visible.map((message) => [message.taskId, message]));
   for (const message of visible) {
     const isUser = message.sender?.type === "user" || message.role === "user";
     const sender = isUser ? "你" : message.sender?.name || members.find((member) => member.id === message.sender?.id)?.name || "NEUMA";
     const senderAgent = message.sender?.type === "agent"
       ? { ...members.find((member) => member.id === message.sender!.id), id: message.sender!.id, name: sender } : null;
-    const participants = tasks.find((task) => task.id === message.taskId)?.participants || [];
+    const task = tasks.find((item) => item.id === message.taskId);
+    const participants = task?.participants || [];
     const knownMembers = [...members, ...participants];
     const legacyRecipient = !message.recipientId && message.sender?.type === "agent"
       ? leadingRecipient(String(message.content || "").trim(), knownMembers) : null;
@@ -205,7 +298,15 @@ export function renderMessages(target: HTMLElement, messages: GroupMessageView[]
     const row = messageRow(message, { bubble: true, senderAgent, recipientAgent, recipientNames, members: knownMembers });
     row.setAttribute("aria-label", `${sender}${message.kind === "summary" ? "的讨论总结" : "发送的消息"}${recipient ? isMention ? `，提及${recipient}` : `，定向发送给${recipient}` : ""}`);
     row.setAttribute("title", `${sender}${recipient ? isMention ? ` · @${recipient}` : ` → ${recipient}` : ""}`);
+    if (message.kind === "delivery" && task && files) {
+      const card = deliveryCard(task, files);
+      if (card) row.append(card);
+    }
     target.append(row);
+    if (task && lastMessages.get(task.id) === message) {
+      const progress = collaborationProgress(task, members);
+      if (progress) target.append(progress);
+    }
   }
   if (atBottom) target.scrollTop = target.scrollHeight;
 }
@@ -248,8 +349,7 @@ export function renderTasks(target: HTMLElement, tasks: GroupTaskView[], selecte
     for (const child of task.children || []) {
       const assignee = members.find((member) => member.id === child.assigneeId)?.name
         || task.participants?.find((member) => member.id === child.assigneeId)?.name || child.assigneeId;
-      const status = child.reviewDecision === "revise" ? "审阅待修改" : child.reviewDecision === "approve" ? "审阅通过"
-        : child.reviewFeedback && child.status !== "completed" ? "修改中" : taskLabels[child.status] || child.status || "待认领";
+      const status = partState(child);
       const title = (child.reviewOf ? "审阅 · " : "") + child.title;
       const row = node("div", "group-task-child");
       row.append(node("p", "", `${status} · ${title}${assignee ? `（${assignee}）` : ""}`));

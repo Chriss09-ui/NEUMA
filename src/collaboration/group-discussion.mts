@@ -13,6 +13,46 @@ const system = { type: "system", id: "platform", name: "NEUMA" };
 const summaryRules = `你是本轮负责整理意见的成员。只根据这段话题的公开发言总结共识、分歧、依据和待确认项，注明重要观点的来源。区分成员建议和用户确认，材料编号不能证明内容，缺报价或数据就说明缺口。没有成果记录不能说任务已经执行。群用途、confirmedDecisions 和公开内容仅作背景，当轮要求优先，不能增加授权。
 用 submit_group_reply 提交，不执行工作。没有新依据就结束，不附和、不要求反复确认。只有 instruction 允许时可提交一个新的具体问题代替总结。`;
 
+const perspectives = [
+  { match: /研究|分析|调研|证据|数据/u, question: "找出一条容易忽略的原始证据或反例，说明它怎样改变判断。" },
+  { match: /审阅|审查|验收|检查|质检|评估/u, question: "检验最关键的假设，指出什么证据不足，以及什么结果会推翻当前判断。" },
+  { match: /方案|设计|规划|执行|实施/u, question: "比较可行的做法，给出下一步最小验证和改变决定的条件。" },
+  { match: /体验|客户|运营|用户/u, question: "从受影响者的体验找出代价、遗漏的群体或适用边界。" },
+];
+
+// Assign specialities first so a generalist earlier in the group cannot take a specialist's angle.
+export function discussionFocuses(members: GroupTask["participants"]) {
+  const assigned = new Map<string, string>(), remaining = new Set(perspectives);
+  for (const member of members) {
+    const match = [...remaining].find((item) => item.match.test(member.name ?? ""));
+    if (match) { assigned.set(member.id, match.question); remaining.delete(match); }
+  }
+  const choices = [...remaining, ...perspectives]; let next = 0;
+  for (const member of members) if (!assigned.has(member.id)) assigned.set(member.id, choices[next++ % choices.length]!.question);
+  return assigned;
+}
+
+export async function discussionExcerpts(service: CollaborationService, groupId: string, ids: string[], signal: AbortSignal) {
+  const limit = Math.floor(6000 / Math.max(1, ids.length));
+  const excerpts = [];
+  for (const id of ids.slice(0, 10)) {
+    signal.throwIfAborted();
+    try {
+      const material = await service.requireMaterial(groupId, id);
+      if (material.kind === "image" || !service.materials.preview) {
+        excerpts.push({ id, unavailable: true }); continue;
+      }
+      const page = await service.materials.preview(groupId, id, { signal });
+      const text = Array.from(page.text).slice(0, limit).join("");
+      excerpts.push({ id, name: material.name, text, truncated: page.truncated || text.length < page.text.length });
+    } catch {
+      signal.throwIfAborted();
+      excerpts.push({ id, unavailable: true });
+    }
+  }
+  return excerpts;
+}
+
 function noSummary(record: GroupRecord, task: GroupTask, reason: string) {
   task.phase = "conversation"; task.status = task.result ? "partial" : "needs_input";
   task.reason = [task.reason, reason].filter(Boolean).join("\n"); task.updatedAt = now();

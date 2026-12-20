@@ -529,7 +529,8 @@ function render() {
     selectedTask = resolveConversation(); rememberConversation(group.id, selectedTask);
   }
   mentionComposer.setMembers(data.members || [], group.id);
-  renderMessages(byId("group-messages"), newTask ? [] : data.messages || [], selectedTask, data.members || [], data.tasks || []);
+  renderMessages(byId("group-messages"), newTask ? [] : data.messages || [], selectedTask, data.members || [], data.tasks || [],
+    { artifacts: data.artifacts ?? [], onArtifact: materials.showArtifact, onDownload: materials.downloadArtifact });
   memberCapabilities.render(data.members || [], group.id);
   groupDecisions.render(data);
   renderTasks(byId("group-tasks"), data.tasks || [], selectedTask, { onSelect: chooseTask, onStop: stop, members: data.members || [], artifacts: data.artifacts || [], onArtifact: materials.showArtifact });

@@ -103,6 +103,31 @@ test("讨论里把附和误标成问题也不继续唤醒，直接总结", async
   assert.equal(result.messages.at(-1)?.kind, "summary");
 });
 
+test("群组复测：讨论按职责分视角，只给同一轮明选附件的只读摘录", async (t) => {
+  const f = await fixture(t, { intent: ({ options }) => conversation("各自的答复 " + options.agentId), reply: () => ({ reply: "综合意见" }) });
+  const { MaterialStore } = await import("../../src/materials/material-store.mjs");
+  f.service.materials = new MaterialStore({ storage: f.service.store.storage });
+  const upload = async (text: string) => (await f.service.uploadMaterial(f.groupId,
+    { name: "资料.txt", mimeType: "text/plain", source: Buffer.from(text) })).attachment.id;
+  const prior = await upload("仅上轮选择的材料");
+  await upload("群里未选择的材料");
+  const selected = await upload("标题\n\nV07　“走路要四十分钟。”\n" + "长".repeat(9000) + "不可假装已读尾部");
+  const first = await f.post("各自评价", "first", { recipientId: undefined, attachmentIds: [prior] });
+  await f.finish(); f.calls.length = 0;
+  await f.post("大家一起讨论这份材料", "again", { recipientId: undefined, attachmentIds: [selected], taskId: first.task!.id });
+  const view = await f.finish();
+  const authors = f.calls.filter((item) => item.tools.submit_group_intent);
+  assert.equal(authors.length, 3); assert.equal(view.tasks.at(-1)?.status, "completed");
+  assert.equal(new Set(authors.map((entry) => entry.payload.discussionFocus)).size, 3);
+  for (const { payload, tools, options } of authors) {
+    assert.equal(options.taskAllowNetwork, false); assert.equal(options.allowBusinessTools, false);
+    assert.equal(tools.read_group_material, undefined); assert.equal(tools.publish_group_artifact, undefined);
+    const snippets = JSON.stringify(payload.materialExcerpts ?? []);
+    assert.match(snippets, /走路要四十分钟/); assert.match(snippets, /"truncated":true/);
+    assert.doesNotMatch(snippets, /仅上轮|群里未选择|假装已读/);
+  }
+});
+
 test("独立评价首稿即时显示，迟启动者和分页补读都不能看到别人的答案，也不自动接力", { timeout: 5000 }, async (t) => {
   const pages: string[] = [], third = deferred(), release = deferred(); t.after(() => release.resolve());
   const f = await fixture(t, { route: { mode: "all" }, limits: { concurrentMembers: 1 },

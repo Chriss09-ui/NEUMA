@@ -32,6 +32,7 @@ import { open } from "node:fs/promises";
 import { InputError } from "../requirements/core.mjs";
 import { MaterialStore } from "../materials/material-store.mjs";
 import { GroupStore, GROUP_LIMITS, TERMINAL_TASKS, id, text, conflict, fingerprint, event, message, now } from "./group-store.mjs";
+import { fileSha256, inspectDocument } from "./group-evidence.mjs";
 import { runGroup } from "./group-runtime.mjs";
 import { groupTaskAllowsNetwork } from "./group-tools.mjs";
 import { publicGroupMessages } from "./group-messages.mjs";
@@ -256,6 +257,7 @@ export class CollaborationService {
       const previouslyAllowedNetwork = continuing && (isLive(task) || task.ownerId) && groupTaskAllowsNetwork(record, task);
       const posted = message(record, { type: source === "main" ? "main" : "user", id: source === "main" ? "main" : "user", name: source === "main" ? "主 Agent 转交" : "你" }, content,
         { taskId: task.id, recipientId: recipientId });
+      if (attachments.length) posted.attachmentIds = attachments.map((value) => value.id);
       if (mentionIds.length) posted.mentionIds = mentionIds;
       if (mentions.length) posted.mentions = mentions;
       if (directive.pause) {
@@ -430,24 +432,41 @@ export class CollaborationService {
     const hash = fingerprint(content);
     const prior = record.artifacts.find((value) => value.agentId === agentId && value.taskId === taskId && value.path === path && value.hash === hash);
     if (prior) return prior;
-    const artifact = { id: randomUUID(), name: path.split("/").at(-1), path, agentId, taskId, content, hash, size: Buffer.byteLength(content), createdAt: now() };
+    const artifact: GroupArtifact = { id: randomUUID(), name: path.split("/").at(-1), path, agentId, taskId, content, hash, size: Buffer.byteLength(content), createdAt: now() };
     record.artifacts.push(artifact); event(record, "artifact", { artifactId: artifact.id, taskId, agentId }); return artifact;
   }
-  async publishArtifact(groupId: string, taskId: string, agentId: string, generation: number, path: unknown) {
+  async prepareArtifact(groupId: string, taskId: string, agentId: string, generation: number, path: unknown, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const record = await this.store.get(groupId);
+    const task = this.guard(record, taskId, agentId, generation);
     const relativePath = text(path, "产物路径", 1000);
     const forbidden = /^(?:\..*|node_modules|venv|__pycache__|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*(?:secret|credential|token|password|api[_-]?key|access[_-]?key|private[_-]?key).*|.*\.(?:pem|key|p12|pfx))$/i;
     if (relativePath.startsWith("/") || relativePath.includes("\\") || relativePath.split("/").some((part) => !part || forbidden.test(part))) throw new InputError("请使用本次群任务目录内的相对产物路径，不能访问隐藏文件或凭据");
     const file = await this.agents.file!(agentId, `group-tasks/${id(groupId)}/${id(taskId)}/${id(agentId)}/${relativePath}`);
     if (file.truncated) throw new InputError("产物过大，请拆分文件后分享");
+    if (!file.content.trim()) throw new InputError("文件为空，请补充后再发布");
+    const check = await inspectDocument(this, groupId, task, agentId, relativePath, file.content, signal, record.artifacts);
+    signal?.throwIfAborted();
+    this.guard(await this.store.get(groupId), taskId, agentId, generation);
+    return { relativePath, content: file.content, check };
+  }
+  async publishArtifact(groupId: string, taskId: string, agentId: string, generation: number, path: unknown, signal?: AbortSignal) {
+    const { relativePath, content, check } = await this.prepareArtifact(groupId, taskId, agentId, generation, path, signal);
+    if (check.issues.length) throw new InputError("文件未发布，请修正后重试。" + check.issues.join("。"));
     return this.store.change(groupId, (record) => {
+      signal?.throwIfAborted();
       this.guard(record, taskId, agentId, generation);
-      return publicArtifact(this.addArtifact(record, agentId, taskId, relativePath, file.content));
+      const artifact = this.addArtifact(record, agentId, taskId, relativePath, content);
+      const { verifiedReferences, uncheckedReferences, timing } = check;
+      if (verifiedReferences || uncheckedReferences.length || timing) artifact.verification ??= {
+        verifiedReferences, uncheckedReferences, ...(timing ? { timing: { seconds: timing.seconds, characters: timing.characters } } : {}) };
+      return { ...publicArtifact(artifact), ...check };
     });
   }
   async artifact(groupId: string, artifactId: string) {
     const record = await this.store.get(groupId), artifact = record.artifacts.find((value) => value.id === id(artifactId, "产物"));
     if (!artifact) throw new InputError("没有找到本群分享的产物");
-    return { artifact: publicArtifact(artifact), content: artifact.content };
+    return { artifact: { ...publicArtifact(artifact), sha256: fileSha256(artifact.content) }, content: artifact.content };
   }
   async activity() {
     const groups = (await this.listGroups()).groups, tasks = [];

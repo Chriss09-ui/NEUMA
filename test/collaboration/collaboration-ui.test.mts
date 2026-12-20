@@ -339,6 +339,42 @@ test("讨论控制只发送指令，保留用户草稿，普通任务不出现�
   await ui.route({ page: "group", groupId: "two" }); await settle(); assert.equal(ui.get("group-discussion-controls").hidden, true);
 });
 
+test("群组复测：同一处进度跟随返修和整合，聊天交付仅展示对应版本并可下载，旧稿归入历史", async () => {
+  const state = detail(), task = state.tasks[0]!;
+  task.phase = "execution"; task.ownerId = "writer"; task.requiresArtifact = true;
+  const writer = { id: "part-one", assigneeId: "writer", title: "撰写访谈报告", status: "running",
+    result: "不应露出草稿分析", reviewFeedback: "请补上反例", artifactIds: ["final"], supersededArtifactIds: ["old"] };
+  const review = { id: "review", assigneeId: "reviewer", title: "检查报告", status: "waiting",
+    reviewOf: "part-one", reviewDecision: "revise", dependsOn: ["part-one"], result: "内部成员结果" };
+  task.children = [writer, review]; state.messages[0]!.sender = { type: "user" };
+  state.artifacts.push({ id: "old", name: "原稿.md", taskId: task.id, agentId: "writer" },
+    { id: "final", name: "定稿.md", taskId: task.id, agentId: "writer" },
+    { id: "foreign", name: "其他话题.md", taskId: "other", agentId: "reviewer" });
+  Object.assign(state.artifacts[1]!, { verification: { verifiedReferences: 4, uncheckedReferences: ["X1"], timing: { seconds: 160, characters: 425 } } });
+  const ui = await readyGroup(state, { request(path) { if (path.endsWith("/artifacts/final")) return Response.json({ content: "复核后的正文" }); } });
+  const downloaded: string[] = [];
+  Object.assign(ui.context, { saveFileDownload: async ({ name, read }: { name: string; read: () => Promise<Blob> }) =>
+    downloaded.push(name, await (await read()).text()) });
+  const chat = () => ui.text("group-messages");
+  const reload = async () => { await ui.get("group-refresh").click(); await settle(); };
+  assert.match(chat(), /写作助手/); assert.match(chat(), /检查助手/); assert.match(chat(), /修改|返修/);
+  assert.match(chat(), /补上反例/); assert.doesNotMatch(chat(), /草稿分析|内部成员结果|其他话题|定稿.md/);
+  writer.status = "completed"; review.status = "completed"; review.reviewDecision = "approve"; task.phase = "integration";
+  await reload(); assert.match(chat(), /整合/); assert.doesNotMatch(chat(), /补上反例/);
+  task.status = "completed"; task.phase = "delivery"; task.artifactIds = ["final", "foreign"]; state.group.activeTaskId = null;
+  state.messages.push({ id: "done", kind: "delivery", taskId: task.id, sender: { type: "agent", id: "writer" }, content: "这是核对后的版本。" });
+  await reload(); assert.match(chat(), /审阅通过|复审通过/); assert.doesNotMatch(chat(), /其他话题|原稿.md/);
+  const actions = ui.get("group-messages").querySelectorAll("button").filter((item) => item.textContent.includes("定稿.md"));
+  assert.match(chat(), /4 处/); assert.match(chat(), /X1/); assert.match(chat(), /425/); assert.match(chat(), /160 秒/);
+  const download = ui.get("group-messages").querySelectorAll("button").find((item) => item.getAttribute("aria-label") === "下载 定稿.md");
+  assert.ok(download); await download.click(); await settle(); assert.deepEqual(downloaded, ["定稿.md", "复核后的正文"]);
+  assert.equal(actions.length, 1); await actions[0]!.click(); await settle();
+  assert.equal(ui.get("group-files-dialog").open, true); assert.match(ui.text("group-file-preview"), /复核后的正文/);
+  assert.equal(ui.get("group-file-actions").querySelector("a")?.download, "定稿.md");
+  const history = ui.get("group-file-list").querySelector("details");
+  assert.ok(history); assert.equal(history.open, false); assert.match(textOf(history), /原稿.md/); assert.doesNotMatch(textOf(history), /定稿.md/);
+});
+
 test("群消息标记讨论总结，任务面板区分分工等待和最终文件，可直接预览", async () => {
   const state = detail(), task = state.tasks[0]!;
   state.messages[0]!.kind = "summary"; task.reason = "缺少报价凭证"; task.result = "先给出初稿";
