@@ -231,7 +231,13 @@ jobs:
           sysctl kernel.apparmor_restrict_unprivileged_userns || true
           ldd "$browser" | grep 'not found' || true
           ulimit -c 0
-          timeout 12 "$browser" --disable-background-networking --dump-dom about:blank 2>&1 | head -c 1500
+          if test -f /opt/google/chrome/chrome-sandbox; then
+            stat --format='%u %a %n' /opt /opt/google /opt/google/chrome /opt/google/chrome/chrome-sandbox
+            CHROME_DEVEL_SANDBOX=/opt/google/chrome/chrome-sandbox timeout 12 "$browser" --disable-background-networking --dump-dom about:blank 2>&1 | head -c 1500 || true
+          fi
+          if test -x /opt/google/chrome/chrome; then
+            timeout 12 /opt/google/chrome/chrome --headless --user-data-dir="$RUNNER_TEMP/check-google-chrome" --disable-background-networking --dump-dom about:blank 2>&1 | head -c 1500
+          fi
       - name: Confirm the offline desktop journey and candidate acceptance
         if: matrix.preview
         shell: pwsh
