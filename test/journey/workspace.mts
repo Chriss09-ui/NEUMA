@@ -2,6 +2,8 @@ import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { startLocalApplication, type LocalApplication } from "../../src/installation/installation-runtime.mjs";
+import { acquireDataLock } from "../../src/installation/instance-lock.mjs";
+import { windowsFixtureDirectory } from "../../scripts/windows-fixture.mjs";
 import { createRequestHandler } from "../../src/server.mjs";
 import { getProviderConfig } from "../../src/requirements/providers.mjs";
 import { startJourneyModel } from "./model.mjs";
@@ -40,12 +42,14 @@ export async function withJourneyService<T>(scenario: JourneyScenario, signal: A
   let app: LocalApplication | undefined, model: Awaited<ReturnType<typeof startJourneyModel | typeof startCassetteServer>> | undefined;
   try {
     signal.throwIfAborted();
-    if (mode) model = await startCassetteServer(mode, join(root, "data"), signal);
+    const initial = join(root, "data");
+    const dataDir = process.platform === "win32" ? await windowsFixtureDirectory(initial, acquireDataLock) : initial;
+    if (mode) model = await startCassetteServer(mode, dataDir, signal);
     else if (scenario.mode === "mock") model = await startJourneyModel(scenario);
     const config = model ? { ...getProviderConfig({}), ...model.config } : getProviderConfig();
     if (!config.llmConfigured) throw new Error("当前进程未提供真实模型运行配置，请在已配置 NEUMA 模型环境变量的终端运行。");
     const channel = model && "denyNetwork" in model && mode?.kind === "replay" ? model : undefined;
-    app = await startLocalApplication({ dataDir: join(root, "data"), port: 0, config, envPath: join(root, "settings"), signal,
+    app = await startLocalApplication({ dataDir, port: 0, config, envPath: join(root, "settings"), signal,
       createHandler: options => {
         if (!channel) return createRequestHandler({ ...options, cwd: root });
         const denied = async () => channel.denyNetwork(), web = { search: denied, fetch: denied };
