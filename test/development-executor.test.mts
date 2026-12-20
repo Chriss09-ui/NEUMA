@@ -36,7 +36,8 @@ async function requireIsolation(t: test.TestContext, executor: DevelopmentExecut
   const result = await trace?.mock.calls.at(-1)?.result;
   if (result) {
     const marker = /^NEUMA_ISOLATION_FAIL line=\d{1,6} win32=\d{1,10}$/m.exec(result.stderr)?.[0];
-    t.diagnostic(JSON.stringify({ status: result.status, exitCode: result.exitCode, marker }));
+    const reason = ["timeout", "cleanup_failed", "process_terminated", "isolation_setup_failed", "spawn_failed"].find(value => value === result.reason);
+    t.diagnostic(JSON.stringify({ status: result.status, reason, exitCode: result.exitCode, marker }));
   }
   if (process.env.NEUMA_REQUIRE_ISOLATION === "1") assert.fail(probe.reason);
   t.skip(`当前宿主隔离不可用：${probe.reason}`);
@@ -301,9 +302,9 @@ if (process.platform === "win32") test("Windows 隔离回收能等待短暂的�
   `], { cwd: input.root, timeout: 15_000, windowsHide: true });
   try {
     const [held, run] = await Promise.allSettled([locker, executor.run({ ...input, workspaceDir, input: "" })]);
-    if (held.status === "rejected") throw held.reason;
     if (run.status === "rejected") throw run.reason;
     assert.equal(run.value.status, "passed", run.value.stderr.match(/^NEUMA_ISOLATION_FAIL line=\d+ win32=\d+$/m)?.[0] ?? run.value.reason);
+    if (held.status === "rejected") throw held.reason;
     assert.deepEqual(run.value.output, { ok: true });
     assert.equal(await readFile(join(workspaceDir, "started"), "utf8"), "once");
     assert.deepEqual(await readdir(temporaryDir), []);

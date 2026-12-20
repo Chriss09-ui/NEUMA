@@ -115,6 +115,20 @@ test("原生状态校验拒绝不一致退出码、非法字段和未完成权�
   await writeFile(path, "x".repeat(5000)); assert.equal(await readIsolationStatus(path, 0), null);
 });
 
+test("Windows 固定探测计入隔离启动开销，遵守较短时限且不改写任务期限", async t => {
+  const data = await fixture(t);
+  for (const timeoutMs of [2500, 15000]) {
+    const mock = nativeMock();
+    const executor = new DevelopmentExecutor({ platform: "win32", nativeHelperPath: data.helper, spawnImpl: mock.spawnImpl,
+      temporaryDir: data.root, timeoutMs });
+    const run = await executor.run({ codeDir: data.codeDir, entrypoint: "main.mjs", workspaceDir: data.writableDir, input: "" });
+    assert.equal(run.status, "passed");
+    const limits = mock.calls.filter(({ args }) => args.includes("--timeout"))
+      .map(({ args }) => Number(args[args.indexOf("--timeout") + 1]));
+    assert.deepEqual(limits, [Math.min(timeoutMs, 10000), timeoutMs]);
+  }
+});
+
 test("Windows清理失败保留私有journal供下次恢复，不删掉恢复依据", async (t) => {
   const data = await fixture(t), mock = nativeMock({ cleanup: false, journal: true });
   const executor = new DevelopmentExecutor({ platform: "win32", nativeHelperPath: data.helper, spawnImpl: mock.spawnImpl, temporaryDir: data.root, killImpl: () => {} });
