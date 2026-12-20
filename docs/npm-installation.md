@@ -289,6 +289,35 @@ Linux 和 Windows 的手动原生检查使用 `.github/workflows/native-check.ym
 
 [Mac CI](../.github/workflows/typescript-check.yml) 在拉取请求、推送到 main 或手动触发时，使用上述三组 Node 执行依赖安装、严格检查、hygiene、构建、同代次全量测试、preview 检查、实际打包、smoke 和独立安装。Node 26 任务在这次测试中开启外部浏览器和托管 Python，覆盖两份离线回放，并单独执行群组工作台自检。Node 22 和 24 沿用默认测试环境。核对远端结果时逐项查看实际运行、跳过和失败情况，工作流定义本身不能证明验证通过。
 
+### Windows x64 云端试装
+
+在 Mac 上用已登录且有仓库操作权限的 GitHub CLI 运行[手动工作流](../.github/workflows/native-check.yml)。下面两个命令一次选一个。`--ref` 指向包含该入口的远端分支，本机未推送的修改不会参与。公开仓库使用免费的 [GitHub 标准托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)。
+
+```sh
+gh workflow run native-check.yml --ref codex/windows-free-check -f target=windows-x64
+gh workflow run native-check.yml --ref codex/windows-free-check -f target=windows-x64-emulated
+```
+
+| 目标 | 主机与用途 |
+| --- | --- |
+| `windows-x64` | Windows Server 2025，原生 x64。优先验证 x64 试用包。 |
+| `windows-x64-emulated` | Windows 11 ARM，使用 x64 Node 和 x64 辅助程序，补充验证桌面系统上的模拟执行。 |
+| `windows` | 在上述两台主机分别原生运行 x64、ARM64 的隔离和项目适配测试及 `doctor`。此入口不试装，ARM64 通过也不改变 npm 支持范围。 |
+
+两个试装入口都使用 Node 26.15.0，保留源码清单和锁文件的平台约束。运行器用 Visual Studio 重新编译隔离与项目辅助程序，再从同一份 TypeScript 构建运行原生测试和 `doctor`。按锁定版本准备浏览器后，打包、解包启动、在独立目录安装同一份 `.windows.tgz`，检查随包浏览器、设置保存和强制结束后重启。另从编译目录运行使用回环模型的桌面旅程，核对候选验收与实际启用的版本，以及两份报告中的页面、控制台、请求和 HTTP 错误。流程不会调用真实模型或发布 npm 包。
+
+排查时先看失败步骤本身，随后运行的 `doctor` 和诊断脚本会另起探测。隔离程序为每次运行在私有运行目录创建独立的空 `openssl.cnf`，受限 Node 只能读取它。试装时用包内的数据目录锁预检临时目录，仅在 `127.0.0.1` 监听返回 `EACCES` 时换一个空目录，最多检查五个。选定目录后释放预检锁，正式启动失败仍报错。用户数据目录和正常启动行为不变。
+
+2026-12-20 的[基线检查](https://github.com/Chriss09-ui/NEUMA/actions/runs/50583566425)在 Server 2025 上有六项隔离失败。[环境对照](https://github.com/Chriss09-ui/NEUMA/actions/runs/50584066877)确认它已经处于交互会话，受限 Node 退出码为 5，错误涉及 OpenSSL。改用独立配置后，[Server 2025 试装](https://github.com/Chriss09-ui/NEUMA/actions/runs/50584576862/job/156085001784)通过。同轮额外对照的 [Server 2022](https://github.com/Chriss09-ui/NEUMA/actions/runs/50584576862/job/156085002101) 在替换隔离恢复记录时遇到文件占用（Win32 32），这台机器未通过。
+
+`94e2a4d` 的[双架构原生复查](https://github.com/Chriss09-ui/NEUMA/actions/runs/50585884091)中，两台主机各通过 47 项，各跳过一项 POSIX 专用测试，`doctor` 均通过。[Server 2025 x64 试用包](https://github.com/Chriss09-ui/NEUMA/actions/runs/50585411744)也通过解包、独立安装和离线桌面旅程。[Windows 11 模拟试装](https://github.com/Chriss09-ui/NEUMA/actions/runs/50585436069)通过两种安装，候选验收中的 `setPeriod` 动作失败。该次只返回了通用错误，无法确定底层原因。
+
+同一提交的[模拟复测](https://github.com/Chriss09-ui/NEUMA/actions/runs/50586544501)捕获到权限回收时的共享冲突。[占用用例](https://github.com/Chriss09-ui/NEUMA/actions/runs/50587240442)在 Server 2025 上复现了相同位置和错误码。回收程序仅在按恢复记录打开对象、遇到共享冲突时等待，每次重新校验完整路径，整份记录累计最多等待 1.5 秒。超限仍按清理失败处理，业务脚本不会重跑。这个处理不改变 Server 2022 替换恢复记录的逻辑。
+
+`6b21047` 的 [Server 2025 原生 x64 试装](https://github.com/Chriss09-ui/NEUMA/actions/runs/50587806656)、[Windows 11 ARM 模拟 x64 试装](https://github.com/Chriss09-ui/NEUMA/actions/runs/50587906303)和[双架构原生复查](https://github.com/Chriss09-ui/NEUMA/actions/runs/50588292716)均通过。每个任务通过了包括短暂占用在内的 48 项测试，仅跳过一项 POSIX 专用测试，`doctor` 正常。两个 x64 试装入口均完成解包、独立安装和离线桌面旅程，候选与启用版本相同，四类浏览器错误均为空。
+
+Windows 11 原生 x64 普通用户桌面与真实控制台 Ctrl+C 仍需单独验证。工作流只保留一天的辅助程序归档，公开包版本与标签按下节分别核对。
+
 ## 7. 发布维护与源码定位
 
 维护者发布前应递增版本、同步清单与锁文件、重新生成 shrinkwrap，并对当前实际 `.tgz` 完成所需验证。Windows 只上传经过验证的 `.windows.tgz`，使用 `--tag windows --access public`，保留 Mac 的 `preview` 和现有 `latest`。公开上传需要明确授权。发布后比较 npm 版本、平台字段、标签和 `dist.integrity` 与实际包记录。

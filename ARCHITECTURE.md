@@ -77,6 +77,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 | 本机项目识别、启停与端口 | [项目助手与检查会话](src/projects/project-agent.mts) · [项目管理器](src/projects/projects.mts) · [启动方案检查](src/projects/project-inspection.mts) · [端口快照](src/projects/project-runtime.mts) | [识别启动方式](test/projects/project-inspection.test.mts) · [项目管理](test/projects/projects.test.mts) · [项目助手](test/runtime/agent-loop.test.mts) |
 | 本机 Skill 扫描、导入与编辑 | [管理页](public/skills.ts) · [技能管理](src/skills/skill-manager.mts) · [元数据解析](src/runtime/skill-parser.mts) | [技能管理](test/installation/skills.test.mts) · [资源隔离](test/installation/skills-boundaries.test.mts) |
 | 启动、安装、数据迁移与随包浏览器 | [安装入口](src/installation/) · [构建引导](scripts/build.mjs) · [安装包组装](scripts/package-artifact.mts) · [包清单](package.json) | [安装](test/installation/installation.test.mts) · [迁移](test/installation/installation-migration.test.mts) · [实际包启动浏览器](scripts/smoke-package.mts) |
+| Windows 隔离启动失败或远端试装 | [Windows 隔离程序](native/isolation/windows.cpp) · [失败诊断](.github/scripts/diagnose-isolation.mts) | [手动检查](.github/workflows/native-check.yml) · [Windows x64 云端试装](docs/npm-installation.md#windows-x64-云端试装) |
 | 文档链接检查与测试登记 | [引用检查范围](scripts/hygiene-docs.mts) · [分层测试清单](scripts/run-tests.mts) · [登记检查](scripts/hygiene-tests.mts) | [链接检查](test/build/hygiene-docs.test.mts) · [测试登记](test/build/hygiene-tests.test.mts) |
 | 改动影响哪些测试、失败是否重复 | [依赖图](scripts/hygiene-graph.mts) · [Git 改动与业务规则](scripts/test-impact.mts) · [结果分组与历史对照](scripts/test-impact-report.mts) | [选测与失败复验](test/build/test-impact.test.mts) · [使用指南](docs/test-maintenance.md#自动选测与失败分析) |
 
