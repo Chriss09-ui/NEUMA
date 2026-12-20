@@ -89,10 +89,27 @@ function tableRange(rows: string[], i: number) {
 const count = (text: string) => text.match(/[\p{Script=Han}A-Za-z0-9]/gu)?.length ?? 0;
 export const fileSha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
+function proseRows(text: string) {
+  let fence = "";
+  return split(text).map((line) => {
+    if (fence) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith(fence) && /^(`+|~+)$/u.test(trimmed)) fence = "";
+      return "";
+    }
+    fence = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1] ?? "";
+    return fence ? "" : line;
+  });
+}
+
 export function documentTiming(text: string) {
+  return timingForRows(proseRows(text));
+}
+
+function timingForRows(rows: string[]) {
   const sections: { title: string; seconds: number; characters: number }[] = [];
   let active: typeof sections[number] | undefined;
-  for (const line of split(text)) {
+  for (const line of rows) {
     if (/^#{1,6}\s/u.test(line)) {
       const heading = /^#{1,6}\s+(.+?)[（(【[]\s*(?:预计|估算|约|计划|时长)?\s*[:：]?\s*(\d{1,6})\s*秒\s*[）)】\]]/u.exec(line);
       active = undefined;
@@ -108,15 +125,27 @@ export function documentTiming(text: string) {
   return { seconds: sections.reduce((n, s) => n + s.seconds, 0), characters: sections.reduce((n, s) => n + s.characters, 0), sections };
 }
 
+// A matching suffix of a longer expression cannot establish a calculation error.
+function partOfExpression(row: string, match: RegExpExecArray) {
+  const left = row.slice(0, match.index).trimEnd(), right = row.slice(match.index + match[0].length).trimStart();
+  const operator = /[+\-*/×÷−＋－^]/u;
+  return operator.test(left.at(-1) ?? "") || operator.test(right[0] ?? "") || /\d,$/u.test(left) || /^,\d/u.test(right);
+}
+
 function checkNumbers(row: string, issues: Set<string>) {
-  for (const [, a, b, percent] of row.matchAll(/(?<![\d.-])(\d{1,10})\s*[/÷]\s*(\d{1,10})\s*[=＝≈]\s*(\d{1,6}(?:\.\d{1,6})?)\s*[%％]/gu)) {
+  row = row.replace(/^\s*[-*+]\s+/u, "");
+  for (const match of row.matchAll(/(?<![\d.-])(\d{1,10})\s*[/÷]\s*(\d{1,10})\s*[=＝≈]\s*(\d{1,6}(?:\.\d{1,6})?)\s*[%％]/gu)) {
+    if (partOfExpression(row, match)) continue;
+    const [, a, b, percent] = match;
     if (!Number(b)) { issues.add("比例的分母不能为 0"); continue; }
     const actual = Number(a) / Number(b) * 100;
     const decimals = percent!.split(".")[1]?.length ?? 0;
     if (Math.abs(actual - Number(percent)) > 0.5 * 10 ** -decimals + 1e-9)
       issues.add(a + "/" + b + " 的百分比约为 " + Number(actual.toFixed(6)) + "%");
   }
-  for (const [, sum, answer] of row.matchAll(/(?<![\d.+\-*/])(\d{1,7}(?:\s*[+＋]\s*\d{1,7}){1,50})\s*[=＝]\s*(\d{1,10})(?![\d.])/gu)) {
+  for (const match of row.matchAll(/(?<![\d.+\-*/])(\d{1,7}(?:\s*[+＋]\s*\d{1,7}){1,50})\s*[=＝]\s*(\d{1,10})(?![\d.])/gu)) {
+    if (partOfExpression(row, match)) continue;
+    const [, sum, answer] = match;
     const actual = sum!.split(/[+＋]/u).reduce((n, value) => n + Number(value), 0);
     if (actual !== Number(answer)) issues.add(sum!.slice(0, 120) + " 的和应为 " + actual);
   }
@@ -143,20 +172,17 @@ function checkTiming(rows: string[], timing: Timing, issues: Set<string>) {
 export async function inspectDocument(service: CollaborationService, groupId: string, task: GroupTask,
   author: string, path: string, content: string, signal?: AbortSignal, artifacts: GroupArtifact[] = []) {
   const issues = new Set<string>(), unchecked = new Set<string>();
-  const rows = split(content);
-  const timed = documentTiming(content);
+  const rows = proseRows(content);
+  const timed = timingForRows(rows);
   let verified = 0;
   if (/\.(?:md|markdown|txt)$/iu.test(path)) {
     const child = task.children.find((item) => item.assigneeId === author && item.status === "running");
     if (child && task.children.some((item) => item.reviewOf === child.id)
-      && /^(?:[\s#>*]*(?:状态[：: ]*|(?:初稿|返修稿|修订稿|本稿|当前版本)[，、：: ]*)?)(?:尚?待|等待)(?:独立)?(?:复核|复审|审阅)/mu.test(content))
+      && /^(?:[\s#>*]*(?:状态[：: ]*|(?:初稿|返修稿|修订稿|本稿|当前版本)[，、：: ]*)?)(?:尚?待|等待)(?:独立)?(?:复核|复审|审阅)/mu.test(rows.join("\n")))
       issues.add("请从交付正文移除待审阅或待复核的临时状态，交接要求放在本轮结果中");
     const ids = task.attachmentIds ?? [];
     const index = ids.length && /第\s*\d+|“/u.test(content) ? await selectedIndex(service, groupId, ids, signal) : new Map<string, Location | null>();
-    let code = false;
     for (const [i, row] of rows.entries()) {
-      if (/^\s*(?:```|~~~)/u.test(row)) { code = !code; continue; }
-      if (code) continue;
       verified += citations(row.replaceAll("`", "").replaceAll("**", ""), index, issues, unchecked);
       const header = row.startsWith("|") && row.includes("行") ? tableRange(rows, i) : undefined;
       if (header) verified += citations(header, index, issues, unchecked);

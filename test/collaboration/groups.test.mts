@@ -448,6 +448,32 @@ test("群组复测：工作文件发布前核对材料行号、引文、计算�
     { title: "结论", seconds: 20, characters: 7 }, { title: "体验", seconds: 10, characters: 7 }] });
 });
 
+test("群组复测：不要截取复合算式判错，计时和校验排除代码围栏中的示例", async (t) => {
+  const content = [
+    "## 说明（估算 15 秒）", "请注意。", "~~~md", "## 示例（估算 20 秒）", "合计 50 秒。3/12=70%", "~~~", "看下表。",
+    "## 演算", "合计 15 秒。", "3 × 20 + 5 = 65 元。100 − 15 + 3 = 88。", "100 / 200 + 1 / 4 = 75%。",
+    "分摊 3 + 5 = 16 / 2。合计 1,000 + 25 = 1,025。"
+  ].join("\n");
+  let ref = "", issues: unknown, timing: unknown;
+  const { service, create, post, agents } = await fixture(t, {
+    intent: ({ options }) => workIntent(options.agentId, { requiresArtifact: true }),
+    run: async ({ payload, call }) => {
+      if (payload.kind === "work") {
+        const doc = parsed(await call("check_group_document", { path: "说明.md" }));
+        issues = doc.issues;
+        ref = parsed(await call("publish_group_artifact", { path: "说明.md" })).id;
+      } else timing = parsed(await call("read_group_artifact", { id: ref })).timing;
+      await call("submit_group_turn", { status: "complete", result: "说明已核对", artifactIds: [ref] });
+    }
+  });
+  agents.file = async (_id, path) => ({ path, content, truncated: false });
+  const { group } = await create("check", ["a"]);
+  await post(group.id, "整理演算说明，制作文件", "formula"); await service.idle(group.id);
+  assert.deepEqual(issues, []);
+  assert.deepEqual(timing, { seconds: 15, characters: 6, sections: [{ title: "说明", seconds: 15, characters: 6 }] });
+  assert.equal((await service.getGroup(group.id)).tasks[0]?.status, "completed");
+});
+
 test("群组复测：重号不猜来源，保留未核验编号，不能把快照内部指纹标成文件 SHA-256", async (t) => {
   const errors: string[] = [];
   let content = "", ref = "", fileSha = "";
