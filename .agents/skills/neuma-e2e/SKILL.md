@@ -97,7 +97,7 @@ npm run test:browser
 
 Linux x64 的试用包优先使用系统版 Google Chrome 或 Chromium。检查 `browser.channel` 和 `skippedCandidates`，独立试装只接受 `path` 或 `desktop`。若 Ubuntu 报 `No usable sandbox`，核对系统浏览器及其 AppArmor 支持，保持浏览器沙箱开启。核对原生隔离用 `neuma doctor`。手动 CI 的回环旅程只记录有限的原次失败状态和错误号，另一次探测的结果不能代替原次结果。
 
-Windows 请在普通用户桌面会话中使用 x64 Node.js 26+，先运行 `node dist/ts-build/package/bin/neuma.cjs doctor`。服务会话的加载结果和桌面可能不同。隔离失败时确认临时目录为当前用户可完全控制的 NTFS 目录，再检查两份原生程序和 `node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs` 输出的各项结果。
+Windows 请在普通用户桌面会话中使用 x64 Node.js 26+，先运行 `node dist/ts-build/package/bin/neuma.cjs doctor`。服务会话的加载结果和桌面可能不同。Windows 隔离旅程在启动服务和模型前预检临时目录的锁端口，只有回环监听返回 `EACCES` 才换用另一个空目录，最多检查五个。已有服务的只读观察不换目录。隔离失败时确认临时目录为当前用户可完全控制的 NTFS 目录，再检查两份原生程序和 `node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs` 输出的各项结果。
 要复核某个浏览器，把 `browser_exe` 设为已安装浏览器的可执行文件绝对路径。显式指定只试该路径，专测自动回退的用例会跳过。
 
 ```sh
