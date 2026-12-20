@@ -314,10 +314,19 @@ void revoke_handle(HANDLE handle, PSID sid) {
   }
   if (changed) set_dacl(handle, result);
 }
-void revoke(const std::wstring& path, PSID sid, const FILE_ID_INFO *expected = nullptr, bool workspace_replacement = false) {
+void revoke(const std::wstring& path, PSID sid, unsigned& sharing_retries, const FILE_ID_INFO *expected, bool workspace_replacement) {
   Handle handle;
-  try { handle = checked_object(path); }
-  catch (...) { require(GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND); return; }
+  for (;;) {
+    try { handle = checked_object(path); break; }
+    catch (const Failure& failure) {
+      if (failure.reported) throw; // A failed validation is never a transient open error.
+      if (failure.error == ERROR_FILE_NOT_FOUND || failure.error == ERROR_PATH_NOT_FOUND) return;
+      if (failure.error != ERROR_SHARING_VIOLATION || !sharing_retries) throw;
+      // Keep MAXIMUM_ALLOWED and repeat the full handle-relative path check.
+      --sharing_retries;
+      Sleep(100);
+    }
+  }
   require(regular_handle(handle.value));
   if (expected && !same_identity(*expected, object_identity(handle.value))) {
     // Atomic writes legitimately replace workspace files. The workspace walk
@@ -427,8 +436,9 @@ bool cleanup(Journal& journal, const std::wstring& journal_path) {
           reinterpret_cast<PSECURITY_DESCRIPTOR*>(&descriptor.value), nullptr)); set_label(object.value, descriptor.value); }
       }
     }
+    unsigned sharing_retries = 15; // At most 1.5 s of sleep across the whole journal.
     for (auto it = journal.records.rbegin(); it != journal.records.rend(); ++it) {
-      revoke(it->path, sid.value, &it->identity, beneath(journal.workspace, it->path));
+      revoke(it->path, sid.value, sharing_retries, &it->identity, beneath(journal.workspace, it->path));
     }
     // Parents first, then explicit child labels, so inheritance cannot replace
     // a child's original level after it has already been restored.
