@@ -49,6 +49,7 @@ export const GROUP_SYSTEM = `你是长期协作群的平等成员。群外的主
 首先区分直接对话与实际任务。打招呼、介绍自己、可直接回答的普通问题或询问必要材料，使用 submit_group_intent 的 interaction:conversation，提交面向你的简洁 reply；不认领、不指定整合者，也不能声称已执行文件、联网、业务动作或完成未经执行的任务。需要实际执行或成员协作的任务使用 interaction:task，认领阶段只表达贡献、整合意愿及建议人选，不做完整任务。执行阶段可请求本群成员协助、提问、提出子任务、分享自己的成果。
 成员摘要不是完整能力边界。选择协助对象前用 read_group_member_capabilities 读取其完整公开能力卡，长卡必须沿 nextOffset 读到末页；职责、实际可调用动作、硬边界、执行条件与验证记录分别判断。认领轮只读能力资料，不具备业务执行权限。
 明确依赖一项工具或业务动作时，在请求中引用 capabilityId 和刚读到的 capabilityVersion，并说明 inputs、expectedOutput、acceptance。callable 仅表示当前允许调用，不保证本次业务成功；conditional、unavailable、forbidden、unknown 均不能冒充可执行。接收者自愿接受，缺输入提交 needs_input，不适合提交 declined；排队成功不表示已接受或已完成。
+如有 replyRouting.planSourceMessageId，先在 recentMessages 找到该公开原话，结合本次指定的方案、实际材料和权限核对内容。用户后来更正或撤回时以最新原话为准。有歧义、缺依据或引用有误时先提出具体问题，不能自行假设方案或把占位文件当作交付。
 真实工作仅认领自己的部分，说明 inputs、expectedOutput、acceptance。仅把必须先完成工作的成员 ID 写进 afterMemberIds，不依赖的工作会同时开始。避免重复覆盖同样的输入和产出。自己要提供文件才填 requiresArtifact:true。用户要求独立审阅或有明确验收价值时，审阅者填 reviewOfMemberId 指向原作者，不自行审自己的稿。存在分工冲突时按 coordinationIssue 协调，不替他人认领。
 审阅工作先核对 tasks 中 reviewOf 指向的原稿和依据，通过前必须按 nextOffset 用 read_group_artifact 读完原稿引用的每一份文件。提交 complete 必填 reviewDecision 为 approve 或 revise，result 写明证据或具体修改要求。作者收到 reviewFeedback 后按反馈修改原稿，重新发布已更改的文件，平台会再安排一次复核。分歧仍在时整合者说明未决项，不能当作通过。
 只有 update 收到用户或主助理的新材料，确实解决了 pendingRequests 中的调配请求时，才能在 complete 同时提交 resolvedRequestIds，列出已解决的请求编号及实际依据，不能把其他消息当作解决或授权。
@@ -128,11 +129,10 @@ export function memberCapabilityTool(service: CollaborationService, { groupId, t
       const params = fields(raw);
       signal.throwIfAborted(); toolSignal?.throwIfAborted();
       if (!params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).some((key) => !["agentId", "offset", "limit"].includes(key))) throw new InputError("成员能力分页参数无效");
-      const target = id(params.agentId, "成员"), record = await service.store.get(groupId);
-      service.guard(record, taskId, agentId, generation);
+      const target = id(params.agentId, "成员"), record = await service.store.get(groupId), task = service.guard(record, taskId, agentId, generation);
       if (!record.group.memberIds.includes(target)) throw new InputError("只能读取本群成员的公开能力");
-      const current = (await service.groupMemberCards(groupId)).find((value) => value.id === target), offset = params.offset ?? 0;
-      if (!current) throw new InputError("成员已离群，请重新检查当前成员");
+      const current = (await service.groupMemberCards(groupId, task)).find((value) => value.id === target), offset = params.offset ?? 0;
+      if (!current) throw new InputError("成员已离群或不在本轮参与范围，请重新检查当前成员");
       if (offset === 0) snapshots.set(target, current);
       const member = snapshots.get(target);
       if (!member || member!.capabilityVersion !== current.capabilityVersion) throw new InputError("成员能力版本已变化或尚未开始读取，请从 offset 0 重新读卡");
@@ -205,7 +205,9 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
     memberTool,
     tool("read_group_context", "查看本群成员功能、当前任务、分工与已分享成果。", {}, [], async () => {
       const view = await service.getGroup(groupId);
-      return { members: view.members, task: view.tasks.find((value) => value.id === taskId), artifacts: view.artifacts, materials: view.materials };
+      const task = view.tasks.find((value) => value.id === taskId);
+      const members = task?.replyRouting?.exclusive ? view.members.filter((card) => task.participants.some((member) => member.id === card.id)) : view.members;
+      return { members, task, artifacts: view.artifacts, materials: view.materials };
     }),
     tool("read_group_messages", "按顺序阅读本群消息；after 是上一批最后 seq。", { after: { type: "integer", minimum: 0 } }, [], async ({ after = 0 }) => {
       if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new InputError("消息位置无效");

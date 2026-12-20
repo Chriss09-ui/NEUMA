@@ -1,6 +1,6 @@
 import { objectFields as fields } from "../runtime/type-boundary.mjs";
 import type { NeumaTool } from "../runtime/execution-port.mjs";
-import type { GroupRoute, GroupMember, GroupFormat } from "../contracts/collaboration.mjs";
+import type { GroupRoute, GroupMember, GroupMessage, GroupFormat } from "../contracts/collaboration.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { id, text } from "./group-store.mjs";
 import { visitMessageText } from "./group-mentions.mjs";
@@ -17,10 +17,59 @@ const modes = ["default", "answer", "followup", "all", "others", "named", "panel
 export const automaticAnswer = (route: GroupRoute) => route.mode === "answer" || route.mode === "followup";
 
 // Explicit @ and interruptions bypass the model. Ignore quoted examples and code here too.
-export function groupDirective(content: string) {
+function plainMessage(content: string) {
   const pieces: string[] = [];
   visitMessageText(content, (piece) => pieces.push(piece));
-  const plain = pieces.join(" ").replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"/gu, "").trim();
+  return pieces.join(" ").replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"/gu, "").trim();
+}
+
+// A visible source helps the worker check the request. It never grants permission to execute.
+const ordinals = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+function unresolvedNumber(prompt: string) {
+  const match = /(?:按(?:照)?|采用|选用|就用|根据|沿用|基于|把|将)\s*(?:刚才|上面|前面|的|你提的|讨论的)*\s*(?:第\s*(10|[1-9一二三四五六七八九十])\s*(?:个|种|套)?方案|方案\s*(10|[1-9一二三四五六七八九十])(?![0-9一二三四五六七八九十]))/u.exec(prompt);
+  if (!match || /^\s*(?:[（(【：:]|也就是|即|具体是)/u.test(prompt.slice(match.index + match[0].length))) return;
+  return match[1] ?? match[2];
+}
+
+export function referencedPlan(source: GroupMessage, history: GroupMessage[]) {
+  const prompt = plainMessage(source.content);
+  const number = unresolvedNumber(prompt);
+  if (!number && /(?:按(?:照)?|把|用|将|根据|基于)\s*(?:刚才|上面|之前|我们|我|已经|已)*(?:选定|选好|敲定|确定|定下|确认)(?:了)?的(?:那个|这份)?方案/u.test(prompt)) {
+    // Suggestions and summaries cannot turn into a user choice, even when written in the first person.
+    const choice = history.findLast((item) => {
+      if (item.seq > source.seq || item.sender.type !== "user") return false;
+      const text = plainMessage(item.content);
+      return /(?:^|[，。！,\n])\s*(?:我(?:们)?(?:决定|选择|选定|选用|选|确定用)|就选|就用|决定采用|确定采用)(?!哪|什么|谁|的)[^？?。！\n，,]+(?:[，,。！\n]|$)/u.test(text);
+    });
+    return choice ? { planSourceMessageId: choice.id }
+      : { question: "当前话题里没找到你确认的方案。请说明选定了哪一种，再继续制作。" };
+  }
+  if (!number) return;
+  const index = Number(number) || ordinals.indexOf(number) + 1;
+  const label = `(?:${index}|${ordinals[index - 1]})`;
+  const candidate = new RegExp(`(?:第\\s*${label}\\s*(?:个|种|套)?方案|方案\\s*${label}(?![0-9一二三四五六七八九十]))[\\s：:、.）)是]*(.+)`, "u");
+  const matches = new Map<string, GroupMessage>();
+  let latestTask: string | null = null;
+  for (const row of history.slice().reverse()) {
+    if (row.seq >= source.seq || row.sender.type === "system" || row.kind === "clarification") continue;
+    if (latestTask && row.taskId !== latestTask) break;
+    const text = plainMessage(row.content.replace(/^\s*(\d{1,2})[.、)]\s+/gmu, "方案$1："));
+    if (unresolvedNumber(text)) continue;
+    const choice = candidate.exec(text)?.[1]?.trim();
+    if (!choice || /^(?:请|给我|直接|生成文件|做成文件|怎么样|呢|吗|[?？])/u.test(choice)) continue;
+    if (row.kind === "summary" || row.sender.type === "user") return { planSourceMessageId: row.id };
+    latestTask = row.taskId;
+    matches.set(choice, row);
+  }
+  if (matches.size === 1) return { planSourceMessageId: [...matches.values()][0]!.id };
+  return { question: `${matches.size ? "这里有不同的方案编号。" : "当前话题里没有找到对应的方案。"}你说的第${ordinals[index - 1]}个方案具体指什么？请补充方案内容，确认后再生成文件。` };
+}
+
+export function groupDirective(content: string, members: readonly Pick<GroupMember, "name">[] = []) {
+  let plain = plainMessage(content);
+  for (const member of members) if (member.name && plain.startsWith("@" + member.name)
+    && /^[，,：:\s]/u.test(plain.slice(member.name.length + 1))) plain = plain.slice(member.name.length + 1).replace(/^[，,：:\s]+/u, "");
+  const focus = /(?:先听|只听)\s*([^，。？！,!?\n]{1,80}?)(?:的意见|的看法|说说)?[。？！!?]?$/u.exec(plain)?.[1]?.trim();
   const exclusive = /(?:只允许|仅允许|只让|仅让|仅限|只限|只由|仅由|只有)[^。！？\n]{0,160}(?:参与|参加|处理|执行|协作|负责|讨论|发言|回答|回复)|(?:其他人|其他成员|别人)(?:都)?(?:不要|不得|不能|别)(?:参与|参加|介入|协助|插话|发言)/u.test(plain);
   const command = plain.replace(/[\s，、,。！!]/gu, "");
   const pause = /^(?:请|大家|先|现在|好了)*(?:暂停(?:一下)?|停止讨论|先别讨论了|结束讨论|不用再讨论了)(?:讨论|接话|发言)?(?:吧|了)?$/u.test(command);
@@ -31,20 +80,34 @@ export function groupDirective(content: string) {
   else if (/(?:各自|分别|独立)(?:独立|先|给出|发表|做出|提出|进行|谈谈|说说|说一下|的)*(?:看法|意见|观点|评价|评估|判断|分析|回答|说说|谈谈)|只聊[^。！？]{0,60}先听/u.test(plain)) format = "independent";
   // Only unambiguous requests for a file impose an extra delivery check. A question about how to create one does not.
   let artifact: boolean | undefined;
-  let review = false;
+  let review: boolean | undefined;
+  if (/(?:起草|拟稿|初稿)[^。！？\n]{0,50}(?:核对|审阅|复核|审校|审核)[^。！？\n]{0,50}(?:定稿|交付)/u.test(plain)
+    && !/(?:不用|不要|无需|不必|自己|自行)[^，。！？\n]{0,8}(?:核对|审阅|复核|审校|审核)/u.test(plain)) review = true;
   for (const part of plain.split(/[，。！？!?；,;\n]/u)) {
     if (/(?:怎么|怎样|如何|能不能|会不会|吗(?:\s|$)|能否|是否|可不可以|可以吗|什么是|能做什么)/u.test(part)) continue;
     const negative = /(?:不用|不要|无需|不必|禁止|暂不|别再|先别|不需要)/u.test(part);
     if (/(?:生成|制作|导出|保存|交付|写入|做成|做一份|做个|整理成|输出|创建)[^。！？\n]{0,32}(?:文件|附件|电子表格|工作簿|测算表|\.txt\b|\.md\b|\.csv\b|\.xlsx\b|PDF\b|Excel\b)|(?:不用|不要|无需|不需要)(?:再)?(?:做)?(?:文件|附件)/iu.test(part)) artifact = !negative;
     if (/(?:独立|交叉|另请.{1,12}|换人|另一位|其他人|第二人)(?:来|再)?(?:审阅|复核|审核|审校)/u.test(part)) review = !negative;
   }
-  return { pause, format, exclusive, artifact, review, everyone: /(?:全员|每个(?:成员|人)|每一位|所有成员|所有人|大家都|大家各自)/u.test(plain) };
+  if (format === "independent" && (artifact || review)) format = undefined;
+  return { pause, format, focus, exclusive, artifact, review, everyone: /(?:全员|每个(?:成员|人)|每一位|所有成员|所有人|大家都|大家各自)/u.test(plain) };
 }
 
 export function dialogueRoute(route: GroupRoute, content: string, participants: GroupMember[]): GroupRoute {
   if (route.mode === "clarify") return route;
-  const directive = groupDirective(content);
+  const directive = groupDirective(content, participants);
+  if (directive.focus && directive.format === "independent" && route.mode !== "named") {
+    const targets = participants.filter((member) => member.name === directive.focus);
+    if (targets.length !== 1) return { mode: "clarify", question: "你想先听哪位成员的意见？请用 @ 选出一位。" };
+    return { mode: "named", memberIds: [targets[0]!.id], format: "independent", ...(directive.exclusive ? { exclusive: true } : {}) };
+  }
   if (directive.exclusive && route.mode !== "named") return { mode: "clarify", question: "这次只允许哪些成员参与？请用 @ 选出成员。" };
+  if (!directive.format && (directive.artifact || directive.review) && route.format) {
+    if (route.mode === "panel") return { mode: "default" };
+    const work = { ...route };
+    delete work.format;
+    return directive.exclusive ? { ...work, exclusive: true } : work;
+  }
   const format = directive.format ?? route.format;
   if (!format) return directive.exclusive ? { ...route, exclusive: true } : route;
   if (route.mode === "named") return { ...route, format, ...(directive.exclusive ? { exclusive: true } : {}) };

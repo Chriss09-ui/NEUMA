@@ -19,10 +19,15 @@ export function validateReplyRequest(record: GroupRecord, task: GroupTask, sende
   return request;
 }
 
-function newerTurn(record: GroupRecord, task: GroupTask) {
+export function newerTurn(record: GroupRecord, task: GroupTask) {
   const index = record.tasks.findIndex((value) => value.id === task.id), conversationId = groupConversationId(task);
   return record.tasks.slice(index + 1).some((value) => groupConversationId(value) === conversationId
     && record.messages.some((message) => message.taskId === value.id && ["user", "main"].includes(message.sender?.type)));
+}
+
+export function newDiscussionQuestion(record: GroupRecord, task: GroupTask, content: string, sourceId?: string) {
+  if (/^(?:我|也|好的?|收到|同意|没问题|赞同|了解|确认|明白|谢谢|支持|[！!，,。．.？?\s])+$/u.test(content)) return false;
+  return !record.messages.some((item) => item.taskId === task.id && item.id !== sourceId && item.visibility === "public" && item.sender.type === "agent" && item.content === content);
 }
 
 export function schedulePublicReply(record: GroupRecord, task: GroupTask, source: GroupMessage, value: unknown, limits: CollaborationLimits, parent?: RelayRequest) {
@@ -30,7 +35,7 @@ export function schedulePublicReply(record: GroupRecord, task: GroupTask, source
   if (!request) return;
   if (task.replyRouting?.format === "independent" || task.replyRouting?.format === "summary") return;
   if (task.replyRouting?.format === "discussion" && (request.kind !== "question" || !task.replyRouting.memberIds.includes(request.recipientId)
-    || parent && (parent.depth >= 2 || record.messages.some((item) => item.id !== source.id && item.taskId === task.id && item.content === source.content)))) return;
+    || !newDiscussionQuestion(record, task, source.content, source.id) || parent && parent.depth >= 2)) return;
   if (source.visibility !== "public" || source.sender.type !== "agent" || source.taskId !== task.id) throw new InputError("只有本轮公开回复可以请求接话");
   source.replyRequest = request;
   const latest = record.messages.findLast((value) => value.taskId === task.id && ["user", "main"].includes(value.sender?.type));

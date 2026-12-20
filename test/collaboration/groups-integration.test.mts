@@ -17,7 +17,7 @@ import { validDraft, validDesign, passingReview } from "../helpers/architecture.
 import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
 
-test("工作台实跑单人直答、跨话题群决定、独立首轮和定向讨论，全程只读", { timeout: 30000 }, async (t) => {
+test("工作台实跑单人直答、跨话题群决定、定向讨论与交付前澄清", { timeout: 30000 }, async (t) => {
   const fixture = await startUnifiedWorkspaceFixture({ port: 0 }); t.after(() => fixture.close());
   const { records, collaboration } = fixture;
   const { group } = await collaboration.createGroup({ name: "内容组", purpose: "评估报告", memberIds: ["researcher", "reviewer"], mutationId: "make" });
@@ -42,6 +42,20 @@ test("工作台实跑单人直答、跨话题群决定、独立首轮和定向�
     ["reply", "reply", "reply", "summary"]);
   assert.match(task.result, /先写风险，再列证据/); assert.match(task.result, /分歧/);
   assert.equal(view.artifacts.length, 0); assert.deepEqual(fixture.errors, []);
+  const previous = records.length;
+  const pending = await collaboration.postMessage(group.id, { content: "把刚才选定的方案做成测算表", mutationId: "make-table", taskId: task.id });
+  await collaboration.idle(group.id);
+  const clarification = await collaboration.getGroup(group.id);
+  assert.equal(clarification.tasks.at(-1)!.status, "needs_input");
+  assert.equal(clarification.messages.at(-1)!.kind, "clarification");
+  assert.equal(clarification.artifacts.length, 0); assert.equal(records.length, previous);
+  await collaboration.postMessage(group.id, { content: "我选先小范围试用，改为生成两份文字报告。", mutationId: "confirm-plan", taskId: pending.task!.id });
+  await collaboration.idle(group.id);
+  const delivered = await collaboration.getGroup(group.id), work = delivered.tasks.at(-1)!;
+  assert.equal(work.id, pending.task!.id); assert.equal(work.status, "completed");
+  assert.equal(work.artifactIds!.length, 2); assert.equal(delivered.artifacts.length, 2);
+  assert.ok(delivered.artifacts.every((item) => item.taskId === work.id && work.artifactIds!.includes(item.id)));
+  assert.deepEqual(fixture.errors, []);
 });
 
 const PRIVATE_MEMORY = "FIXTURE_PRIVATE_MEMORY_DO_NOT_SHARE";

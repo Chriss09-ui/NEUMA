@@ -233,15 +233,128 @@ test("审阅退回只重做原稿再复核，第二次仍有分歧时不能宣�
 });
 
 test("循环依赖、未认领的依赖或缺少独立审阅均停止派发，不做一半", async (t) => {
-  for (const problem of ["循环", "缺人", "审阅", "重复"]) {
+  for (const problem of ["循环", "缺人", "审阅", "定稿", "重复"]) {
     const { service, create, post, calls } = await fixture(t, {
       intent: ({ options: { agentId } }) => workIntent(agentId, problem === "重复" ? { contribution: "查原价", inputs: "一号价目表", expectedOutput: "含税价" }
-        : problem === "审阅" ? {} : { afterMemberIds: [problem === "缺人" ? "outside" : agentId === "a" ? "b" : "a"] })
+        : problem === "审阅" || problem === "定稿" ? {} : { afterMemberIds: [problem === "缺人" ? "outside" : agentId === "a" ? "b" : "a"] })
     });
-    const { group } = await create(); await post(group.id, problem === "审阅" ? "写一份方案，交给其他人独立审阅" : "核算总额"); await service.idle(group.id);
+    const { group } = await create(); await post(group.id, problem === "审阅" ? "写一份方案，交给其他人独立审阅"
+      : problem === "定稿" ? "小文起草，小审核对数据，再给我定稿" : "核算总额"); await service.idle(group.id);
     const task = (await service.getGroup(group.id)).tasks[0]!;
     assert.equal(task.status, "needs_input", problem); assert.match(task.reason!, /互相等待|没有认领|独立审阅|重复/);
     assert.equal(task.children.length, 0); assert.ok(calls.every(({ options }) => !options.allowBusinessTools));
+  }
+});
+
+test("只有同话题用户明确选定的内容可以作为已定方案，建议和询问不算确认", async (t) => {
+  for (const confirmed of [false, true]) {
+    const { service, create, post, calls } = await fixture(t, {
+      intent: ({ payload, options }) => payload.goal?.startsWith("我选") ? conversationIntent("我选大袋，建议试售。") : workIntent(options.agentId),
+      run: async ({ payload, call }) => {
+        const file = payload.kind === "integration" && parsed(await call("publish_group_artifact", { path: "测算表.csv" }));
+        await call("submit_group_turn", { status: "complete", result: "测算表已保存", artifactIds: file ? [file.id] : [] });
+      }
+    });
+    const { group } = await create(), first = await post(group.id, confirmed ? "我选小袋试卖。" : "我选哪种好？");
+    await service.idle(group.id);
+    await post(group.id, "把刚才选定的方案做成测算表", "make", { taskId: first.task!.id });
+    await service.idle(group.id);
+    const view = await service.getGroup(group.id), task = view.tasks.at(-1)!;
+    assert.equal(task.status, confirmed ? "completed" : "needs_input");
+    assert.equal(calls.some((item) => item.options.allowBusinessTools), confirmed);
+    assert.equal(task.replyRouting?.planSourceMessageId, confirmed ? first.message!.id : undefined);
+  }
+});
+
+test("限定成员的编号方案缺失时，补充原话和查看公开能力均不扩大参与范围", async (t) => {
+  let checkedRoster = false;
+  const { service, create, post, calls, routeCalls } = await fixture(t, {
+    intent: ({ options }) => workIntent(options.agentId),
+    run: async ({ payload, call }) => {
+      const context = parsed(await call("read_group_context", {}));
+      assert.deepEqual(context.members.map((member: TestCard) => member.id), ["a"]);
+      await assert.rejects(call("read_group_member_capabilities", { agentId: "b" }), /成员|范围/);
+      checkedRoster = true;
+      const file = payload.kind === "integration" && parsed(await call("publish_group_artifact", { path: "计划.md" }));
+      await call("submit_group_turn", { status: "complete", result: "补充后已整理", artifactIds: file ? [file.id] : [] });
+    }
+  });
+  const { group } = await create(), initial = await post(group.id, "只允许 @成员 a 参与，按第二个方案输出文件");
+  await service.idle(group.id);
+  const extra = { taskId: initial.task!.id };
+  assert.deepEqual((await service.getGroup(group.id)).tasks[0]!.participants.map((member) => member.id), ["a"]);
+  await assert.rejects(post(group.id, "@成员 b 是先试用", "outside", extra), /参与|本轮/);
+  await post(group.id, "按第二个方案生成文件", "repeat", extra); await service.idle(group.id);
+  assert.equal(calls.length, 0);
+  await post(group.id, "指先小范围试用", "resolve", extra); await service.idle(group.id);
+  assert.equal((await service.getGroup(group.id)).tasks[0]!.status, "completed");
+  assert.equal(checkedRoster, true);
+  assert.ok(calls.length > 1 && calls.every(({ options }) => options.agentId === "a"));
+  for (const { payload } of [...calls, ...routeCalls]) assert.deepEqual(payload.members.map((member) => member.id), ["a"]);
+});
+
+test("语义寻址等候时话题已有新指令，迟到的讨论不得开始", async (t) => {
+  const entered = deferred(), release = deferred(); t.after(() => release.resolve!());
+  const { service, create, post, calls } = await fixture(t, {
+    route: async () => { entered.resolve!(); await release.promise; return { mode: "panel", format: "discussion", memberIds: ["a", "b"] }; },
+    intent: ({ payload }) => conversationIntent(payload.goal === "希望几位交换看法" ? "旧意见" : "新答复")
+  });
+  const { group } = await create(), first = await post(group.id, "希望几位交换看法");
+  await entered.promise; await post(group.id, "@成员 b 换个问题", "new-question", { taskId: first.task!.id });
+  release.resolve!(); await service.idle(group.id);
+  const view = await service.getGroup(group.id);
+  assert.deepEqual(view.tasks.map((task) => task.status), ["cancelled", "completed"]);
+  assert.deepEqual(calls.map(({ options }) => options.agentId), ["b"]);
+  assert.equal(view.messages.at(-1)!.content, "新答复");
+});
+
+test("业务等待补充时，语义识别的只读意见不能被成员升级为业务", async (t) => {
+  const { service, calls, create, post } = await fixture(t, {
+    route: () => ({ mode: "panel", format: "independent", memberIds: ["a", "b"] }),
+    intent: ({ options }) => workIntent(options.agentId),
+    run: async ({ payload, call }) => call("submit_group_turn", payload.kind === "integration"
+      ? { status: "needs_input", result: "保留已有整理", reason: "请补充标准" } : { status: "complete", result: "实际结果" })
+  });
+  const { group } = await create(), first = await post(group.id, "整理资料", "original", { recipientId: "a" });
+  await service.idle(group.id);
+  const previous = calls.length;
+  await post(group.id, "请从不同角度给点意见", "aside", { taskId: first.task!.id }); await service.idle(group.id);
+  const view = await service.getGroup(group.id);
+  assert.deepEqual(calls.slice(previous).map(({ options }) => options.allowBusinessTools), [false, false]);
+  assert.equal(view.tasks[0]!.status, "needs_input"); assert.equal(view.tasks[0]!.reason, "请补充标准");
+});
+
+test("独立分析同时明确要求生成文件时，不能以意见代替交付", async (t) => {
+  const { service, create, post, calls } = await fixture(t, {
+    route: () => ({ mode: "panel", format: "independent", memberIds: ["a", "b"] }),
+    intent: () => conversationIntent("建议先做小样")
+  });
+  const { group } = await create(); await post(group.id, "大家分别分析并生成文件"); await service.idle(group.id);
+  const view = await service.getGroup(group.id);
+  assert.equal(view.tasks[0]!.status, "needs_input"); assert.equal(view.tasks[0]!.requiresArtifact, true);
+  assert.ok(calls.every(({ options }) => !options.allowBusinessTools));
+  assert.match(view.messages.at(-1)!.content, /文件/);
+});
+
+test("按编号做文件必须有同话题的方案，缺失或冲突先澄清，明确补充后继续", async (t) => {
+  for (const kind of ["另一个话题", "没有对应方案", "两位意见冲突"]) {
+    const { service, create, post, calls } = await fixture(t, {
+      intent: ({ payload, options }) => payload.goal?.startsWith("大家各自") ? conversationIntent(kind === "没有对应方案" ? "方案一是试用。"
+        : options.agentId === "a" ? "方案二是全量发布。" : "第二个方案是取消发布。") : workIntent(options.agentId),
+      run: async ({ payload, call }) => {
+        const file = payload.kind === "integration" && parsed(await call("publish_group_artifact", { path: "试用安排.md" }));
+        await call("submit_group_turn", { status: "complete", result: "试用安排已写好", artifactIds: file ? [file.id] : [] });
+      }
+    });
+    const { group } = await create();
+    const first = await post(group.id, "大家各自评价"); await service.idle(group.id);
+    const row = await post(group.id, "按第二个方案生成文件", "make", kind === "另一个话题" ? {} : { taskId: first.task!.id });
+    await service.idle(group.id);
+    const view = await service.getGroup(group.id);
+    assert.equal(view.tasks.at(-1)!.status, "needs_input", kind); assert.match(view.messages.at(-1)!.content, /第二个方案/);
+    assert.equal(view.artifacts.length, 0); assert.ok(calls.every(({ options }) => !options.allowBusinessTools));
+    await post(group.id, "我指的是先小范围试用，请生成文件。", "confirmed", { taskId: row.task!.id }); await service.idle(group.id);
+    assert.equal((await service.getGroup(group.id)).tasks.at(-1)!.status, "completed");
   }
 });
 
@@ -265,7 +378,7 @@ test("讨论转交付必须引用本任务真实文件，不能凭口头答复�
   const { group } = await create("make", ["a"]); const first = await post(group.id, "先聊聊怎么做"); await service.idle(group.id);
   assert.ok(calls.every(({ options }) => !options.allowBusinessTools));
   for (target of ["real", "old", "missing", "empty", "chat"]) {
-    const row = await post(group.id, "按第二个方案生成文件", target, target === "real" ? { taskId: first.task!.id } : {});
+    const row = await post(group.id, target === "real" ? "按第二个方案生成文件" : "取中位数生成文件", target, target === "real" ? { taskId: first.task!.id } : {});
     await service.idle(group.id);
     const view = await service.getGroup(group.id), task = view.tasks.find((task) => task.id === row.task!.id)!;
     assert.equal(task.status, target === "real" ? "completed" : "needs_input", target);

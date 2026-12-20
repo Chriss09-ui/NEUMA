@@ -82,6 +82,27 @@ async function fixture(t: test.TestContext, { intent, reply, work, route = { mod
   return { root, service, agents, materials, cards, calls, groupId: group.id, post, read, finish };
 }
 
+test("点名总结与只听一人均保持只读，重复附和不让整群接力", async (t) => {
+  const f = await fixture(t, { intent: ({ options }) => conversation("建议来自 " + options.agentId), reply: () => ({ reply: "目前只有包装建议。" }) });
+  const first = await f.post("只聊包装，先听成员 b", "focus", { recipientId: undefined }); await f.finish();
+  assert.deepEqual(f.calls.map((item) => item.options.agentId), ["b"]);
+  await f.post("@成员 c 先总结", "summarize", { recipientId: undefined, taskId: first.task!.id });
+  const view = await f.finish();
+  assert.deepEqual(f.calls.map((item) => item.options.agentId), ["b", "c"]); assert.equal(view.messages.at(-1)?.kind, "summary");
+  assert.ok(f.calls.every((item) => !item.options.allowBusinessTools && !item.options.taskAllowNetwork));
+});
+
+test("讨论里把附和误标成问题也不继续唤醒，直接总结", async (t) => {
+  const f = await fixture(t, {
+    intent: ({ options }) => conversation(options.agentId === "a" ? "收到，同意。" : "同意。",
+      options.agentId === "a" ? { replyRequest: request("b", "question") } : {}),
+    reply: ({ payload }) => ({ reply: payload.kind === "summary" ? "没有新增依据。" : "收到。" })
+  });
+  await f.post("@成员 a @成员 b 一起讨论"); const result = await f.finish();
+  assert.deepEqual(f.calls.map((item) => item.payload.kind || "intent"), ["intent", "intent", "summary"]);
+  assert.equal(result.messages.at(-1)?.kind, "summary");
+});
+
 test("独立评价首稿即时显示，迟启动者和分页补读都不能看到别人的答案，也不自动接力", { timeout: 5000 }, async (t) => {
   const pages: string[] = [], third = deferred(), release = deferred(); t.after(() => release.resolve());
   const f = await fixture(t, { route: { mode: "all" }, limits: { concurrentMembers: 1 },
@@ -112,6 +133,21 @@ test("讨论先独立再定向追问，保留分歧和缺口，最后只读总�
   assert.ok(f.calls.every(({ options }) => !options.allowBusinessTools && options.taskAllowNetwork === false));
   assert.equal(view.messages.at(-1)!.kind, "summary"); assert.equal(view.messages.at(-1)!.content, task.result);
   assert.match(task.result, /尚未定案/); assert.deepEqual(task.jobs, []); assert.equal(task.turnsUsed, 2);
+});
+
+test("总结时误把附和或重复的意见当追问，只保留原意见，不循环总结", async (t) => {
+  for (const reply of ["收到，同意。", "成本还缺一项运费。"]) {
+    const f = await fixture(t, { limits: { executionTurns: 8 },
+      intent: ({ options }) => conversation(options.agentId === "a" ? "成本还缺一项运费。" : "复购率没有数据。"),
+      reply: () => ({ reply, replyRequest: request("b", "question") })
+    });
+    await f.post("@成员 a @成员 b 一起讨论");
+    const view = await f.finish();
+    assert.deepEqual(f.calls.map((call) => call.payload.kind ?? "intent"), ["intent", "intent", "summary"]);
+    assert.deepEqual(view.messages.filter((message) => message.sender.type === "agent").map((message) => message.content).sort(),
+      ["成本还缺一项运费。", "复购率没有数据。"].sort());
+    assert.equal(view.tasks[0]!.status, "partial");
+  }
 });
 
 test("未点名的讨论可就新增分歧问一人再收束，附和不能循环", async (t) => {

@@ -8,7 +8,7 @@ const strings = array(string), maybeString = optional(string), nullString = null
 const sender = object({ type: string, id: string, name: maybeString });
 const replyRequest = object({ recipientId: string, kind: string });
 const audience = object({ mode: string, memberIds: strings });
-const routing = object({ mode: string, format: optional(oneOf("independent", "discussion", "summary")), exclusive: optional(boolean), memberIds: strings, question: maybeString, sourceMessageId: string, generation: number });
+const routing = object({ mode: string, format: optional(oneOf("independent", "discussion", "summary")), exclusive: optional(boolean), memberIds: strings, question: maybeString, sourceMessageId: string, planSourceMessageId: maybeString, generation: number });
 const references = { replyRecipientId: maybeString, replyRequest: optional(replyRequest) };
 const work = { capabilityId: maybeString, capabilityVersion: maybeString, inputs: maybeString, expectedOutput: maybeString, acceptance: maybeString };
 const completion = { phase: maybeString, status: string, reason: maybeString };

@@ -203,7 +203,7 @@ export class CollaborationService {
       const mentionIds = [...new Set([...mentions.map((mention) => mention.memberId), ...groupMentionIds(content, members)])];
       const requestedRecipientIds = [...new Set([...(recipientId ? [recipientId] : []), ...mentionIds])];
       if (requestedRecipientIds.some((memberId) => !cards.some((card) => card.id === memberId && card.ready))) throw new InputError("被点名成员尚未就绪");
-      const directive = groupDirective(content);
+      const directive = groupDirective(content, members);
       let task: GroupTask | undefined, previous: GroupTask | undefined, paused = false;
       if (input.taskId && !input.newTask) {
         const selected = rootTask(record, input.taskId);
@@ -270,13 +270,14 @@ export class CollaborationService {
           this.interrupt(record, task, "联网限制已更新，旧任务已停止，已有成果和新消息已保留；请创建新任务按最新限制继续");
           restrictedTaskIds.push(task.id);
         } else if (task.phase === "conversation") {
+          if (requestedRecipientIds.some((id) => !task.participants.some((member) => member.id === id))) throw new InputError("点名成员不在本轮参与范围，请创建新任务");
           task.ownerId = null; task.negotiationRound = 0; task.intents = []; task.status = "queued"; task.reason = "";
           task.requestedRecipientId = recipientId; task.requestedRecipientIds = requestedRecipientIds;
-          delete task.replyAudience; delete task.replyRouting;
+          delete task.replyAudience; if (!task.replyRouting?.exclusive) delete task.replyRouting;
         } else if (task.status === "needs_input" && !task.ownerId) {
           if (requestedRecipientIds.some((memberId) => !task.participants.some((value) => value.id === memberId))) throw new InputError("点名成员尚未就绪，请创建新任务");
           task.requestedRecipientId = recipientId; task.negotiationRound = 0; task.intents = []; task.status = "queued"; task.reason = "";
-          task.requestedRecipientIds = requestedRecipientIds; delete task.replyAudience; delete task.replyRouting;
+          task.requestedRecipientIds = requestedRecipientIds; delete task.replyAudience; if (!task.replyRouting?.exclusive) delete task.replyRouting;
         } else {
           const recipients = requestedRecipientIds.length ? requestedRecipientIds : [task.ownerId].filter((value): value is string => typeof value === "string");
           if (recipients.some((memberId) => !task.participants.some((value) => value.id === memberId))) throw new InputError("点名成员尚未就绪，请创建新任务");

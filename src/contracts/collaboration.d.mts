@@ -8,7 +8,7 @@ export interface ReplyRequest { recipientId: string; kind: string }
 export interface ReplyAudience { mode: string; memberIds: string[] }
 export type GroupFormat = "independent" | "discussion" | "summary";
 export interface GroupRoute { mode: string; format?: GroupFormat | undefined; exclusive?: boolean | undefined; memberIds?: string[] | undefined; question?: string | undefined }
-export interface GroupRouting extends GroupRoute { memberIds: string[]; sourceMessageId: string; generation: number }
+export interface GroupRouting extends GroupRoute { memberIds: string[]; sourceMessageId: string; planSourceMessageId?: string | undefined; generation: number }
 export interface ReplySubmission { reply: string; replyStatus: string; replyRecipientId?: string | undefined; replyRequest?: ReplyRequest | undefined }
 export type ReviewDecision = "approve" | "revise";
 export interface Contribution extends Pick<WorkRequest, "inputs" | "expectedOutput" | "acceptance"> {
