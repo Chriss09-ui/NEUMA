@@ -106,7 +106,7 @@ const PUBLIC = new Map<string, [string, string]>([
   ["/chat-quote-view.js", ["chat-quote-view.js", "text/javascript; charset=utf-8"]],
   ...["flowchart", "flowchart-data", "flowchart-layout", "flowchart-graph"].map((name): [string, [string, string]] => [`/${name}.js`, [`${name}.js`, "text/javascript; charset=utf-8"]]),
   ["/rich-text.js", ["rich-text.js", "text/javascript; charset=utf-8"]],
-  ...["collaboration-api", "group-view", "group-materials", "group-capabilities", "group-mention-composer", "groups", "main-agent", "main-context", "main-materials"].map((name): [string, [string, string]] => [`/${name}.js`, [`${name}.js`, "text/javascript; charset=utf-8"]]),
+  ...["collaboration-api", "group-view", "group-materials", "group-capabilities", "group-decisions", "group-mention-composer", "groups", "main-agent", "main-context", "main-materials"].map((name): [string, [string, string]] => [`/${name}.js`, [`${name}.js`, "text/javascript; charset=utf-8"]]),
   ...["application-api", "application-bridge", "application-context", "application-assistant", "application-tasks", "application-workspace", "agent-connections", "agent-services"].map((name): [string, [string, string]] => [`/${name}.js`, [`${name}.js`, "text/javascript; charset=utf-8"]]),
   ["/style.css", ["style.css", "text/css; charset=utf-8"]],
 ]);

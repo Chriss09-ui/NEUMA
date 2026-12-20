@@ -87,6 +87,11 @@ test("真实工程能解析测试和声明，流程图、旧快照、共享弹�
     assert.ok(selected?.rules.some(rule => rule.path === paths[index]));
   }
   assert.ok(plan.selected.some(item => item.chain[0] === "scripts/run-tests.mts" && item.file.endsWith("/test-layers.test.mts")));
+  for (const path of ["public/group-decisions.ts", "public/group-materials.ts", "public/groups.ts"]) {
+    const ui = selectImpact([path], files, deps);
+    assert.ok(ui.selected.some((item) => item.file === "test/collaboration/collaboration-ui.test.mts"), path);
+    assert.deepEqual(ui.warnings, []);
+  }
 });
 
 test("真实 Node 报告保留失败退出码，分离父级、跳过和相同错误，并在全量对照中提示漏选", async t => {

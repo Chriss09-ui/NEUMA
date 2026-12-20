@@ -232,6 +232,23 @@
 .group-task-title { border: 0; background: transparent; text-align: left; padding: 0; font-size: 12px; font-weight: 600; line-height: 1.7; overflow-wrap: anywhere; }
 .group-task-card.selected .group-task-title { color: var(--accent); }
 .group-task-status, .group-task-child { font-size: 11px; line-height: 1.7; color: var(--muted); overflow-wrap: anywhere; }
+.group-task-card > * { min-width: 0; overflow-wrap: anywhere; }
+.group-task-child { display: grid; gap: 3px; padding-left: 10px; border-left: 2px solid var(--border); }
+.group-task-child > :first-child { color: var(--text-2); }
+.group-task-wait { font-size: 11.5px; line-height: 1.65; color: var(--warn); overflow-wrap: anywhere; white-space: pre-wrap; }
+.group-task-file { justify-self: start; max-width: 100%; text-align: left; white-space: normal; }
+.group-summary-label { margin-left: 9px; color: var(--accent-hover); font-weight: 500; font-size: 11px; }
+.group-discussion-controls { display: flex; gap: 14px; margin: 4px 0 1px; }
+.group-discussion-controls .link-button { font-size: 12px; }
+.group-decision-heading { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border); }
+#group-decisions { display: grid; gap: 12px; margin-top: 12px; }
+.group-decision { display: grid; gap: 7px; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); overflow-wrap: anywhere; }
+.group-decision > p, .group-decision-quote { font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
+.group-decision summary { cursor: pointer; }
+.group-decision .panel-actions { margin: 0; gap: 14px; }
+.group-decision-quote { max-height: 145px; overflow: auto; margin: 6px 0 0; padding-left: 12px; border-left: 2px solid var(--border-strong); color: var(--text-2); overflow-wrap: anywhere; }
+#group-decision-dialog form, #group-decision-dialog .field { min-width: 0; }
+#group-decision-source { display: block; width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); text-overflow: ellipsis; }
 .collaboration-dialog { width: min(640px, calc(100vw - 80px)); max-height: calc(100dvh - 80px); padding: 28px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .collaboration-dialog::backdrop { background: #20202045; }
 .collaboration-dialog-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin-bottom: 24px; }

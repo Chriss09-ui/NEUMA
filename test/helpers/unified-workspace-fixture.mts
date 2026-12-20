@@ -38,12 +38,17 @@ interface ModelPayload {
   raw?: string; latestUserMessage?: string; currentUserMessage?: string; candidateHash?: string; memberId?: string; kind?: string; goal?: string;
   currentDraft?: { name?: { value?: string } }; activeContext?: { type?: string }; activeRequirement?: { confirmed?: boolean };
   currentMaterials?: { id: string }[]; members?: { id: string }[]; tasks?: { artifactIds?: string[] }[];
+  replyRouting?: { format?: string }; confirmedDecisions?: { text: string }[];
   requirements?: { id: string; text: string }[]; reviewEvidenceIndex?: unknown; contextHash?: unknown;
 }
 function modelPayload(value: Record<string, unknown>): ModelPayload {
   for (const key of ["raw", "latestUserMessage", "currentUserMessage", "candidateHash", "memberId", "kind", "goal"])
     assert.ok(value[key] === undefined || typeof value[key] === "string");
   if (value.requirements !== undefined) fixtureRequirements(value.requirements);
+  if (value.replyRouting !== undefined) {
+    const { format } = objectFields(value.replyRouting); assert.ok(format === undefined || typeof format === "string");
+  }
+  if (value.confirmedDecisions !== undefined) for (const item of recordArray(value.confirmedDecisions)) assert.equal(typeof item.text, "string");
   for (const key of ["currentMaterials", "members"]) if (value[key] !== undefined)
     for (const item of recordArray(value[key])) assert.equal(typeof item.id, "string");
   if (value.tasks !== undefined) for (const item of recordArray(value.tasks)) {
@@ -204,10 +209,29 @@ export async function startUnifiedWorkspaceFixture({ port = 4372 } = {}) {
           }
         } else reply = "日常对话继续。你可以在这里交代工作、创建智能体，或查看群任务的实际进展。";
       } else if (names.includes("submit_group_route")) {
-        role = "routing"; name = "submit_group_route"; args = { mode: "default" };
+        role = "routing"; name = "submit_group_route"; const ids = payload.members!.map((item) => item.id);
+        args = /文案怎么改/.test(payload.goal || "") ? { mode: "answer", memberIds: [ids.at(-1)] }
+          : ids.length >= 2 && /一起讨论/.test(payload.goal || "") ? { mode: "panel", memberIds: ids.slice(0, 2), format: "discussion" }
+            : { mode: "default" };
       } else if (names.includes("submit_group_intent")) {
         role = "intent"; const owner = payload.members![0]!.id;
-        name = "submit_group_intent"; args = { participate: true, contribution: `${payload.memberId} 自愿核对共享材料并提交实际文本报告`, willingToIntegrate: payload.memberId === owner, integratorId: owner };
+        name = "submit_group_intent";
+        const conversation = { interaction: "conversation", participate: false, contribution: "", willingToIntegrate: false, integratorId: "" };
+        if (payload.replyRouting?.format) {
+          assert.ok(!names.some((name) => ["write_workspace_file", "read_group_artifact", "web_search"].includes(name)));
+          const peer = payload.members![1]?.id;
+          args = payload.memberId === owner ? { ...conversation, reply: "建议先小范围发布。现有验收覆盖了哪些场景？",
+            ...(peer && payload.replyRouting.format === "discussion" ? { replyRequest: { kind: "question", recipientId: peer } } : {}) }
+            : { ...conversation, reply: "长文档验证还没做完，我建议先补测再发布。" };
+        } else if (/文案怎么改/.test(payload.goal || "")) args = { ...conversation, reply: "把风险提前到开头，再列出支持判断的记录。" };
+        else args = { participate: true, contribution: `${payload.memberId} 自愿核对共享材料并提交实际文本报告`, willingToIntegrate: payload.memberId === owner, integratorId: owner };
+      } else if (names.includes("submit_group_reply")) {
+        role = payload.kind!; name = "submit_group_reply";
+        assert.ok(!names.some((name) => ["write_workspace_file", "publish_group_artifact", "web_search", "submit_group_turn"].includes(name)));
+        const background = payload.confirmedDecisions?.map((item) => item.text).join("、");
+        args = { reply: role === "summary"
+          ? `${background ? background + "。\n" : ""}大家都希望补测长文档。分歧在于先小范围发布还是等补测完成。目前只有短文档的验收记录。`
+          : "只验收了短文档，长文档还没有记录。" };
       } else if (names.includes("submit_group_turn")) {
         role = payload.kind!;
         if (/慢速|停止测试/.test(payload.goal || "")) { slow = true; reply = `${payload.memberId} 正在进行群任务停止测试，尚未提交结果。`; }

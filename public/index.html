@@ -161,6 +161,10 @@
                       <button id="group-send" class="primary agent-composer-send" type="submit" aria-label="发送" title="发送"><span class="sr-only">发送</span></button>
                     </div>
                     <div id="group-compose-status" class="muted-note small" role="status" hidden></div>
+                    <div id="group-discussion-controls" class="group-discussion-controls" hidden>
+                      <button id="group-discussion-summary" class="text-link link-button" type="button">先总结</button>
+                      <button id="group-discussion-pause" class="text-link link-button" type="button">暂停讨论</button>
+                    </div>
                     <input id="group-file-input" type="file" multiple hidden aria-label="上传群材料">
                   </form>
                 </section>
@@ -177,13 +181,37 @@
                 <button id="group-files-open" class="secondary agent-artifacts-open" type="button" aria-haspopup="dialog" aria-controls="group-files-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span>材料与成果</span><span id="group-files-count" class="agent-artifacts-badge">0</span></button>
               </header>
               <nav class="agent-details-tabs" aria-label="群组设置分类"><button id="group-details-profile-tab" type="button" aria-pressed="true">基本资料</button><button id="group-details-members-tab" type="button" aria-pressed="false">成员</button><button id="group-details-tasks-tab" type="button" aria-pressed="false">任务</button></nav>
-              <section id="group-details-profile" class="agent-detail-section" aria-label="群组基本资料"><p class="muted-note">设置群组的名称、共同目标与参与成员。</p><div class="panel-actions"><button id="group-edit" class="secondary" type="button">编辑群组</button><button id="group-archive" class="ghost-button" type="button">归档</button></div></section>
+              <section id="group-details-profile" class="agent-detail-section" aria-label="群组基本资料">
+                <p class="muted-note">设置群组的名称、共同目标与参与成员。</p>
+                <div class="panel-actions"><button id="group-edit" class="secondary" type="button">编辑群组</button><button id="group-archive" class="ghost-button" type="button">归档</button></div>
+                <div class="collaboration-rail-heading group-decision-heading"><h2>群决定</h2><button id="group-decision-add" class="text-link link-button" type="button">从我的发言添加</button></div>
+                <p class="muted-note small">只在本群跨话题沿用你确认的内容，最多保存 12 条。</p>
+                <div id="group-decisions"></div>
+                <p id="group-decisions-status" class="muted-note small" role="status" hidden></p>
+              </section>
               <section id="group-details-members" class="agent-detail-section" aria-label="群成员能力" hidden><div class="collaboration-rail-heading"><h2>成员能力</h2><span id="group-member-count" class="count">0</span></div><p class="muted-note small">点击成员查看群内共享的职责、边界与执行条件。</p><div id="group-members"></div></section>
               <section id="group-details-tasks" class="agent-detail-section" aria-label="协作任务" hidden><div class="collaboration-rail-heading"><h2>协作任务</h2><button id="group-refresh" class="ghost-button" type="button" aria-label="刷新群任务">↻</button></div><div id="group-tasks"></div></section>
             </aside>
           </div>
         </section>
 
+        <dialog id="group-decision-dialog" class="collaboration-dialog" aria-labelledby="group-decision-title">
+          <header class="collaboration-dialog-heading">
+            <h2 id="group-decision-title">添加群决定</h2>
+            <button id="group-decision-close" class="ghost-button" type="button" aria-label="关闭群决定编辑">×</button>
+          </header>
+          <form id="group-decision-form">
+            <label class="field"><span class="field-name">我的原话</span><select id="group-decision-source" required></select></label>
+            <blockquote id="group-decision-quote" class="group-decision-quote" hidden></blockquote>
+            <label class="field"><span class="field-name">以后在这个群里沿用什么？</span>
+              <textarea id="group-decision-text" rows="3" maxlength="500" required placeholder="例如，报价统一使用人民币含税价"></textarea>
+            </label>
+            <label class="field"><span class="field-name">有效至（含当天，留空长期有效）</span><input id="group-decision-expiry" type="date"></label>
+            <p class="muted-note small">成员在其他话题里只会看到上面确认的决定。本次要求优先，操作权限保持不变。删除原话所在对话也会撤回决定。</p>
+            <div id="group-decision-error" class="error" role="alert" hidden></div>
+            <div class="form-actions"><button id="group-decision-save" class="primary" type="submit">确认决定</button></div>
+          </form>
+        </dialog>
         <dialog id="group-editor" class="collaboration-dialog" aria-labelledby="group-editor-title"><header class="collaboration-dialog-heading"><h2 id="group-editor-title">创建群组</h2><button id="group-editor-close" class="ghost-button" type="button" aria-label="关闭群组编辑">×</button></header><form id="group-editor-form"><label class="field"><span class="field-name">群组名称</span><input id="group-name" type="text" maxlength="120" required placeholder="例如：内容与研究小组"></label><label class="field"><span class="field-name">一起做什么</span><textarea id="group-purpose-input" rows="3" maxlength="2000" placeholder="说明共同目标、合作方式或长期关注的事情…"></textarea></label><fieldset class="group-member-picker"><legend>选择智能体</legend><p class="muted-note small">成员依据能力自主认领任务，主助理在群外管理工作。</p><div id="group-member-picker"></div></fieldset><div id="group-editor-error" class="error" role="alert" hidden></div><div class="form-actions"><button id="group-editor-save" class="primary" type="submit">创建群组</button></div></form></dialog>
         <dialog id="group-files-dialog" class="collaboration-dialog collaboration-files-dialog" aria-labelledby="group-files-title"><header class="collaboration-dialog-heading"><div><h2 id="group-files-title">材料与成果</h2><p class="muted-note small">只包含明确分享到这个群的材料和工作成果。</p></div><button id="group-files-close" class="ghost-button" type="button" aria-label="关闭群文件">关闭</button></header><div class="collaboration-file-layout"><aside id="group-file-list" class="collaboration-file-list" aria-label="群文件列表"></aside><section class="collaboration-file-preview" aria-label="群文件预览"><h3 id="group-file-title">选择一份文件</h3><div id="group-file-actions" class="collaboration-links"></div><p id="group-file-status" class="muted-note small" role="status"></p><div id="group-file-preview"></div></section></div></dialog>
         <dialog id="group-share-dialog" class="collaboration-dialog group-share-dialog" aria-labelledby="group-share-title" aria-describedby="group-share-privacy">

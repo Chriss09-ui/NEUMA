@@ -255,6 +255,11 @@ export function createGroupMaterials({ api, current, refresh, changed }: { api: 
   document.addEventListener("neuma:route", (event) => {
     route = event.detail; closeDialogs(); syncControls();
   });
-  return { render, syncControls, refs: () => [...selected()], busy: () => busy, consume(groupId = id()) { pending.delete(groupId!); if (visible(groupId)) render(); },
+  function showArtifact(artifactId: string) {
+    const item = current()?.artifacts?.find((file) => file.id === artifactId);
+    if (!item || !visible()) return;
+    files(); void preview(item, true);
+  }
+  return { render, syncControls, showArtifact, refs: () => [...selected()], busy: () => busy, consume(groupId = id()) { pending.delete(groupId!); if (visible(groupId)) render(); },
     reset() { closeDialogs(); render(); } };
 }

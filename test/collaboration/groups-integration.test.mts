@@ -1,4 +1,5 @@
 import { objectFields } from "../../src/runtime/type-boundary.mjs";
+import { startUnifiedWorkspaceFixture } from "../helpers/unified-workspace-fixture.mjs";
 import { fixtureJsonObject, fixtureRequirements, fixtureString, fixtureChatRequest, type FixtureChatRequest } from "../helpers/http-model.mjs";
 import { fixtureTools, recordArray, listeningAddress } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
@@ -15,6 +16,33 @@ import { createExecutionSession } from "../../src/runtime/execution-runtime.mjs"
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
 import type { RuntimeSession } from "../../src/runtime/execution-runtime.mjs";
+
+test("工作台实跑单人直答、跨话题群决定、独立首轮和定向讨论，全程只读", { timeout: 30000 }, async (t) => {
+  const fixture = await startUnifiedWorkspaceFixture({ port: 0 }); t.after(() => fixture.close());
+  const { records, collaboration } = fixture;
+  const { group } = await collaboration.createGroup({ name: "内容组", purpose: "评估报告", memberIds: ["researcher", "reviewer"], mutationId: "make" });
+  const start = records.length;
+  const first = await collaboration.postMessage(group.id, { content: "报告先写风险，再列证据。文案怎么改？", mutationId: "question" });
+  await collaboration.idle(group.id);
+  assert.deepEqual(records.slice(start).map(({ role }) => role), ["routing", "intent"]);
+  assert.equal(records.at(-1)!.memberId, "reviewer");
+  const path = fixture.url + "/api/groups/" + group.id;
+  const confirm = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+    expectedVersion: group.version, mutationId: "pin", decision: { action: "confirm", text: "先写风险，再列证据", sourceMessageId: first.message!.id }
+  }) });
+  assert.equal(confirm.status, 200); await confirm.json();
+  const next = records.length;
+  await collaboration.postMessage(group.id, { content: "一起讨论下周能否发布", newTask: true, mutationId: "panel" });
+  await collaboration.idle(group.id);
+  const view = await collaboration.getGroup(group.id), task = view.tasks.at(-1)!;
+  assert.equal(task.status, "completed"); assert.equal(task.phase, "conversation"); assert.equal(task.children.length, 0);
+  assert.deepEqual(records.slice(next).map(({ role }) => role), ["routing", "intent", "intent", "public_reply", "summary"]);
+  assert.equal(records.at(-2)!.memberId, "reviewer");
+  assert.deepEqual(view.messages.filter((item) => item.taskId === task.id && item.sender.type === "agent").map((row) => row.kind),
+    ["reply", "reply", "reply", "summary"]);
+  assert.match(task.result, /先写风险，再列证据/); assert.match(task.result, /分歧/);
+  assert.equal(view.artifacts.length, 0); assert.deepEqual(fixture.errors, []);
+});
 
 const PRIVATE_MEMORY = "FIXTURE_PRIVATE_MEMORY_DO_NOT_SHARE";
 const PRIVATE_MATERIAL = "FIXTURE_PRIVATE_MATERIAL_DO_NOT_SHARE";

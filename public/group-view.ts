@@ -1,5 +1,5 @@
 import type { DisplayAgent } from "./ui-types.js";
-import type { GroupMention, GroupMessageView, GroupTaskView, GroupConversationView, LinkAction, MemberView } from "./ui-api-types.js";
+import type { GroupArtifact, GroupMention, GroupMessageView, GroupTaskView, GroupConversationView, LinkAction, MemberView } from "./ui-api-types.js";
 type MemberIdentity = DisplayAgent & { id: string };
 import { renderRichText } from "./rich-text.js";
 import { renderAgentAvatar, resolveAgentAvatar } from "./agent-avatar.js";
@@ -119,6 +119,7 @@ export function messageRow(message: GroupMessageView, { attachmentUrl, bubble = 
     row.classList.add("group-agent-message");
     const name = node("span", "group-message-sender group-agent-identity", senderAgent.name);
     agentIdentity(name, senderAgent);
+    if (message.kind === "summary") name.append(node("span", "group-summary-label", "讨论总结"));
     row.append(messageAvatar(senderAgent, "group-message-avatar"), name);
   }
   row.dataset.messageId = message.id || "";
@@ -177,7 +178,7 @@ export function renderMessages(target: HTMLElement, messages: GroupMessageView[]
   if (!visible.length) {
     const welcome = node("div", "collaboration-empty");
     welcome.append(node("span", "collaboration-empty-mark", "◎"), node("h2", "", "让不同能力在这里相遇"),
-      node("p", "muted-note", "说说你想完成什么，成员会为你处理并在这里回复结果。需要补充信息时也会直接问你。"));
+      node("p", "muted-note", "可以直接提问，用 @ 点名，或说“各自评价”“一起讨论”。需要交付时，说明要做什么和期望的成果。"));
     target.append(welcome);
   }
   const date = conversationDate(visible[0]?.createdAt);
@@ -202,7 +203,7 @@ export function renderMessages(target: HTMLElement, messages: GroupMessageView[]
     const isMention = !isUser && Boolean(senderAgent);
     const recipientNames = knownMembers.filter((member) => member.id === recipientAgent?.id).map((member) => member.name);
     const row = messageRow(message, { bubble: true, senderAgent, recipientAgent, recipientNames, members: knownMembers });
-    row.setAttribute("aria-label", `${sender}发送的消息${recipient ? isMention ? `，提及${recipient}` : `，定向发送给${recipient}` : ""}`);
+    row.setAttribute("aria-label", `${sender}${message.kind === "summary" ? "的讨论总结" : "发送的消息"}${recipient ? isMention ? `，提及${recipient}` : `，定向发送给${recipient}` : ""}`);
     row.setAttribute("title", `${sender}${recipient ? isMention ? ` · @${recipient}` : ` → ${recipient}` : ""}`);
     target.append(row);
   }
@@ -228,7 +229,11 @@ export function renderMembers(target: HTMLElement, members: MemberView[]) {
   }
   if (!members.length) target.append(node("p", "muted-note", "还没有加入成员，请编辑群组。"));
 }
-export function renderTasks(target: HTMLElement, tasks: GroupTaskView[], selected: string, { onSelect, onStop, members = [] }: { onSelect: (id: string) => unknown; onStop: (id: string) => unknown; members?: MemberIdentity[] | undefined }) {
+interface TaskActions {
+  onSelect: (id: string) => unknown; onStop: (id: string) => unknown; members?: MemberIdentity[] | undefined;
+  artifacts?: Pick<GroupArtifact, "id" | "name" | "taskId">[] | undefined; onArtifact?: ((id: string) => void) | undefined;
+}
+export function renderTasks(target: HTMLElement, tasks: GroupTaskView[], selected: string, { onSelect, onStop, members = [], artifacts = [], onArtifact }: TaskActions) {
   target.replaceChildren();
   if (!tasks.length) target.append(node("p", "muted-note", "从一项明确的任务开始。"));
   for (const task of [...tasks].reverse()) {
@@ -236,12 +241,34 @@ export function renderTasks(target: HTMLElement, tasks: GroupTaskView[], selecte
     const card = node("article", `group-task-card ${isSelected ? "selected" : ""}`);
     const select = button(task.goal || "协作任务", () => onSelect(task.id), "group-task-title");
     select.setAttribute("aria-pressed", String(isSelected));
-    card.append(select, node("p", "group-task-status", [taskLabels[task.status] || task.status, taskLabels[task.phase!] || task.phase].filter(Boolean).join(" · ")));
+    const format = task.replyRouting?.format;
+    const phase = format === "independent" ? "独立意见" : format === "discussion" ? "讨论" : format === "summary" ? "总结" : taskLabels[task.phase!] || task.phase;
+    card.append(select, node("p", "group-task-status", [taskLabels[task.status] || task.status, phase].filter(Boolean).join(" · ")));
+    const files = new Set(task.artifactIds);
     for (const child of task.children || []) {
-      const assignee = members.find((member) => member.id === child.assigneeId)?.name || child.assigneeId;
-      card.append(node("p", "group-task-child", `${taskLabels[child.status] || child.status || "待认领"} · ${child.title}${assignee ? `（${assignee}）` : ""}`));
+      const assignee = members.find((member) => member.id === child.assigneeId)?.name
+        || task.participants?.find((member) => member.id === child.assigneeId)?.name || child.assigneeId;
+      const status = child.reviewDecision === "revise" ? "审阅待修改" : child.reviewDecision === "approve" ? "审阅通过"
+        : child.reviewFeedback && child.status !== "completed" ? "修改中" : taskLabels[child.status] || child.status || "待认领";
+      const title = (child.reviewOf ? "审阅 · " : "") + child.title;
+      const row = node("div", "group-task-child");
+      row.append(node("p", "", `${status} · ${title}${assignee ? `（${assignee}）` : ""}`));
+      const waiting = task.children?.filter((item) => item.id && child.dependsOn?.includes(item.id) && item.status !== "completed") ?? [];
+      if (waiting.length) row.append(node("p", "group-task-wait", "等待 " + waiting.map((item) => item.title).join("、")));
+      if (child.pendingQuestions?.length) row.append(node("p", "group-task-wait", `有 ${child.pendingQuestions.length} 个问题待答复`));
+      if (child.expectedOutput) row.append(node("p", "", "预期成果　" + child.expectedOutput));
+      if (child.acceptance) row.append(node("p", "", "验收要求　" + child.acceptance));
+      if (child.reason && !["completed", "cancelled"].includes(child.status)) row.append(node("p", "group-task-wait", child.reason));
+      for (const ref of child.artifactIds ?? []) files.add(ref);
+      card.append(row);
     }
-    if (task.result || task.reason) card.append(node("p", "muted-note small", task.result || task.reason));
+    for (const item of task.requests ?? []) if (item.status === "needs_user") card.append(node("p", "group-task-wait", "等待补充　" + item.capability));
+    if (onArtifact) for (const id of files) {
+      const file = artifacts.find((entry) => entry.id === id && entry.taskId === task.id);
+      if (file) card.append(button((task.artifactIds?.includes(id) ? "交付成果　" : "工作文件　") + (file.name || "查看文件"), () => onArtifact(id), "group-task-file text-link link-button"));
+    }
+    if (task.result) card.append(node("p", "muted-note small", task.result));
+    if (task.reason && task.reason !== task.result) card.append(node("p", "group-task-wait", task.reason));
     if (!terminalTask(task)) card.append(button("停止任务", () => onStop(task.id), "text-link link-button"));
     target.append(card);
   }
