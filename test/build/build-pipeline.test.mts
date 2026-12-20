@@ -8,7 +8,7 @@ import { assertFreshBuild, buildProject, checkTypes, REQUIRED_ENTRIES } from "..
 import { parse } from "yaml";
 import semver from "semver";
 
-test("原生 CI 从同一编译目录运行四个测试、doctor、故障诊断和桌面旅程", async () => {
+test("原生 CI 从同一编译目录运行原生与安装测试、doctor、故障诊断和桌面旅程", async () => {
   const compiled = await realpath(fileURLToPath(new URL("../../", import.meta.url)));
   const { sourceRoot } = JSON.parse(await readFile(join(compiled, ".neuma-build.json"), "utf8"));
   const workflow = parse(await readFile(join(sourceRoot, ".github/workflows/native-check.yml"), "utf8"));
@@ -27,7 +27,9 @@ test("原生 CI 从同一编译目录运行四个测试、doctor、故障诊断�
     }
   }
   for (const entry of ["test/development-executor.test.mjs", "test/isolation-native.test.mjs", "test/project-platform.test.mjs",
-    "test/project-runtime.test.mjs", "bin/neuma.cjs", ".github/scripts/diagnose-isolation.mjs", "test/journey/cli.mjs"])
+    "test/project-runtime.test.mjs", "bin/neuma.cjs", ".github/scripts/diagnose-isolation.mjs", ".github/scripts/diagnose-journey.mjs", "test/journey/cli.mjs",
+    "test/build/preview-release.test.mjs", "test/build/prepare-package.test.mjs", "test/build/browser-selection.test.mjs",
+    "test/installation/installation.test.mjs"])
     assert.ok(entries.has(entry), `原生检查缺少编译入口 ${entry}`);
   const version = steps.find(step => step.uses?.startsWith("actions/setup-node@"))?.with?.["node-version"];
   const manifest = JSON.parse(await readFile(join(compiled, "package.json"), "utf8"));
