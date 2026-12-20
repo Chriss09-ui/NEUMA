@@ -13,6 +13,7 @@ on:
           - windows
           - windows-x64
           - windows-x64-emulated
+          - linux-x64
 
 permissions:
   contents: read
@@ -32,7 +33,9 @@ jobs:
       matrix:
         # Windows Server 2025 is a build/test target, not Windows 11 x64 certification.
         include: >-
-          ${{ fromJSON(inputs.target == 'windows-x64-emulated' &&
+          ${{ fromJSON(inputs.target == 'linux-x64' &&
+          '[{"runner":"ubuntu-24.04","platform":"linux","arch":"x64"}]' ||
+          inputs.target == 'windows-x64-emulated' &&
           '[{"runner":"windows-11-arm","platform":"win32","arch":"x64","preview":true}]' ||
           inputs.target == 'windows-x64' &&
           '[{"runner":"windows-2025","platform":"win32","arch":"x64","preview":true}]' ||
@@ -96,6 +99,8 @@ jobs:
           command -v pkg-config
           if ! pkg-config --exists gio-2.0; then
             command -v python3
+            # Hosted images can have indexes for Ubuntu packages already replaced on the mirrors.
+            sudo env LC_ALL=C apt-get -o Acquire::Languages=none -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update
             TASK_APT_PLAN="$RUNNER_TEMP/neuma-glib-apt-plan.txt"
             sudo env LC_ALL=C apt-get --assume-yes --no-install-recommends --print-uris install libglib2.0-dev > "$TASK_APT_PLAN"
             python3 - "$TASK_APT_PLAN" <<'PY'
@@ -201,6 +206,22 @@ jobs:
         run: node dist/ts-build/package/bin/neuma.cjs doctor
       - name: Diagnose failed isolation with bounded canary and DLL fields
         if: ${{ failure() && !cancelled() && steps.compiled.outcome == 'success' }}
+        run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
+      - uses: actions/setup-node@v7
+        if: failure() && inputs.target == 'linux-x64' && steps.compiled.outcome == 'success'
+        with:
+          node-version: 24.15.0
+          package-manager-cache: false
+      - name: Compare the same Linux canary with Node 24
+        if: failure() && inputs.target == 'linux-x64' && steps.compiled.outcome == 'success'
+        run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
+      - uses: actions/setup-node@v7
+        if: failure() && inputs.target == 'linux-x64' && steps.compiled.outcome == 'success'
+        with:
+          node-version: 22.22.2
+          package-manager-cache: false
+      - name: Compare the same Linux canary with Node 22
+        if: failure() && inputs.target == 'linux-x64' && steps.compiled.outcome == 'success'
         run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
       - name: Prepare the matching Windows headless browser
         if: matrix.preview
