@@ -22,7 +22,7 @@ async function fixture(t: test.TestContext) {
   async function save({ syncManifest = false } = {}) {
     if (syncManifest) {
       lock.name = manifest.name; lock.version = manifest.version;
-      for (const key of ["name", "version", "dependencies", "os", "cpu", "bin", "engines"])
+      for (const key of ["name", "version", "dependencies", "os", "cpu", "libc", "bin", "engines"])
         Reflect.set(lock.packages[""], key, manifest[key]);
     }
     for (const [path, value] of [["package.json", manifest], ["package-lock.json", lock], ["npm-shrinkwrap.json", lock]] as const)
@@ -90,9 +90,9 @@ test("两种依赖捆绑配置均拒绝启用，允许空清单或显式禁用",
   }
 });
 
-test("源码可安装到两种平台，未收窄的清单禁止直接作为发布产物", async t => {
+test("源码可安装到三种系统，未收窄的清单禁止直接作为发布产物", async t => {
   const { root, manifest, save } = await fixture(t);
-  manifest.os = ["darwin", "win32"]; manifest.cpu = ["arm64", "x64"];
+  manifest.os = ["darwin", "win32", "linux"]; manifest.cpu = ["arm64", "x64"];
   await save({ syncManifest: true });
   assert.equal((await checkPreviewRelease(root)).ok, true);
   assert.ok((await checkPreviewRelease(root, { artifact: true })).failures.some(message => message.includes("分别打包")));
@@ -186,6 +186,45 @@ test("Windows x64 包要求独立标签、浏览器、许可和两份原生程�
     await writeFile(join(root, "package.json"), JSON.stringify({ ...manifest, ...patch }));
     assert.equal((await check()).ok, false);
   }
+});
+
+test("Linux 试装限定 glibc x64，校验独立版本、标签、两份可执行程序及发布锁", async t => {
+  const { root, manifest, save } = await fixture(t);
+  const helpers = ["native/isolation/bin/linux-x64/neuma-isolation", "native/projects/bin/linux-x64/neuma-projects"];
+  manifest.neumaBuild = { format: 1, sourceHash: "b".repeat(64) };
+  manifest.os = ["linux"]; manifest.cpu = ["x64"]; manifest.libc = ["glibc"];
+  manifest.version += ".linux"; manifest.publishConfig.tag = "linux";
+  manifest.engines = { node: "^22.22.2 || ^24.15.0 || >=26.0.0" };
+  manifest.files.push(...helpers);
+  for (const path of [...REQUIRED_ENTRIES, ...helpers]) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), "synthetic artifact", { mode: 0o755 });
+  }
+  const check = () => checkPreviewRelease(root, { artifact: true });
+  await save({ syncManifest: true });
+  assert.deepEqual(await check(), { ok: true, failures: [] });
+  await mkdir(join(root, "browser"));
+  assert.equal((await check()).ok, false, "Linux 包中意外留下的浏览器目录会截断系统浏览器选择");
+  await rm(join(root, "browser"), { recursive: true });
+  for (const file of helpers) {
+    await rm(join(root, file));
+    assert.ok((await check()).failures.some(message => message.includes(file)));
+    await writeFile(join(root, file), "helper", { mode: 0o644 });
+    if (process.platform !== "win32") assert.equal((await check()).ok, false);
+    await chmod(join(root, file), 0o755);
+  }
+  const original = structuredClone(manifest);
+  for (const patch of [{ libc: ["musl"] }, { cpu: ["arm64"] }, { version: "0.1.0-preview.1.windows" },
+    { files: [...manifest.files, "browser/"] },
+    { publishConfig: { ...manifest.publishConfig, tag: "preview" } }, { files: [...manifest.files, ...WINDOWS_HELPERS] }]) {
+    Object.assign(manifest, original, patch); await save({ syncManifest: true });
+    assert.equal((await check()).ok, false);
+  }
+  Object.assign(manifest, original); await save({ syncManifest: true });
+  const lockPath = join(root, "npm-shrinkwrap.json");
+  const lock = JSON.parse(await readFile(lockPath, "utf8")); delete lock.packages[""].libc;
+  await writeFile(lockPath, JSON.stringify(lock));
+  assert.ok((await check()).failures.some(message => message.includes("发布锁")));
 });
 
 test("编译检查允许尚未装入浏览器的产物，发行包必须包含可执行浏览器和许可", async (t) => {

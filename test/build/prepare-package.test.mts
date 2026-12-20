@@ -4,25 +4,38 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkSourceLocks } from "../../scripts/build.mjs";
-import { windowsSmokeDirectory } from "../../scripts/package-artifact.mjs";
+import { runSmokeChecks } from "../../scripts/package-artifact.mjs";
+import { windowsFixtureDirectory } from "../../scripts/windows-fixture.mjs";
 
-test("Windows 试装仅在本机锁端口拒绝监听时更换空目录，选定后释放预检锁", async t => {
+test("试装失败仍停止服务、清理目录并保留原始错误，单独清理失败也会阻止发布", async () => {
+  const original = new Error("verify"), busy = Object.assign(new Error("cleanup"), { code: "EBUSY" });
+  const calls: string[] = [];
+  const stop = async () => { calls.push("stop"); };
+  const cleanup = async () => { calls.push("cleanup"); throw busy; };
+  await assert.rejects(runSmokeChecks(async () => { throw original; }, stop, cleanup),
+    (error: unknown) => error instanceof AggregateError && error.errors[0] === original && error.errors[1] === busy);
+  assert.deepEqual(calls, ["stop", "cleanup"]);
+  await assert.rejects(runSmokeChecks(async () => {}, stop, cleanup), busy);
+});
+
+test("Windows 试装与旅程仅在本机锁端口拒绝监听时更换空目录，选定后释放预检锁", async t => {
   const { root } = await fixture(t, {});
+  const initial = join(root, "data");
   const blocked = Object.assign(new Error("listen"), { code: "EACCES", syscall: "listen", address: "127.0.0.1" });
   const attempts = new Set<string>();
   let released = false;
-  const selected = await windowsSmokeDirectory(root, async directory => {
+  const selected = await windowsFixtureDirectory(initial, async directory => {
     attempts.add(directory);
     if (attempts.size < 2) throw blocked;
     return { async release() { released = true; } };
   });
-  assert.equal(attempts.size, 2);
+  assert.deepEqual([...attempts], [initial, initial + " 1"]);
   assert.ok(attempts.has(selected) && released);
   let calls = 0;
-  await assert.rejects(windowsSmokeDirectory(root, async () => { calls++; throw blocked; }), blocked);
+  await assert.rejects(windowsFixtureDirectory(initial, async () => { calls++; throw blocked; }), blocked);
   assert.equal(calls, 5);
   const unrelated = Object.assign(new Error("open"), { code: "EACCES", syscall: "open" });
-  await assert.rejects(windowsSmokeDirectory(root, async () => { calls++; throw unrelated; }), unrelated);
+  await assert.rejects(windowsFixtureDirectory(initial, async () => { calls++; throw unrelated; }), unrelated);
   assert.equal(calls, 6);
 });
 

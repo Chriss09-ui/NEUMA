@@ -3,26 +3,19 @@ import { createRequire } from "node:module";
 import { join, resolve, basename, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { errorField, objectFields } from "../src/runtime/type-boundary.mjs";
-import { bundledBrowserFiles, WINDOWS_HELPERS, checkPreviewRelease } from "./check-preview-release.mjs";
+import { bundledBrowserFiles, WINDOWS_HELPERS, LINUX_HELPERS, checkPreviewRelease } from "./check-preview-release.mjs";
 import { assertFreshBuild, execute, SOURCE_ROOT, BUILD_PATH } from "./build.mjs";
 
 interface PackResult { filename: string; files: { path: string }[]; [key: string]: unknown }
 
-// Windows can reserve a range that includes a fixture's path-derived lock port.
-// Only choose a new empty fixture before the first startup. Never retry the application itself.
-export async function windowsSmokeDirectory(temporary: string, acquire: (path: string) => Promise<{ release(): Promise<void> }>) {
-  for (let attempt = 0; ; attempt++) {
-    const directory = join(temporary, attempt ? `用户 数据 ${attempt}` : "用户 数据");
-    let lock;
-    try { lock = await acquire(directory); }
-    catch (error) {
-      if (attempt >= 4 || errorField(error, "code") !== "EACCES" || errorField(error, "syscall") !== "listen"
-        || errorField(error, "address") !== "127.0.0.1") throw error;
-      continue;
-    }
-    await lock.release();
-    return directory;
+export async function runSmokeChecks(verify: () => Promise<void>, stop: () => Promise<void>, cleanup: () => Promise<void>) {
+  const errors: unknown[] = [];
+  for (const action of [verify, stop, cleanup]) {
+    try { await action(); }
+    catch (error) { errors.push(error); }
   }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, "试装或清理遇到多项错误");
 }
 
 async function preparedBrowserDirectory(root: string) {
@@ -37,8 +30,10 @@ async function preparedBrowserDirectory(root: string) {
   if (typeof revision !== "string" || !/^\d+$/.test(revision)) throw new Error("Playwright 缺少有效的 Chrome Headless Shell 修订号。");
   const revisionDirectory = join(root, "dist/playwright", `chromium_headless_shell-${revision}`);
   const windows = process.platform === "win32" && process.arch === "x64";
-  if (!windows && !(process.platform === "darwin" && process.arch === "arm64"))
-    throw new Error("当前仅支持在 Windows x64 或 Apple 芯片 Mac 上生成对应平台安装包。");
+  const linux = process.platform === "linux" && process.arch === "x64";
+  if (!windows && !linux && !(process.platform === "darwin" && process.arch === "arm64"))
+    throw new Error("当前仅支持在 Windows x64、Linux x64 或 Apple 芯片 Mac 上生成对应平台安装包。");
+  if (linux) return null;
   const directory = join(revisionDirectory, windows ? "chrome-headless-shell-win64" : "chrome-headless-shell-mac-arm64");
   const prepared = await Promise.all([lstat(directory), lstat(join(revisionDirectory, "INSTALLATION_COMPLETE"))])
     .then(([browserDirectory, marker]) => browserDirectory.isDirectory() && marker.isFile(), (error: unknown) => {
@@ -59,6 +54,7 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
   const output = join(root, "dist/npm");
   const receipt = join(output, "pack-result.json");
   const windows = process.platform === "win32";
+  const helpers = windows ? WINDOWS_HELPERS : process.platform === "linux" ? LINUX_HELPERS : [];
   if (command === "pack") {
     const source = await checkPreviewRelease(root, { artifact: false });
     if (!source.ok) throw new Error(source.failures.join("\n"));
@@ -69,11 +65,11 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
     try {
       const payload = join(temporary, "package");
       await cp(stage, payload, { recursive: true });
-      await cp(browser, join(payload, "browser"), { recursive: true, force: false, errorOnExist: true,
+      if (browser) await cp(browser, join(payload, "browser"), { recursive: true, force: false, errorOnExist: true,
         filter: path => !windows || dirname(path) !== join(browser, "locales")
           || /^(?:en-US|en-GB|zh-CN|zh-TW)(?:_[A-Z]+)?\.pak$/.test(basename(path)),
       });
-      const checked = await checkPreviewRelease(payload, { artifact: true, bundledBrowser: true });
+      const checked = await checkPreviewRelease(payload, { artifact: true, bundledBrowser: Boolean(browser) });
       if (!checked.ok) throw new Error(checked.failures.join("\n"));
       const copiedBuild = await assertFreshBuild(payload);
       if (copiedBuild.sourceHash !== build.sourceHash) throw new Error("复制打包内容时构建产物发生变化，请重新打包。");
@@ -82,12 +78,13 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
       const result = results[0];
       if (!result) throw new Error("npm pack 未返回实际安装包");
       for (const { path } of result.files) {
-        if (windows && WINDOWS_HELPERS.includes(path)) continue;
+        if (helpers.includes(path)) continue;
+        if (!browser && path.startsWith("browser/")) throw new Error("Linux 安装包混入验收浏览器");
         if (!/^(?:src\/|public\/|bin\/|browser\/|scripts\/check-(?:preview-)?release\.mjs$|docs\/images\/readme-(?:workspace|projects)\.jpg$|package\.json$|npm-shrinkwrap\.json$|README\.md$)/.test(path)
           || /\.(?:ts|mts|cts)$/.test(path) || path.includes("..") || path.includes("node_modules") || /(?:^|\/)\.env(?:\.|$)/.test(path))
           throw new Error(`安装包文件不在允许范围：${path}`);
       }
-      for (const path of [...bundledBrowserFiles(windows), ...(windows ? WINDOWS_HELPERS : [])]) {
+      for (const path of [...(browser ? bundledBrowserFiles(windows) : []), ...helpers]) {
         if (!result.files.some((entry) => entry.path === path)) throw new Error("安装包遗漏运行文件：" + path);
       }
       if (basename(result.filename) !== result.filename) throw new Error("npm pack 返回了无效路径");

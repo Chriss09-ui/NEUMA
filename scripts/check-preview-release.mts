@@ -10,6 +10,7 @@ const ENTRY_FILES = ["bin/neuma.cjs", "src/installation/installation-cli.mjs", "
 const ALLOWED_FILES = new Set(["src/", "npm-shrinkwrap.json", "bin/", "public/", "browser/", "scripts/check-release.mjs",
   "scripts/check-preview-release.mjs", "README.md", "docs/images/readme-workspace.jpg", "docs/images/readme-projects.jpg"]);
 export const WINDOWS_HELPERS = ["native/isolation/bin/win32-x64/neuma-isolation.exe", "native/projects/bin/win32-x64/neuma-projects.exe"];
+export const LINUX_HELPERS = ["native/isolation/bin/linux-x64/neuma-isolation", "native/projects/bin/linux-x64/neuma-projects"];
 export const bundledBrowserFiles = (windows: boolean) => [
   windows ? "browser/chrome-headless-shell.exe" : "browser/chrome-headless-shell", "browser/LICENSE.headless_shell",
   ...(windows ? ["browser/icudtl.dat", "browser/v8_context_snapshot.bin", "browser/headless_lib_data.pak",
@@ -31,19 +32,27 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
   const manifest = await readJson(root, "package.json", failures);
   const artifact = options.artifact ?? Boolean(manifest?.neumaBuild);
   const windows = artifact && isDeepStrictEqual(manifest?.os, ["win32"]) && isDeepStrictEqual(manifest?.cpu, ["x64"]);
-  const sharedSource = !artifact && isDeepStrictEqual(manifest?.os, ["darwin", "win32"]) && isDeepStrictEqual(manifest?.cpu, ["arm64", "x64"]);
-  const tag = windows ? "windows" : "preview";
+  const linux = artifact && isDeepStrictEqual(manifest?.os, ["linux"]) && isDeepStrictEqual(manifest?.cpu, ["x64"]);
+  const sharedSource = !artifact && isDeepStrictEqual(manifest?.os, ["darwin", "win32", "linux"]) && isDeepStrictEqual(manifest?.cpu, ["arm64", "x64"]);
+  const tag = windows ? "windows" : linux ? "linux" : "preview";
+  const suffix = tag === "preview" ? "" : `.${tag}`;
+  const helpers = windows ? WINDOWS_HELPERS : linux ? LINUX_HELPERS : [];
   const lock = artifact ? null : await readJson(root, "package-lock.json", failures);
   const shrinkwrap = await readJson(root, "npm-shrinkwrap.json", failures);
   if (manifest) {
     if (!Array.isArray(manifest.files) || !manifest.files.includes("src/"))
       failures.push("发布文件清单必须包含完整源码目录 src/");
-    if (Array.isArray(manifest.files) && manifest.files.some((path) => !ALLOWED_FILES.has(path as string) && !(windows && WINDOWS_HELPERS.includes(path))))
+    if (Array.isArray(manifest.files) && manifest.files.some((path) => !ALLOWED_FILES.has(path as string) && !helpers.includes(path)))
       failures.push("发布文件清单只能包含已批准的程序、文档和资源路径，禁止扩大范围或加入用户数据与依赖目录");
-    if (windows) {
-      const files = manifest.files;
-      if (!Array.isArray(files) || WINDOWS_HELPERS.some(path => !files.includes(path))) failures.push("发布文件清单缺少 Windows x64 原生程序");
-      if (!isDeepStrictEqual(manifest.engines, { node: ">=26.0.0" })) failures.push("Windows 版需要 Node.js 26+");
+    const files = manifest.files;
+    if (helpers.length && (!Array.isArray(files) || helpers.some(path => !files.includes(path))))
+      failures.push(`发布文件清单缺少 ${windows ? "Windows" : "Linux"} x64 原生程序`);
+    if (windows && !isDeepStrictEqual(manifest.engines, { node: ">=26.0.0" })) failures.push("Windows 版需要 Node.js 26+");
+    if (!isDeepStrictEqual(manifest.libc, linux ? ["glibc"] : undefined)) failures.push("仅 Linux x64 包须限定 glibc");
+    if (linux) {
+      // Even an empty browser/ would prevent discovery of the system browser.
+      const bundled = await lstat(join(root, "browser")).then(() => true, (error: unknown) => errorField(error, "code") !== "ENOENT");
+      if (bundled || (Array.isArray(files) && files.includes("browser/"))) failures.push("Linux 使用系统浏览器，安装包须排除 browser/");
     }
     if (options.bundledBrowser && (!Array.isArray(manifest.files) || !manifest.files.includes("browser/")))
       failures.push("发布文件清单缺少验收浏览器目录 browser/");
@@ -52,12 +61,12 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
       failures.push("试用包禁止捆绑本机依赖，请移除 bundleDependencies 和 bundledDependencies 或保持禁用");
     if (typeof manifest.name !== "string" || manifest.name.length > 214 || !SCOPED_NAME.test(manifest.name))
       failures.push("试用包需要有效的 scoped npm 包名，例如 @账号/neuma");
-    if (typeof manifest.version !== "string" || (windows ? !manifest.version.endsWith(".windows")
-      || !PREVIEW_VERSION.test(manifest.version.slice(0, -8)) : !PREVIEW_VERSION.test(manifest.version)))
+    if (typeof manifest.version !== "string" || !manifest.version.endsWith(suffix)
+      || !PREVIEW_VERSION.test(manifest.version.slice(0, manifest.version.length - suffix.length)))
       failures.push("试用版版本号必须使用 preview.N，不能发布稳定版版本号");
     if (manifest.private !== false) failures.push("公开试用包必须明确设置 private: false");
-    if (!windows && !sharedSource && (!isDeepStrictEqual(manifest.os, ["darwin"]) || !isDeepStrictEqual(manifest.cpu, ["arm64"])))
-      failures.push("试用安装包只支持 Apple 芯片 Mac 或 Windows x64，必须分别打包");
+    if (!windows && !linux && !sharedSource && (!isDeepStrictEqual(manifest.os, ["darwin"]) || !isDeepStrictEqual(manifest.cpu, ["arm64"])))
+      failures.push("试用安装包只支持 Apple 芯片 Mac、Windows x64 和 Linux x64，必须分别打包");
     if (!isDeepStrictEqual(manifest.bin, { neuma: "bin/neuma.cjs" }))
       failures.push("命令入口必须为 neuma: bin/neuma.cjs");
     if (objectFields(manifest.publishConfig).access !== "public" || objectFields(manifest.publishConfig).tag !== tag
@@ -67,7 +76,7 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
       failures.push("包的 dependencies 必须明确声明");
     if (lock && (lock.name !== manifest.name || lock.version !== manifest.version
       || objectFields(objectFields(lock.packages)[""]).name !== manifest.name || objectFields(objectFields(lock.packages)[""]).version !== manifest.version
-      || ["dependencies", "devDependencies", "os", "cpu", "bin", "engines"].some((key) => !isDeepStrictEqual(objectFields(objectFields(lock.packages)[""])[key], manifest[key]))))
+      || ["dependencies", "devDependencies", "os", "cpu", "libc", "bin", "engines"].some((key) => !isDeepStrictEqual(objectFields(objectFields(lock.packages)[""])[key], manifest[key]))))
       failures.push("包名、版本、依赖或安装范围与 package-lock.json 不一致");
   }
   if (lock && shrinkwrap && !isDeepStrictEqual(shrinkwrap, lock))
@@ -76,7 +85,7 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
     if (objectFields(manifest?.neumaBuild).format !== 1 || !/^[a-f0-9]{64}$/.test(String(objectFields(manifest?.neumaBuild).sourceHash ?? "")))
       failures.push("缺少有效的编译产物标识");
     if (!shrinkwrap || shrinkwrap.name !== manifest?.name || shrinkwrap.version !== manifest?.version
-      || ["name", "version", "dependencies", "devDependencies", "os", "cpu", "bin", "engines"].some((key) => !isDeepStrictEqual(objectFields(objectFields(shrinkwrap.packages)[""])[key], manifest?.[key])))
+      || ["name", "version", "dependencies", "devDependencies", "os", "cpu", "libc", "bin", "engines"].some((key) => !isDeepStrictEqual(objectFields(objectFields(shrinkwrap.packages)[""])[key], manifest?.[key])))
       failures.push("编译产物包信息与发布锁不一致");
     if (Object.keys(manifest?.scripts ?? {}).some((key) => key !== "start")) failures.push("编译产物不能包含开发构建或安装生命周期脚本");
     async function inspect(path: string): Promise<void> {
@@ -101,7 +110,7 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
   }
   const entries = artifact ? [...ENTRY_FILES, "src/materials/material-parser-child.mjs", "src/services/node-service-worker.mjs",
     "src/services/python-service-worker.py", "src/services/mcp-bridge.mjs", "public/application-frame-bridge.js", "public/style.css",
-    ...(windows ? WINDOWS_HELPERS : [])] : ENTRY_FILES;
+    ...helpers] : ENTRY_FILES;
   for (const path of entries) {
     const candidates = artifact ? [path] : [...new Set([path,
       path.replace(/\.mjs$/, ".mts").replace(/\.cjs$/, ".cts").replace(/\.js$/, ".ts")])];
@@ -109,7 +118,7 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
     for (const candidate of candidates) try {
       const info = await lstat(join(root, candidate));
       if (!info.isFile() || info.size < 1) continue;
-      await access(join(root, candidate), constants.R_OK);
+      await access(join(root, candidate), linux && helpers.includes(path) ? constants.R_OK | constants.X_OK : constants.R_OK);
       readable = true; break;
     } catch { /* Mixed source trees may use the corresponding TypeScript entry. */ }
     if (!readable) failures.push(`缺少可读的入口文件：${path}`);
