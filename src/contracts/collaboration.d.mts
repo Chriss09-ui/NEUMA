@@ -1,12 +1,12 @@
 import type { UnknownRecord } from "./json.mjs";
 export interface GroupMember { id: string; name?: string | undefined; revision: number; capabilityVersion?: string | undefined }
 export interface GroupCapability { id: string; scope: string; availability: string; reason?: string | undefined; requiresNetwork?: boolean | undefined }
-export interface MemberCard { id: string; name: string; ready: boolean; revision?: number | null | undefined; capabilityVersion?: string | undefined; description?: string | undefined; capabilities?: GroupCapability[] | undefined }
+export interface MemberCard { id: string; name: string; ready: boolean; revision?: number | null | undefined; capabilityVersion?: string | undefined; task?: string | undefined; description?: string | undefined; capabilities?: GroupCapability[] | undefined }
 export interface GroupSender { type: string; id: string; name?: string | undefined }
 export interface GroupMention { memberId: string; start: number; end: number; text: string }
 export interface ReplyRequest { recipientId: string; kind: string }
 export interface ReplyAudience { mode: string; memberIds: string[] }
-export interface GroupRoute { mode: string; memberIds?: string[] | undefined; question?: string | undefined }
+export interface GroupRoute { mode: string; exclusive?: boolean | undefined; memberIds?: string[] | undefined; question?: string | undefined }
 export interface GroupRouting extends GroupRoute { memberIds: string[]; sourceMessageId: string; generation: number }
 export interface ReplySubmission { reply: string; replyStatus: string; replyRecipientId?: string | undefined; replyRequest?: ReplyRequest | undefined }
 export interface GroupIntent { participate: boolean; contribution: string; willingToIntegrate: boolean; integratorId: string | null; interaction?: string | undefined; reply?: string | undefined; replyStatus?: string | undefined; replyRecipientId?: string | undefined; replyRequest?: ReplyRequest | undefined; replyAudience?: ReplyAudience | undefined }

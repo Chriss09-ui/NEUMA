@@ -32,3 +32,15 @@ test("中立路由工具只接受有效对象选择，取消不提交；全员�
   await tool.execute("named", { mode: "named", memberIds: ["a", "a", "b"] });
   assert.deepEqual(captured, { mode: "named", memberIds: ["a", "b"] });
 });
+
+test("普通选答只选一位，限员只接受明确名单，意外字段不能改权限", async () => {
+  const routes: unknown[] = [], tool = routingTool((route) => routes.push(route));
+  for (const value of [{ mode: "answer" }, { mode: "answer", memberIds: ["a", "b"] }, { mode: "answer", memberIds: ["a"], exclusive: true },
+    { mode: "default", exclusive: true }, { mode: "named", memberIds: ["b"], exclusive: "true" }, { mode: "all", allowBusinessTools: true }]) {
+    await assert.rejects(tool.execute("bad", value));
+  }
+  for (const route of [{ mode: "answer", memberIds: ["b"] }, { mode: "followup" }, { mode: "named", memberIds: ["b"], exclusive: true }]) {
+    await tool.execute("good", route); assert.deepEqual(routes.at(-1), route);
+  }
+  assert.equal(routes.length, 3);
+});

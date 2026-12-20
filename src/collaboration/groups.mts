@@ -70,9 +70,9 @@ export class CollaborationService {
     this.unsubscribeLifecycle = agents.onLifecycle?.((value) => this.invalidateAgent(value.agentId ?? objectFields(value).id, (objectFields(value).reason ?? value.type) as string));
   }
   async cards(options?: { agentIds?: string[] }): Promise<MemberCard[]> { await this.ready; return (await this.agents.capabilityCards!(options)).agents; }
-  async groupMemberCards(groupId: string): Promise<MemberCard[]> {
+  async groupMemberCards(groupId: string, task?: GroupTask): Promise<MemberCard[]> {
     const record = await this.store.get(groupId), cards = await this.cards({ agentIds: record.group.memberIds });
-    return memberCards(record, cards);
+    return memberCards(record, cards).filter((card) => !task?.replyRouting?.exclusive || task.participants.some((member) => member.id === card.id));
   }
   async validateTaskCapabilities(groupId: string, taskId: string, generation: number): Promise<MemberCard[]> {
     const snapshot = await this.store.get(groupId), task = this.guard(snapshot, taskId, null, generation);

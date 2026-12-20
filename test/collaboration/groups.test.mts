@@ -38,7 +38,7 @@ const conversationIntent = (reply: string, replyStatus = "complete") => ({ inter
 const toolsFor = (service: CollaborationService, groupId: string, taskId: string, agentId: string, job = { kind: "work", childId: null, id: "manual" }) => Object.fromEntries(groupTools(service,
   { groupId, taskId, agentId, generation: 1, job, signal: new AbortController().signal, capture: () => {} }).map((tool) => [tool.name, tool]));
 
-interface GroupPayload { kind?: string; goal?: string; conversationId?: string; child?: GroupChild | null; members: TestCard[]; recentMessages: GroupMessage[]; triggeringMessage: GroupMessage; requestedRecipientIds?: string[]; contextTruncated?: boolean; contextNotice?: string }
+interface GroupPayload { kind?: string; goal?: string; conversationId?: string; child?: GroupChild | null; members: TestCard[]; recentMessages: GroupMessage[]; triggeringMessage: GroupMessage; requestedRecipientIds?: string[]; contextTruncated?: boolean; contextNotice?: string; groupPurpose?: string; previousSpeakerId?: string }
 interface GroupCall { options: CollaborationOptions; payload: GroupPayload; tools: Record<string, NeumaTool>; call(name: string, input: unknown): Promise<ToolResult> }
 interface GroupContext extends GroupCall { service: CollaborationService; signal: AbortSignal; cards: TestCard[]; hold(): ReturnType<typeof deferred> }
 interface GroupFixtureOptions { run?: (context: GroupContext) => unknown; intent?: (context: GroupContext) => unknown; route?: (context: GroupContext) => unknown; limits?: Partial<CollaborationLimits> }
@@ -85,6 +85,56 @@ async function fixture(t: test.TestContext, { run, intent, route, limits }: Grou
   const lifecycle = async (value: { type: string; agentId: string }) => { await Promise.all([...listeners].map((listener) => listener(value))); };
   return { root, service, agents, cards, calls, routeCalls, capabilityCalls, create, post, lifecycle };
 }
+
+test("五人群按职责与用途只选一人，追问沿用答复者，换话题重新选人", async (t) => {
+  const { service, cards, create, post, calls, routeCalls } = await fixture(t, {
+    route: ({ payload }) => payload.triggeringMessage.content === "第二段再短点" ? { mode: "followup" }
+      : { mode: "answer", memberIds: [payload.members.find((member) => member.task === (payload.triggeringMessage.content.includes("成本") ? "测算" : "改稿"))?.id] },
+    intent: ({ options }) => conversationIntent(`答复来自 ${options.agentId}`)
+  });
+  cards.push(card("c"), card("writer"), card("cost")); cards.find((item) => item.id === "writer")!.task = "改稿";
+  cards.find((item) => item.id === "cost")!.task = "测算";
+  for (const ids of [["writer", "a", "cost", "b", "c"], ["a", "b", "c", "cost", "writer"]]) {
+    const { group } = await create(ids[0]!, ids);
+    const first = await post(group.id, "这段文案怎么改？"); await service.idle(group.id);
+    await post(group.id, "第二段再短点", "more", { taskId: first.task!.id }); await service.idle(group.id);
+    await post(group.id, "包装成本怎么算？", "switch", { taskId: first.task!.id }); await service.idle(group.id);
+    assert.deepEqual(calls.filter((call) => call.options.scope.groupId === group.id).map((call) => call.options.agentId), ["writer", "writer", "cost"]);
+    assert.equal(routeCalls.at(-2)!.payload.previousSpeakerId, "writer");
+  }
+  assert.equal(routeCalls.length, 6);
+  assert.ok([...routeCalls, ...calls].every(({ options, payload }) => !options.allowBusinessTools && payload.groupPurpose === "共同处理材料"));
+  assert.ok(routeCalls[0]!.payload.members.every((member) => member.description && member.task && !member.capabilities));
+});
+
+test("自动选答发现真实工作时，补齐其他意向并按共识分工，不强派第一人", async (t) => {
+  const { service, calls, create, post } = await fixture(t, { route: () => ({ mode: "answer", memberIds: ["b"] }) });
+  const { group } = await create(); await post(group.id, "处理这份材料"); await service.idle(group.id);
+  const task = (await service.getGroup(group.id)).tasks[0]!;
+  assert.equal(task.status, "completed"); assert.equal(task.ownerId, "a");
+  assert.deepEqual(calls.filter((item) => item.tools.submit_group_intent).map((item) => item.options.agentId), ["b", "a"]);
+  assert.ok(calls.every(({ payload }) => payload.groupPurpose === group.purpose));
+  assert.deepEqual(task.children.map((child) => child.assigneeId).sort(), ["a", "b"]);
+});
+
+test("限定名单约束求助、接话、认领和交付，普通点名仍允许后续协助", async (t) => {
+  for (const exclusive of [true, false]) {
+    let asked = false;
+    const { service, calls, create, post } = await fixture(t, { intent: () => ({ participate: true, contribution: "整理", willingToIntegrate: true, integratorId: "a" }),
+      run: async ({ payload, call }) => {
+        if (payload.kind === "work" && !asked) {
+          asked = true; await call("ask_group_member", { agentId: "b", question: "请确认" });
+          await call("submit_group_turn", { status: "waiting", result: "" }); return;
+        }
+        await call("submit_group_turn", { status: "complete", result: "已核对" });
+      } });
+    const { group } = await create();
+    await post(group.id, exclusive ? "@成员 a 只允许你参与，整理材料" : "@成员 a 整理材料"); await service.idle(group.id);
+    const task = (await service.getGroup(group.id)).tasks[0]!;
+    assert.deepEqual(task.participants.map((item) => item.id), exclusive ? ["a"] : ["a", "b"]);
+    assert.equal(calls.some((item) => item.options.agentId === "b"), !exclusive);
+  }
+});
 
 test("全员初始认领，成员一致选临时整合者，互补分工后提交最终成果", { timeout: 5000 }, async (t) => {
   const { service, calls, create, post } = await fixture(t);
