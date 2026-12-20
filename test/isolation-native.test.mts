@@ -72,7 +72,7 @@ test("原生辅助程序入口拒绝链接，避免安装包入口被换成外�
   }
 });
 
-test("Linux协议把长中文输入送入stdin，进程参数不携带任务内容", async (t) => {
+test("Linux 隔离探测与任务使用相同的无 JIT 参数，长中文输入只经 stdin 传递", async (t) => {
   const data = await fixture(t), mock = nativeMock();
   const executor = new DevelopmentExecutor({ platform: "linux", nativeHelperPath: data.helper, spawnImpl: mock.spawnImpl, temporaryDir: data.root, killImpl: () => {} });
   const input = "中文输入".repeat(8000);
@@ -81,7 +81,11 @@ test("Linux协议把长中文输入送入stdin，进程参数不携带任务内�
   assert.equal(mock.calls.length, 2); assert.equal(mock.calls[1]!.input, input);
   assert.equal(mock.calls[1]!.args.some((value: string|string[]) => value.includes(input)), false);
   assert.equal(mock.calls[1]!.options.shell, false);
-  assert.ok(mock.calls[1]!.args.includes("--max-old-space-size=128"));
+  for (const { args } of mock.calls) {
+    const nodeArgs = args.slice(args.indexOf("--") + 1, args.indexOf("--eval"));
+    assert.ok(nodeArgs.includes("--max-old-space-size=128"));
+    assert.ok(nodeArgs.includes("--jitless"));
+  }
 });
 
 test("隔离探测stdout即使输出通过结果，没有受保护的helper状态也不能通过", async (t) => {

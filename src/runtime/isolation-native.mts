@@ -52,6 +52,8 @@ export async function nativeIsolationRequest({ helperPath, temporaryDir, platfor
     if (readableDir) args.push("--read", readableDir);
     if (platform === "win32") args.push("--journal", journalPath);
     args.push("--");
+    // Node 24/26 can run out of memory initializing JIT code under the Linux helper's data limit.
+    if (platform === "linux") args.push("--jitless");
     if (platform === "win32") {
       // LPAC denies volume-root traversal during realpath. The native helper checks each path component.
       args.push("--preserve-symlinks", "--preserve-symlinks-main", "--permission");
