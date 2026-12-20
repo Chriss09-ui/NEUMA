@@ -31,7 +31,11 @@ const reference = object({ version: integer, candidateHash: string }, ["version"
 const file = object({ path: string, hash: string, size: integer }, ["path", "hash", "size"]);
 const snapshot = object({ agentId: string, path: string, hash: string, files: array(file) }, ["agentId", "path", "hash", "files"]);
 const planningSnapshot = object({ ...snapshot.properties, runId: string, indexPath: string, version: integer, kind: string }, [...snapshot.required!, "runId", "indexPath"]);
-const plan = { anyOf: [LEGACY_PLAN_SCHEMA, PLAN_V2_SCHEMA, PLAN_V3_SCHEMA] };
+// Both record shapes use the same large plan schema four times. Compile it once
+// so startup does not expand eight copies into the generated validators.
+const records = new Ajv({ strict: false, allErrors: false, inlineRefs: false });
+const plan = { $ref: "urn:neuma:development-plan" };
+records.addSchema({ anyOf: [LEGACY_PLAN_SCHEMA, PLAN_V2_SCHEMA, PLAN_V3_SCHEMA] }, plan.$ref);
 const review = { ...REVIEW_SCHEMA, additionalProperties: true, properties: { ...REVIEW_SCHEMA.properties,
   subjectVersion: integer, caseRevisionHash: { type: "string", pattern: "^[a-f0-9]{64}$" }, mode: string, owner: string, codeHash: nullable(string), planHash: nullable(string) } };
 const report = object({ id: string, status: string, codeHash: nullable(string), summary: string, mode: string, taskId: nullable(string), planHash: nullable(string), architectureRef: reference,
@@ -127,7 +131,7 @@ const properties = {
   submissionAttempts: array(object({ sequence: integer, role: string, phase: string, taskId: string, turn: integer, stage: string, status: string,
     issues: array(object({ path: string, reason: string, remedy: string }, ["path", "reason", "remedy"])), at: string }, ["sequence", "role", "phase", "turn", "stage", "status", "issues", "at"])),
 };
-const valid = new Ajv({ strict: false, allErrors: false }).compile<DevelopmentRunRecord>(object(properties,
+const valid = records.compile<DevelopmentRunRecord>(object(properties,
   ["id", "agentId", "name", "version", "revision", "createdAt", "updatedAt", "architectureRef", "architecture", "status", "phase", "delivery", "summary",
     "budgets", "planning", "tasks", "plan", "planHash", "planAttempts", "reviews", "reports", "handoffs", "currentTaskId", "package", "deliveries", "feedback"]));
 
@@ -207,7 +211,7 @@ export function readDevelopmentRunRecord(value: unknown): DevelopmentRunRecord {
   return value;
 }
 
-const validDelivery = new Ajv({ strict: false, allErrors: false }).compile<DevelopmentDeliveryRecord>(object({ ...properties,
+const validDelivery = records.compile<DevelopmentDeliveryRecord>(object({ ...properties,
   architecture: {}, package: object({ codeHash: string, planHash: string, entrypoint: string, application: {}, snapshot: {}, release, acceptanceLedger: ledger },
     ["codeHash", "planHash", "application", "snapshot"]) }, ["id", "agentId", "status", "delivery", "planHash", "architectureRef", "package"]));
 /** Read only the delivery and optional summary fields; stage-state validation belongs to development recovery. */
