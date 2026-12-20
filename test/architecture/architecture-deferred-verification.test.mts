@@ -275,10 +275,24 @@ test("旧版轻量交付在构建入口按冻结义务和验收决定是否从�
         assert.deepEqual(reused.agent?.architectureRef, { version: old.version, candidateHash: old.candidateHash });
         assert.equal(reused.architecture?.version, old.version); assert.deepEqual(calls, []);
       } else {
+        if (scenario === "deferred") {
+          await assert.rejects(agents.build(input, { signal: stop.signal }), /请先重新评估/);
+          assert.deepEqual(calls, []);
+          assert.deepEqual((await agents.getActiveRuntime(input.id))?.architecture, old);
+          const platform = createPlatformSnapshot(), refreshed = await consultation(input.draft, platform);
+          await agents.saveRequirements(input.id, input, {
+            confirmation: issueConfirmation(input.draft, refreshed, { platform, requestId: "confirm-refreshed" }),
+            consultation: refreshed,
+          });
+        }
         await assert.rejects(agents.build(input, { signal: stop.signal }), error => failureFields(error).diagnostic?.reason === "cancelled");
         const next = await agents.getArchitecture(input.id);
         assert.deepEqual(calls, ["blueprint", "module"]);
         assert.equal(next?.version, old.version + 1); assert.equal(next.status, "cancelled");
+        if (scenario === "deferred") {
+          const required = (source: unknown) => recordArray(objectFields(source).issues).map(row => [row.id, row.stage, row.question, row.requirementIds]);
+          assert.deepEqual(required(next.deferredVerifications), required(old.deferredVerifications));
+        }
         const checkpoint = next.designProgressCheckpoint;
         assert.ok(checkpoint); assert.notEqual(checkpoint.pipelineId, old.designProgressCheckpoint.pipelineId);
         assert.equal(objectFields(objectFields(objectFields(checkpoint.blueprint).result).global).profile, "custom");

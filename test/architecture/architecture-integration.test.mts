@@ -24,6 +24,7 @@ import type { RequirementDraft } from "../../public/ui-types.js";
 
 const input = (id = "weekly", goal = "整理周报") => ({ id, name: "周报助手", draft: validDraft(goal) });
 const turn = (agentId = "weekly", sessionId = "architecture-session-12345") => ({ agentId, sessionId, message: "整理本周进展" });
+const EXPECTED_PRIVATE_TOOLS = [...PUBLIC_TOOL_IDS, "web_search", "web_fetch", "draw_flowchart"] as const;
 const FILE_CAPABILITIES = ["conversation", "list_workspace_files", "read_workspace_file", "write_workspace_file"]
   .map((id) => ({ id, status: "available", reason: "处理用户提供的文本并保存专属目录产物" }));
 
@@ -248,7 +249,7 @@ test("持久化与重启保持需求、Agent ID、候选哈希和评估绑定，
   const reply = await restored.prompt(turn());
   assert.equal(reply.status, "complete");
   const runtime = records.find((record) => record.role === "runtime");
-  assert.deepEqual(runtime!.options.customTools!.map((tool) => tool.name), [...PUBLIC_TOOL_IDS, "web_search", "web_fetch"]);
+  assert.deepEqual(runtime!.options.customTools!.map((tool) => tool.name), EXPECTED_PRIVATE_TOOLS);
   assert.deepEqual((await restored.get("weekly"))!.toolIds, []);
 });
 
@@ -261,7 +262,7 @@ test("历史正式定义继承公共材料工具，旧目录、指令与执行�
   await agents.close();
   const restored = new PrototypeAgents(options); t.after(() => restored.close());
   assert.equal((await restored.prompt(turn())).status, "complete");
-  assert.deepEqual(records.find((record) => record.role === "runtime")!.options.customTools!.map((tool) => tool.name), [...PUBLIC_TOOL_IDS, "web_search", "web_fetch"]);
+  assert.deepEqual(records.find((record) => record.role === "runtime")!.options.customTools!.map((tool) => tool.name), EXPECTED_PRIVATE_TOOLS);
   const compatible = await restored.build(input());
   assert.equal(compatible.agent!.revision, original.agent!.revision);
   assert.equal(compatible.agent!.instructions, original.agent!.instructions);
