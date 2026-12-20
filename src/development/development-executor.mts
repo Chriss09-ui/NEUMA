@@ -230,7 +230,10 @@ scratchWorked:fs.readFileSync(scratch,'utf8')==='allowed',networkDenied,
 subprocessDenied}));`;
       // Only the fixed canary program is launched before the boundary is verified.
       await writeFile(join(codeDir, "probe.mjs"), source);
-      const run = await this.sandboxRun({ codeDir, entrypoint: "probe.mjs", input: "", writableDir, canaryRoot: directory, signal, timeoutMs: Math.min(5000, this.timeoutMs) });
+      // Windows also copies the Node runtime and sets up the private profile inside this deadline.
+      const probeLimit = this.platform === "win32" ? 10_000 : 5000;
+      const run = await this.sandboxRun({ codeDir, entrypoint: "probe.mjs", input: "", writableDir, canaryRoot: directory, signal,
+        timeoutMs: Math.min(probeLimit, this.timeoutMs) });
       if (signal?.aborted) return unavailable("cancelled", this.platform);
       let result: unknown; try { result = JSON.parse(run.stdout); } catch {}
       const outsideUnchanged = await readFile(canary, "utf8") === '"private-canary"'
