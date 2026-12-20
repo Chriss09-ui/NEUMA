@@ -49,6 +49,11 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
       failures.push(`发布文件清单缺少 ${windows ? "Windows" : "Linux"} x64 原生程序`);
     if (windows && !isDeepStrictEqual(manifest.engines, { node: ">=26.0.0" })) failures.push("Windows 版需要 Node.js 26+");
     if (!isDeepStrictEqual(manifest.libc, linux ? ["glibc"] : undefined)) failures.push("仅 Linux x64 包须限定 glibc");
+    if (linux) {
+      // Even an empty browser/ would prevent discovery of the system browser.
+      const bundled = await lstat(join(root, "browser")).then(() => true, (error: unknown) => errorField(error, "code") !== "ENOENT");
+      if (bundled || (Array.isArray(files) && files.includes("browser/"))) failures.push("Linux 使用系统浏览器，安装包须排除 browser/");
+    }
     if (options.bundledBrowser && (!Array.isArray(manifest.files) || !manifest.files.includes("browser/")))
       failures.push("发布文件清单缺少验收浏览器目录 browser/");
     if (["bundleDependencies", "bundledDependencies"].some((key) => manifest[key] !== undefined

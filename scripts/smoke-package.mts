@@ -15,10 +15,11 @@ import { runSmokeChecks, windowsSmokeDirectory } from "./package-artifact.mjs";
 import { execute } from "./build.mjs";
 
 const windows = process.platform === "win32";
+const linux = process.platform === "linux";
 if (!process.argv[2]) throw new Error("请提供 npm pack 实际生成的 tgz 路径");
 const archive = resolve(process.argv[2]);
 const cleanInstall = process.argv[3] === "--install";
-if ((await lstat(archive)).size > 128 * 1024 * 1024) throw new Error("含验收浏览器的安装包超过 128 MiB 测试预算。");
+if ((await lstat(archive)).size > 128 * 1024 * 1024) throw new Error("安装包超过 128 MiB 测试预算。");
 // npm compares file: paths literally. Use the same root for install and ls even when /var aliases /private/var.
 const temporary = await realpath(await mkdtemp(join(tmpdir(), "neuma-packed-test-")));
 let root = join(temporary, "package");
@@ -150,7 +151,7 @@ async function start(port?: number): Promise<string> {
 await runSmokeChecks(async () => {
   const extraction = spawn("tar", ["-xzf", archive, "-C", temporary], { stdio: "ignore" });
   assert.equal((await once(extraction, "exit"))[0], 0);
-  const checked = await checkPreviewRelease(root, { artifact: true, bundledBrowser: true });
+  const checked = await checkPreviewRelease(root, { artifact: true, bundledBrowser: !linux });
   assert.equal(checked.ok, true, checked.failures.join("\n"));
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   if (cleanInstall) {
@@ -161,7 +162,7 @@ await runSmokeChecks(async () => {
     await execute("npm", ["install", "--prefix", prefix,
       "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=2", "--fetch-timeout=30000", "./neuma.tgz"], { cwd: prefix, capture: true });
     root = join(prefix, "node_modules", manifest.name);
-    const installed = await checkPreviewRelease(root, { artifact: true, bundledBrowser: true });
+    const installed = await checkPreviewRelease(root, { artifact: true, bundledBrowser: !linux });
     assert.equal(installed.ok, true, installed.failures.join("\n"));
   } else {
     // Resolve dependencies outside the readonly package; this is explicitly not a clean install.
@@ -172,7 +173,7 @@ await runSmokeChecks(async () => {
     const { acquireDataLock } = await packagedModule("installation/instance-lock");
     dataDir = await windowsSmokeDirectory(temporary, acquireDataLock);
   }
-  if (windows || process.platform === "linux") {
+  if (windows || linux) {
     await execute(process.execPath, [join(root, "bin/neuma.cjs"), "doctor", "--data-dir", dataDir],
       { cwd: temporary, capture: true });
   }
@@ -191,8 +192,12 @@ await runSmokeChecks(async () => {
   const browserPage = await runBrowserPage(url, { timeoutMs: 15_000 }, async page => {
     await page.locator("#agents-list").waitFor({ state: "attached" });
   });
-  assert.equal(browserPage.browser.channel, "bundled");
-  assert.equal(await realpath(browserPage.browser.executablePath), await realpath(join(root, "browser", windows ? "chrome-headless-shell.exe" : "chrome-headless-shell")));
+  if (linux) {
+    assert.ok(["path", "desktop"].includes(browserPage.browser.channel), "Linux 试装需要可用的系统浏览器");
+  } else {
+    assert.equal(browserPage.browser.channel, "bundled");
+    assert.equal(await realpath(browserPage.browser.executablePath), await realpath(join(root, "browser", windows ? "chrome-headless-shell.exe" : "chrome-headless-shell")));
+  }
   assert.ok(browserPage.ok, JSON.stringify(browserPage));
   const html = await (await request("")).text();
   assert.match(html, /agents-list/);
@@ -217,7 +222,7 @@ await runSmokeChecks(async () => {
   assert.equal(await start(), url);
   assert.equal(objectFields(await (await request("api/settings")).json()).model, "fixture-package-model");
   await stop();
-  process.stdout.write(`实际 tgz 从独立目录启动，随包浏览器加载工作台，${loaded.size} 个前端模块、vendor、设置和重启均通过。\n`
+  process.stdout.write(`实际 tgz 从独立目录启动，${linux ? "系统" : "随包"}浏览器加载工作台，${loaded.size} 个前端模块、vendor、设置和重启均通过。\n`
     + (windows ? "Windows doctor、只读程序文件与强制结束后重启通过。控制台 Ctrl+C 需另行实测。\n" : "只读程序目录和 Ctrl+C 退出通过。\n")
     + (cleanInstall ? "独立安装的生产依赖无 Pi，模拟模型工具往返与 Skill 解析均通过。\n" : "本次解包测试复用了仓库 node_modules。\n"));
 }, stop, async () => {

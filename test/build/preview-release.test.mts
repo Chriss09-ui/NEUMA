@@ -195,14 +195,17 @@ test("Linux 试装限定 glibc x64，校验独立版本、标签、两份可执�
   manifest.os = ["linux"]; manifest.cpu = ["x64"]; manifest.libc = ["glibc"];
   manifest.version += ".linux"; manifest.publishConfig.tag = "linux";
   manifest.engines = { node: "^22.22.2 || ^24.15.0 || >=26.0.0" };
-  manifest.files.push("browser/", ...helpers);
-  for (const path of [...REQUIRED_ENTRIES, ...helpers, ...bundledBrowserFiles(false)]) {
+  manifest.files.push(...helpers);
+  for (const path of [...REQUIRED_ENTRIES, ...helpers]) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), "synthetic artifact", { mode: 0o755 });
   }
-  const check = () => checkPreviewRelease(root, { artifact: true, bundledBrowser: true });
+  const check = () => checkPreviewRelease(root, { artifact: true });
   await save({ syncManifest: true });
   assert.deepEqual(await check(), { ok: true, failures: [] });
+  await mkdir(join(root, "browser"));
+  assert.equal((await check()).ok, false, "Linux 包中意外留下的浏览器目录会截断系统浏览器选择");
+  await rm(join(root, "browser"), { recursive: true });
   for (const file of helpers) {
     await rm(join(root, file));
     assert.ok((await check()).failures.some(message => message.includes(file)));
@@ -212,6 +215,7 @@ test("Linux 试装限定 glibc x64，校验独立版本、标签、两份可执�
   }
   const original = structuredClone(manifest);
   for (const patch of [{ libc: ["musl"] }, { cpu: ["arm64"] }, { version: "0.1.0-preview.1.windows" },
+    { files: [...manifest.files, "browser/"] },
     { publishConfig: { ...manifest.publishConfig, tag: "preview" } }, { files: [...manifest.files, ...WINDOWS_HELPERS] }]) {
     Object.assign(manifest, original, patch); await save({ syncManifest: true });
     assert.equal((await check()).ok, false);

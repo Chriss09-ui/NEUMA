@@ -190,7 +190,8 @@ async function stageTarget(root: string, manifest: PackageManifest): Promise<Pac
   if (tag === "preview") return { ...manifest, ...target };
   const helpers = ["isolation", "projects"].map(name => `native/${name}/bin/${process.platform}-x64/neuma-${name}${windows ? ".exe" : ""}`);
   return { ...manifest, ...target, description: `NEUMA 本机智能体与项目工作台（${windows ? "Windows" : "Linux"} x64 试用版）`,
-    files: [...manifest.files as string[], ...helpers], publishConfig: { ...manifest.publishConfig as object, tag } };
+    files: [...(manifest.files as string[]).filter(path => !linux || path !== "browser/"), ...helpers],
+    publishConfig: { ...manifest.publishConfig as object, tag } };
 }
 
 async function moveStage(from: string, to: string) {
