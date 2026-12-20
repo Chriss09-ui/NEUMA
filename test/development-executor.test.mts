@@ -24,8 +24,17 @@ async function fixture(t: test.TestContext, source = "console.log(JSON.stringify
 }
 
 async function requireIsolation(t: test.TestContext, executor: DevelopmentExecutor) {
+  const trace = process.platform === "win32" && process.env.NEUMA_REQUIRE_ISOLATION === "1"
+    ? t.mock.method(executor, "sandboxRun") : undefined;
   const probe = await executor.probe();
+  trace?.mock.restore();
   if (probe.available) return true;
+  // A later doctor probe may succeed. Keep only fixed, non-sensitive fields from this attempt.
+  const result = await trace?.mock.calls.at(-1)?.result;
+  if (result) {
+    const marker = /^NEUMA_ISOLATION_FAIL line=\d{1,6} win32=\d{1,10}$/m.exec(result.stderr)?.[0];
+    t.diagnostic(JSON.stringify({ status: result.status, exitCode: result.exitCode, marker }));
+  }
   if (process.env.NEUMA_REQUIRE_ISOLATION === "1") assert.fail(probe.reason);
   t.skip(`当前宿主隔离不可用：${probe.reason}`);
   return false;

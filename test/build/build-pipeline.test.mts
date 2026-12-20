@@ -8,7 +8,7 @@ import { assertFreshBuild, buildProject, checkTypes, REQUIRED_ENTRIES } from "..
 import { parse } from "yaml";
 import semver from "semver";
 
-test("原生 CI 从同一编译目录运行四个测试、doctor 和故障诊断", async () => {
+test("原生 CI 从同一编译目录运行四个测试、doctor、故障诊断和桌面旅程", async () => {
   const compiled = await realpath(fileURLToPath(new URL("../../", import.meta.url)));
   const { sourceRoot } = JSON.parse(await readFile(join(compiled, ".neuma-build.json"), "utf8"));
   const workflow = parse(await readFile(join(sourceRoot, ".github/workflows/native-check.yml"), "utf8"));
@@ -16,16 +16,18 @@ test("原生 CI 从同一编译目录运行四个测试、doctor 和故障诊断
   const entries = new Set<string>();
   const build = steps.findIndex(step => step.run === "npm run build");
   for (const [index, step] of steps.entries()) {
-    const [command, ...args] = step.run?.trim().split(/\s+/) ?? [];
-    if (command !== "node") continue;
-    for (const entry of args.filter(arg => /\.(?:mjs|cjs)$/.test(arg))) {
-      const actual = await realpath(resolve(sourceRoot, step["working-directory"] ?? ".", entry));
-      entries.add(relative(compiled, actual).split(sep).join("/"));
-      assert.ok(build >= 0 && build < index, `先构建再执行 ${entry}`);
+    for (const line of step.run?.split("\n") ?? []) {
+      const [command, ...args] = line.trim().split(/\s+/);
+      if (command !== "node") continue;
+      for (const entry of args.filter(arg => /\.(?:mjs|cjs)$/.test(arg))) {
+        const actual = await realpath(resolve(sourceRoot, step["working-directory"] ?? ".", entry));
+        entries.add(relative(compiled, actual).split(sep).join("/"));
+        assert.ok(build >= 0 && build < index, `先构建再执行 ${entry}`);
+      }
     }
   }
   for (const entry of ["test/development-executor.test.mjs", "test/isolation-native.test.mjs", "test/project-platform.test.mjs",
-    "test/project-runtime.test.mjs", "bin/neuma.cjs", ".github/scripts/diagnose-isolation.mjs"])
+    "test/project-runtime.test.mjs", "bin/neuma.cjs", ".github/scripts/diagnose-isolation.mjs", "test/journey/cli.mjs"])
     assert.ok(entries.has(entry), `原生检查缺少编译入口 ${entry}`);
   const version = steps.find(step => step.uses?.startsWith("actions/setup-node@"))?.with?.["node-version"];
   const manifest = JSON.parse(await readFile(join(compiled, "package.json"), "utf8"));

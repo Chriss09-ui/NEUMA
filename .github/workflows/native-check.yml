@@ -25,7 +25,7 @@ jobs:
   native:
     name: ${{ matrix.runner }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 8
+    timeout-minutes: ${{ matrix.preview && 12 || 8 }}
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -33,9 +33,9 @@ jobs:
         # Windows Server 2025 is a build/test target, not Windows 11 x64 certification.
         include: >-
           ${{ fromJSON(inputs.target == 'windows-x64-emulated' &&
-          '[{"runner":"windows-11-arm","platform":"win32","arch":"x64"}]' ||
+          '[{"runner":"windows-11-arm","platform":"win32","arch":"x64","preview":true}]' ||
           inputs.target == 'windows-x64' &&
-          '[{"runner":"windows-2022","platform":"win32","arch":"x64"},{"runner":"windows-2025","platform":"win32","arch":"x64"}]' ||
+          '[{"runner":"windows-2025","platform":"win32","arch":"x64","preview":true}]' ||
           inputs.target == 'windows' &&
           '[{"runner":"windows-2025","platform":"win32","arch":"x64"},{"runner":"windows-11-arm","platform":"win32","arch":"arm64"}]' ||
           '[{"runner":"ubuntu-24.04","platform":"linux","arch":"x64"},{"runner":"ubuntu-24.04-arm","platform":"linux","arch":"arm64"},{"runner":"ubuntu-26.04","platform":"linux","arch":"x64"},{"runner":"ubuntu-26.04-arm","platform":"linux","arch":"arm64"},{"runner":"windows-2025","platform":"win32","arch":"x64"},{"runner":"windows-11-arm","platform":"win32","arch":"arm64"}]') }}
@@ -68,7 +68,11 @@ jobs:
             sessionZero = ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0)
             ntfs = ($volume.DriveFormat -eq 'NTFS')
           } | ConvertTo-Json -Compress
+      - name: Install Windows preview dependencies with the original platform constraints
+        if: matrix.preview
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install locked dependencies for the native runner
+        if: ${{ !matrix.preview }}
         shell: bash
         run: |
           mkdir .native-check-deps
@@ -193,30 +197,39 @@ jobs:
         working-directory: dist/ts-build/package
         run: node --test --test-concurrency=1 test/development-executor.test.mjs test/isolation-native.test.mjs test/project-platform.test.mjs test/project-runtime.test.mjs
       - name: Check installed helper capabilities
-        id: doctor
         if: ${{ !cancelled() && steps.compiled.outcome == 'success' }}
         run: node dist/ts-build/package/bin/neuma.cjs doctor
       - name: Diagnose failed isolation with bounded canary and DLL fields
         if: ${{ failure() && !cancelled() && steps.compiled.outcome == 'success' }}
         run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
-      - name: Compare an independent Windows temporary directory on probe failure
-        if: ${{ !cancelled() && runner.os == 'Windows' && steps.doctor.outcome == 'failure' }}
-        shell: pwsh
-        run: |
-          $scratch = New-Item -Type Directory -Path (Join-Path $env:RUNNER_TEMP 'neuma-probe')
-          $env:TMP = $env:TEMP = $scratch.FullName
-          node dist/ts-build/package/bin/neuma.cjs doctor
       - name: Prepare the matching Windows headless browser
-        if: inputs.target == 'windows-x64' || inputs.target == 'windows-x64-emulated'
+        if: matrix.preview
         shell: pwsh
         run: |
           $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'
           node node_modules/playwright-core/cli.js install --only-shell chromium
       - name: Pack and verify the same Windows x64 generation without publishing
-        if: inputs.target == 'windows-x64' || inputs.target == 'windows-x64-emulated'
+        if: matrix.preview
         shell: pwsh
         run: |
           node --input-type=module -e 'import {runPackageCommand} from "./dist/ts-build/package/scripts/package-artifact.mjs"; for (const command of ["pack", "smoke", "install"]) await runPackageCommand({root: process.cwd(), command});'
+      - name: Confirm the offline desktop journey and candidate acceptance
+        if: matrix.preview
+        shell: pwsh
+        run: |
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'
+          $out = Join-Path $env:RUNNER_TEMP 'neuma-journey'
+          node dist/ts-build/package/test/journey/cli.mjs --out $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $journey = Get-Content -Raw -LiteralPath (Join-Path $out 'journey-report.json') | ConvertFrom-Json
+          $candidate = Get-Content -Raw -LiteralPath $journey.evidence.activationReport | ConvertFrom-Json
+          if (!$journey.ok -or $journey.mode -ne 'mock' -or $journey.observed.model.transport -ne 'loopback') { throw 'Expected successful loopback journey' }
+          if (!$candidate.browserVerified -or !$candidate.deliveryVersion -or $candidate.deliveryVersion -cne $journey.ids.deliveryVersion) { throw 'Candidate verification mismatch' }
+          foreach ($key in 'pageErrors','consoleErrors','requestFailures','httpErrors') {
+            if ($journey.errors.$key -isnot [array] -or $journey.errors.$key.Count -ne 0 -or
+                $candidate.$key -isnot [array] -or $candidate.$key.Count -ne 0) { throw "Missing or non-empty error list: $key" }
+          }
+          Write-Host 'Mock journey passed, verified candidate matches the active version, all browser error lists empty.'
       - name: Upload helper archive for inspection
         if: ${{ !cancelled() && hashFiles(env.TASK_ARCHIVE) != '' }}
         uses: actions/upload-artifact@v7
