@@ -29,12 +29,15 @@ const emittedName = (path: string) => path.replace(/\.mts$/, ".mjs").replace(/\.
 const declarationTarget = (path: string) => path.replace(/\.d\.mts$/, ".mjs").replace(/\.d\.cts$/, ".cjs").replace(/\.d\.ts$/, ".js");
 const inScanTrees = (path: string) => SCAN_TREES.some((tree) => path.startsWith(`${tree}/`));
 
-export async function buildDependencyGraph(root: string, { projects = PROJECTS, typescriptRoot = root }: { projects?: string[]; typescriptRoot?: string } = {}): Promise<DependencyGraph> {
+export async function buildDependencyGraph(root: string, { projects = PROJECTS, typescriptRoot = root, includeTests = false }:
+  { projects?: string[]; typescriptRoot?: string; includeTests?: boolean } = {}): Promise<DependencyGraph> {
   const files = await sourceTreeFiles(root);
-  const implementations = files.filter((path) => inScanTrees(path) && isTypeScript(path));
-  const declarations = files.filter((path) => inScanTrees(path) && /\.d\.[cm]?ts$/.test(path));
+  const scanned = files.filter(path => inScanTrees(path) || (includeTests && path.startsWith("test/")));
+  const implementations = scanned.filter(isTypeScript);
+  const declarations = scanned.filter(path => /\.d\.[cm]?ts$/.test(path));
   const implementationIndex = new Map(implementations.map((path) => [emittedName(path), path]));
-  const declarationIndex = new Map(declarations.map((path) => [declarationTarget(path), path]));
+  const declarationIndex = new Map(declarations.flatMap<[string, string]>(path =>
+    [[declarationTarget(path), path], [emittedName(path), path]]));
 
   // 从指定根解析 TypeScript 官方 API（devDependency）；夹具树自身没有 node_modules，由调用方显式传入解析根。
   const require = createRequire(join(typescriptRoot, "package.json"));
@@ -49,7 +52,8 @@ export async function buildDependencyGraph(root: string, { projects = PROJECTS, 
   const unresolved: DependencyEdge[] = [];
   let scannedFiles = 0;
   try {
-    const snapshot = api.updateSnapshot({ openProjects: PROJECTS.map((project) => join(root, `tsconfig.${project}.json`)) });
+    const selected = includeTests ? [...new Set([...projects, "test"])] : projects;
+    const snapshot = api.updateSnapshot({ openProjects: selected.map(project => join(root, `tsconfig.${project}.json`)) });
     const programs = snapshot.getProjects().map((project) => project.program);
     const sourceFileOf = (absolute: string) => {
       for (const program of programs) { const sourceFile = program.getSourceFile(absolute); if (sourceFile) return sourceFile; }

@@ -15,17 +15,20 @@ const strictCompile = (config, out) => new Promise((done, reject) => {
   child.once("close", (code) => code === 0 ? done() : reject(new Error("引导器严格编译失败")));
 });
 
-// hygiene 是独立的源码检查分支：不加载 build-core、不生成产品运行目录，从没有 dist 的源码树也能运行。
+// 源码检查和选测预览只编译检查工具，不生成产品运行目录。
 const hygiene = isMain && command === "hygiene";
+const previewImpact = isMain && command === "test" && process.argv[3] === "impact"
+  && process.argv.slice(4).some(arg => arg === "--list" || arg === "--json");
 let build = null;
-if (hygiene) {
+if (hygiene || previewImpact) {
   const temporary = await mkdtemp(join(tmpdir(), "neuma-hygiene-bootstrap-"));
   try {
     await strictCompile(join(root, "tsconfig.hygiene.json"), temporary);
-    const entry = pathToFileURL(join(temporary, "scripts/hygiene.mjs"));
+    const entry = pathToFileURL(join(temporary, hygiene ? "scripts/hygiene.mjs" : "scripts/run-tests.mjs"));
     entry.searchParams.set("sourceRoot", pathToFileURL(root).href);
     const check = await import(entry.href);
-    if (!(await check.runHygiene(root))) process.exitCode = 1;
+    if (previewImpact) await check.previewImpact(root, process.argv.slice(4));
+    else if (!(await check.runHygiene(root))) process.exitCode = 1;
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 1;
@@ -47,5 +50,5 @@ if (hygiene) {
 }
 export const { SOURCE_ROOT, BUILD_PATH, REQUIRED_ENTRIES, sourceInputs, execute, checkTypes,
   checkSourceLocks, validateArtifact, assertFreshBuild, buildProject } = build ?? {};
-if (isMain && !hygiene)
+if (isMain && !hygiene && !previewImpact)
   build.runBuildCommand().catch((error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });

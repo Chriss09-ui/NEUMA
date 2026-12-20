@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { analyzeImpact, impactOptions, printImpact } from "./test-impact.mjs";
+import { prepareReport } from "./test-impact-report.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -76,7 +78,7 @@ export const TEST_LAYERS = Object.freeze({
     "architecture/architecture-unsubmitted-draft.test.mjs", "architecture/architecture.test.mjs", "architecture/requirement-fidelity-execution-facts.test.mjs",
     "architecture/requirement-fidelity-recovery.test.mjs", "architecture/requirement-fidelity-reference-contract.test.mjs",
     "architecture/requirement-fidelity-selectors.test.mjs", "architecture/requirement-fidelity.test.mjs", "build/build-pipeline.test.mjs",
-    "build/hygiene-graph.test.mjs", "build/prepare-package.test.mjs", "collaboration/agent-collaboration-runtime.test.mjs",
+    "build/hygiene-graph.test.mjs", "build/test-impact.test.mjs", "build/prepare-package.test.mjs", "collaboration/agent-collaboration-runtime.test.mjs",
     "collaboration/controller-storage-boundaries.test.mjs", "collaboration/groups-integration.test.mjs",
     "collaboration/main-context-integration.test.mjs", "collaboration/prompt-identity.test.mjs", "development-executor.test.mjs",
     "development/acceptance-delivery-integration.test.mjs", "development/acceptance-execution-facts.test.mjs", "development/acceptance-verification.test.mjs",
@@ -140,23 +142,44 @@ export function testEnvironment(layer: string, source: NodeJS.ProcessEnv) {
   return env;
 }
 
+export async function previewImpact(root: string, args: string[]) {
+  const options = impactOptions(args);
+  printImpact(await analyzeImpact(root, await discoverTestFiles(root), options), options.json);
+}
+
 async function main() {
   const [layer = "all", ...options] = process.argv.slice(2);
-  if (options.some((option) => option !== "--list") || options.length > 1)
-    throw new Error("用法：node dist/ts-build/package/scripts/run-tests.mjs <all|unit|integration|browser> [--list]");
+  const impact = layer === "impact" ? impactOptions(options) : undefined;
+  if (!impact && (options.some((option) => option !== "--list") || options.length > 1))
+    throw new Error("用法：node dist/ts-build/package/scripts/run-tests.mjs <all|unit|integration|browser|impact> [--list]");
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-  if (!options.includes("--list") && !manifest.neumaBuild) {
+  const list = impact?.list ?? options.includes("--list");
+  if ((!list || impact) && !manifest.neumaBuild) {
     const { buildProject, execute } = await import("./build.mjs");
     const built = await buildProject();
     await execute(process.execPath, [resolve(built, "scripts/run-tests.mjs"), layer, ...options], { cwd: built });
     return;
   }
-  if (!options.includes("--list")) {
+  let sourceRoot = ROOT, sourceHash = "";
+  if (!list || impact) {
     const { assertFreshBuild } = await import("./build.mjs");
-    await assertFreshBuild(ROOT);
+    ({ sourceRoot, sourceHash } = await assertFreshBuild(ROOT));
   }
   const available = await discoverTestFiles();
-  const { files, unclassified, missing } = layer === "all"
+  const plan = impact && await analyzeImpact(sourceRoot, available, impact);
+  if (plan) {
+    printImpact(plan, impact.json);
+    if (list) return;
+    if (!plan.selected.length) {
+      if (plan.warnings.length) throw new Error("有未覆盖的变更，未运行测试，请核对选测范围");
+      console.log("没有待运行的代码变更。");
+      return;
+    }
+    if (plan.selected.length === plan.total) throw new Error("选测覆盖全部文件，请显式选择全量测试或缩小改动范围");
+  }
+  const { files, unclassified, missing } = plan
+    ? { files: plan.selected.map(item => item.file.slice(5).replace(/\.mts$/, ".mjs")), unclassified: [], missing: [] }
+    : layer === "all"
     ? { files: available.filter((name) => name.endsWith(".test.mjs")).sort(), unclassified: [], missing: [] }
     : selectTestFiles(layer, available);
   if (unclassified.length) process.stderr.write(`未分类测试默认加入 integration，请更新 scripts/run-tests.mts 的 TEST_LAYERS：${unclassified.join("、")}\n`);
@@ -164,16 +187,32 @@ async function main() {
   if (!files.length) throw new Error(`测试层 ${layer} 没有可运行的测试文件`);
   process.stdout.write(`测试层 ${layer}：${files.length} 个文件${options.includes("--list") ? "（仅列出）" : ""}\n`);
   if (options.includes("--list")) { for (const file of files) process.stdout.write(`test/${file}\n`); return; }
+  let report: Awaited<ReturnType<typeof prepareReport>> | undefined;
+  if (plan) report = await prepareReport(sourceRoot, sourceHash, plan, false);
+  else if (layer === "all" && process.env.NEUMA_TEST_IMPACT_BASE) {
+    // 对照只观察全量的执行结果。缺少 Git 历史时也不能缩减或阻断全量。
+    try {
+      const comparison = await analyzeImpact(sourceRoot, available, impactOptions(["--base", process.env.NEUMA_TEST_IMPACT_BASE]));
+      report = await prepareReport(sourceRoot, sourceHash, comparison, true);
+    } catch (error) { console.warn("选测对照不可用，继续全量测试", error); }
+  }
   const started = performance.now();
   const code = await new Promise<number>((done, reject) => {
-    const child = spawn(process.execPath, ["--expose-gc", "--test", "--test-concurrency=1", ...files.map((file) => `test/${file}`)], {
-      cwd: ROOT, env: layer === "all" ? process.env : testEnvironment(layer, process.env), stdio: "inherit", windowsHide: true,
+    const child = spawn(process.execPath, ["--expose-gc", "--test", "--test-concurrency=1", ...(report?.args ?? []), ...files.map((file) => `test/${file}`)], {
+      cwd: ROOT, env: layer === "all" || impact ? process.env : testEnvironment(layer, process.env), stdio: "inherit", windowsHide: true,
     });
     child.once("error", reject);
     child.once("close", (exitCode, signal) => done(exitCode ?? (signal === "SIGINT" ? 130 : 1)));
   });
   process.stdout.write(`测试层 ${layer} 耗时 ${((performance.now() - started) / 1000).toFixed(2)} 秒\n`);
   process.exitCode = code;
+  if (report) {
+    try { await report.finish(code); }
+    catch (error) {
+      if (plan && !code) throw error;
+      console.warn("选测报告不可用，保留原测试结果", error);
+    }
+  }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url)
