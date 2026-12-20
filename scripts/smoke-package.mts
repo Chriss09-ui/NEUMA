@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkPreviewRelease } from "./check-preview-release.mjs";
+import { windowsSmokeDirectory } from "./package-artifact.mjs";
 import { execute } from "./build.mjs";
 
 const windows = process.platform === "win32";
@@ -21,11 +22,12 @@ if ((await lstat(archive)).size > 128 * 1024 * 1024) throw new Error("含验收�
 // npm compares file: paths literally. Use the same root for install and ls even when /var aliases /private/var.
 const temporary = await realpath(await mkdtemp(join(tmpdir(), "neuma-packed-test-")));
 let root = join(temporary, "package");
-const dataDir = join(temporary, "用户 数据");
+let dataDir = join(temporary, "用户 数据");
 let child: ChildProcessByStdio<null, Readable, Readable> | null = null;
 
 function packagedModule(name: "runtime/execution-runtime"): Promise<typeof import("../src/runtime/execution-runtime.mjs")>;
 function packagedModule(name: "runtime/skill-parser"): Promise<typeof import("../src/runtime/skill-parser.mjs")>;
+function packagedModule(name: "installation/instance-lock"): Promise<typeof import("../src/installation/instance-lock.mjs")>;
 function packagedModule(name: "verification/browser-page"): Promise<typeof import("../src/verification/browser-page.mjs")>;
 function packagedModule(name: "applications/page-bundle"): Promise<typeof import("../src/applications/page-bundle.mjs")>;
 function packagedModule(name: "services/page-catalog"): Promise<typeof import("../src/services/page-catalog.mjs")>;
@@ -166,8 +168,12 @@ try {
     await symlink(process.argv[4] ? join(resolve(process.argv[4]), "node_modules") : fileURLToPath(new URL("../node_modules", import.meta.url)),
       join(temporary, "node_modules"), windows ? "junction" : "dir");
   }
-  if (windows) await execute(process.execPath, [join(root, "bin/neuma.cjs"), "doctor", "--data-dir", dataDir],
-    { cwd: temporary, capture: true });
+  if (windows) {
+    const { acquireDataLock } = await packagedModule("installation/instance-lock");
+    dataDir = await windowsSmokeDirectory(temporary, acquireDataLock);
+    await execute(process.execPath, [join(root, "bin/neuma.cjs"), "doctor", "--data-dir", dataDir],
+      { cwd: temporary, capture: true });
+  }
   await permissions(root, true);
   await verifyInstalledCompiler();
   if (cleanInstall) await verifyInstalledRuntime(join(temporary, "installed"));

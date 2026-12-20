@@ -212,12 +212,7 @@ void save_journal(const std::wstring& path, const Journal& journal) {
   }
   Handle file = private_file(pending, CREATE_NEW);
   write_bytes(file.value, bytes.data(), static_cast<DWORD>(bytes.size())); require(FlushFileBuffers(file.value)); file.reset();
-  // A transient reader can hold the flushed file without FILE_SHARE_DELETE.
-  // Keep the old journal intact and require the same atomic replacement before any ACL change.
-  for (DWORD delay = 5; !MoveFileExW(pending.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH); delay *= 2) {
-    if (GetLastError() != ERROR_SHARING_VIOLATION || delay > 40) throw failure_at(__LINE__);
-    Sleep(delay);
-  }
+  require(MoveFileExW(pending.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
 }
 DWORD take_number(const std::vector<BYTE>& input, size_t& offset) {
   require(offset + sizeof(DWORD) <= input.size()); DWORD result; memcpy(&result, input.data() + offset, sizeof(result)); offset += sizeof(result); return result;

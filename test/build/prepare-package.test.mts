@@ -4,6 +4,27 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkSourceLocks } from "../../scripts/build.mjs";
+import { windowsSmokeDirectory } from "../../scripts/package-artifact.mjs";
+
+test("Windows 试装仅在本机锁端口拒绝监听时更换空目录，选定后释放预检锁", async t => {
+  const { root } = await fixture(t, {});
+  const blocked = Object.assign(new Error("listen"), { code: "EACCES", syscall: "listen", address: "127.0.0.1" });
+  const attempts = new Set<string>();
+  let released = false;
+  const selected = await windowsSmokeDirectory(root, async directory => {
+    attempts.add(directory);
+    if (attempts.size < 2) throw blocked;
+    return { async release() { released = true; } };
+  });
+  assert.equal(attempts.size, 2);
+  assert.ok(attempts.has(selected) && released);
+  let calls = 0;
+  await assert.rejects(windowsSmokeDirectory(root, async () => { calls++; throw blocked; }), blocked);
+  assert.equal(calls, 5);
+  const unrelated = Object.assign(new Error("open"), { code: "EACCES", syscall: "open" });
+  await assert.rejects(windowsSmokeDirectory(root, async () => { calls++; throw unrelated; }), unrelated);
+  assert.equal(calls, 6);
+});
 
 async function fixture(t: test.TestContext, dependencies: { parser?: string; }) {
   const root = await mkdtemp(join(tmpdir(), "neuma-prepare-package-"));
