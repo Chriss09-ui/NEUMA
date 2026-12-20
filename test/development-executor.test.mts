@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { PassThrough } from "node:stream";
 import { mkdtemp, mkdir, open, writeFile, readFile, readdir, rm, realpath, symlink, link, lstat } from "node:fs/promises";
 import { join } from "node:path";
@@ -295,16 +295,22 @@ if (process.platform === "win32") test("Windows 隔离回收能等待短暂的�
   // File.OpenRead shares reads only. Acquire after setup and hold across process exit.
   const locker = promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
     $ErrorActionPreference = 'Stop'
-    while (!(Test-Path -LiteralPath 'work/started')) { Start-Sleep -Milliseconds 20 }
-    $file = [IO.File]::OpenRead((Resolve-Path -LiteralPath 'code/main.mjs').Path)
-    try { New-Item -ItemType File -Path 'work/locked' | Out-Null; Start-Sleep -Milliseconds 650 }
+    $started = Join-Path $PWD 'work/started'
+    $locked = Join-Path $PWD 'work/locked'
+    $code = (Resolve-Path -LiteralPath 'code/main.mjs').Path
+    [Console]::WriteLine('ready')
+    while (-not [IO.File]::Exists($started)) { [Threading.Thread]::Sleep(20) }
+    $file = [IO.File]::OpenRead($code)
+    try { [IO.File]::WriteAllText($locked, ''); [Threading.Thread]::Sleep(650) }
     finally { $file.Dispose() }
-  `], { cwd: input.root, timeout: 15_000, windowsHide: true });
+  `], { cwd: input.root, timeout: 30_000, windowsHide: true });
   try {
+    // Keep PowerShell startup outside the isolated script's 15-second deadline.
+    await Promise.race([once(locker.child.stdout!, "data"), locker.then(() => { throw new Error("持锁进程提前退出"); })]);
     const [held, run] = await Promise.allSettled([locker, executor.run({ ...input, workspaceDir, input: "" })]);
     if (run.status === "rejected") throw run.reason;
-    assert.equal(run.value.status, "passed", run.value.stderr.match(/^NEUMA_ISOLATION_FAIL line=\d+ win32=\d+$/m)?.[0] ?? run.value.reason);
     if (held.status === "rejected") throw held.reason;
+    assert.equal(run.value.status, "passed", run.value.stderr.match(/^NEUMA_ISOLATION_FAIL line=\d+ win32=\d+$/m)?.[0] ?? run.value.reason);
     assert.deepEqual(run.value.output, { ok: true });
     assert.equal(await readFile(join(workspaceDir, "started"), "utf8"), "once");
     assert.deepEqual(await readdir(temporaryDir), []);
