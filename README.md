@@ -32,7 +32,7 @@
 
 ## 快速开始
 
-试用版提供 **Windows x64** 和 **Apple 芯片 Mac（macOS 14+）** 两个安装包。Windows 需要 x64 Node.js 26+ 和已登录的桌面会话。Mac 建议使用 ARM64 Node.js 26+。详见[安装支持范围](docs/npm-installation.md#1-当前支持与发布状态)。
+试用版按平台分包。**Windows x64** 需要 x64 Node.js 26+ 和已登录的桌面会话。**Linux x64（glibc）** 和 **Apple 芯片 Mac（macOS 14+）** 推荐使用各自架构的 Node.js 26+。请按[安装支持范围](docs/npm-installation.md#1-当前支持与发布状态)选择对应的 npm 标签。
 
 ### 1. 启动工作台
 
@@ -46,7 +46,15 @@ neuma.cmd
 
 Windows 试用版支持内置 Node 操作。受管 JavaScript 和 Python 服务仍限 Apple 芯片 Mac。若 `doctor` 失败，生成程序会停止执行。请确认使用的是桌面会话和当前用户可完全控制的 NTFS 临时目录。
 
-**从源码运行**时，Windows 开发者还要按[构建指南](docs/npm-installation.md#5-构建测试与打包)编译两份原生程序。Mac 可在终端运行以下命令，再打开终端显示的本机地址，默认是 `http://127.0.0.1:3000`。
+**Linux x64** 使用 `linux` 标签。请先安装支持沙箱的系统版 Google Chrome 或 Chromium。建议在 Ubuntu 24.04 桌面环境中用普通用户运行，先核对[系统与浏览器要求](docs/npm-installation.md#2-安装启动与更新)。
+
+```sh
+npm install -g @chrissliu/neuma@linux
+neuma doctor
+neuma
+```
+
+**从源码运行**时，Windows 和 Linux 开发者还要按[构建指南](docs/npm-installation.md#5-构建测试与打包)编译两份原生程序。Mac 可在终端运行以下命令，再打开终端显示的本机地址，默认是 `http://127.0.0.1:3000`。
 
 ```sh
 git clone https://github.com/Chriss09-ui/NEUMA.git neuma
@@ -151,7 +159,7 @@ neuma
 
 - **材料和产物。** 支持常见文档、表格、演示文稿、PDF、图片和文本代码文件。单个材料最多 20 MiB，每条消息最多关联 10 个。读取图片和扫描件需要支持图片输入的模型。同一智能体的不同对话可复用材料，分享给群组时由你选择具体文件。
 - **本机数据。** npm 安装版默认把设置、对话和智能体工作目录保存在 `~/.neuma/`。源码版使用仓库内的 `.neuma/` 存储工作数据，使用仓库根目录的 `.env` 保存模型设置。
-- **验收环境。** Windows x64 和 Apple 芯片 Mac 安装包自带 Chrome Headless Shell，页面验收使用独立会话。
+- **验收环境。** Windows x64 和 Apple 芯片 Mac 安装包自带 Chrome Headless Shell。Linux x64 使用系统浏览器。页面验收均使用独立会话。
 - **任务进度。** 本机服务运行时，主对话、智能体制作、群任务和应用操作可以在切页或关闭浏览器后继续。重新打开原对话或智能体即可查看进度。服务重启后可查看原任务记录。流程在排队期间已接受的补充答案和核实结果会保留，点击“继续执行”即可恢复原步骤。
 - **执行环境。** 生成的程序在隔离环境中运行。根据已评审的方案，工作台可以执行内置 Node 操作。Apple 芯片 Mac 还支持受管 JavaScript 和 Python 服务。选择容器时还需要可用的本机 Docker 引擎。当前支持用户主动发起的工作，暂不支持后台定时、外部事件触发或公有云部署。
 

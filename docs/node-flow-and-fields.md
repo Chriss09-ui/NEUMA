@@ -978,7 +978,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 `mechanicalPassed` 表示实际交互检查结果，`visualStatus` 记录有执行条件时的截图复核结果。新计划把必须看图才能判断的核心要求写入 `application.page.requiredVisual`。无法判断就保留候选，`pendingEvidence` 标记待验。通常的可选视觉复核无结论时仍保留机械结果。有明确视觉缺陷时退回修复。`browserVerified` 只有在所有必需依据满足时为真。
 
-当前源码构建的 Windows x64 和 Apple 芯片 Mac 安装包默认启动随包的 Chrome Headless Shell，验收报告和版本历史中的 `browser.channel` 记为 `bundled`。随包浏览器探活失败会拦住切换并在报告中提示重装。源码运行仍按本机候选和 Playwright 缓存探活。
+当前源码构建的 Windows x64 和 Apple 芯片 Mac 安装包默认启动随包的 Chrome Headless Shell，验收报告和版本历史中的 `browser.channel` 记为 `bundled`。随包浏览器探活失败会拦住切换并在报告中提示重装。Linux x64 安装包和源码版均先探测 PATH 与桌面浏览器，再探测 Playwright 缓存。Linux 试装要求由系统浏览器完成验收。
 
 主工作台和自测工具通过智能体详情或研发查询读取同一个浏览器回执摘要。对于 `host-browser`，`development.runtimeCheck` 包含 `adapterId`、`deliveryId`、`deliveryVersion`、`codeHash`、`status`、`evidenceId`、`browserVerified` 与 `summary`。隔离旅程将证据编号与当前活动版本交叉核对，并在移除临时目录前保存对应报告。历史记录只展示实际保存的字段。新批次还可读取 `development.pageChecks`。其中 `formal`、`verification`、`exploration` 和 `trials` 分别表示正式结果、已取得的检查依据、独立探索和各版本的试用。探索状态仅取本版同计划的记录，轮次耗尽后注明本版未测。试用记录中的 `formal` 仅在当版已形成对应交付包时提供，保留之前被拦截的结果。截图只在展开对应记录后按批次和编号读取，见[本机图片接口](connections-guide.md#制作详情的页面试用图片)。
 
