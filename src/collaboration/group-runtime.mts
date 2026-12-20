@@ -1,20 +1,15 @@
 import { objectFields } from "../runtime/type-boundary.mjs";
 import type { CollaborationService, GroupWorker } from "./groups.mjs";
 import type { GroupTask, GroupChild, GroupMember, MemberCard, GroupRecord, StoredIntent, GroupIntent, GroupRoute, GroupRouting, GroupJob, GroupMessage, TurnSubmission, ReplySubmission, CollaborationLimits } from "../contracts/collaboration.mjs";
-interface TurnContext extends Record<string, unknown> {
-  child?: GroupChild | null | undefined; members?: MemberCard[] | undefined; tasks?: GroupChild[] | undefined;
-  previousIntents?: StoredIntent[] | undefined; recentMessages?: GroupMessage[] | undefined;
-  triggeringMessage?: GroupMessage | null | undefined;
-  sharedMaterials?: { id: string; name: string; kind: string; status: string; selectedForTask?: boolean }[] | undefined;
-}
 import { randomUUID } from "node:crypto";
 import { InputError } from "../requirements/core.mjs";
 import { event, message, now, fingerprint } from "./group-store.mjs";
 import { GROUP_SYSTEM, intentTool, replyTool, groupTools, memberCapabilityTool, groupTaskAllowsNetwork, groupTurnMessages } from "./group-tools.mjs";
-import { createContextReadTool } from "../development/development-context.mjs";
+import { boundedContext, contextTool } from "./group-context.mjs";
 import { groupConversationId, groupConversationMessages } from "./group-conversations.mjs";
 import { publicGroupMessages } from "./group-messages.mjs";
-import { GROUP_ROUTING_SYSTEM, routingTool, routedMemberIds, previousSpeakers, automaticAnswer, limitedParticipation } from "./group-routing.mjs";
+import { GROUP_ROUTING_SYSTEM, routingTool, routedMemberIds, previousSpeakers, automaticAnswer, groupDirective, dialogueRoute } from "./group-routing.mjs";
+import { summarizeDiscussion } from "./group-discussion.mjs";
 import { PUBLIC_REPLY_SYSTEM, validateReplyRequest, schedulePublicReply, finishPublicReplyRelay } from "./group-replies.mjs";
 
 const system = { type: "system", id: "platform", name: "NEUMA" };
@@ -23,39 +18,8 @@ const hasWork = (task: GroupTask) => task.jobs.some((job) => ["queued", "running
 const readyDependencies = (task: GroupTask, child: GroupChild) => !child.pendingQuestions.length && child.dependsOn.every((ref) => task.children.find((value) => value.id === ref)?.status === "completed");
 const actor = (member: GroupMember) => ({ type: "agent", id: member.id, name: member.name });
 const requestedRecipients = (task: GroupTask) => task.requestedRecipientIds?.length ? task.requestedRecipientIds : task.requestedRecipientId ? [task.requestedRecipientId] : [];
-const excerpt = (value: unknown, length: number) => typeof value === "string" && value.length > length ? value.slice(0, length) + "…[已截断]" : value;
-const contextTool = (payload: Record<string, unknown>) => ({ ...createContextReadTool(() => payload), name: "read_group_turn_context", label: "分页读取本轮完整协作资料",
-  description: "按 contextSections 的 section 分页读取本轮完整字段，不访问其他群、文件或原型属性。" });
 const openIntegratorQuestions = (task: GroupTask) => (task.questions ?? []).some((question) => question.askerId === task.ownerId
   && !question.childId && !question.parentQuestionId && question.status !== "answered");
-
-function boundedContext(payload: TurnContext, maxChars = 14_000) {
-  if (JSON.stringify(payload).length <= maxChars) return payload;
-  const contextSections = Object.keys(payload).map((section) => ({ section, totalChars: JSON.stringify(payload[section])?.length ?? 0 }));
-  const base = { contextTruncated: true, contextSections,
-    contextNotice: "这里只提供不完整摘要。成员索引始终保留全员完整 ID 和就绪状态，名称可能带截断标记，并省略职责、输入输出、能力和边界；选择协助对象前调用 read_group_member_capabilities 完整读卡以恢复名称和边界。子任务交接若有截断，须调用 read_group_turn_context(section:'child') 读取完整输入、输出和完成条件。其余完整目标、问题、成员、分工或消息按 section 分页读取；摘要不能代替完整输入。" };
-  for (const length of [1200, 600, 300, 120, 40, 0]) {
-    const result = { ...base, kind: payload.kind, conversationId: payload.conversationId, memberId: payload.memberId, integratorId: payload.integratorId, workDirectory: payload.workDirectory, selectedMaterialIds: payload.selectedMaterialIds,
-      requestedRecipientIds: payload.requestedRecipientIds, previousSpeakerId: payload.previousSpeakerId, groupPurpose: excerpt(payload.groupPurpose, length),
-      replyRouting: payload.replyRouting,
-      replyRequest: payload.replyRequest,
-      goal: excerpt(payload.goal, length * 2), instruction: payload.instruction,
-      child: payload.child ? { id: payload.child.id, title: excerpt(payload.child.title, length), description: excerpt(payload.child.description, length),
-        status: payload.child.status, assigneeId: payload.child.assigneeId, dependsOn: payload.child.dependsOn, pendingQuestions: payload.child.pendingQuestions,
-        capabilityId: payload.child.capabilityId, capabilityVersion: payload.child.capabilityVersion, inputs: excerpt(payload.child.inputs, length),
-        expectedOutput: excerpt(payload.child.expectedOutput, length), acceptance: excerpt(payload.child.acceptance, length) } : null,
-      members: (payload.members ?? []).map(({ id, name, ready, description, task }) => ({ id, name: length < 120 ? excerpt(name, length) : name, ready,
-        ...(length >= 40 ? { description: excerpt(description, length), task: excerpt(task, length) } : {}) })),
-      tasks: (payload.tasks ?? []).slice(-15).map(({ id, title, assigneeId, status }) => ({ id, title: excerpt(title, length), assigneeId, status })),
-      previousIntents: (payload.previousIntents ?? []).slice(-15).map(({ agentId, participate, integratorId, contribution, interaction, replyStatus, replyAudience }) => ({ agentId, participate, integratorId, contribution: excerpt(contribution, length), interaction, replyStatus, replyAudience })),
-      recentMessages: (payload.recentMessages ?? []).slice(-6).map(({ id, sender, content, taskId, recipientId, mentionIds, replyAudience }) => ({ id, sender, content: excerpt(content, length), taskId, recipientId, mentionIds, replyAudience })),
-      triggeringMessage: payload.triggeringMessage ? { ...payload.triggeringMessage, content: excerpt(payload.triggeringMessage.content, length * 2) } : null,
-      sharedMaterials: (payload.sharedMaterials ?? []).slice(0, 10).map(({ id, name, kind, status, selectedForTask }) => ({ id, name, kind, status, selectedForTask })),
-    };
-    if (JSON.stringify(result).length <= maxChars) return result;
-  }
-  throw new InputError("本轮协作资料过多，无法保留安全索引，请减少成员或拆分任务");
-}
 
 function selectIntegrator(intents: StoredIntent[]) {
   const participants = intents.filter((value) => value.participate), willing = participants.filter((value) => value.willingToIntegrate);
@@ -90,6 +54,10 @@ async function routeReply(service: CollaborationService, groupId: string, taskId
   const requested = messageId ? [...new Set([source.recipientId, ...(source.mentionIds ?? [])].filter((value): value is string => typeof value === "string"))] : requestedRecipients(task);
   let route: GroupRoute | null = requested.length ? { mode: "named", memberIds: requested } : null;
   const history = groupConversationMessages(record, task, publicGroupMessages(record)).filter((value) => !messageId || value.seq <= source.seq);
+  if (!route && groupDirective(source.content).format === "summary") {
+    const last = history.findLast((value) => value.sender.type === "agent" && task.participants.some((member) => member.id === value.sender.id));
+    route = { mode: "named", memberIds: [last?.sender.id ?? task.participants[0]!.id] };
+  }
   if (!route) {
     const member = task.participants[0]!;
     const previousIds = [...previousSpeakers(history, source.id)];
@@ -103,9 +71,7 @@ async function routeReply(service: CollaborationService, groupId: string, taskId
       customTools: [routingTool((value) => { route = value; }), contextTool(payload)] }, () => {}, { signal });
     if (!route) throw new InputError("暂时未能确定回复对象，请明确点名后重试");
   }
-  if (limitedParticipation(source.content) && route.mode !== "clarify") {
-    route = route.mode === "named" ? { ...route, exclusive: true } : { mode: "clarify", question: "这次只允许哪些成员参与？请用 @ 选出成员。" };
-  }
+  route = dialogueRoute(route, source.content, task.participants);
   const memberIds = routedMemberIds(route, task.participants, history, source.id);
   const decision = { ...route, memberIds, sourceMessageId: source.id, generation };
   if (route.mode === "others" && !memberIds.length) { decision.mode = "clarify"; decision.question = "大家刚才都已回复。你希望哪位再说说？"; }
@@ -187,11 +153,23 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
   const addressed = routing.mode === "default" ? requested : routing.memberIds;
   let participants = addressed.length ? task.participants.filter((member) => addressed.includes(member.id)) : task.participants;
   if (!participants.length) throw new InputError("被点名成员尚未就绪");
+  if (routing.format === "summary") {
+    await service.store.change(groupId, (record) => {
+      const current = service.guard(record, taskId, null, generation);
+      current.ownerId = participants[0]!.id; current.phase = "discussing";
+      event(record, "task", { taskId, phase: current.phase });
+    });
+    return;
+  }
+  // The paged reader and every initial author see the same cutoff, even with a queue.
+  const source = record.messages.find((item) => item.id === routing.sourceMessageId)!;
+  const initialHistory = routing.format ? groupConversationMessages(record, task, publicGroupMessages(record)).filter((item) => item.seq <= source.seq) : undefined;
   while (task.negotiationRound! < service.limits.negotiationRounds && !task.ownerId) {
     await validateMembers(service, task); const round = task.negotiationRound! + 1;
     await service.store.change(groupId, (record) => {
       const task = service.guard(record, taskId, null, generation); task.negotiationRound! = round; task.status = "negotiating";
-      event(record, "task", { taskId, phase: "negotiation", round });
+      if (routing.format) task.phase = "discussing";
+      event(record, "task", { taskId, phase: task.phase, round });
     });
     let nextMember = 0;
     const inspectMember = async (member: GroupMember) => {
@@ -203,18 +181,21 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
           await service.store.change(groupId, (record) => { service.guard(record, taskId, member.id, generation).intents!.find((value) => value.agentId === member.id)!.round = round; });
           return;
         }
-        const payload = { goal: task.goal, groupPurpose: currentRecord.group.purpose, conversationId: groupConversationId(currentTask), members: await service.groupMemberCards(groupId, currentTask), previousIntents: task.intents!, memberId: member.id,
+        const payload = { goal: task.goal, groupPurpose: currentRecord.group.purpose, conversationId: groupConversationId(currentTask), members: await service.groupMemberCards(groupId, currentTask), previousIntents: routing.format ? [] : task.intents!, memberId: member.id,
           selectedMaterialIds: currentTask.attachmentIds, requestedRecipientIds: requestedRecipients(currentTask),
           replyRouting: currentTask.replyRouting,
-          recentMessages: groupConversationMessages(currentRecord, currentTask, publicGroupMessages(currentRecord)),
+          recentMessages: initialHistory ?? groupConversationMessages(currentRecord, currentTask, publicGroupMessages(currentRecord)),
           triggeringMessage: currentRecord.messages.findLast((value) => value.taskId === taskId && ["user", "main"].includes(value.sender?.type)) ?? null,
           instruction: "先判断是直接对话还是需要真实执行的任务。回复对象已由平台 replyRouting 固定，成员不能用 replyAudience 改名单。普通问候、介绍、可直接回答的问题，用 conversation 提交以我/你说话的本人 reply，不造工作或声称业务完成；确实缺信息用 replyStatus:needs_input 提出具体问题。即便其他人也被点名，你也只写自己本人的答复；不要替同伴解释、推测未就绪、回“用户喊你”或说自己不叫人。对另一成员明确提问、交接或要求确认时，填写 replyRequest:{recipientId,kind:question|handoff|confirmation}，平台会安排他本人公开回复；只有提及则只填 replyRecipientId。任务才自愿提出互补贡献，愿意整合可支持自己；第二轮结合意向形成一致选择。" };
-        const taskAllowNetwork = groupTaskAllowsNetwork(currentRecord, currentTask);
+        if (routing.format) payload.instruction = "本轮只读，以 conversation 独立给出有依据的本人意见和不确定之处。材料编号不代表已读正文，资料不足说明缺口。不认领或执行工作。"
+          + (routing.format === "discussion" ? "确有影响结论的分歧可用 replyRequest 向另一位参与者提出具体问题，kind 只能是 question。" : "收到各自意见后即结束，不请求接话。");
+        const taskAllowNetwork = !routing.format && groupTaskAllowsNetwork(currentRecord, currentTask);
         await service.agents.executeCollaboration!({ agentId: member.id, revision: member.revision, capabilityVersion: member.capabilityVersion, taskAllowNetwork, sessionId: randomUUID(), allowBusinessTools: false, maxTurns: 3,
           scope: { groupId, taskId }, systemContext: `${GROUP_SYSTEM}\n这是第 ${round} 轮交互判断与认领协商，仅可读取成员能力卡、分页读取本轮资料并使用 submit_group_intent 提交意向或直接对话回复，不能执行业务。成员卡的 callable 不表示认领轮拥有业务权限。`,
           message: JSON.stringify(boundedContext(payload)),
           customTools: [intentTool((value) => { intent = value; }), contextTool(payload), memberCapabilityTool(service, { groupId, taskId, agentId: member.id, generation, signal })] }, () => {}, { signal });
         if (!intent) throw new InputError("成员没有提交认领意向");
+        if (routing.format && intent.interaction !== "conversation") throw new InputError("讨论不能执行工作");
         if (intent!.integratorId && !task.participants.some((value) => value.id === intent!.integratorId)) throw new InputError("整合者必须是本群就绪成员");
         if (intent!.replyAudience?.memberIds.some((id) => !task.participants.some((value) => value.id === id))) throw new InputError("回复对象必须是本群本轮就绪成员");
         if (intent!.replyRecipientId && (intent!.replyRecipientId === member.id || !task.participants.some((value) => value.id === intent!.replyRecipientId))) throw new InputError("只能引用本群本轮就绪的其他成员");
@@ -225,7 +206,7 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
           current.intents! = current.intents!.filter((value) => value.agentId !== member.id);
           const stored: StoredIntent = { ...intent!, agentId: member.id, round }; current.intents!.push(stored);
           message(record, actor(member), intent!.interaction === "conversation" ? intent!.reply! : intent!.participate ? `${intent!.contribution}${intent!.willingToIntegrate ? "\n我愿意承担本任务的成果整合。" : ""}` : "本轮我暂不认领，有相关问题可以再找我。", { taskId, visibility: "internal", kind: "negotiation" });
-          if (routing.mode !== "default" && intent!.interaction === "conversation" && !intent!.replyRequest) {
+          if (routing.mode !== "default" && intent!.interaction === "conversation" && (routing.format || !intent!.replyRequest)) {
             stored.replyMessageId = message(record, actor(member), intent!.reply!, { taskId, replyTo: routing.sourceMessageId,
               ...(intent!.replyRecipientId ? { recipientId: intent!.replyRecipientId } : {}), visibility: "public", kind: intent!.replyStatus === "needs_input" ? "clarification" : "reply" }).id;
           }
@@ -261,6 +242,12 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
       const intents = participants.map((member) => current.intents!.find((value) => value.agentId === member.id && value.round === round));
       if (intents.some((intent) => intent && !intent!.failed && intent!.interaction !== "conversation")) return false;
       const replies = intents.filter((intent): intent is StoredIntent & { reply: string } => !!intent && !intent.failed && intent.interaction === "conversation" && typeof intent.reply === "string" && !!intent.reply);
+      if (!replies.length && routing.format) {
+        current.status = "needs_input"; current.phase = "conversation"; current.updatedAt = now();
+        current.reason = "这次未能取得独立意见，没有执行实际工作。请补充要求或重新点名。";
+        message(record, system, current.reason, { taskId, visibility: "public", kind: "clarification" });
+        event(record, "task", { taskId, status: current.status }); return true;
+      }
       if (!replies.length) return false;
       const fallback = replies.find((intent) => intent!.replyStatus === "needs_input") ?? replies[0]!;
       const targets = routing.mode === "default" ? [fallback.agentId] : routing.memberIds;
@@ -278,8 +265,15 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
       current.reason = current.status === "needs_input" ? selected.filter((intent) => intent!.replyStatus === "needs_input").map((intent) => intent!.reply).join("\n\n")
         : failed ? "部分成员暂时未能回复，已保留其他成员的答复" : "";
       current.updatedAt = now();
-      for (const intent of selected) {
-        publishConversationIntent(record, current, intent, routing.sourceMessageId, service.limits);
+      if (routing.format === "discussion" && selected.length > 1) {
+        current.phase = "discussing"; current.status = "running";
+        const question = selected.find((item) => item.replyRequest?.kind === "question" && targets.includes(item.replyRequest.recipientId));
+        if (question && !current.reason) {
+          const posted = record.messages.find((item) => item.id === question.replyMessageId)!;
+          schedulePublicReply(record, current, posted, question.replyRequest, service.limits);
+        }
+      } else if (!routing.format) {
+        for (const intent of selected) publishConversationIntent(record, current, intent, routing.sourceMessageId, service.limits);
       }
       if (failed) message(record, system, missing.length ? `${missing.map((member) => member.name).join("、")} 暂时未能回复，其他成员的答复已保留。`
         : "部分成员暂时未能回复，已有答复已保留。", { taskId, visibility: "public", kind: "status" });
@@ -577,6 +571,7 @@ async function executeTask(service: CollaborationService, groupId: string, taskI
     // A quick answer can reset a published clarification before its worker unwinds.
     if (!live(task) || task.status === "queued" && !task.ownerId) return;
     if (task.phase === "responding") { await answerPublicReplies(service, groupId, taskId, worker); continue; }
+    if (task.phase === "discussing") { await summarizeDiscussion(service, groupId, task, signal); continue; }
     const update = task.jobs.find((job) => job.kind === "update" && job.status === "queued" && !job.routeResolved
       && record.messages.some((value) => value.id === job.messageId && ["user", "main"].includes(value.sender?.type)));
     if (update) { await prepareUserUpdate(service, groupId, taskId, task.generation, update, signal); continue; }

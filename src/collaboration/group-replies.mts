@@ -28,6 +28,9 @@ function newerTurn(record: GroupRecord, task: GroupTask) {
 export function schedulePublicReply(record: GroupRecord, task: GroupTask, source: GroupMessage, value: unknown, limits: CollaborationLimits, parent?: RelayRequest) {
   const request = validateReplyRequest(record, task, source.sender.id, value);
   if (!request) return;
+  if (task.replyRouting?.format === "independent" || task.replyRouting?.format === "summary") return;
+  if (task.replyRouting?.format === "discussion" && (request.kind !== "question" || !task.replyRouting.memberIds.includes(request.recipientId)
+    || parent && (parent.depth >= 2 || record.messages.some((item) => item.id !== source.id && item.taskId === task.id && item.content === source.content)))) return;
   if (source.visibility !== "public" || source.sender.type !== "agent" || source.taskId !== task.id) throw new InputError("只有本轮公开回复可以请求接话");
   source.replyRequest = request;
   const latest = record.messages.findLast((value) => value.taskId === task.id && ["user", "main"].includes(value.sender?.type));
@@ -77,7 +80,7 @@ export function finishPublicReplyRelay(record: GroupRecord, task: GroupTask) {
   event(record, "task", { taskId: task.id, status: task.status }); return true;
 }
 
-export function stopPublicReplyRelay(record: GroupRecord, task: GroupTask, status = "superseded") {
+export function stopPublicReplyRelay(record: GroupRecord, task: GroupTask, status = "superseded", keepWorker = false) {
   const relay = task.replyRelay;
   if (task.phase !== "responding" || relay?.status !== "running") return false;
   for (const request of relay.requests) if (active(request)) {
@@ -87,7 +90,10 @@ export function stopPublicReplyRelay(record: GroupRecord, task: GroupTask, statu
   }
   relay.status = status;
   restoreCompletion(task, relay);
-  task.generation++; task.updatedAt = now();
-  if (record.group.activeTaskId === task.id) record.group.activeTaskId = null;
+  task.updatedAt = now();
+  if (!keepWorker) {
+    task.generation++;
+    if (record.group.activeTaskId === task.id) record.group.activeTaskId = null;
+  }
   event(record, "task", { taskId: task.id, status: task.status }); return true;
 }

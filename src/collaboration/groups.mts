@@ -38,6 +38,7 @@ import { publicGroupMessages } from "./group-messages.mjs";
 import { groupConversationId, groupConversationTasks } from "./group-conversations.mjs";
 import { groupMentionIds, validateGroupMentions } from "./group-mentions.mjs";
 import { stopPublicReplyRelay } from "./group-replies.mjs";
+import { groupDirective } from "./group-routing.mjs";
 
 const publicGroup = ({ creationId, creationHash, ...group }: Group) => group;
 const publicArtifact = ({ content, ...artifact }: GroupArtifact) => artifact;
@@ -198,29 +199,41 @@ export class CollaborationService {
       const mentionIds = [...new Set([...mentions.map((mention) => mention.memberId), ...groupMentionIds(content, members)])];
       const requestedRecipientIds = [...new Set([...(recipientId ? [recipientId] : []), ...mentionIds])];
       if (requestedRecipientIds.some((memberId) => !cards.some((card) => card.id === memberId && card.ready))) throw new InputError("被点名成员尚未就绪");
-      let task: GroupTask | undefined, previous: GroupTask | undefined;
+      const directive = groupDirective(content);
+      let task: GroupTask | undefined, previous: GroupTask | undefined, paused = false;
       if (input.taskId && !input.newTask) {
         const selected = rootTask(record, input.taskId);
-        previous = groupConversationTasks(record, selected, { throughCurrent: false }).at(-1)!;
+        const history = groupConversationTasks(record, selected, { throughCurrent: false });
+        previous = history.at(-1)!;
+        // A read-only aside must not hide the work that was waiting for input.
+        if (!directive.format && !directive.pause && (previous.replyRouting?.format || groupDirective(previous.goal).pause)) {
+          const business = history.findLast((item) => unfinished(item) && item.children.length > 0);
+          if (business && !isLive(previous)) previous = business;
+        }
         if (!TERMINAL_TASKS.has(previous.status) && previous.participants.some((member) => !matchesParticipant(member, cards.find((card) => card.id === member.id)))) {
           this.interrupt(record, previous, "成员能力、执行条件或定义已变化，请检查已有成果后创建新任务重新分配");
           restrictedTaskIds.push(previous.id);
           return { errorMessage: "成员能力、执行条件或定义已变化，请创建新任务重新分配" };
         }
-        const responding = previous.phase === "responding";
+        if (isLive(previous) && !previous.children.length && (previous.replyRouting?.format || groupDirective(previous.goal).format)) {
+          this.interrupt(record, previous, "已停止上一轮讨论，保留已有意见。", "cancelled");
+          restrictedTaskIds.push(previous.id); paused = true;
+        }
+        const responding = previous.phase === "responding" && isLive(previous);
         const pausedBusiness = responding && previous.ownerId && isLive({ status: previous.replyRelay?.completion?.status });
-        if (responding && stopPublicReplyRelay(record, previous)) {
-          restrictedTaskIds.push(previous.id);
+        const busy = previous.jobs.some((job) => job.status === "running");
+        if (responding && stopPublicReplyRelay(record, previous, "superseded", busy)) {
+          paused = true;
+          if (!busy) restrictedTaskIds.push(previous.id);
           if (pausedBusiness) {
-            if (previous.jobs.some((job) => job.status === "running")) this.interrupt(record, previous, "新消息已收到，旧轮正在执行的工作已停止，已有成果保留；我们会按新消息继续。", "interrupted");
-            else previous.status = "queued";
+            if (!busy) previous.status = "queued";
           }
         }
-        const resumeBusiness = pausedBusiness && previous.status === "queued";
+        const resumeBusiness = pausedBusiness && (busy || previous.status === "queued");
         const delivering = responding && !resumeBusiness || previous.jobs.some((job) => job.kind === "integration" && job.status === "running");
         const tighteningNetwork = groupTaskAllowsNetwork(record, previous) && (taskAllowNetwork === false || !groupTaskAllowsNetwork({ ...record,
           messages: [...record.messages, { taskId: previous.id, sender: { type: source }, content }] }, previous));
-        if ((!responding || resumeBusiness) && !TERMINAL_TASKS.has(previous.status) && (!delivering || tighteningNetwork) && (previous.ownerId || previous.status === "needs_input")) task = previous;
+        if (!directive.pause && !directive.format && (!responding || resumeBusiness) && !TERMINAL_TASKS.has(previous.status) && (!delivering || tighteningNetwork) && (previous.ownerId || previous.status === "needs_input")) task = previous;
       }
       const continuing = Boolean(task);
       if (!task) {
@@ -241,7 +254,12 @@ export class CollaborationService {
         { taskId: task.id, recipientId: recipientId });
       if (mentionIds.length) posted.mentionIds = mentionIds;
       if (mentions.length) posted.mentions = mentions;
-      if (continuing) {
+      if (directive.pause) {
+        task.phase = "conversation"; task.status = "completed";
+        task.result = paused ? "已暂停讨论，保留已有发言。" : "当前没有正在进行的讨论。";
+        message(record, system, task.result, { taskId: task.id, replyTo: posted.id, visibility: "public", kind: "status" });
+        event(record, "task", { taskId: task.id, status: task.status });
+      } else if (continuing) {
         if (taskAllowNetwork !== undefined) task.taskAllowNetwork = task.taskAllowNetwork !== false && taskAllowNetwork;
         task.attachmentIds = [...new Set([...task.attachmentIds!, ...attachments.map((value) => value.id)])];
         if (previouslyAllowedNetwork && !groupTaskAllowsNetwork(record, task)) {

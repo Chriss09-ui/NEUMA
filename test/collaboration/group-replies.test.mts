@@ -82,6 +82,114 @@ async function fixture(t: test.TestContext, { intent, reply, work, route = { mod
   return { root, service, agents, materials, cards, calls, groupId: group.id, post, read, finish };
 }
 
+test("独立评价首稿即时显示，迟启动者和分页补读都不能看到别人的答案，也不自动接力", { timeout: 5000 }, async (t) => {
+  const pages: string[] = [], third = deferred(), release = deferred(); t.after(() => release.resolve());
+  const f = await fixture(t, { route: { mode: "all" }, limits: { concurrentMembers: 1 },
+    intent: async ({ options, call }) => {
+      pages.push(toolText(await call("read_group_turn_context", { section: "recentMessages", limit: 8000 })));
+      if (options.agentId === "c") { third.resolve(); await release.promise; }
+      return conversation(`独立初稿-${options.agentId}`, options.agentId === "a" ? { replyRequest: request("b", "question") } : {});
+    } });
+  await f.post("请大家各自独立评价方案", "independent", { recipientId: undefined }); await third.promise;
+  const early = publicReplies(await f.read()); release.resolve();
+  const view = await f.finish();
+  assert.deepEqual(early.map((message) => message.sender.id), ["a", "b"]);
+  assert.equal(pages.length, 3); assert.doesNotMatch(pages.join(""), /独立初稿/);
+  assert.equal(f.calls.length, 3); assert.ok(f.calls.every(({ payload }) => !JSON.stringify(payload).includes("独立初稿")));
+  assert.equal(view.tasks[0]!.replyRelay, undefined); assert.equal(view.tasks[0]!.status, "completed");
+});
+
+test("讨论先独立再定向追问，保留分歧和缺口，最后只读总结一次", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t, { route: { mode: "panel", memberIds: ["a", "b"], format: "discussion" },
+    intent: ({ options }) => options.agentId === "a" ? conversation("小袋适合初次尝试，运费呢？", { replyRequest: request("b", "question") }) : conversation("大袋可以摊薄包装成本。"),
+    reply: ({ payload }) => payload.kind === "summary" ? { reply: "小袋便于试用，大袋能摊薄成本，缺报价，尚未定案。" }
+      : { reply: "运费还缺报价。", replyRequest: request("c", "confirmation") } });
+  await f.post("你们讨论一下试销规格", "discussion", { recipientId: undefined });
+  const view = await f.finish(), task = view.tasks[0]!;
+  assert.equal(task.status, "completed");
+  assert.deepEqual(f.calls.map((entry) => entry.payload.kind ?? "intent"), ["intent", "intent", "public_reply", "summary"]);
+  assert.equal(f.calls[2]!.options.agentId, "b"); assert.equal(f.calls[2]!.payload.recentMessages?.length, 3);
+  assert.ok(f.calls.every(({ options }) => !options.allowBusinessTools && options.taskAllowNetwork === false));
+  assert.equal(view.messages.at(-1)!.kind, "summary"); assert.equal(view.messages.at(-1)!.content, task.result);
+  assert.match(task.result, /尚未定案/); assert.deepEqual(task.jobs, []); assert.equal(task.turnsUsed, 2);
+});
+
+test("未点名的讨论可就新增分歧问一人再收束，附和不能循环", async (t) => {
+  const f = await fixture(t, { route: { mode: "panel", memberIds: ["a", "b", "c"], format: "discussion" },
+    intent: ({ options }) => conversation(`方案-${options.agentId}`),
+    reply: ({ payload }) => payload.kind === "public_reply" ? { reply: "只有新客受影响。" }
+      : payload.recentMessages?.some((m) => m.content.includes("只有新客")) ? { reply: "分歧在于新客占比。" }
+        : { reply: "小袋和大袋的适用人群有何不同？", replyRequest: request("b", "question") } });
+  await f.post("互相讨论方案", "discuss", { recipientId: undefined });
+  const view = await f.finish();
+  assert.deepEqual(f.calls.slice(3).map((item) => item.payload.kind), ["summary", "public_reply", "summary"]);
+  assert.equal(view.messages.at(-1)?.content, "分歧在于新客占比。"); assert.equal(view.tasks[0]?.replyRelay?.requests.length, 1);
+});
+
+test("暂停或只要总结时中断旧讨论，保留先发意见并拒绝迟到发言", { timeout: 8000 }, async (t) => {
+  for (const command of ["暂停讨论", "先总结，不用做表"]) {
+    const entered = deferred(), release = deferred(); t.after(() => release.resolve());
+    const f = await fixture(t, { limits: { concurrentMembers: 1 }, intent: async ({ options }) => {
+      if (options.agentId === "b") { entered.resolve(); await release.promise; return conversation("过时回复"); }
+      return conversation("已公开建议");
+    }, reply: () => ({ reply: "目前只有一项建议。" }) });
+    const first = await f.post("@成员 a @成员 b 你们讨论一下", "initial", { recipientId: undefined }); await entered.promise;
+    await f.post(command, "control", { taskId: first.task!.id, recipientId: undefined });
+    release.resolve(); const view = await f.finish();
+    assert.ok(f.calls[1]!.signal.aborted);
+    assert.equal(view.messages.some((item) => item.content === "过时回复"), false);
+    assert.equal(view.messages.filter((item) => item.content === "已公开建议").length, 1);
+    assert.equal(f.calls.length, command.startsWith("暂停") ? 2 : 3);
+    assert.match(view.messages.at(-1)!.content, command.startsWith("暂停") ? /暂停/ : /目前只有一项/);
+  }
+});
+
+test("只讨论时成员误交任务不能进入业务，暂停也不取消另行授权的工作", { timeout: 5000 }, async (t) => {
+  const entered = deferred(), release = deferred(); t.after(() => release.resolve());
+  const f = await fixture(t, { intent: () => ({ participate: true, contribution: "要执行", willingToIntegrate: true, integratorId: "a" }),
+    work: async ({ payload, call }) => {
+      if (payload.kind === "work" && payload.goal === "开始工作") { entered.resolve(); await release.promise; }
+      await call("submit_group_turn", { status: "complete", result: "业务成果" });
+    } });
+  const first = await f.post("开始工作"); await entered.promise;
+  await f.post("暂停讨论", "pause", { taskId: first.task!.id, recipientId: undefined }); release.resolve();
+  await f.finish();
+  await f.post("@成员 a 先讨论一下，不要执行", "talk");
+  const view = await f.finish();
+  assert.equal(view.tasks[0]!.status, "completed");
+  assert.equal(view.tasks.at(-1)!.status, "needs_input"); assert.deepEqual(view.tasks.at(-1)!.jobs, []);
+  assert.deepEqual(f.calls.filter((item) => item.options.allowBusinessTools).map((item) => item.payload.kind), ["work", "integration"]);
+});
+
+test("讨论只用余下额度，耗尽后保留成员意见，不能用总结掩盖缺席", async (t) => {
+  for (const budget of [1, 6]) {
+    const f = await fixture(t, { limits: { executionTurns: budget },
+      intent: ({ options }) => {
+        if (options.agentId === "c") throw new Error("未能提供意见");
+        return conversation(`建议-${options.agentId}`, options.agentId === "a" && budget === 1 ? { replyRequest: request("b", "question") } : {});
+      },
+      reply: () => ({ reply: "已有两份意见" })
+    });
+    await f.post(budget === 1 ? "@成员 a @成员 b 讨论一下" : "@成员 a @成员 b @成员 c 讨论一下", "limited", { recipientId: undefined });
+    const view = await f.finish();
+    assert.equal(view.tasks[0]!.status, "partial"); assert.equal(view.tasks[0]!.turnsUsed, 1);
+    assert.equal(f.calls.some((call) => call.payload.kind === "summary"), budget !== 1);
+    assert.equal(view.messages.filter((item) => item.content.startsWith("建议-")).length, 2);
+    assert.ok(view.messages.some((item) => item.content.includes(budget === 1 ? "上限" : "暂时未能回复")));
+  }
+});
+
+test("总结期间移除参与成员，已完成的意见保留，迟到总结不能入群", { timeout: 5000 }, async (t) => {
+  const entered = deferred(), release = deferred(); t.after(() => release.resolve());
+  const f = await fixture(t, { intent: ({ options }) => conversation(`建议-${options.agentId}`),
+    reply: async () => { entered.resolve(); await release.promise; return { reply: "过期总结" }; } });
+  await f.post("@成员 a @成员 b 你们讨论一下", "remove-during-summary", { recipientId: undefined }); await entered.promise;
+  await f.service.updateGroup(f.groupId, { mutationId: "remove-b", expectedVersion: 1, memberIds: ["a", "c"] });
+  release.resolve(); const view = await f.finish();
+  assert.equal(view.tasks[0]!.status, "interrupted"); assert.equal(publicReplies(view).length, 2);
+  assert.equal(f.calls.at(-1)!.signal.aborted, true); assert.equal(view.messages.some((m) => m.content === "过期总结"), false);
+});
+
 test("普通引用和正文艾特不唤起成员，明确公开请求才进入只读接话", { timeout: 5000 }, async (t) => {
   const f = await fixture(t, { intent: async () => conversation("@成员 b 我同意刚才的结论。", { replyRecipientId: "b" }) });
   await f.post(); const view = await f.finish();

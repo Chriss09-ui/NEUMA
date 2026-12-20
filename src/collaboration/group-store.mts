@@ -107,7 +107,7 @@ export function event(record: GroupEventRecord, type: string, details: Partial<G
 }
 export function message(record: GroupMessageRecord, sender: GroupSender, content: string, { taskId = null, recipientId = null, replyTo = null, status = "complete", visibility, kind }: Partial<Pick<GroupMessage, "taskId" | "recipientId" | "replyTo" | "status" | "visibility" | "kind">> = {}): GroupMessage {
   if (visibility !== undefined && !["public", "internal"].includes(visibility)) throw new InputError("群消息展示范围无效");
-  if (kind !== undefined && !["negotiation", "coordination", "member_result", "delivery", "reply", "clarification", "status"].includes(kind)) throw new InputError("群消息类型无效");
+  if (kind !== undefined && !["negotiation", "coordination", "member_result", "delivery", "summary", "reply", "clarification", "status"].includes(kind)) throw new InputError("群消息类型无效");
   const value = { id: randomUUID(), sender, content, taskId, recipientId, replyTo, status, createdAt: now() } as GroupMessage;
   if (visibility !== undefined) value.visibility = visibility;
   if (kind !== undefined) value.kind = kind;

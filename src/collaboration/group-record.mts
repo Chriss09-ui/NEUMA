@@ -3,12 +3,12 @@ import type { GroupRecord } from "../contracts/collaboration.mjs";
 
 // Disk JSON remains unknown until the fields consumed by the collaboration
 // controller have been checked. Optional historical fields stay absent.
-import { string, number, boolean, optional, nullable, array, object } from "../runtime/record-shape.mjs";
+import { string, number, boolean, optional, nullable, array, object, oneOf } from "../runtime/record-shape.mjs";
 const strings = array(string), maybeString = optional(string), nullString = nullable(string);
 const sender = object({ type: string, id: string, name: maybeString });
 const replyRequest = object({ recipientId: string, kind: string });
 const audience = object({ mode: string, memberIds: strings });
-const routing = object({ mode: string, exclusive: optional(boolean), memberIds: strings, question: maybeString, sourceMessageId: string, generation: number });
+const routing = object({ mode: string, format: optional(oneOf("independent", "discussion", "summary")), exclusive: optional(boolean), memberIds: strings, question: maybeString, sourceMessageId: string, generation: number });
 const references = { replyRecipientId: maybeString, replyRequest: optional(replyRequest) };
 const work = { capabilityId: maybeString, capabilityVersion: maybeString, inputs: maybeString, expectedOutput: maybeString, acceptance: maybeString };
 const completion = { phase: maybeString, status: string, reason: maybeString };

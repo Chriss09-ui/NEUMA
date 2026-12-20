@@ -6,7 +6,8 @@ export interface GroupSender { type: string; id: string; name?: string | undefin
 export interface GroupMention { memberId: string; start: number; end: number; text: string }
 export interface ReplyRequest { recipientId: string; kind: string }
 export interface ReplyAudience { mode: string; memberIds: string[] }
-export interface GroupRoute { mode: string; exclusive?: boolean | undefined; memberIds?: string[] | undefined; question?: string | undefined }
+export type GroupFormat = "independent" | "discussion" | "summary";
+export interface GroupRoute { mode: string; format?: GroupFormat | undefined; exclusive?: boolean | undefined; memberIds?: string[] | undefined; question?: string | undefined }
 export interface GroupRouting extends GroupRoute { memberIds: string[]; sourceMessageId: string; generation: number }
 export interface ReplySubmission { reply: string; replyStatus: string; replyRecipientId?: string | undefined; replyRequest?: ReplyRequest | undefined }
 export interface GroupIntent { participate: boolean; contribution: string; willingToIntegrate: boolean; integratorId: string | null; interaction?: string | undefined; reply?: string | undefined; replyStatus?: string | undefined; replyRecipientId?: string | undefined; replyRequest?: ReplyRequest | undefined; replyAudience?: ReplyAudience | undefined }

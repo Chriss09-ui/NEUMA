@@ -48,6 +48,11 @@ export function groupMentionIds(content: string, members: Pick<MemberCard, "id" 
       if (name) found.add([...byName.get(name)!][0]!);
     }
   };
+  visitMessageText(content, scan);
+  return [...found];
+}
+
+export function visitMessageText(content: string, scan: (value: string) => void) {
   const visit = (tokens: Token[] | undefined) => {
     for (const token of tokens ?? []) {
       if (["code", "codespan", "link", "image", "html", "blockquote", "escape"].includes(token.type)) continue;
@@ -59,5 +64,4 @@ export function groupMentionIds(content: string, members: Pick<MemberCard, "id" 
     }
   };
   visit(lexer(content));
-  return [...found];
 }
