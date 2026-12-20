@@ -171,6 +171,8 @@ try {
   if (windows) {
     const { acquireDataLock } = await packagedModule("installation/instance-lock");
     dataDir = await windowsSmokeDirectory(temporary, acquireDataLock);
+  }
+  if (windows || process.platform === "linux") {
     await execute(process.execPath, [join(root, "bin/neuma.cjs"), "doctor", "--data-dir", dataDir],
       { cwd: temporary, capture: true });
   }

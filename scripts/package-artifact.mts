@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join, resolve, basename, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { errorField, objectFields } from "../src/runtime/type-boundary.mjs";
-import { bundledBrowserFiles, WINDOWS_HELPERS, checkPreviewRelease } from "./check-preview-release.mjs";
+import { bundledBrowserFiles, WINDOWS_HELPERS, LINUX_HELPERS, checkPreviewRelease } from "./check-preview-release.mjs";
 import { assertFreshBuild, execute, SOURCE_ROOT, BUILD_PATH } from "./build.mjs";
 
 interface PackResult { filename: string; files: { path: string }[]; [key: string]: unknown }
@@ -37,9 +37,10 @@ async function preparedBrowserDirectory(root: string) {
   if (typeof revision !== "string" || !/^\d+$/.test(revision)) throw new Error("Playwright 缺少有效的 Chrome Headless Shell 修订号。");
   const revisionDirectory = join(root, "dist/playwright", `chromium_headless_shell-${revision}`);
   const windows = process.platform === "win32" && process.arch === "x64";
-  if (!windows && !(process.platform === "darwin" && process.arch === "arm64"))
-    throw new Error("当前仅支持在 Windows x64 或 Apple 芯片 Mac 上生成对应平台安装包。");
-  const directory = join(revisionDirectory, windows ? "chrome-headless-shell-win64" : "chrome-headless-shell-mac-arm64");
+  const linux = process.platform === "linux" && process.arch === "x64";
+  if (!windows && !linux && !(process.platform === "darwin" && process.arch === "arm64"))
+    throw new Error("当前仅支持在 Windows x64、Linux x64 或 Apple 芯片 Mac 上生成对应平台安装包。");
+  const directory = join(revisionDirectory, windows ? "chrome-headless-shell-win64" : linux ? "chrome-headless-shell-linux64" : "chrome-headless-shell-mac-arm64");
   const prepared = await Promise.all([lstat(directory), lstat(join(revisionDirectory, "INSTALLATION_COMPLETE"))])
     .then(([browserDirectory, marker]) => browserDirectory.isDirectory() && marker.isFile(), (error: unknown) => {
       if (["ENOENT", "ENOTDIR"].includes(String(errorField(error, "code")))) return false;
@@ -59,6 +60,7 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
   const output = join(root, "dist/npm");
   const receipt = join(output, "pack-result.json");
   const windows = process.platform === "win32";
+  const helpers = windows ? WINDOWS_HELPERS : process.platform === "linux" ? LINUX_HELPERS : [];
   if (command === "pack") {
     const source = await checkPreviewRelease(root, { artifact: false });
     if (!source.ok) throw new Error(source.failures.join("\n"));
@@ -70,7 +72,7 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
       const payload = join(temporary, "package");
       await cp(stage, payload, { recursive: true });
       await cp(browser, join(payload, "browser"), { recursive: true, force: false, errorOnExist: true,
-        filter: path => !windows || dirname(path) !== join(browser, "locales")
+        filter: path => !helpers.length || dirname(path) !== join(browser, "locales")
           || /^(?:en-US|en-GB|zh-CN|zh-TW)(?:_[A-Z]+)?\.pak$/.test(basename(path)),
       });
       const checked = await checkPreviewRelease(payload, { artifact: true, bundledBrowser: true });
@@ -82,12 +84,12 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
       const result = results[0];
       if (!result) throw new Error("npm pack 未返回实际安装包");
       for (const { path } of result.files) {
-        if (windows && WINDOWS_HELPERS.includes(path)) continue;
+        if (helpers.includes(path)) continue;
         if (!/^(?:src\/|public\/|bin\/|browser\/|scripts\/check-(?:preview-)?release\.mjs$|docs\/images\/readme-(?:workspace|projects)\.jpg$|package\.json$|npm-shrinkwrap\.json$|README\.md$)/.test(path)
           || /\.(?:ts|mts|cts)$/.test(path) || path.includes("..") || path.includes("node_modules") || /(?:^|\/)\.env(?:\.|$)/.test(path))
           throw new Error(`安装包文件不在允许范围：${path}`);
       }
-      for (const path of [...bundledBrowserFiles(windows), ...(windows ? WINDOWS_HELPERS : [])]) {
+      for (const path of [...bundledBrowserFiles(windows), ...helpers]) {
         if (!result.files.some((entry) => entry.path === path)) throw new Error("安装包遗漏运行文件：" + path);
       }
       if (basename(result.filename) !== result.filename) throw new Error("npm pack 返回了无效路径");

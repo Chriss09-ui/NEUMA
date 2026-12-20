@@ -42,7 +42,7 @@ test("CLI 拒绝依赖不支持的 Node 版本，并接受各版本线边界", a
     const windows = process.platform === "win32";
     const allowed = windows ? Number.parseInt(version) >= 26 : supported;
     assert.equal(result.status, allowed ? 0 : 1, version);
-    if (allowed) assert.match(result.stdout, /^\d+\.\d+\.\d+-preview\.\d+(?:\.windows)?\r?\n$/, version);
+    if (allowed) assert.match(result.stdout, /^\d+\.\d+\.\d+-preview\.\d+(?:\.(?:windows|linux))?\r?\n$/, version);
     else { assert.match(result.stderr, windows ? /Windows.*26\+/ : /22\.22\.2.*24\.15.*26\+/, version); assert.equal(result.stdout, "", version); }
   }
 });

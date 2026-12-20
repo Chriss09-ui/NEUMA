@@ -125,7 +125,7 @@ export async function checkSourceLocks(root: string, { synchronize = false } = {
   const manifest = await json<PackageManifest>(join(root, "package.json"));
   const lock = await json<PackageManifest & { packages?: Record<string, PackageManifest> }>(join(root, "package-lock.json"));
   if (lock.name !== manifest.name || lock.version !== manifest.version || lock.packages?.[""]?.version !== manifest.version
-    || ["dependencies", "devDependencies", "os", "cpu", "bin"].some((key) => !isDeepStrictEqual(lock.packages?.[""]?.[key], manifest[key])))
+    || ["dependencies", "devDependencies", "os", "cpu", "libc", "bin"].some((key) => !isDeepStrictEqual(lock.packages?.[""]?.[key], manifest[key])))
     throw new Error("package.json 与锁文件版本或依赖不一致，请先同步锁文件后打包。");
   if (Object.keys(lock.packages).some(entry => /(?:^|\/)node_modules\/@(?:earendil-works|mariozechner)\/pi-/.test(entry)))
     throw new Error("安装依赖中不能包含 Pi SDK 或其运行模块");
@@ -174,20 +174,23 @@ export async function assertFreshBuild(root: string) {
 
 // npm treats os and cpu as independent filters. Each installable archive must pin one pair.
 async function stageTarget(root: string, manifest: PackageManifest): Promise<PackageManifest> {
-  if (!isDeepStrictEqual(manifest.os, ["darwin", "win32"]) || !isDeepStrictEqual(manifest.cpu, ["arm64", "x64"])) return manifest;
+  if (!isDeepStrictEqual(manifest.os, ["darwin", "win32", "linux"]) || !isDeepStrictEqual(manifest.cpu, ["arm64", "x64"])) return manifest;
   const windows = process.platform === "win32" && process.arch === "x64";
-  if (!windows && !(process.platform === "darwin" && process.arch === "arm64")) return manifest;
-  const target = { os: [process.platform], cpu: [process.arch], version: windows ? manifest.version + ".windows" : manifest.version,
+  const linux = process.platform === "linux" && process.arch === "x64";
+  if (!windows && !linux && !(process.platform === "darwin" && process.arch === "arm64")) return manifest;
+  const tag = windows ? "windows" : linux ? "linux" : "preview";
+  const target = { os: [process.platform], cpu: [process.arch], ...(linux ? { libc: ["glibc"] } : {}),
+    version: tag === "preview" ? manifest.version : `${manifest.version}.${tag}`,
     engines: windows ? { node: ">=26.0.0" } : manifest.engines };
   const lock = await json<{ version: string; packages: Record<string, PackageManifest> }>(join(root, "package-lock.json"));
   lock.version = target.version;
   Object.assign(lock.packages[""]!, target);
   for (const file of ["npm-shrinkwrap.json", "package-lock.json"])
     await writeFile(join(root, file), JSON.stringify(lock, null, 2) + "\n");
-  if (!windows) return { ...manifest, ...target };
-  const helpers = ["isolation", "projects"].map(name => `native/${name}/bin/win32-x64/neuma-${name}.exe`);
-  return { ...manifest, ...target, description: "NEUMA 本机智能体与项目工作台（Windows x64 试用版）",
-    files: [...manifest.files as string[], ...helpers], publishConfig: { ...manifest.publishConfig as object, tag: "windows" } };
+  if (tag === "preview") return { ...manifest, ...target };
+  const helpers = ["isolation", "projects"].map(name => `native/${name}/bin/${process.platform}-x64/neuma-${name}${windows ? ".exe" : ""}`);
+  return { ...manifest, ...target, description: `NEUMA 本机智能体与项目工作台（${windows ? "Windows" : "Linux"} x64 试用版）`,
+    files: [...manifest.files as string[], ...helpers], publishConfig: { ...manifest.publishConfig as object, tag } };
 }
 
 async function moveStage(from: string, to: string) {
