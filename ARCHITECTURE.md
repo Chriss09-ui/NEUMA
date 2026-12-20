@@ -92,6 +92,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 | [节点协作与收发字段](docs/node-flow-and-fields.md) | 节点行为改动后核对职责、字段和恢复说明。 |
 | [架构层改造与 JEV 使用方案](docs/architecture-jev-plan.md) | 查[实施记录](docs/architecture-jev-plan.md#implementation)、共用平台事实、角色提示词、已生效的评分限制和待校准的分类题。 |
 | [研发层改造方案](docs/development-agent-plan.md) | 查[实施记录](docs/development-agent-plan.md#implementation)、[平台一致性](docs/development-agent-plan.md#platform)、[上下文交接](docs/development-agent-plan.md#handoff)、[节点提示词及理由](docs/development-agent-plan.md#prompts)与[研发 JEV 离线对照](docs/development-agent-plan.md#jev)。 |
+| [群组交互与多智能体协作改进方案](docs/group-collaboration-plan.md) | 查群聊[现有机制](docs/group-collaboration-plan.md#baseline)、[讨论与分工设计](docs/group-collaboration-plan.md#design)、[分阶段验收](docs/group-collaboration-plan.md#rollout)和[调研依据](docs/group-collaboration-plan.md#research)。 |
 | [连接与接口指南](docs/connections-guide.md) | 查业务连接和本机 API/MCP 的配置、授权与调用。 |
 | [安装与发布维护](docs/npm-installation.md) | 查支持版本、安装、迁移、打包与发布验证。 |
 | [测试维护指南](docs/test-maintenance.md) | [按改动选测试](docs/test-maintenance.md#按改动选测试)，查[审计发现](docs/test-maintenance.md#本轮审计结论)、统计口径和精简前的验证方法。 |
