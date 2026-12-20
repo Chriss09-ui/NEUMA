@@ -201,6 +201,10 @@ jobs:
       - name: Test native execution and project adapters serially
         working-directory: dist/ts-build/package
         run: node --test --test-concurrency=1 test/development-executor.test.mjs test/isolation-native.test.mjs test/project-platform.test.mjs test/project-runtime.test.mjs
+      - name: Check Windows progress saves under file contention
+        if: runner.os == 'Windows'
+        working-directory: dist/ts-build/package
+        run: node --test --test-name-pattern="Windows Agent JSON" test/agents/agent-storage.test.mjs
       - name: Check installed helper capabilities
         if: ${{ !cancelled() && steps.compiled.outcome == 'success' }}
         run: node dist/ts-build/package/bin/neuma.cjs doctor

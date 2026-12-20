@@ -8,6 +8,7 @@ import { constants as bufferLimits } from "node:buffer";
 import type { FileHandle } from "node:fs/promises";
 import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { InputError } from "../requirements/core.mjs";
 import { hashValue } from "../development/development-contract.mjs";
 import { assertRequirementDraftSize } from "../requirements/requirement-limits.mjs";
@@ -124,6 +125,34 @@ export async function readJson(path: string, maxBytes?: number, compact = false)
   }
 }
 
+async function jsonFileVersion(path: string) {
+  try {
+    const info = await lstat(path, { bigint: true });
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1n) throw new InputError("Agent 数据只允许普通文件，不允许链接");
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  } catch (error) {
+    if (errorField(error, "code") === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function replaceJson(temporary: string, path: string, signal?: AbortSignal) {
+  // A Windows reader may briefly deny delete sharing. Retry only the original
+  // rename, never the task that produced it or a write over a newer record.
+  const versions = () => Promise.all([jsonFileVersion(temporary), jsonFileVersion(path)]);
+  const before = process.platform === "win32" ? await versions() : null;
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try { return await rename(temporary, path); }
+    catch (error) {
+      if (!before?.[0] || attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(String(errorField(error, "code")))) throw error;
+      await delay(25 * 2 ** attempt, undefined, { signal });
+      const current = await versions();
+      if (current[0] !== before[0] || current[1] !== before[1]) throw error;
+    }
+  }
+}
+
 async function atomicJson(path: string, value: unknown, signal?: AbortSignal, compact = false) {
   try { await readFile(path); } catch (error) { if (errorField(error, "code") !== "ENOENT") throw error; }
   const temporary = join(dirname(path), `.pending-${randomUUID()}.json`);
@@ -131,8 +160,7 @@ async function atomicJson(path: string, value: unknown, signal?: AbortSignal, co
     const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try { await handle.writeFile(JSON.stringify(value, null, compact ? undefined : 2), "utf8"); }
     finally { await handle.close(); }
-    signal?.throwIfAborted();
-    await rename(temporary, path);
+    await replaceJson(temporary, path, signal);
   } finally { await rm(temporary, { force: true }); }
 }
 
