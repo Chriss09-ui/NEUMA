@@ -136,6 +136,178 @@ test("限定名单约束求助、接话、认领和交付，普通点名仍允�
   }
 });
 
+const workIntent = (agentId: string, details: Record<string, unknown> = {}) => ({
+  interaction: "task", participate: true, contribution: `${agentId} 的贡献`, willingToIntegrate: agentId === "a", integratorId: "a", ...details
+});
+
+test("初始分工按输入并行，等数据和审阅都齐备才允许汇总", async (t) => {
+  const started: string[] = [], release = deferred();
+  const { service, create, post, cards, calls } = await fixture(t, {
+    intent: ({ options: { agentId } }) => workIntent(agentId, agentId === "b" ? { reviewOfMemberId: "a", acceptance: "核对来源" }
+      : agentId === "c" ? { afterMemberIds: ["a", "outside"], inputs: "已核对的两份数据", expectedOutput: "总额", acceptance: "可复算" } : {}),
+    run: async ({ options, payload, call }) => {
+      started.push(payload.kind === "work" ? options.agentId : payload.kind!);
+      if (["a", "outside"].includes(options.agentId) && payload.kind === "work") await release.promise;
+      await call("submit_group_turn", { status: "complete", result: `已核对 ${options.agentId} 的两行依据`,
+        ...(options.agentId === "b" ? { reviewDecision: "approve" } : {}) });
+    }
+  });
+  cards.push(card("c")); const { group } = await create("make", ["c", "b", "outside", "a"]);
+  await post(group.id, "两份数据分别整理，经独立审阅后合并");
+  try {
+    await until(() => started.length >= 2);
+    assert.deepEqual(started.slice().sort(), ["a", "outside"]);
+  } finally { release.resolve(); }
+  await service.idle(group.id);
+  const task = (await service.getGroup(group.id)).tasks[0]!;
+  assert.equal(task.status, "completed"); assert.deepEqual(started.slice(2), ["b", "c", "integration"]);
+  const handoff = calls.find(({ payload, options }) => payload.kind === "work" && options.agentId === "c")!.payload.child!;
+  assert.equal(handoff.inputs, "已核对的两份数据"); assert.equal(handoff.expectedOutput, "总额"); assert.equal(handoff.acceptance, "可复算");
+  assert.ok(handoff.dependsOn.includes(task.children.find((child) => child.assigneeId === "b")!.id));
+});
+
+test("审阅退回只重做原稿再复核，第二次仍有分歧时不能宣布通过", async (t) => {
+  for (const approve of [true, false]) {
+    const order: string[] = [], notes: unknown[] = [];
+    const { service, create, post } = await fixture(t, {
+      intent: ({ options }) => workIntent(options.agentId, options.agentId === "b" ? { reviewOfMemberId: "a" } : {}),
+      run: async ({ payload, options, call }) => {
+        order.push(payload.kind === "work" ? options.agentId : "整合");
+        if (payload.kind === "work" && options.agentId === "a") notes.push(Reflect.get(payload.child!, "reviewFeedback"));
+        const pass = order.length === 4 && approve;
+        await call("submit_group_turn", { status: "complete", result: options.agentId === "b" ? pass ? "已核对包装费" : "缺包装费的凭证，请补上" : "本版成本 45 元",
+          ...(options.agentId === "b" ? { reviewDecision: pass ? "approve" : "revise" } : {}) });
+      }
+    });
+    const { group } = await create(); await post(group.id, "起草，交给另一位独立审阅"); await service.idle(group.id);
+    const view = await service.getGroup(group.id);
+    assert.deepEqual(order, ["a", "b", "a", "b", "整合"]); assert.deepEqual(notes, [undefined, "缺包装费的凭证，请补上"]);
+    assert.equal(view.tasks[0]!.status, approve ? "completed" : "needs_input");
+    assert.equal(view.messages.some((item) => item.kind === "delivery"), approve);
+    if (!approve) assert.match(view.tasks[0]!.reason!, /审阅/);
+  }
+});
+
+test("循环依赖、未认领的依赖或缺少独立审阅均停止派发，不做一半", async (t) => {
+  for (const problem of ["循环", "缺人", "审阅", "重复"]) {
+    const { service, create, post, calls } = await fixture(t, {
+      intent: ({ options: { agentId } }) => workIntent(agentId, problem === "重复" ? { contribution: "查原价", inputs: "一号价目表", expectedOutput: "含税价" }
+        : problem === "审阅" ? {} : { afterMemberIds: [problem === "缺人" ? "outside" : agentId === "a" ? "b" : "a"] })
+    });
+    const { group } = await create(); await post(group.id, problem === "审阅" ? "写一份方案，交给其他人独立审阅" : "核算总额"); await service.idle(group.id);
+    const task = (await service.getGroup(group.id)).tasks[0]!;
+    assert.equal(task.status, "needs_input", problem); assert.match(task.reason!, /互相等待|没有认领|独立审阅|重复/);
+    assert.equal(task.children.length, 0); assert.ok(calls.every(({ options }) => !options.allowBusinessTools));
+  }
+});
+
+test("讨论转交付必须引用本任务真实文件，不能凭口头答复、旧文件或空文件报完成", async (t) => {
+  let oldId = "", target = "", submitted = 0;
+  const { service, agents, create, post, calls } = await fixture(t, {
+    intent: ({ payload, options }) => payload.goal?.includes("先聊聊") ? conversationIntent("方案一取均价，方案二取中位数")
+      : target === "chat" ? conversationIntent("已生成文件") : workIntent(options.agentId),
+    run: async ({ call, payload }) => {
+      let artifactIds: string[] = [];
+      if (payload.kind === "integration" && target === "old") artifactIds = [oldId];
+      else if (payload.kind === "integration" && ["real", "empty"].includes(target)) {
+        const file = parsed(await call("publish_group_artifact", { path: "result.txt" }));
+        artifactIds = [file.id]; if (target === "real") oldId = file.id;
+      }
+      await call("submit_group_turn", { status: "complete", result: payload.kind === "integration" ? "文件已交付" : "中位数是 4", artifactIds });
+      if (payload.kind === "integration") submitted++;
+    }
+  });
+  agents.file = async (_id, path) => ({ path, content: target === "empty" ? " " : "中位数是 4", truncated: false });
+  const { group } = await create("make", ["a"]); const first = await post(group.id, "先聊聊怎么做"); await service.idle(group.id);
+  assert.ok(calls.every(({ options }) => !options.allowBusinessTools));
+  for (target of ["real", "old", "missing", "empty", "chat"]) {
+    const row = await post(group.id, "按第二个方案生成文件", target, target === "real" ? { taskId: first.task!.id } : {});
+    await service.idle(group.id);
+    const view = await service.getGroup(group.id), task = view.tasks.find((task) => task.id === row.task!.id)!;
+    assert.equal(task.status, target === "real" ? "completed" : "needs_input", target);
+    if (target === "real") {
+      assert.equal((await service.artifact(group.id, oldId)).content, "中位数是 4");
+      assert.ok(calls.at(-1)!.payload.recentMessages.some((msg) => msg.content.includes("方案二取中位数")));
+    } else {
+      assert.match(task.reason!, /文件|产物/);
+      assert.ok(!view.messages.some((item) => item.taskId === task.id && /已生成文件|文件已交付/.test(item.content)));
+    }
+  }
+  assert.equal(submitted, 1);
+});
+
+test("仅确认收到不能替代工作交付，允许说明尚缺资料的部分交付", async (t) => {
+  const rejected: string[] = [];
+  const { service, create, post } = await fixture(t, { run: async ({ payload, call }) => {
+    if (payload.kind === "integration") {
+      await call("submit_group_turn", { status: "complete", result: "收到！" }).catch((err: Error) => rejected.push(err.message));
+      await call("submit_group_turn", { status: "partial", result: "仅完成了一月核对，还缺二月数据。" });
+    } else await call("submit_group_turn", { status: "complete", result: "一月计 12 笔" });
+  } });
+  const { group } = await create(); await post(group.id); await service.idle(group.id);
+  assert.equal(rejected.length, 1); assert.equal((await service.getGroup(group.id)).tasks[0]!.status, "partial");
+});
+
+test("文件复核要读完原稿，退回后不接受旧稿，交付保留通过审阅的版本", async (t) => {
+  const rejected: string[] = [], published: string[] = [];
+  let version = 1;
+  const { service, agents, create, post } = await fixture(t, {
+    intent: ({ options }) => workIntent(options.agentId, options.agentId === "a" ? { requiresArtifact: true } : { reviewOfMemberId: "a" }),
+    run: async ({ payload, options, call }) => {
+      const complete = (fields: Record<string, unknown>) => call("submit_group_turn", { status: "complete", result: "已按凭证核算", ...fields });
+      if (payload.kind === "integration") {
+        await complete({ artifactIds: [published[0]] }).catch((err: Error) => rejected.push(err.message));
+        await complete({ artifactIds: [published[1]] }); return;
+      }
+      if (options.agentId === "a") {
+        const file = parsed(await call("publish_group_artifact", { path: "cost.txt" }));
+        published.push(file.id); await complete({ artifactIds: [file.id] }); return;
+      }
+      const id = published.at(-1)!;
+      const page = parsed(await call("read_group_artifact", { id }));
+      if (version === 2) await complete({ reviewDecision: "approve" }).catch((err: Error) => rejected.push(err.message));
+      await call("read_group_artifact", { id, offset: page.nextOffset });
+      await complete(version++ === 1 ? { reviewDecision: "revise", result: "请补包装费" } : { reviewDecision: "approve" });
+    }
+  });
+  agents.file = async (_id, path) => ({ path, content: "a".repeat(24001) + version, truncated: false });
+  const { group } = await create(); await post(group.id, "制作文件并独立复核"); await service.idle(group.id);
+  const task = (await service.getGroup(group.id)).tasks[0]!;
+  assert.equal(task.status, "completed"); assert.equal(published.length, 2); assert.notEqual(published[0], published[1]);
+  assert.deepEqual(task.artifactIds, [published[1]]); assert.equal(rejected.length, 2);
+  assert.match(rejected[0]!, /读完/); assert.match(rejected[1]!, /旧版/);
+});
+
+test("外部协助未解决时不能交付，用户补充后可明确解除具体等待项", async (t) => {
+  let request = "";
+  const { service, create, post } = await fixture(t, {
+    run: async ({ payload, call }) => {
+      if (payload.kind === "work") request = parsed(await call("request_external_help", { capability: "运费证明", reason: "缺原始凭证" })).requestId;
+      await call("submit_group_turn", { status: "complete", result: "一共 20 元",
+        ...(payload.kind === "update" ? { resolvedRequestIds: [request] } : {}) });
+    }
+  });
+  const { group } = await create("make", ["a"]); const first = await post(group.id); await service.idle(group.id);
+  const pending = (await service.getGroup(group.id)).tasks[0]!;
+  assert.equal(pending.status, "needs_input"); assert.match(pending.reason!, /外部协助/);
+  await post(group.id, "运费凭证已补充，明细 20 元，继续核算", "resume", { taskId: first.task!.id }); await service.idle(group.id);
+  const done = (await service.getGroup(group.id)).tasks[0]!;
+  assert.equal(done.status, "completed"); assert.equal(done.requests[0]!.status, "resolved");
+});
+
+test("认领与交付只接受有效分工字段，普通文件问题不强制创建文件", async (t) => {
+  const tool = intentTool(() => {});
+  for (const fields of [{ afterMemberIds: [1] }, { afterMemberIds: "a" }, { reviewOfMemberId: ["a"] }, { requiresArtifact: "false" }])
+    await assert.rejects(tool.execute("bad", workIntent("a", fields)));
+  await assert.rejects(tool.execute("bad", { ...conversationIntent("哦"), inputs: "不应接收" }));
+  const { service, create, post } = await fixture(t, { intent: () => conversationIntent("可以解释保存步骤。") });
+  const { group } = await create("make", ["a"]);
+  for (const title of ["怎样才能生成文件？", "不要生成文件", "你会生成文件吗？", "解释一下「生成文件」是什么意思", "不用生成文件，先解释作用"]) {
+    const row = await post(group.id, title, `ask-${title.length}` + (await service.getGroup(group.id)).tasks.length); await service.idle(group.id);
+    assert.equal((await service.getGroup(group.id)).tasks.find((value) => value.id === row.task!.id)!.status, "completed", title);
+  }
+});
+
 test("全员初始认领，成员一致选临时整合者，互补分工后提交最终成果", { timeout: 5000 }, async (t) => {
   const { service, calls, create, post } = await fixture(t);
   const { group, members } = await create();

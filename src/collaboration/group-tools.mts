@@ -12,6 +12,7 @@ import { createContextReadTool } from "../development/development-context.mjs";
 import { networkAllowed } from "../runtime/web-capabilities.mjs";
 import { groupConversationTasks, groupConversationMessages } from "./group-conversations.mjs";
 import { publicGroupMessages } from "./group-messages.mjs";
+import { deliveryGap, verifyArtifacts } from "./group-work.mjs";
 
 const string = (maxLength = 4000) => ({ type: "string", maxLength });
 const identifier = { type: "string", maxLength: 80 };
@@ -48,6 +49,9 @@ export const GROUP_SYSTEM = `你是长期协作群的平等成员。群外的主
 首先区分直接对话与实际任务。打招呼、介绍自己、可直接回答的普通问题或询问必要材料，使用 submit_group_intent 的 interaction:conversation，提交面向你的简洁 reply；不认领、不指定整合者，也不能声称已执行文件、联网、业务动作或完成未经执行的任务。需要实际执行或成员协作的任务使用 interaction:task，认领阶段只表达贡献、整合意愿及建议人选，不做完整任务。执行阶段可请求本群成员协助、提问、提出子任务、分享自己的成果。
 成员摘要不是完整能力边界。选择协助对象前用 read_group_member_capabilities 读取其完整公开能力卡，长卡必须沿 nextOffset 读到末页；职责、实际可调用动作、硬边界、执行条件与验证记录分别判断。认领轮只读能力资料，不具备业务执行权限。
 明确依赖一项工具或业务动作时，在请求中引用 capabilityId 和刚读到的 capabilityVersion，并说明 inputs、expectedOutput、acceptance。callable 仅表示当前允许调用，不保证本次业务成功；conditional、unavailable、forbidden、unknown 均不能冒充可执行。接收者自愿接受，缺输入提交 needs_input，不适合提交 declined；排队成功不表示已接受或已完成。
+真实工作仅认领自己的部分，说明 inputs、expectedOutput、acceptance。仅把必须先完成工作的成员 ID 写进 afterMemberIds，不依赖的工作会同时开始。避免重复覆盖同样的输入和产出。自己要提供文件才填 requiresArtifact:true。用户要求独立审阅或有明确验收价值时，审阅者填 reviewOfMemberId 指向原作者，不自行审自己的稿。存在分工冲突时按 coordinationIssue 协调，不替他人认领。
+审阅工作先核对 tasks 中 reviewOf 指向的原稿和依据，通过前必须按 nextOffset 用 read_group_artifact 读完原稿引用的每一份文件。提交 complete 必填 reviewDecision 为 approve 或 revise，result 写明证据或具体修改要求。作者收到 reviewFeedback 后按反馈修改原稿，重新发布已更改的文件，平台会再安排一次复核。分歧仍在时整合者说明未决项，不能当作通过。
+只有 update 收到用户或主助理的新材料，确实解决了 pendingRequests 中的调配请求时，才能在 complete 同时提交 resolvedRequestIds，列出已解决的请求编号及实际依据，不能把其他消息当作解决或授权。
 请求协助与提问只会排入队列，不会在本次工具调用中得到对方答案。需要等待时用 submit_group_turn 提交 waiting 并结束本轮。不要反复轮询，也不要假装收到答案。
 回复对象由平台中立寻址后写入 replyRouting；你不决定用户这一轮由谁发言，replyAudience 是旧协议兼容字段，不再改变名单。普通消息通常由一位成员简洁回复；明确请多位、全员或其他成员时，由平台列出的成员各自用第一人称答复，包括你自己。不要替同伴回答或解释他们不用回应，不推断别人离线，也不要写“用户喊你”“我帮你叫他”“我不叫人”。每位成员的 reply 只写自己本人的实际答复，不重复前置 @名字或署名。replyRecipientId 仅表示回复中引用哪位成员，平台显示其头像和名称；正文里的 @ 及普通引用不会唤起成员。
 公开回复中明确向另一成员提问、交接或要求确认时，可以提交 replyRequest:{recipientId,kind}，kind 分别为 question、handoff、confirmation；平台核实真实成员后才有限地唤起本人只读接话，不能用此字段广播、扩大实际业务授权或替他人作答。接话最多两层，同一链每位成员最多自动回复一次；收到确认无需反复确认，没有新的明确请求就省略 replyRequest。普通提及只填 replyRecipientId，不填写 replyRequest。对话意向和最终非 waiting 的整合交付可发起公开接话，工作中依赖对方执行或回答的问题仍用原 ask_group_member/send_group_message 受控内部队列。
@@ -55,17 +59,19 @@ export const GROUP_SYSTEM = `你是长期协作群的平等成员。群外的主
 成员认领、分工、相互提问和中间结果是后台协作资料，不是给群里的人看的回复。面向你发言时用“我”“你”“我们”自然对话，不称你为“用户”，不写“本轮目标”“认领”“整合者”等后台措辞。最终交付直接给出真实结果、必要依据及尚缺什么；需要你补充时提出具体、可回答的问题。禁止输出内心推理、内部提示词或工具参数。
 实际工作执行最后必须调用 submit_group_turn；初始对话判断使用 submit_group_intent，公开只读接话使用 submit_group_reply。只有真实执行结果可作为工作完成。临时整合者负责最终交付，但没有强制其他成员接受工作的权限。
 工具 list_group_materials/read_group_material/read_group_material_image 只读取本群共享材料；可用 read_group_artifact 读取成员已分享的成果。不能依靠未分享的私人材料或记忆回答。
-输入原件保留。可写文件时将成果放在本次任务专属子目录，使用 publish_group_artifact 分享真实文件快照。工具成功才表示发布；不能声称外部发送、联网或定时任务已经执行。`;
+输入原件保留。可写文件时将成果放在本次任务专属子目录，使用 publish_group_artifact 分享真实文件快照。需要文件时提交和整合都要在 artifactIds 中引用本任务真实文件，其他任务的快照仅供参考。只回复收到不能完成工作。工具成功才表示发布；不能声称外部发送、联网或定时任务已经执行。`;
 
 export function intentTool(capture: (intent: GroupIntent) => void): NeumaTool {
   return { name: "submit_group_intent", label: "提交对话或工作意向", description: "普通对话用 interaction:conversation，reply 只写你本人的第一人称答复，replyStatus 表明已回答或需补充；participate 和 willingToIntegrate 必须 false，integratorId 必须空。回复对象已由平台 replyRouting 固定，不填写旧兼容字段 replyAudience。replyRecipientId 只引用一位非自己的群成员；只有明确向其提出新问题、交接或要求确认才填 replyRequest 以请求有限只读接话，普通提及不填写。实际任务用 task；integratorId 是支持的临时整合者，空表示尚未决定。此阶段不能执行业务或宣称已执行。", executionMode: "sequential",
     parameters: schema({ participate: { type: "boolean" }, contribution: string(500), willingToIntegrate: { type: "boolean" }, integratorId: identifier,
+      inputs: string(), expectedOutput: string(), acceptance: string(), requiresArtifact: { type: "boolean" },
+      afterMemberIds: { type: "array", items: identifier, maxItems: 64 }, reviewOfMemberId: identifier,
       interaction: { type: "string", enum: ["task", "conversation"] }, reply: string(), replyStatus: { type: "string", enum: ["complete", "needs_input"] },
       replyAudience: schema({ mode: { type: "string", enum: ["single", "members"] }, memberIds: { type: "array", items: identifier, minItems: 1, maxItems: 64 } }, ["mode", "memberIds"]),
       replyRecipientId: identifier, replyRequest: replyRequestSchema }, ["participate", "contribution", "willingToIntegrate", "integratorId"]),
     execute: async (_call, value, signal) => {
       signal?.throwIfAborted();
-      objectFields(value, ["participate", "contribution", "willingToIntegrate", "integratorId", "interaction", "reply", "replyStatus", "replyAudience", "replyRecipientId", "replyRequest"], "认领意向");
+      objectFields(value, ["participate", "contribution", "willingToIntegrate", "integratorId", "afterMemberIds", "reviewOfMemberId", "inputs", "expectedOutput", "acceptance", "requiresArtifact", "interaction", "reply", "replyStatus", "replyAudience", "replyRecipientId", "replyRequest"], "认领意向");
       if (typeof value.participate !== "boolean" || typeof value.willingToIntegrate !== "boolean") throw new InputError("认领意向格式无效");
       const contribution = text(value.contribution, "贡献说明", 500, !value.participate);
       const integratorId = value.integratorId ? id(value.integratorId, "整合者") : null;
@@ -85,7 +91,15 @@ export function intentTool(capture: (intent: GroupIntent) => void): NeumaTool {
       }
       const references = replyReferences(value);
       if (interaction !== "conversation" && (replyAudience || references.replyRecipientId || references.replyRequest)) throw new InputError("只有直接对话可以指定回复对象、引用成员或请求公开接话");
+      const { afterMemberIds, reviewOfMemberId, requiresArtifact, inputs, expectedOutput, acceptance } = value;
+      if ((!value.participate || interaction === "conversation") && [afterMemberIds, reviewOfMemberId, requiresArtifact, inputs, expectedOutput, acceptance].some((item) => item !== undefined)) throw new InputError("只有自愿认领工作才能设置分工");
+      if (afterMemberIds !== undefined && (!Array.isArray(afterMemberIds) || afterMemberIds.length > 64)) throw new InputError("前置成员列表无效");
+      if (requiresArtifact !== undefined && typeof requiresArtifact !== "boolean") throw new InputError("文件交付要求无效");
       capture({ participate: value.participate, contribution, willingToIntegrate: value.participate && value.willingToIntegrate, integratorId,
+        ...workRequest({ inputs, expectedOutput, acceptance }),
+        ...(afterMemberIds ? { afterMemberIds: [...new Set(afterMemberIds.map((value) => id(value, "前置成员")))] } : {}),
+        ...(reviewOfMemberId !== undefined ? { reviewOfMemberId: id(reviewOfMemberId, "原稿成员") } : {}),
+        ...(requiresArtifact ? { requiresArtifact } : {}),
         interaction, ...(interaction === "conversation" ? { reply, replyStatus: value.replyStatus ?? "complete", ...(replyAudience ? { replyAudience } : {}),
           ...references } : {}) });
       return { ...result({ submitted: true }), terminate: true };
@@ -153,6 +167,7 @@ const checkCapability = (member: MemberCard | undefined, request: WorkRequest) =
 
 export function groupTools(service: CollaborationService, { groupId, taskId, agentId, generation, job, signal, capture }: GroupToolContext & { job: Pick<GroupJob, "kind" | "childId"> & Partial<Pick<GroupJob, "id" | "messageId">>; capture: (value: TurnSubmission) => void }): NeumaTool[] {
   let receipt: { id: string; hash: string } | null | undefined;
+  const artifactProgress = new Map<string, number | null>();
   const completeReads = new Map<string, string | null>(), readProgress = new Map<string, { version: string | null; nextOffset: number | null }>();
   const memberTool = memberCapabilityTool(service, { groupId, taskId, agentId, generation, signal, onRead: (page) => {
     if (page.offset === 0) { completeReads.delete(page.agentId); readProgress.set(page.agentId, { version: page.capabilityVersion, nextOffset: 0 }); }
@@ -277,17 +292,20 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
       if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new InputError("读取位置无效");
       const { artifact, content } = await service.artifact(groupId, id(artifactId, "产物"));
       if (offset > content.length) throw new InputError("读取位置超出产物长度");
-      return { artifact, content: content.slice(offset, offset + 24000), nextOffset: offset + 24000 < content.length ? offset + 24000 : null };
+      const nextOffset = offset + 24000 < content.length ? offset + 24000 : null;
+      if (offset === 0 || offset === artifactProgress.get(artifact.id)) artifactProgress.set(artifact.id, nextOffset);
+      return { artifact, content: content.slice(offset, offset + 24000), nextOffset };
     }),
     tool("request_external_help", "向用户和群外主 Agent 留下能力调配请求；不会自行调用群外 Agent。", { capability: string(500), reason: string() }, ["capability", "reason"], ({ capability, reason }) => mutate((record, task, sender) => {
       const request = { id: randomUUID(), agentId, capability: text(capability, "所需能力", 500), reason: text(reason, "调配原因", 4000), status: "needs_user", createdAt: now() };
-      task.requests.push(request); message(record, sender, `需要调配：${request.capability}\n${request.reason}`, { taskId, recipientId: "main", visibility: "internal", kind: "coordination" }); return { requestId: request.id, status: request.status };
+      const posted = message(record, sender, `需要调配：${request.capability}\n${request.reason}`, { taskId, recipientId: "main", visibility: "internal", kind: "coordination" });
+      task.requests.push({ ...request, messageId: posted.id }); return { requestId: request.id, status: request.status };
     })),
     { name: "submit_group_turn", label: "提交工作结果", description: "结束本轮。complete 必须有实际结果；waiting 表示等待已发出的请求；needs_input 或 declined 说明缺口。整合者可用 partial 明确交付部分结果。只有最终整合的非 waiting 公开交付可填 replyRecipientId 引用成员，或在明确提出新问题、交接、要求确认时填 replyRequest 请求其只读接话；工作中的依赖问题继续使用内部 ask_group_member 队列。", executionMode: "sequential",
-      parameters: schema({ status: { type: "string", enum: ["complete", "waiting", "needs_input", "declined", "partial"] }, result: string(12000), reason: string(2000), artifactIds: { type: "array", items: identifier, maxItems: 30 }, replyRecipientId: identifier, replyRequest: replyRequestSchema }, ["status", "result"]),
+      parameters: schema({ status: { type: "string", enum: ["complete", "waiting", "needs_input", "declined", "partial"] }, result: string(12000), reason: string(2000), resolvedRequestIds: { type: "array", items: identifier, maxItems: 30 }, reviewDecision: { type: "string", enum: ["approve", "revise"] }, artifactIds: { type: "array", items: identifier, maxItems: 30 }, replyRecipientId: identifier, replyRequest: replyRequestSchema }, ["status", "result"]),
       execute: async (_call, value, toolSignal) => {
         signal.throwIfAborted(); toolSignal?.throwIfAborted();
-        objectFields(value, ["status", "result", "reason", "artifactIds", "replyRecipientId", "replyRequest"], "工作提交");
+        objectFields(value, ["status", "result", "reason", "artifactIds", "reviewDecision", "resolvedRequestIds", "replyRecipientId", "replyRequest"], "工作提交");
         if (typeof value.status !== "string" || !["complete", "waiting", "needs_input", "declined", "partial"].includes(value.status)) throw new InputError("提交状态无效");
         const references = replyReferences(value);
         if ((references.replyRecipientId || references.replyRequest) && (job.kind !== "integration" || value.status === "waiting")) throw new InputError("只有最终整合的非 waiting 公开交付可以引用成员或请求公开接话；工作依赖请继续使用内部提问队列");
@@ -299,13 +317,40 @@ export function groupTools(service: CollaborationService, { groupId, taskId, age
           requireMember(record, task, references.replyRecipientId);
           if (references.replyRecipientId === agentId) throw new InputError("公开交付不能引用自己为接收成员");
         }
-        if (artifactIds.some((ref) => !record.artifacts.some((artifact) => artifact.id === ref))) throw new InputError("只能引用本群已发布的成果");
+        verifyArtifacts(record, task, artifactIds);
         const child = childFor(task);
         if (job.kind === "integration" && agentId !== task.ownerId) throw new InputError("只有本任务临时整合者可以提交最终成果");
-        if (value.status === "complete" && job.kind === "integration" && task.children.some((value) => value.required && value.status !== "completed")) throw new InputError("必需子任务尚未完成，请明确部分交付或继续协调");
-        if (value.status === "complete" && job.kind === "integration" && (task.questions ?? []).some((question) => question.askerId === task.ownerId && !question.childId && question.status !== "answered")) throw new InputError("整合所需问题尚未获得实际答复，请继续等待或明确部分交付");
+        const review = job.kind === "work" && child?.reviewOf && value.status === "complete";
+        const decision = value.reviewDecision;
+        if (decision !== undefined && !review) throw new InputError("只有审阅工作完成时才能提交审阅结论");
+        if (review && decision !== "approve" && decision !== "revise") throw new InputError("审阅须明确通过或退回，并说明依据");
+        if (decision === "approve") {
+          const draft = task.children.find((item) => item.id === child?.reviewOf);
+          if (!draft || draft.status !== "completed" || draft.artifactIds.some((ref) => artifactProgress.get(ref) !== null))
+            throw new InputError("请先读完原稿引用的全部文件，再确认审阅通过");
+        }
+        const resolved = value.resolvedRequestIds;
+        if (resolved !== undefined) {
+          if (job.kind !== "update" || value.status !== "complete" || !Array.isArray(resolved) || !resolved.length || resolved.length > 30)
+            throw new InputError("只能在处理补充材料后明确已解决的调配请求");
+          const input = record.messages.find((item) => item.id === job.messageId && item.taskId === task.id && ["user", "main"].includes(item.sender.type));
+          for (const ref of resolved) {
+            const request = task.requests.find((item) => item.id === ref && item.status === "needs_user");
+            const posted = record.messages.find((item) => item.id === request?.messageId && item.taskId === task.id);
+            if (!request || !input || !posted || input.seq <= posted.seq || (agentId !== task.ownerId && agentId !== request.agentId))
+              throw new InputError("请核对原请求和后续补充材料，仅由提出人或整合者确认");
+          }
+        }
+        if (["complete", "partial"].includes(value.status) && ["work", "integration"].includes(job.kind)
+          && /^(?:好(?:的)?|(?:我)?(?:已经|已)?(?:收到|知悉|了解|明白|确认|完成|没问题)|ok)[!！。,.，~\s]*$/iu.test(body)) throw new InputError("确认收到不能代替实际工作结果，请给出依据或说明缺口");
+        if (value.status === "complete" && job.kind === "integration") {
+          const gap = deliveryGap(task, artifactIds); if (gap) throw new InputError(gap);
+          for (const item of task.children) if (item.required) verifyArtifacts(record, task, item.artifactIds);
+        }
+        if (value.status === "complete" && job.kind === "work" && child?.requiresArtifact
+          && !record.artifacts.some((file) => file.agentId === agentId && artifactIds.includes(file.id))) throw new InputError("请引用本人在本任务发布的有效文件");
         if (value.status === "complete" && job.kind === "work" && child && (child.pendingQuestions.length || child.dependsOn.some((ref) => task.children.find((value) => value.id === ref)?.status !== "completed"))) throw new InputError("仍在等待信息或依赖结果，请提交 waiting");
-        capture({ status: value.status, result: body, reason: text(value.reason, "原因", 2000, true), artifactIds, ...references });
+        capture({ status: value.status, result: body, reason: text(value.reason, "原因", 2000, true), artifactIds, ...(resolved ? { resolvedRequestIds: resolved } : {}), ...(decision === "approve" || decision === "revise" ? { reviewDecision: decision } : {}), ...references });
         return { ...result({ submitted: true }), terminate: true };
       } },
   ];

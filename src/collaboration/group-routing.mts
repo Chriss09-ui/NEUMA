@@ -29,7 +29,16 @@ export function groupDirective(content: string) {
   else if (/(?:先|只|互相|一起|展开|你们|大家|请|来|充分|深入|相互|^)(?:讨论|辩论|探讨|聊聊|聊一下)|讨论一下|互相质疑/u.test(plain)
     && !/(?:不用|不必|无需|不要|不再|停止|结束|禁止|别)(?:再)?(?:讨论|辩论|探讨)/u.test(plain)) format = "discussion";
   else if (/(?:各自|分别|独立)(?:独立|先|给出|发表|做出|提出|进行|谈谈|说说|说一下|的)*(?:看法|意见|观点|评价|评估|判断|分析|回答|说说|谈谈)|只聊[^。！？]{0,60}先听/u.test(plain)) format = "independent";
-  return { pause, format, exclusive, everyone: /(?:全员|每个(?:成员|人)|每一位|所有成员|所有人|大家都|大家各自)/u.test(plain) };
+  // Only unambiguous requests for a file impose an extra delivery check. A question about how to create one does not.
+  let artifact: boolean | undefined;
+  let review = false;
+  for (const part of plain.split(/[，。！？!?；,;\n]/u)) {
+    if (/(?:怎么|怎样|如何|能不能|会不会|吗(?:\s|$)|能否|是否|可不可以|可以吗|什么是|能做什么)/u.test(part)) continue;
+    const negative = /(?:不用|不要|无需|不必|禁止|暂不|别再|先别|不需要)/u.test(part);
+    if (/(?:生成|制作|导出|保存|交付|写入|做成|做一份|做个|整理成|输出|创建)[^。！？\n]{0,32}(?:文件|附件|电子表格|工作簿|测算表|\.txt\b|\.md\b|\.csv\b|\.xlsx\b|PDF\b|Excel\b)|(?:不用|不要|无需|不需要)(?:再)?(?:做)?(?:文件|附件)/iu.test(part)) artifact = !negative;
+    if (/(?:独立|交叉|另请.{1,12}|换人|另一位|其他人|第二人)(?:来|再)?(?:审阅|复核|审核|审校)/u.test(part)) review = !negative;
+  }
+  return { pause, format, exclusive, artifact, review, everyone: /(?:全员|每个(?:成员|人)|每一位|所有成员|所有人|大家都|大家各自)/u.test(plain) };
 }
 
 export function dialogueRoute(route: GroupRoute, content: string, participants: GroupMember[]): GroupRoute {

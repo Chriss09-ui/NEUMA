@@ -10,6 +10,7 @@ import { groupConversationId, groupConversationMessages } from "./group-conversa
 import { publicGroupMessages } from "./group-messages.mjs";
 import { GROUP_ROUTING_SYSTEM, routingTool, routedMemberIds, previousSpeakers, automaticAnswer, groupDirective, dialogueRoute } from "./group-routing.mjs";
 import { summarizeDiscussion } from "./group-discussion.mjs";
+import { applyReview, assignContributions, deliveryGap } from "./group-work.mjs";
 import { PUBLIC_REPLY_SYSTEM, validateReplyRequest, schedulePublicReply, finishPublicReplyRelay } from "./group-replies.mjs";
 
 const system = { type: "system", id: "platform", name: "NEUMA" };
@@ -87,6 +88,8 @@ async function routeReply(service: CollaborationService, groupId: string, taskId
         decision.mode = "clarify"; decision.question = "当前任务的参与范围更大，请先停止原任务，再点名限定新任务的成员。";
       } else current.participants = current.participants.filter((member) => memberIds.includes(member.id));
     }
+    const artifact = groupDirective(source.content).artifact;
+    if (!decision.format && decision.mode !== "clarify" && artifact !== undefined) current.requiresArtifact = artifact;
     if (messageId) latest.replyRouting = decision;
     else current.replyRouting = decision;
     if (decision.mode === "clarify") {
@@ -164,6 +167,8 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
   // The paged reader and every initial author see the same cutoff, even with a queue.
   const source = record.messages.find((item) => item.id === routing.sourceMessageId)!;
   const initialHistory = routing.format ? groupConversationMessages(record, task, publicGroupMessages(record)).filter((item) => item.seq <= source.seq) : undefined;
+  const reviewRequired = !routing.format && groupDirective(source.content).review;
+  let coordinationIssue = "";
   while (task.negotiationRound! < service.limits.negotiationRounds && !task.ownerId) {
     await validateMembers(service, task); const round = task.negotiationRound! + 1;
     await service.store.change(groupId, (record) => {
@@ -183,6 +188,7 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
         }
         const payload = { goal: task.goal, groupPurpose: currentRecord.group.purpose, conversationId: groupConversationId(currentTask), members: await service.groupMemberCards(groupId, currentTask), previousIntents: routing.format ? [] : task.intents!, memberId: member.id,
           selectedMaterialIds: currentTask.attachmentIds, requestedRecipientIds: requestedRecipients(currentTask),
+          requiresArtifact: currentTask.requiresArtifact, ...(reviewRequired ? { reviewRequired } : {}), ...(coordinationIssue ? { coordinationIssue } : {}),
           replyRouting: currentTask.replyRouting,
           recentMessages: initialHistory ?? groupConversationMessages(currentRecord, currentTask, publicGroupMessages(currentRecord)),
           triggeringMessage: currentRecord.messages.findLast((value) => value.taskId === taskId && ["user", "main"].includes(value.sender?.type)) ?? null,
@@ -196,6 +202,7 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
           customTools: [intentTool((value) => { intent = value; }), contextTool(payload), memberCapabilityTool(service, { groupId, taskId, agentId: member.id, generation, signal })] }, () => {}, { signal });
         if (!intent) throw new InputError("成员没有提交认领意向");
         if (routing.format && intent.interaction !== "conversation") throw new InputError("讨论不能执行工作");
+        if (!routing.format && (currentTask.requiresArtifact || reviewRequired) && intent.interaction === "conversation" && intent.replyStatus !== "needs_input") throw new InputError("交付须有实际工作或说明缺口");
         if (intent!.integratorId && !task.participants.some((value) => value.id === intent!.integratorId)) throw new InputError("整合者必须是本群就绪成员");
         if (intent!.replyAudience?.memberIds.some((id) => !task.participants.some((value) => value.id === id))) throw new InputError("回复对象必须是本群本轮就绪成员");
         if (intent!.replyRecipientId && (intent!.replyRecipientId === member.id || !task.participants.some((value) => value.id === intent!.replyRecipientId))) throw new InputError("只能引用本群本轮就绪的其他成员");
@@ -242,9 +249,10 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
       const intents = participants.map((member) => current.intents!.find((value) => value.agentId === member.id && value.round === round));
       if (intents.some((intent) => intent && !intent!.failed && intent!.interaction !== "conversation")) return false;
       const replies = intents.filter((intent): intent is StoredIntent & { reply: string } => !!intent && !intent.failed && intent.interaction === "conversation" && typeof intent.reply === "string" && !!intent.reply);
-      if (!replies.length && routing.format) {
+      if (!replies.length && (routing.format || current.requiresArtifact || reviewRequired)) {
         current.status = "needs_input"; current.phase = "conversation"; current.updatedAt = now();
-        current.reason = "这次未能取得独立意见，没有执行实际工作。请补充要求或重新点名。";
+        current.reason = current.requiresArtifact ? "没有取得本次文件。请确认要生成的文件内容及所需材料。"
+          : reviewRequired ? "还没有人认领独立审阅，请明确起草人和审阅人。" : "这次未能取得独立意见，没有执行实际工作。请补充要求或重新点名。";
         message(record, system, current.reason, { taskId, visibility: "public", kind: "clarification" });
         event(record, "task", { taskId, status: current.status }); return true;
       }
@@ -283,11 +291,10 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
     await service.store.change(groupId, (record) => {
       const current = service.guard(record, taskId, null, generation), directed = current.requestedRecipientId && current.intents!.find((value) => value.agentId === current.requestedRecipientId && value.participate);
       const chosen = directed ? directed.agentId : selectIntegrator(current.intents!);
-      if (!chosen) return;
+      if (!chosen) { coordinationIssue = ""; return; }
+      coordinationIssue = assignContributions(service, current, current.intents!, reviewRequired);
+      if (coordinationIssue) return;
       current.ownerId = chosen; current.phase = "execution"; current.status = "running";
-      for (const intent of current.intents!.filter((value) => value.participate)) {
-        const child = service.makeChild(current, { title: intent!.contribution, assigneeId: intent!.agentId }); service.queue(current, intent!.agentId, { childId: child.id });
-      }
       if (routing.mode !== "default") for (const intent of current.intents!.filter((value) => value.interaction === "conversation" && !value.replyMessageId)) {
         publishConversationIntent(record, current, intent, routing.sourceMessageId, service.limits);
       }
@@ -298,12 +305,12 @@ async function negotiate(service: CollaborationService, groupId: string, taskId:
   }
   if (!task.ownerId) await service.store.change(groupId, (record) => {
     const current = service.guard(record, taskId, null, generation); current.status = "needs_input";
-    current.reason = "两轮协商后尚未确定整合者，请点名一位成员承担整合，或调整成员后创建新任务";
+    current.reason = coordinationIssue || "两轮协商后尚未确定整合者，请点名一位成员承担整合，或调整成员后创建新任务";
     const failed = current.intents!.some((intent) => intent!.failed);
     const targets = current.replyRouting?.memberIds ?? [];
     const targetNames = current.participants.filter((member) => targets.includes(member.id)).map((member) => member.name);
-    message(record, system, failed ? targetNames.length ? `${targetNames.join("、")} 本次暂时未能回复，请稍后重试。已有消息已保留。`
-      : "我们暂时没能完成回复，已有信息都保留了。请稍后重试，或点名一位成员继续。" : "请告诉我们你想解决什么、希望得到什么结果，也可以点名一位成员继续。", { taskId, visibility: "public", kind: "clarification" }); event(record, "task", { taskId, status: current.status });
+    message(record, system, coordinationIssue || (failed ? targetNames.length ? `${targetNames.join("、")} 本次暂时未能回复，请稍后重试。已有消息已保留。`
+      : "我们暂时没能完成回复，已有信息都保留了。请稍后重试，或点名一位成员继续。" : "请告诉我们你想解决什么、希望得到什么结果，也可以点名一位成员继续。"), { taskId, visibility: "public", kind: "clarification" }); event(record, "task", { taskId, status: current.status });
     if (routing.mode !== "default") for (const intent of current.intents!.filter((value) => value.interaction === "conversation" && !value.replyMessageId)) {
       publishConversationIntent(record, current, intent, routing.sourceMessageId, service.limits);
     }
@@ -350,6 +357,7 @@ async function finishJob(service: CollaborationService, groupId: string, taskId:
     } else if (job.kind === "work" && child) {
       child.status = submission.status === "complete" ? "completed" : submission.status === "waiting" ? "waiting" : submission.status === "declined" ? "declined" : "needs_input";
       child.result = submission.result; child.reason = submission.reason; child.artifactIds = submission.artifactIds; child.updatedAt = now();
+      applyReview(service, task, child, submission);
     } else if (job.kind === "integration") {
       if (["complete", "partial"].includes(submission.status)) {
         task.status = submission.status === "complete" ? "completed" : "partial"; task.phase = "delivery";
@@ -360,13 +368,16 @@ async function finishJob(service: CollaborationService, groupId: string, taskId:
         task.status = "needs_input"; task.reason = submission.reason || "等待补充信息或重新分配"; task.result = submission.result;
       }
     } else if (job.kind === "update" || job.kind === "message") {
+      for (const request of task.requests) if (submission.resolvedRequestIds?.includes(request.id)) {
+        request.status = "resolved"; request.resolvedBy = job.messageId!;
+      }
       for (const question of task.questions ?? []) if (question.recipientId === job.agentId && question.status !== "answered") {
         service.queue(task, job.agentId, { kind: "question", messageId: question.id });
       }
       for (const value of task.children) if (value.assigneeId === job.agentId && ["needs_input", "declined"].includes(value.status)) {
         value.status = "queued"; service.queue(task, job.agentId, { childId: value.id });
       }
-      if (job.agentId === task.ownerId) task.integrationSignature = null;
+      if (job.agentId === task.ownerId || submission.resolvedRequestIds?.length) task.integrationSignature = null;
     }
     for (const dependent of task.children) if (dependent.status === "waiting" && dependent.assigneeId && readyDependencies(task, dependent)) {
       dependent.status = "queued"; service.queue(task, dependent.assigneeId, { childId: dependent.id });
@@ -398,7 +409,7 @@ async function executeJob(service: CollaborationService, groupId: string, taskId
     const record = await service.store.get(groupId); task = record.tasks.find((value) => value.id === taskId)!;
     const member = task.participants.find((value) => value.id === job.agentId)!, shared = await service.sharedMaterials(groupId);
     const prompt = { goal: task.goal, groupPurpose: record.group.purpose, conversationId: groupConversationId(task), kind: job.kind, memberId: job.agentId, integratorId: task.ownerId,
-      workDirectory: ".",
+      workDirectory: ".", requiresArtifact: task.requiresArtifact, pendingRequests: task.requests.filter((item) => item.status === "needs_user"),
       child: task.children.find((value) => value.id === job.childId) ?? null, members: await service.groupMemberCards(groupId, task),
       tasks: task.children, selectedMaterialIds: task.attachmentIds,
       sharedMaterials: shared.attachments.map((value) => ({ ...value, selectedForTask: task.attachmentIds!.includes(value.id) })),
@@ -463,11 +474,12 @@ async function executeJob(service: CollaborationService, groupId: string, taskId
       const stored = task.jobs.find((value) => value.id === job.id)!; if (stored) stored.status = "failed";
       const child = task.children.find((value) => value.id === job.childId);
       if (job.kind === "work" && child) { child.status = "failed"; child.reason = "本轮未完成，请检查后重新分配"; }
-      if (job.kind === "integration") { task.status = "needs_input"; task.reason = "整合未完成，请检查已有结果后继续"; }
+      const gap = job.kind === "integration" ? deliveryGap(task, submitted?.artifactIds ?? []) : "";
+      if (job.kind === "integration") { task.status = "needs_input"; task.reason = gap || "整合未完成，请检查已有结果后继续"; }
       if (objectFields(error).reason === "capability_changed") {
         service.interrupt(record, task, "执行条件已经变化，我们已停止继续操作，已有成果保留。请检查后重新开始。", "interrupted"); return;
       }
-      message(record, system, job.kind === "integration" ? "我们暂时没能完成最终回复，已有成果都保留了。请检查后继续。" : `${task.participants.find((value) => value.id === job.agentId)?.name ?? "成员"} 本轮未完成，已有成果保留。`,
+      message(record, system, job.kind === "integration" ? gap || "我们暂时没能完成最终回复，已有成果都保留了。请检查后继续。" : `${task.participants.find((value) => value.id === job.agentId)?.name ?? "成员"} 本轮未完成，已有成果保留。`,
         { taskId, status: "failed", visibility: ["integration", "update"].includes(job.kind) ? "public" : "internal", kind: "status" });
       restoreConversationUpdate(task);
       event(record, "task", { taskId, status: task.status });
