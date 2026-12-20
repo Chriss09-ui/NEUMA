@@ -52,12 +52,51 @@ async function fixture(t: test.TestContext, execute: (call: GroupCall, context: 
 
 const submit = (tools: ReturnType<typeof fixtureTools>, status: string, result = "", reason = "") => tools.submit_group_turn!.execute("submit", { status, result, reason, artifactIds: [] });
 
+test("交接改造：没有依赖或提问时等待不会反复派活，成员可在本轮纠正", async t => {
+  const errors: string[] = [];
+  const { start, calls } = await fixture(t, async ({ kind, tools }) => {
+    if (kind === "work" && calls.length === 1) {
+      try { await submit(tools, "waiting", "等别人处理"); return; }
+      catch (error) { errors.push((error as Error).message); }
+    }
+    await submit(tools, "complete", "已核对数据并提交");
+  });
+  const task = await start();
+  assert.deepEqual(calls.map(c => c.kind), ["work", "integration"]);
+  assert.equal(task!.status, "completed"); assert.match(errors[0]!, /等待/);
+});
+
+test("交接改造：重复问题与并发重试分别留回执，两条不同问题都答完才恢复", async t => {
+  const ids: string[] = [], responses: string[] = [];
+  const f = await fixture(t, async ({ kind, tools, payload }) => {
+    if (kind === "work" && !ids.length) {
+      const ask = async (key: string, question: string) => JSON.parse(String(toolText(
+        await tools.ask_group_member!.execute(key, { agentId: "B", question })))).questionId;
+      ids.push(...await Promise.all([ask("rate", "单价？"), ask("count", "数量？")]));
+      ids.push(await ask("rate", "单价？"), await ask("repeat", " 单价？ "));
+      await submit(tools, "waiting", "等待两项数据"); return;
+    }
+    if (kind === "question") responses.push(Reflect.get(payload, "triggeringMessage").content);
+    await submit(tools, "complete", "已查验凭证");
+  });
+  const task = (await f.start())!;
+  assert.equal(task.status, "completed");
+  assert.notEqual(ids[0], ids[1]); assert.deepEqual(ids.slice(2), [ids[0], ids[0]]);
+  assert.deepEqual(responses, ["单价？", "数量？"]);
+  assert.deepEqual(f.calls.map(c => c.kind), ["work", "question", "question", "work", "integration"]);
+  assert.equal(task.questions?.length, 2); assert.equal(task.toolReceipts?.length, 3);
+  assert.deepEqual(task.children[0]!.pendingQuestions, []);
+});
+
 test("三人提问链仅在真实答复后解锁，第三人回答重新唤起原问题", async (t) => {
   let originalQuestionId: unknown, nestedQuestionId: unknown, aWork = 0, bQuestions = 0;
+  const errors: string[] = [];
+  let earlier: GroupCall["tools"] | undefined;
   const f = await fixture(t, async ({ agentId, kind, tools, input }, { service }) => {
     if (agentId === "A" && kind === "work") {
       if (++aWork === 1) {
         const response = await tools.ask_group_member!.execute("ask-b", { agentId: "B", question: "请给我核实后的数据" });
+        earlier = tools;
         originalQuestionId = JSON.parse(String(toolText(response))).questionId; await submit(tools, "waiting", "等待 B 的核实数据");
       } else {
         const task = (await service.getGroup(input.scope.groupId)).tasks.find((value) => value.id === input.scope.taskId);
@@ -67,7 +106,11 @@ test("三人提问链仅在真实答复后解锁，第三人回答重新唤起�
     } else if (agentId === "B" && kind === "question") {
       if (++bQuestions === 1) {
         const response = await tools.ask_group_member!.execute("ask-c", { agentId: "C", question: "请核实原始数字" });
-        nestedQuestionId = JSON.parse(String(toolText(response))).questionId; await submit(tools, "waiting", "等待 C 核实");
+        nestedQuestionId = JSON.parse(String(toolText(response))).questionId;
+        await earlier!.send_group_message!.execute("late", { recipientId: "B", purpose: "notice", content: "过期轮次迟到消息" })
+          .catch((e: Error) => errors.push(e.message));
+        await submit(tools, "complete", "未经核对的提前答复").catch((e: Error) => errors.push(e.message));
+        await submit(tools, "waiting", "等待 C 核实");
       } else {
         const task = (await service.getGroup(input.scope.groupId)).tasks.find((value) => value.id === input.scope.taskId);
         assert.equal(task!.questions!.find((question) => question.id === nestedQuestionId)!.status, "answered");
@@ -84,6 +127,7 @@ test("三人提问链仅在真实答复后解锁，第三人回答重新唤起�
   });
   const task = await f.start();
   assert.equal(task!.status!, "completed"); assert.equal(aWork, 2); assert.equal(bQuestions, 2);
+  assert.equal(errors.length, 2); assert.match(errors[0]!, /轮次/); assert.match(errors[1]!, /追问/);
   assert.deepEqual(f.intentCalls.map((call) => call.agentId), ["A"]);
   assert.deepEqual(f.calls.map(({ agentId, kind }) => `${agentId}:${kind}`), ["A:work", "B:question", "C:question", "B:question", "A:work", "A:integration"]);
   assert.equal(task!.questions!.every((question) => question.status === "answered"), true);
@@ -175,7 +219,7 @@ test("执行上下文不暴露未登记到群的孤儿材料元数据", async (t
   const task = await f.start(); assert.equal(task!.status!, "completed");
 });
 
-test("较长合法目标与群上下文使用受限摘要，原文可分页恢复", async (t) => {
+test("旧策略的较长合法目标与群上下文使用受限摘要，原文可分页恢复", async (t) => {
   const goal = "长".repeat(12_000); let recovered = false;
   const f = await fixture(t, async ({ kind, payload, tools, input }) => {
     assert.ok(input.message.length <= 14_000);
@@ -187,5 +231,6 @@ test("较长合法目标与群上下文使用受限摘要，原文可分页恢�
     }
     await submit(tools, "complete", "真实目标已处理");
   });
+  await f.service.updateGroup(f.groupId, { expectedVersion: 1, mutationId: "legacy", contextPolicy: "legacy" }, { userSettings: true });
   const task = await f.start(goal); assert.equal(task!.status!, "completed"); assert.equal(recovered, true);
 });

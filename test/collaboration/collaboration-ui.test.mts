@@ -22,7 +22,9 @@ import type { DisplayAgent } from "../../public/ui-types.js";
 
 const read = async (file: unknown) => (await readFile(new URL(`../../public/${file}`, import.meta.url), "utf8"))
   .replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "");
-const groupsSource = (await Promise.all(["collaboration-api.js", "group-view.js", "group-materials.js", "group-capabilities.js", "groups.js"].map(read))).join("\n");
+const contextModule = [await read("group-context-items.js"), await read("group-context.js")].join("\n");
+const groupsSource = [...await Promise.all(["collaboration-api.js", "group-view.js", "group-materials.js", "group-capabilities.js", "group-decisions.js"].map(read)),
+  `const createGroupContext = (() => { ${contextModule}\n return createGroupContext; })();`, await read("groups.js")].join("\n");
 const mainSource = (await Promise.all(["chat-ui.js", "agent-runtime.js", "collaboration-api.js", "group-view.js", "main-materials.js", "main-context.js", "main-agent.js"].map(read))).join("\n");
 const settle = async () => { for (let index = 0; index < 4; index++) await new Promise(setImmediate); };
 const copy = structuredClone;
@@ -127,8 +129,8 @@ function setup(source: string, request: (path: string, options?: RequestInit) =>
     } }] : []; }
   }
   const get = (id: string) => {
-    if (!nodes.has(id)) nodes.set(id, Object.assign(new Element(id === "group-message" || id === "main-message" ? "textarea" : id === "group-share-agent" ? "select"
-      : ["group-editor", "group-files-dialog", "group-share-dialog", "main-material-dialog"].includes(id) ? "dialog" : "div"), {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(new Element(id === "group-message" || id === "main-message" ? "textarea" : ["group-share-agent", "group-decision-source"].includes(id) ? "select"
+      : ["group-editor", "group-context-dialog", "group-decision-dialog", "group-files-dialog", "group-share-dialog", "main-material-dialog"].includes(id) ? "dialog" : "div"), {
       id, ...(id === "main-message" ? { placeholder: "给 NEUMA 发消息…" } : {}),
       ...(id === "group-history-menu" ? { hidden: true } : {}),
       ...(id === "group-history-delete" ? { textContent: "删除对话" } : {}),
@@ -163,7 +165,12 @@ function setup(source: string, request: (path: string, options?: RequestInit) =>
   get("group-panel-toggle").append(get("group-avatar"), get("group-title"));
   get("group-panel").append(get("group-details-close"), get("group-details-avatar"), get("group-details-name"), get("group-purpose"), get("group-files-open"),
     ...["profile", "members", "tasks"].map((tab) => get(`group-details-${tab}-tab`)), ...["profile", "members", "tasks"].map((tab) => get(`group-details-${tab}`)));
-  get("group-details-profile").append(get("group-edit"), get("group-archive"), get("group-archived"));
+  get("group-details-profile").append(get("group-edit"), get("group-archive"), get("group-archived"), get("group-decision-add"), get("group-decisions"));
+  get("page-group").append(get("group-decision-dialog"));
+  get("group-decision-dialog").append(get("group-decision-form"));
+  get("group-decision-form").append(get("group-decision-source"), get("group-decision-quote"), get("group-decision-text"), get("group-decision-expiry"), get("group-decision-save"));
+  get("group-chat-form").append(get("group-discussion-controls"));
+  get("group-discussion-controls").append(get("group-discussion-summary"), get("group-discussion-pause"));
   get("group-details-members").append(get("group-member-count"), get("group-members"));
   get("group-details-tasks").append(get("group-refresh"), get("group-tasks"));
   get("group-chat-form").append(get("group-message"), get("group-send"), get("group-attachment-menu-toggle"), get("group-attachment-menu"), get("group-mention-popup"), get("group-selected-mentions"), get("group-file-input"));
@@ -281,6 +288,165 @@ function removeGroupConversation(state: FixtureDetail, conversationId: string) {
   state.tasks = state.tasks.filter((task) => !removed.has(task.id));
   state.messages = state.messages.filter((message) => !removed.has(message.taskId!)); state.lastSequence++;
 }
+
+test("群工作上下文分成员查看，支持预算设置、多段预览、取消与单条恢复", async () => {
+  const state = detail(), actions: WireBody[] = [];
+  state.tasks[0]!.participants = state.members;
+  const ui = await readyGroup(state, { request(path, options) {
+    if (path === "/api/groups/one" && options.method === "POST") {
+      const body: WireBody = JSON.parse(String(options.body));
+      assert.equal(body.expectedVersion, state.group.version);
+      assert.equal(body.contextBudget, 128000);
+      assert.equal(body.contextPolicy, "extract");
+      state.group.contextBudget = 128000; state.group.contextPolicy = "extract"; state.group.version++;
+      return Response.json(state);
+    }
+    if (!path.endsWith("/context")) return;
+    const agentId = path.split("/").at(-2);
+    if (options.method === "POST") {
+      const change: WireBody = JSON.parse(String(options.body)); actions.push(change);
+      return Response.json(change.confirmation ? { applied: true, count: 1 } :
+        { confirmation: "checked", count: 1, samples: ["原话的一段"], skipped: ["#8 · 用户要求"], savings: 60, temporary: 0 });
+    }
+    return Response.json({ agentId, taskId: "task-one", policy: state.group.contextPolicy, target: state.group.contextBudget,
+      directory: "当前成员 " + agentId, revision: agentId + "-1", calls: [], materials: [],
+      items: [8, 21, 32].map(seq => ({ seq, id: "m" + seq, version: "v1", mode: "default", kind: "reply", phase: "discussion",
+        name: agentId, createdAt: "2026-12-18T02:00:00Z", preview: "提议", estimated: 78, reduced: 18 })) });
+  } });
+  const body = ui.get("group-context-body");
+  const click = async (name: string) => {
+    const target = body.querySelectorAll("button").find(btn => btn.textContent === name);
+    assert.ok(target, name);
+    await target.click(); await settle();
+  };
+  await ui.get("group-panel-toggle").click(); await ui.get("group-context-settings").click();
+  assert.equal(body.querySelectorAll("select")[0]!.value, "256000");
+  body.querySelectorAll("select")[0]!.value = "128000"; body.querySelectorAll("select")[1]!.value = "extract";
+  await click("保存设置"); assert.match(ui.text("group-context-current"), /128K/);
+  await ui.get("group-tasks").querySelectorAll("button").find(btn => btn.textContent === "工作上下文")!.click(); await settle();
+  assert.match(ui.text("group-context-body"), /当前成员 writer/);
+  const range = body.querySelectorAll("input").find(input => input.placeholder.includes("8-20"))!;
+  range.value = "8-20,32-40"; await range.dispatchEvent({ type: "input" });
+  await click("选中筛选结果"); await click("整理选中内容");
+  assert.deepEqual(actions[0]!.ids, ["m8", "m32"]); assert.match(ui.text("group-context-body"), /用户要求/);
+  await click("取消预览"); assert.equal(actions.length, 1);
+  await click("锁定"); await click("确认应用"); assert.equal(actions[2]!.action, "lock"); assert.equal(actions[2]!.confirmation, "checked");
+  const check = body.querySelectorAll("input").find(input => input.type === "checkbox")!;
+  check.checked = true; await check.dispatchEvent({ type: "change" });
+  await click("恢复原文"); await click("确认应用");
+  assert.equal(actions[4]!.action, "restore"); assert.deepEqual(actions[4]!.ids, ["m8"]);
+  const member = body.querySelectorAll("select")[0]!;
+  member.value = "reviewer"; await member.dispatchEvent({ type: "change" }); await settle();
+  assert.match(ui.text("group-context-body"), /当前成员 reviewer/); assert.doesNotMatch(ui.text("group-context-body"), /当前成员 writer/);
+  assert.equal(body.querySelectorAll("input:checked").length, 0);
+  await ui.route({ page: "group", groupId: "two" }); await settle();
+  assert.equal(ui.get("group-context-dialog").open, false);
+});
+
+test("从本人发言确认群决定，修改保留来源，撤回需确认且跨群关闭编辑器", async () => {
+  const state = detail(), changes: WireBody[] = [];
+  state.messages.push({ id: "mine", sender: { type: "user" }, taskId: "task-one", content: "报价一律含税，另一件事仅供本话题参考" });
+  const ui = await readyGroup(state, { confirm: () => true, request(path, options) {
+    if (path !== "/api/groups/one" || options.method !== "POST") return;
+    const body = JSON.parse(String(options.body)); changes.push(body);
+    state.group.version++;
+    Object.assign(state, { decisions: body.decision.action === "revoke" ? []
+      : [{ id: "pinned", sourceMessageId: "mine", text: body.decision.text, confirmedAt: new Date().toISOString(), expiresAt: body.decision.expiresAt }] });
+    return Response.json(state);
+  } });
+  await ui.get("group-panel-toggle").click(); await ui.get("group-decision-add").click();
+  assert.equal(ui.get("group-decision-dialog").open, true);
+  const source = ui.get("group-decision-source");
+  assert.deepEqual(Array.from(source.children, (option) => option.value), ["", "mine"]);
+  source.value = "mine"; await source.dispatchEvent({ type: "change" });
+  assert.match(ui.text("group-decision-quote"), /另一件事/);
+  ui.get("group-decision-text").value = "报价含税"; ui.get("group-decision-expiry").value = "2099-05-10";
+  await ui.submit("group-decision-form"); await settle();
+  assert.equal(changes[0]!.expectedVersion, 1);
+  assert.deepEqual(changes[0]!.decision, { action: "confirm", sourceMessageId: "mine", text: "报价含税", expiresAt: new Date("2099-05-10T23:59:59.999").toISOString() });
+  assert.match(ui.text("group-decisions"), /报价含税/); assert.equal(ui.get("group-decision-dialog").open, false);
+  const action = (label: string) => ui.get("group-decisions").querySelectorAll("button").find((button) => button.textContent === label)!;
+  await action("编辑").click(); ui.get("group-decision-text").value = "改成未税报价"; ui.get("group-decision-expiry").value = "";
+  await ui.submit("group-decision-form"); await settle();
+  assert.deepEqual(changes[1]!.decision, { action: "edit", id: "pinned", text: "改成未税报价" });
+  assert.equal(changes[1]!.expectedVersion, 2);
+  await action("撤回").click(); await settle();
+  assert.equal(ui.confirmations.length, 1); assert.deepEqual(changes[2]!.decision, { action: "revoke", id: "pinned" });
+  assert.doesNotMatch(ui.text("group-decisions"), /未税报价/);
+  await ui.get("group-decision-add").click(); await ui.route({ page: "group", groupId: "two" }); await settle();
+  assert.equal(ui.get("group-decision-dialog").open, false); assert.doesNotMatch(ui.text("group-decision-quote"), /另一件事/);
+});
+
+test("讨论控制只发送指令，保留用户草稿，普通任务不出现讨论按钮", async () => {
+  const state = detail(), changes: WireBody[] = [];
+  state.tasks[0]!.phase = "discussing"; state.tasks[0]!.children = [];
+  state.tasks[0]!.replyRouting = { mode: "panel", format: "discussion", memberIds: ["writer", "reviewer"], sourceMessageId: "question", generation: 1 };
+  const ui = await readyGroup(state, { request(path, options) {
+    if (path.endsWith("/messages")) {
+      changes.push(JSON.parse(String(options.body))); return Response.json({ task: state.tasks[0], message: { id: "control" } });
+    }
+  } });
+  assert.equal(ui.get("group-discussion-controls").hidden, false);
+  ui.get("group-message").value = "还没发出的草稿";
+  await ui.get("group-discussion-summary").click(); await settle(); await ui.get("group-discussion-pause").click(); await settle();
+  assert.deepEqual(changes.map((entry) => entry.content), ["先总结", "暂停讨论"]);
+  assert.ok(changes.every((entry) => entry.taskId === "task-one" && !entry.newTask && !entry.attachmentIds && !entry.mentions));
+  assert.equal(ui.get("group-message").value, "还没发出的草稿");
+  await ui.route({ page: "group", groupId: "two" }); await settle(); assert.equal(ui.get("group-discussion-controls").hidden, true);
+});
+
+test("群组复测：同一处进度跟随返修和整合，聊天交付仅展示对应版本并可下载，旧稿归入历史", async () => {
+  const state = detail(), task = state.tasks[0]!;
+  task.phase = "execution"; task.ownerId = "writer"; task.requiresArtifact = true;
+  const writer = { id: "part-one", assigneeId: "writer", title: "撰写访谈报告", status: "running",
+    result: "不应露出草稿分析", reviewFeedback: "请补上反例", artifactIds: ["final"], supersededArtifactIds: ["old"] };
+  const review = { id: "review", assigneeId: "reviewer", title: "检查报告", status: "waiting",
+    reviewOf: "part-one", reviewDecision: "revise", dependsOn: ["part-one"], result: "内部成员结果" };
+  task.children = [writer, review]; state.messages[0]!.sender = { type: "user" };
+  state.artifacts.push({ id: "old", name: "原稿.md", taskId: task.id, agentId: "writer" },
+    { id: "final", name: "定稿.md", taskId: task.id, agentId: "writer" },
+    { id: "foreign", name: "其他话题.md", taskId: "other", agentId: "reviewer" });
+  Object.assign(state.artifacts[1]!, { verification: { verifiedReferences: 4, uncheckedReferences: ["X1"], timing: { seconds: 160, characters: 425 } } });
+  const ui = await readyGroup(state, { request(path) { if (path.endsWith("/artifacts/final")) return Response.json({ content: "复核后的正文" }); } });
+  const downloaded: string[] = [];
+  Object.assign(ui.context, { saveFileDownload: async ({ name, read }: { name: string; read: () => Promise<Blob> }) =>
+    downloaded.push(name, await (await read()).text()) });
+  const chat = () => ui.text("group-messages");
+  const reload = async () => { await ui.get("group-refresh").click(); await settle(); };
+  assert.match(chat(), /写作助手/); assert.match(chat(), /检查助手/); assert.match(chat(), /修改|返修/);
+  assert.match(chat(), /补上反例/); assert.doesNotMatch(chat(), /草稿分析|内部成员结果|其他话题|定稿.md/);
+  writer.status = "completed"; review.status = "completed"; review.reviewDecision = "approve"; task.phase = "integration";
+  await reload(); assert.match(chat(), /整合/); assert.doesNotMatch(chat(), /补上反例/);
+  task.status = "completed"; task.phase = "delivery"; task.artifactIds = ["final", "foreign"]; state.group.activeTaskId = null;
+  state.messages.push({ id: "done", kind: "delivery", taskId: task.id, sender: { type: "agent", id: "writer" }, content: "这是核对后的版本。" });
+  await reload(); assert.match(chat(), /审阅通过|复审通过/); assert.doesNotMatch(chat(), /其他话题|原稿.md/);
+  const actions = ui.get("group-messages").querySelectorAll("button").filter((item) => item.textContent.includes("定稿.md"));
+  assert.match(chat(), /4 处/); assert.match(chat(), /X1/); assert.match(chat(), /425/); assert.match(chat(), /160 秒/);
+  const download = ui.get("group-messages").querySelectorAll("button").find((item) => item.getAttribute("aria-label") === "下载 定稿.md");
+  assert.ok(download); await download.click(); await settle(); assert.deepEqual(downloaded, ["定稿.md", "复核后的正文"]);
+  assert.equal(actions.length, 1); await actions[0]!.click(); await settle();
+  assert.equal(ui.get("group-files-dialog").open, true); assert.match(ui.text("group-file-preview"), /复核后的正文/);
+  assert.equal(ui.get("group-file-actions").querySelector("a")?.download, "定稿.md");
+  const history = ui.get("group-file-list").querySelector("details");
+  assert.ok(history); assert.equal(history.open, false); assert.match(textOf(history), /原稿.md/); assert.doesNotMatch(textOf(history), /定稿.md/);
+});
+
+test("群消息标记讨论总结，任务面板区分分工等待和最终文件，可直接预览", async () => {
+  const state = detail(), task = state.tasks[0]!;
+  state.messages[0]!.kind = "summary"; task.reason = "缺少报价凭证"; task.result = "先给出初稿";
+  task.artifactIds = ["file"]; state.artifacts.push({ id: "file", name: "核价表.txt", taskId: task.id, agentId: "writer" });
+  const review = { id: "review", assigneeId: "reviewer", status: "waiting", title: "查证总额", reviewOf: "part-one",
+    dependsOn: ["part-one"], pendingQuestions: [], result: "内部中间推理" };
+  task.children!.push(review);
+  const ui = await readyGroup(state, { request(path) { if (path.endsWith("/artifacts/file")) return Response.json({ content: "文件正文 431 元" }); } });
+  assert.match(ui.text("group-messages"), /讨论总结/);
+  assert.doesNotMatch(ui.text("group-messages"), /查证总额|整理初稿|内部中间推理/);
+  assert.match(ui.text("group-tasks"), /等待.*整理初稿/); assert.match(ui.text("group-tasks"), /缺少报价凭证/);
+  assert.match(ui.text("group-tasks"), /审阅/); assert.doesNotMatch(ui.text("group-tasks"), /内部中间推理/);
+  const file = ui.get("group-tasks").querySelectorAll("button").find((item) => item.textContent.includes("核价表.txt"));
+  assert.ok(file); await file.click(); await settle();
+  assert.equal(ui.get("group-files-dialog").open, true); assert.match(ui.text("group-file-preview"), /431/);
+});
 
 test("群组胶囊打开非模态设置，身份、完整名称提示、输入提示和分类同步且开合保留草稿", async () => {
   const state = detail(), ui = await readyGroup(state), requests = ui.requests.length;

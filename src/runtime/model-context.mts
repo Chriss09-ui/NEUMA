@@ -70,7 +70,7 @@ export function modelContextValue(source: UnknownRecord, section: unknown, point
 
 export type ModelContextPointerResolver = (source: UnknownRecord, section: unknown, pointer: unknown) => string;
 export function createModelContextReader(getSource: (requests: readonly unknown[]) => UnknownRecord | Promise<UnknownRecord>,
-  { resolvePointer }: { resolvePointer?: ModelContextPointerResolver | undefined } = {}): NeumaTool {
+  { resolvePointer, batchLimit }: { resolvePointer?: ModelContextPointerResolver | undefined; batchLimit?: (() => number) | undefined } = {}): NeumaTool {
   const request = { type: "object", additionalProperties: false, required: ["section"], properties: {
     section: { type: "string", pattern: "^[A-Za-z_][A-Za-z0-9_]{0,79}$" },
     pointer: { type: "string", maxLength: 500, description: "JSON Pointer路径，例如/0或/plan；空字符串表示整个section。不能只填数字，优先复制目录提供的readRequest。" }, offset: { type: "integer", minimum: 0 },
@@ -95,7 +95,8 @@ export function createModelContextReader(getSource: (requests: readonly unknown[
         throw Object.assign(new InputError("上下文资料来源读取失败，不能作为模型参数错误重试。"), { cause: error, diagnostic: { reason: "context_source_failed" } });
       }
       signal?.throwIfAborted();
-      let remaining = 24000;
+      let remaining = Math.min(batchLimit?.() ?? 24000, 24000);
+      if (!Number.isSafeInteger(remaining) || remaining < 2) throw new InputError("本轮可用空间不足，无法继续补读，请先提交已有结果或拆分任务");
       const results = input.requests.map((rawItem, requestIndex) => {
         const item = objectFields(rawItem);
         signal?.throwIfAborted();

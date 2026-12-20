@@ -107,7 +107,7 @@ export function event(record: GroupEventRecord, type: string, details: Partial<G
 }
 export function message(record: GroupMessageRecord, sender: GroupSender, content: string, { taskId = null, recipientId = null, replyTo = null, status = "complete", visibility, kind }: Partial<Pick<GroupMessage, "taskId" | "recipientId" | "replyTo" | "status" | "visibility" | "kind">> = {}): GroupMessage {
   if (visibility !== undefined && !["public", "internal"].includes(visibility)) throw new InputError("群消息展示范围无效");
-  if (kind !== undefined && !["negotiation", "coordination", "member_result", "delivery", "reply", "clarification", "status"].includes(kind)) throw new InputError("群消息类型无效");
+  if (kind !== undefined && !["negotiation", "coordination", "member_result", "delivery", "summary", "reply", "clarification", "status"].includes(kind)) throw new InputError("群消息类型无效");
   const value = { id: randomUUID(), sender, content, taskId, recipientId, replyTo, status, createdAt: now() } as GroupMessage;
   if (visibility !== undefined) value.visibility = visibility;
   if (kind !== undefined) value.kind = kind;
@@ -141,6 +141,9 @@ export class GroupStore {
       }
       record.group.materialIds ??= [];
       let changed = false;
+      for (const call of record.context?.calls ?? []) if (call.status === "reserved") {
+        call.status = "unknown"; changed = true;
+      }
       for (const task of record.tasks) if (["queued", "running", "negotiating", "waiting"].includes(task.status)) {
         task.status = "interrupted"; task.reason = "服务已重启，请检查已有成果后创建新任务继续"; task.updatedAt = now(); task.generation++;
         for (const job of task.jobs) if (["queued", "running"].includes(job.status)) job.status = "interrupted";

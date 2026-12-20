@@ -18,14 +18,17 @@ export async function routeCollaboration({ request, response, address, getCollab
     if (method === "GET") return send(await groups.listGroups!());
     if (method === "POST") return send(await groups.createGroup!(await readBody()));
   }
+  const context = path.match(/^\/api\/groups\/([\w-]+)\/tasks\/([\w-]+)\/members\/([\w-]+)\/context$/);
+  if (context && (method === "GET" || method === "POST"))
+    return send(await groups.memberContext!(context[1]!, context[2]!, context[3]!, method === "POST" ? await readBody() : undefined));
   const groupConversation = path.match(/^\/api\/groups\/([\w-]+)\/conversations\/([\w-]+)\/remove$/);
   if (method === "POST" && groupConversation)
     return send(await groups.removeConversation!(groupConversation[1]!, groupConversation[2]!, await readBody()));
   const group = path.match(/^\/api\/groups\/([\w-]+)(?:\/(messages|events|share|materials))?$/);
   if (group) {
     const [, groupId, action] = group as [string, string, string?];
-    if (method === "GET" && !action) return send(await groups.getGroup!(groupId));
-    if (method === "POST" && !action) return send(await groups.updateGroup!(groupId, await readBody()));
+    if (method === "GET" && !action) return send(await groups.getGroup!(groupId, { userSettings: true }));
+    if (method === "POST" && !action) return send(await groups.updateGroup!(groupId, await readBody(), { userSettings: true }));
     if (method === "POST" && action === "messages") return send(await groups.postMessage!(groupId, await readBody()));
     if (method === "POST" && action === "share") return send(await groups.share!(groupId, await readBody(), { signal }));
     if (method === "GET" && action === "events") {

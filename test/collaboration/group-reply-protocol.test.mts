@@ -4,6 +4,7 @@ import { toolText } from "../helpers/m7-test-boundaries.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { groupTools, intentTool, normalizeReplyRequest, replyTool } from "../../src/collaboration/group-tools.mjs";
+import { fingerprint } from "../../src/collaboration/group-store.mjs";
 import type { TurnSubmission } from "../../src/contracts/collaboration.mjs";
 
 const conversation = (fields = {}) => ({ interaction: "conversation", participate: false, contribution: "", willingToIntegrate: false, integratorId: "", reply: "我收到交接了。", ...fields });
@@ -12,7 +13,8 @@ const signal = () => new AbortController().signal;
 
 function workSubmission({ kind = "integration", ownerId = "A", children = [], artifacts = [] }: { kind?: string; ownerId?: string; children?: Pick<GroupChild, "id" | "required" | "status">[]; artifacts?: { id: string }[] } = {}) {
   const task = { id: "task", ownerId, children, participants: [{ id: "A", name: "甲" }, { id: "B", name: "乙" }], questions: [] };
-  const record = { group: { memberIds: ["A", "B"] }, tasks: [task], artifacts };
+  const record = { group: { memberIds: ["A", "B"] }, tasks: [task], artifacts: artifacts.map(({ id }) => ({
+    id, taskId: task.id, agentId: "A", content: "ok", size: 2, hash: fingerprint("ok") })) };
   const submissions: TurnSubmission[] = [], service = { store: { get: async () => record }, guard: () => task, materials: { tools: () => [] } };
   const tool = callFixture(groupTools, undefined, [service, { groupId: "group", taskId: task.id, agentId: "A", generation: 1,
     job: { id: "job", kind, childId: children[0]?.id }, signal: signal(), capture: (value: TurnSubmission) => submissions.push(value) }]).find((value) => value.name === "submit_group_turn");

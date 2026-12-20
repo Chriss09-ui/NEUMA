@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AssistantSessionMessage, ContextEvent, ExecutionOptions, ExecutionSession, ModelRequestRejection, NeumaTool, SessionEvent, SessionMessage } from "./execution-port.mjs";
+import type { AssistantSessionMessage, ContextEvent, ExecutionOptions, ExecutionSession, ModelRequestRejection, NeumaTool, RequestBudget, SessionEvent, SessionMessage } from "./execution-port.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { isInteger, objectFields } from "./type-boundary.mjs";
 import { modelOutputBudget, modelProfileHash, resolvedModelProfile } from "./model-limits.mjs";
@@ -55,11 +55,22 @@ function limits(contextWindow: number, maxTokens: number, known: boolean) {
   return { reserveTokens, keepRecentTokens };
 }
 
+export function requestBudget(window: number, requested: number | "model", maximumOutput: number, fixed: number): RequestBudget {
+  const target = requested === "model" ? window : requested;
+  if (!Number.isSafeInteger(target) || target <= 0) throw new InputError("模型输入目标无效");
+  // The negotiated output and protocol margin are reserved once, including on compact/retry.
+  const output = Math.min(maximumOutput, Math.max(256, Math.min(Math.floor(window / 2), window - fixed - 1024 - 2048)));
+  const input = Math.max(0, Math.min(target, window - output - 1024));
+  if (fixed >= input) throw new InputError(`系统与工具约需 ${fixed} token，当前可用输入 ${input}，无法容纳必要指令，请换用更大窗口或减少工具`);
+  return { window, target, input, output, fixed };
+}
+
 export type RuntimeSession = Awaited<ReturnType<typeof createExecutionSession>>;
 
 /** All requests, including summaries and retries, pass through the same admission boundary. */
 export async function createExecutionSession(options: ExecutionOptions, retry = { maxRetries: 5, baseDelayMs: 1000, maxDelayMs: 8000 }) {
-  const { config, systemPrompt = "", cwd, sessionStorage, reasoningMode = "off" } = options;
+  const { config, systemPrompt = "", cwd, sessionStorage, reasoningMode = "off", requestProjection } = options;
+  if (requestProjection && (options.workRound || options.transformContext)) throw new InputError("一次请求只能使用一种上下文选择方式");
   if (!["off", "auto"].includes(reasoningMode)) throw new InputError("模型思考配置无效");
   if (options.transformContext !== undefined && typeof options.transformContext !== "function") throw new InputError("模型上下文投影配置无效");
   if (options.preparePrompt !== undefined && typeof options.preparePrompt !== "function") throw new InputError("模型首包投影配置无效");
@@ -96,6 +107,8 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
   }
   // This session issues one request at a time. Only optional work summaries may fall back after an idle timeout.
   let summarizingWork = false;
+  // A provider receipt can raise the safety margin only for this live model/session.
+  let inputScale = 1;
   const transport = createModelTransport(config, error => { if (!summarizingWork) halt(error); });
 
   function saveAssistant(message: AssistantSessionMessage) {
@@ -147,7 +160,7 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
       let message: AssistantSessionMessage;
       let receipt: ReturnType<typeof requestDiagnostics> | undefined;
       let failure: string | undefined;
-      if (agent && options.workRound) {
+      if (agent && (options.workRound || requestProjection)) {
         try { tools = toolsFor(purpose, retryAttempt); } catch (error) { reject(error); }
       }
       const packet = agent && options.workRound ? await workRequest(signal, tools, !!overflow)
@@ -156,8 +169,33 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
           maxOutputTokens: options.workRound ? Math.min(maxTokens, 4096) : maxTokens };
       let messages: Messages = packet.messages, maxOutputTokens = packet.maxOutputTokens, images = 0;
       signal.throwIfAborted();
-      if (agent && !options.workRound) {
+      if (agent && !options.workRound && !requestProjection) {
         try { tools = toolsFor(purpose, retryAttempt); } catch (error) { reject(error); }
+      }
+      // The transport reconstructs system instructions from systemPrompt, not the history markers.
+      const baseSize = (rows: SessionMessage[]) => requestSize(agent ? systemPrompt : summaryPrompt, tools, rows.filter(row => row.role !== "system"));
+      const estimate = (rows: SessionMessage[]) => Math.ceil(baseSize(rows) * (agent ? inputScale : 1));
+      let budget: RequestBudget | undefined;
+      if (requestProjection) {
+        budget = requestBudget(contextWindow, await requestProjection.target(), agent ? maxTokens : Math.min(maxTokens, 4096), estimate([]));
+        maxOutputTokens = budget.output;
+        const currentBudget = budget;
+        if (agent) messages = await projectContext(messages, rows => requestProjection.select({
+          messages: rows, budget: currentBudget, estimate, overflow: !!overflow, signal,
+          summarize: async prompt => {
+            if (requestSize(summaryPrompt, [], [{ role: "user", content: prompt }]) > currentBudget.input) return "";
+            emit({ type: "compaction_start" });
+            summarizingWork = true;
+            try {
+              const result = await request(signal, prompt);
+              return result.message.stopReason === "stop" ? assistantText(result.message) ?? "" : "";
+            } catch (error) {
+              if (signal.aborted || rejection || fatal) throw error;
+              return "";
+            } finally { summarizingWork = false; emit({ type: "compaction_end" }); }
+          }
+        }));
+        signal.throwIfAborted();
       }
       const last = messages.at(-1);
       const attach = agent && !overflow && profile.input.includes("image") && last?.role === "toolResult" && !last.isError
@@ -166,10 +204,10 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
         const limits = profile.inputLimits?.images;
         const used = messages.reduce((total, row) => total + (Array.isArray(row.content)
           ? row.content.filter(part => part.type === "image").length : 0), 0);
-        const estimate = "estimatedTokens" in packet && typeof packet.estimatedTokens === "number" ? packet.estimatedTokens
-          : requestSize(systemPrompt, tools, messages);
-        const available = contextWindow - estimate - 1024;
-        const count = Math.min(2, limits?.maxPerMessage ?? 2, (limits?.maxPerRequest ?? Infinity) - used,
+        const occupied = "estimatedTokens" in packet && typeof packet.estimatedTokens === "number" ? packet.estimatedTokens
+          : budget ? estimate(messages) : requestSize(systemPrompt, tools, messages);
+        const available = contextWindow - occupied - 1024;
+        const count = Math.min(2, budget ? Math.floor((budget.input - occupied) / (2048 * inputScale)) : Infinity, limits?.maxPerMessage ?? 2, (limits?.maxPerRequest ?? Infinity) - used,
           Math.floor((available - Math.min(maxOutputTokens, 4096)) / 2048));
         if (count > 0) {
           const bytes = await attach(last.toolCallId, count, signal);
@@ -184,12 +222,20 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
         }
       }
       if (overflow && isDeepStrictEqual(messages, overflow.messages)) return { message: overflow.message, tools, messages };
+      if (budget) images = messages.reduce((sum, row) => sum + (Array.isArray(row.content)
+        ? row.content.filter(part => part.type === "image").length : 0), 0);
+      const estimated = budget ? estimate(messages) : 0;
+      if (budget && estimated > budget.input)
+        throw new InputError(`必要输入约 ${estimated} token，超过可用预算 ${budget.input}，请拆分材料或解除不必要的锁定`);
       const started = performance.now();
       let admitted = false;
       try {
         try {
-          await admitModelRequest({ signal, persist: () => options.onModelCall?.({ signal, purpose, retryAttempt, ...(images && { images }) }) });
-          admitted = true;
+          await admitModelRequest({ signal, persist: async () => {
+            await options.onModelCall?.({ signal, purpose, retryAttempt, ...(images && { images }), ...(budget && { budget, estimated }) });
+            // Cancellation can arrive after the durable reservation but before admission returns.
+            admitted = true;
+          } });
         } catch (error) { reject(error); }
         if (agent) {
           emit({ type: "message_start", message: { role: "assistant", content: [] } });
@@ -226,6 +272,19 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
           ...(rejection ? { usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 } } : {}),
           errorMessage: cancelled ? "任务已取消" : rejection ? "NEUMA_MODEL_CALL_BLOCKED" : problem.message };
       }
+      if (admitted && requestProjection) {
+        const usage = message.usage;
+        if (agent && !failure && usage?.input !== undefined) {
+          const total = usage.input + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+          if (Number.isSafeInteger(total) && total > estimated) inputScale = total / baseSize(messages);
+        }
+        try {
+          await requestProjection.settled({ status: rejection ? "denied" : signal.aborted ? "cancelled" :
+            failure === "api_idle_timeout" || failure === "api_stream_interrupted" || failure === "api_connection" ? "unknown" :
+            failure || message.stopReason === "error" ? "failed" : "completed", elapsedMs: Math.ceil(performance.now() - started),
+            ...(!rejection && message.usage && { usage: message.usage }) });
+        } catch (error) { halt(error); throw error; }
+      }
       if (!failure) await receipt?.finish(message);
       if (!agent && admitted && options.workRound?.onSummary) {
         const usage = message.usage;
@@ -248,8 +307,8 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
         return { message, tools, messages };
       }
       if (agent) emit({ type: "turn_end", message });
-      const unknownSummary = !agent && options.workRound && (failure === "api_connection" || failure === "api_stream_interrupted");
-      if (signal.aborted || !autoRetry || unknownSummary || !retryable.has(failure) || retryAttempt >= retry.maxRetries) {
+      const unknownSummary = !agent && (options.workRound || requestProjection) && (failure === "api_connection" || failure === "api_stream_interrupted");
+      if (signal.aborted || !autoRetry || (!agent && requestProjection) || unknownSummary || !retryable.has(failure) || retryAttempt >= retry.maxRetries) {
         retryEnd(false);
         if (fatal) throw fatal.error;
         signal.throwIfAborted();
@@ -265,6 +324,7 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
   }
 
   async function compact(signal: AbortSignal, customInstructions?: string, omitLastFailure = false) {
+    if (requestProjection) throw new InputError("该会话由请求级上下文策略管理");
     if (options.workRound) {
       await workRequest(signal, options.customTools ?? [], true, true);
       return;
@@ -290,7 +350,7 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
     emit({ type: "agent_start" });
     try {
       history.setSystem(systemPrompt, options.customTools ?? []);
-      if (!options.workRound && autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
+      if (!requestProjection && !options.workRound && autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
       const user = { role: "user" as const, content: [{ type: "text" as const, text }, ...images], timestamp: Date.now() };
       history.appendMessage(user);
       emit({ type: "message_end", message: user });
@@ -301,7 +361,9 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
         overflow = undefined;
         if (message.stopReason === "error") {
           if (!autoCompact || recoveredOverflow || classifyModelFailure(message.errorMessage).reason !== "api_context") break;
-          if (options.workRound) {
+          if (requestProjection) {
+            overflow = { message, messages };
+          } else if (options.workRound) {
             if (messages.filter(row => row.role === "assistant").length < 2
               && !(options.workRound.pageOpening && (assistantText(messages[0])?.length ?? 0) > 4096)) break;
             overflow = { message, messages };
@@ -313,7 +375,7 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
         const more = await dispatchTools(message, tools, options, signal, emit, history.appendMessage);
         emit({ type: "turn_end", message });
         if (signal.aborted || options.stopAfterTurn?.() || message.stopReason === "length" || !more) break;
-        if (!options.workRound && autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
+        if (!requestProjection && !options.workRound && autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
       }
     } catch (error) {
       if (fatal) throw fatal.error;

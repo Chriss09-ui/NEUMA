@@ -4,7 +4,8 @@ type MaterialDialog = "group-files-dialog" | "group-share-dialog";
 interface MaterialSource { id: string; name?: string | undefined; path?: string | undefined; type?: string | undefined; mimeType?: string | undefined; agentId?: string | undefined }
 import { pageElement, type PageElements } from "./page-elements.js";
 import { errorInfo } from "./ui-types.js";
-import { button, node, notice } from "./group-view.js";
+import { button, node, notice, deliveryFiles } from "./group-view.js";
+import { saveFileDownload } from "./artifact-download.js";
 import { renderAgentAvatar } from "./agent-avatar.js";
 import { createSelectMenu } from "./select-menu.js";
 
@@ -46,6 +47,7 @@ export function createGroupMaterials({ api, current, refresh, changed }: { api: 
     target.replaceChildren(); target.hidden = !refs.size;
     for (const materialId of refs) target.append(button(`${materials.find((item) => item.id === materialId)?.name || "已选材料"} ×`, () => { refs.delete(materialId); render(); }, "group-material-chip"));
     byId("group-files-count").textContent = String(materials.length + (current()?.artifacts || []).length);
+    if (byId("group-files-dialog").open && visible()) fileList();
     syncControls();
     changed?.();
   }
@@ -101,22 +103,57 @@ export function createGroupMaterials({ api, current, refresh, changed }: { api: 
       if (!artifact) { const link = node("a", "text-link", "下载原件"); link.href = api.materialUrl(groupId!, item.id, true); byId("group-file-actions").append(link); }
     }
   }
-  function files() {
+  function fileList() {
+    const data = current(), target = byId("group-file-list");
+    const expanded = target.querySelector("details")?.open ?? false;
+    target.replaceChildren();
+    const finalIds = new Set(data?.tasks?.flatMap((task) => deliveryFiles(task, data.artifacts ?? []).map((file) => file.id)));
+    const artifacts = data?.artifacts ?? [], delivered = artifacts.filter((item) => finalIds.has(item.id)).reverse();
+    const working = artifacts.filter((item) => !finalIds.has(item.id) && item.taskId && data?.tasks?.some((task) =>
+      task.id === item.taskId && (task.artifactIds?.length || task.children?.some((child) => child.supersededArtifactIds?.includes(item.id)))));
+    const other = artifacts.filter((item) => !finalIds.has(item.id) && !working.includes(item));
+    const appendFile = (parent: HTMLElement, item: MaterialSource, artifact: boolean) => {
+      const action = button(item.name || item.path || "文件", () => void preview(item, artifact), "collaboration-file-item");
+      const author = data?.members?.find((member) => member.id === item.agentId)?.name || item.agentId || "群任务";
+      action.append(node("small", "muted-note", artifact ? "来自 " + author : "群成员共享"));
+      parent.append(action);
+    };
+    for (const [items, heading, artifact] of [[delivered, "交付文件", true], [data?.materials || [], "共享材料", false], [other, "工作成果", true]] as const) {
+      if (!items.length) continue;
+      target.append(node("h3", "collaboration-file-section", heading));
+      for (const item of items) appendFile(target, item, artifact);
+    }
+    if (working.length) {
+      const history = node("details", "group-file-history"); history.open = expanded;
+      history.append(node("summary", "", "过程文件与历史版本 · " + working.length));
+      for (const item of working.reverse()) appendFile(history, item, true);
+      target.append(history);
+    }
+    if (!artifacts.length && !data?.materials?.length) target.append(node("p", "muted-note small", "暂无材料或成果。"));
+  }
+  function files(trigger = byId("group-files-open")) {
     if (!visible()) return;
     version++;
     byId("group-file-title").textContent = "选择一份文件";
     byId("group-file-preview").replaceChildren(); byId("group-file-actions").replaceChildren();
     notice(byId("group-file-status"), "");
-    const data = current(), target = byId("group-file-list"); target.replaceChildren();
-    for (const [items, heading, artifact] of [[data?.materials || [], "共享材料", false], [data?.artifacts || [], "工作成果", true]] as const) {
-      target.append(node("h3", "collaboration-file-section", heading));
-      for (const item of items) {
-        const action = button(item.name || (item as MaterialSource).path || "文件", () => void preview(item, artifact), "collaboration-file-item");
-        action.append(node("small", "muted-note", artifact ? `来自 ${data!.members?.find((member) => member.id === (item as MaterialSource).agentId)?.name || (item as MaterialSource).agentId || "群任务"}` : "群成员共享")); target.append(action);
-      }
-      if (!items.length) target.append(node("p", "muted-note small", artifact ? "完成任务后，实际成果会出现在这里。" : "上传或明确分享材料，让成员共同使用。"));
-    }
-    open("group-files-dialog", byId("group-files-open"));
+    fileList(); open("group-files-dialog", trigger);
+  }
+  async function downloadArtifact(artifactId: string, trigger: HTMLButtonElement) {
+    const groupId = id(), file = current()?.artifacts.find((item) => item.id === artifactId);
+    if (!file || !groupId || !visible(groupId) || trigger.disabled) return;
+    trigger.disabled = true;
+    try {
+      await saveFileDownload({ document, parent: byId("group-messages"), name: file.name || "成果.txt",
+        isCurrent: () => visible(groupId) && byId("group-messages").contains(trigger),
+        read: async () => {
+          const value = await api.artifact(groupId, file.id);
+          if (value.truncated || typeof value.content !== "string" || !value.content.trim()) throw new Error("未取得完整文件，请重新打开预览。");
+          return new Blob([value.content], { type: "text/plain;charset=utf-8" });
+        } });
+    } catch (error) {
+      if (visible(groupId)) notice(byId("group-error"), "下载失败，" + errorInfo(error).message, true);
+    } finally { trigger.disabled = false; }
   }
   async function upload(fileList: FileList | null) {
     const groupId = id(); if (unavailable()) return;
@@ -213,7 +250,7 @@ export function createGroupMaterials({ api, current, refresh, changed }: { api: 
       shareEmpty("暂时无法读取文件", "关闭后重新打开，可再次尝试。"); notice(byId("group-share-status"), error.message, true);
     }
   }
-  byId("group-files-open").addEventListener("click", files);
+  byId("group-files-open").addEventListener("click", () => files());
   byId("group-share-open").addEventListener("click", () => void sharing());
   byId("group-share-agent").addEventListener("change", () => void shareList());
   byId("group-upload").addEventListener("click", () => {
@@ -255,6 +292,11 @@ export function createGroupMaterials({ api, current, refresh, changed }: { api: 
   document.addEventListener("neuma:route", (event) => {
     route = event.detail; closeDialogs(); syncControls();
   });
-  return { render, syncControls, refs: () => [...selected()], busy: () => busy, consume(groupId = id()) { pending.delete(groupId!); if (visible(groupId)) render(); },
+  function showArtifact(artifactId: string, origin?: HTMLButtonElement) {
+    const item = current()?.artifacts?.find((file) => file.id === artifactId);
+    if (!item || !visible()) return;
+    files(origin); void preview(item, true);
+  }
+  return { render, syncControls, showArtifact, downloadArtifact, refs: () => [...selected()], busy: () => busy, consume(groupId = id()) { pending.delete(groupId!); if (visible(groupId)) render(); },
     reset() { closeDialogs(); render(); } };
 }

@@ -1798,7 +1798,7 @@ export class PrototypeAgents {
   }
 
   // Server services supply collaboration tools and scope; this is not a public request endpoint.
-  async executeCollaboration({ agentId, revision, capabilityVersion, taskAllowNetwork, sessionId, message, systemContext = "", customTools = [],
+  async executeCollaboration({ agentId, revision, capabilityVersion, taskAllowNetwork, sessionId, message, context, systemContext = "", customTools = [],
     allowBusinessTools = true, role = "member", maxTurns = 12, scope }: CollaborationOptions, onProgress: Progress = () => {}, { signal }: { signal?: AbortSignal | undefined } = {}) {
     const runtimeEpoch = this.runtimeEpoch;
     validId(agentId); validId(sessionId, "对话");
@@ -1882,7 +1882,12 @@ ${PLATFORM_PROOF_RULE}
 当前轮次${allowBusinessTools ? "可以使用已批准的业务能力。" + networkPolicy(allowNetwork) : "只读，按本轮任务和提供的工具完成对话回复或协商，不能执行实际业务。"}未提供的能力不可声称已执行。${allowBusinessTools && allowNetwork ? WEB_RUNTIME_PROMPT : ""}
 群平台规程：\n${systemContext}\n\nAgent 工作指令：\n${agent!.instructions}`;
       item.session = await this.sessionFactory({ config: runtimeConfig, cwd: business.root,
-        beforeModelRequest: async () => { await checkReady(); await this.connections.resolveKind(connectionSnapshot, "model"); },
+        ...(context && { requestProjection: context.projection, onModelCall: context.account }),
+        beforeModelRequest: async () => {
+          await checkReady();
+          await this.connections.resolveKind(connectionSnapshot, "model");
+          await context?.verify();
+        },
         dataDir: await this.storage.directory(agentId), systemPrompt: boundary, customTools: tools });
       await checkReady();
       unsubscribe = subscribe(item.session!, onProgress, item);

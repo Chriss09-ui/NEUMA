@@ -11,6 +11,8 @@ import { confirmAction } from "./confirm-dialog.js";
 import { errorInfo } from "./ui-types.js";
 import { createCollaborationApi } from "./collaboration-api.js";
 import { createGroupMaterials } from "./group-materials.js";
+import { createGroupContext } from "./group-context.js";
+import { createGroupDecisions } from "./group-decisions.js";
 import { renderAgentAvatar } from "./agent-avatar.js";
 import { renderGroupAvatar } from "./group-avatar.js";
 import { createGroupMentionComposer } from "./group-mention-composer.js";
@@ -39,6 +41,9 @@ const removedConversations = new Map<string, Set<string>>(), removedTasks = new 
 let historyMenu: { groupId: string; conversationId: string; trigger: HTMLButtonElement; row: HTMLElement } | null = null;
 let pendingSidebarTask: { groupId: string; taskId?: string | undefined; newConversation?: boolean } | null = null;
 const materials = createGroupMaterials({ api, current: () => data, refresh: load, changed: controls });
+const groupContext = createGroupContext(api, () => data, async (id) => { await load(id); await list(); });
+const groupDecisions = createGroupDecisions(api, () => data, async (id) => { await load(id); await list(); });
+let pendingControl: { id: string; taskId: string; content: string; mutationId: string } | null = null;
 const memberCapabilities = createGroupCapabilities(byId("group-members"));
 const navigate = (detail: Partial<UiRoute>) => document.dispatchEvent(new CustomEvent("neuma:navigate", { detail }));
 const mentionComposer = createGroupMentionComposer({ input: byId("group-message"), popup: byId("group-mention-popup"),
@@ -82,8 +87,13 @@ function controls() {
   const current = route.page === "group" && data?.group?.id === route.groupId;
   const active = currentConversation()?.tasks.at(-1);
   const processing = !newTask && ["queued", "running", "negotiating", "waiting"].includes(active?.status!);
+  const format = active?.replyRouting?.format;
+  byId("group-discussion-controls").hidden = !current || !processing || !format || Boolean(data?.group.archived);
+  byId("group-discussion-summary").hidden = format === "summary";
+  byId("group-discussion-summary").disabled = byId("group-discussion-pause").disabled = unavailable || sending;
+  const progress = format === "independent" ? "正在分别收集意见…" : format === "summary" ? "正在整理总结…" : format === "discussion" ? "正在讨论…" : "正在处理你的消息…";
   status.textContent = !current ? "" : data!.group.archived ? "群已归档，取消归档后可继续协作。"
-    : sending && retry?.id === route.groupId ? "正在提交消息…" : processing ? "正在处理你的消息…" : "";
+    : sending && retry?.id === route.groupId ? "正在提交消息…" : processing ? progress : "";
   status.hidden = !status.textContent;
 }
 
@@ -228,7 +238,7 @@ async function removeConversation(groupId: string, conversationId: string) {
   const conversation = groupConversations(taskHistories.get(groupId)?.tasks || []).find((item) => item.id === conversationId);
   if (!conversation || !await confirmAction({
     tone: "danger", title: "删除群组对话？", subject: conversation.goal || "协作任务", action: "删除对话",
-    message: "这段对话的全部消息和执行记录将一并删除。\n群组、共享资料和成果文件会保留。",
+    message: "这段对话的全部消息和执行记录将一并删除，来自这段对话的群决定也会撤回。\n群组、共享资料和成果文件会保留。",
   }) || blocked()) return;
   const originalFocus = document.activeElement, key = `${groupId}/${conversationId}`;
   const body = removalRetries.get(key) || { mutationId: crypto.randomUUID() };
@@ -521,9 +531,12 @@ function render() {
     selectedTask = resolveConversation(); rememberConversation(group.id, selectedTask);
   }
   mentionComposer.setMembers(data.members || [], group.id);
-  renderMessages(byId("group-messages"), newTask ? [] : data.messages || [], selectedTask, data.members || [], data.tasks || []);
+  renderMessages(byId("group-messages"), newTask ? [] : data.messages || [], selectedTask, data.members || [], data.tasks || [],
+    { artifacts: data.artifacts ?? [], onArtifact: materials.showArtifact, onDownload: materials.downloadArtifact });
   memberCapabilities.render(data.members || [], group.id);
-  renderTasks(byId("group-tasks"), data.tasks || [], selectedTask, { onSelect: chooseTask, onStop: stop, members: data.members || [] });
+  groupDecisions.render(data);
+  groupContext.render(data);
+  renderTasks(byId("group-tasks"), data.tasks || [], selectedTask, { onSelect: chooseTask, onStop: stop, onContext: groupContext.open, members: data.members || [], artifacts: data.artifacts || [], onArtifact: materials.showArtifact });
   for (const [index, task] of [...(data.tasks || [])].reverse().entries()) (byId("group-tasks").children[index] as HTMLElement).dataset.taskId = task.id;
   materials.render(); controls(); renderSidebarGroups(); restoreSettingsFocus(focused);
 }
@@ -574,6 +587,22 @@ async function stop(taskId: string) {
     if (route.page === "group" && route.groupId === id) await load(id);
   }
   catch (caught) { const error = errorInfo(caught); if (route.groupId === id) notice(byId("group-error"), `停止尚未确认：${error.message}`, true); }
+}
+// Controls are their own messages. Leave unsent text, mentions, attachments and retries untouched.
+async function discussionControl(content: "暂停讨论" | "先总结") {
+  const id = data?.group.id, active = currentConversation()?.tasks.at(-1);
+  if (!id || id !== route.groupId || !active?.replyRouting?.format || sending || loading || byId("group-discussion-controls").hidden) return;
+  const taskId = active.id;
+  if (pendingControl?.id !== id || pendingControl.taskId !== taskId || pendingControl.content !== content)
+    pendingControl = { id, taskId, content, mutationId: crypto.randomUUID() };
+  sending = true; controls(); notice(byId("group-error"), "");
+  try {
+    const result = await api.send(id, { taskId, content, newTask: false, mutationId: pendingControl.mutationId });
+    if (!result.message?.id) throw new Error("讨论指令尚未确认，请重试。");
+    pendingControl = null;
+    if (route.page === "group" && route.groupId === id) await load(id, { quiet: true });
+  } catch (caught) { if (route.groupId === id) notice(byId("group-error"), errorInfo(caught).message, true); }
+  finally { sending = false; controls(); }
 }
 async function send() {
   const id = data?.group?.id;
@@ -696,6 +725,8 @@ document.addEventListener("keydown", (event) => {
   }
 });
 byId("group-chat-form").addEventListener("submit", (event) => { event.preventDefault(); void send(); });
+byId("group-discussion-summary").addEventListener("click", () => void discussionControl("先总结"));
+byId("group-discussion-pause").addEventListener("click", () => void discussionControl("暂停讨论"));
 function startNewConversation() {
   if (loading || sending || !data?.group || data.group.id !== route.groupId || data.group.archived || removingHistories.has(route.groupId!)) return;
   mentionComposer.close();
@@ -734,7 +765,9 @@ document.addEventListener("neuma:route", (event) => {
     drafts.set(route.groupId, mentionComposer.snapshot()); newTaskDrafts.set(route.groupId, newTask);
     if (!newTask) rememberConversation(route.groupId!, selectedTask);
   }
-  const previous = route.groupId; route = event.detail; clearInterval(pollTimer ?? undefined); pollTimer = null; requestSequence++;
+  const previous = route.groupId; route = event.detail;
+  if (previous !== route.groupId || route.page !== "group") groupContext.close();
+  clearInterval(pollTimer ?? undefined); pollTimer = null; requestSequence++;
   if (route.page !== "group" || previous !== route.groupId) memberCapabilities.reset();
   if (pendingSidebarTask && (route.page !== "group" || route.groupId !== pendingSidebarTask.groupId)) pendingSidebarTask = null;
   renderLibrary();

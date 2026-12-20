@@ -11,7 +11,7 @@ import type { ApplicationService } from "../applications/application-service.mjs
 import type { ApplicationContext } from "../applications/application-context.mjs";
 import type { ManagedServiceManager } from "../services/managed-service-manager.mjs";
 import type { WebCapabilities } from "../runtime/web-capabilities.mjs";
-import type { SessionFactory, ExecutionSession, NeumaTool } from "../runtime/execution-port.mjs";
+import type { SessionFactory, ExecutionSession, ExecutionOptions, NeumaTool, RequestProjection } from "../runtime/execution-port.mjs";
 import type { ConnectionSnapshot } from "../contracts/connection.mjs";
 import type { ArchitectureReference } from "../development/development-controller-types.mjs";
 export interface AgentProfile { name: string; description: string; icon: string }
@@ -43,4 +43,5 @@ export interface GatewayPromptScope {
 }
 export interface PromptOptions { signal?: AbortSignal | undefined; activityScope?: { kind: string; conversationId: string }; taskAllowNetwork?: boolean; gateway?: GatewayPromptScope }
 export interface CollaborationOptions { agentId: string; revision: number; capabilityVersion?: string | undefined; taskAllowNetwork?: boolean; sessionId: string; message: string;
+  context?: { projection: RequestProjection; account: NonNullable<ExecutionOptions["onModelCall"]>; verify(): Promise<void> };
   systemContext?: string; customTools?: MaterialTool[]; allowBusinessTools?: boolean; role?: string; maxTurns?: number; scope: { groupId: string; taskId: string } }

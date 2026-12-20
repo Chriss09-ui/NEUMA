@@ -1,8 +1,8 @@
 import type { AgentDefinition, AgentProfile, AgentRequirement, ApplicationContext, ApplicationInstance, ApplicationView, ArchitectureView, ConversationRecord, ConversationRequest, DevelopmentView, FileView, Material, Message, ReplyResult, RequestOptions, RuntimeResult, StreamOptions, TaskView, ValueSchema } from "./ui-types.js";
 import type { ConnectionDefinition, ConnectionVersion } from "../src/contracts/connection.mjs";
-import type { Group, GroupArtifact, GroupMention, GroupTask, MemberCard, GroupMessage } from "../src/contracts/collaboration.mjs";
+import type { GroupContextView, GroupContextPreview, Group, GroupChild, GroupDecision, GroupArtifact, GroupMention, GroupTask, MemberCard, GroupMessage } from "../src/contracts/collaboration.mjs";
 import type { MainRecord, MainContext } from "../src/contracts/main.mjs";
-export type { Group, GroupArtifact, GroupMention, GroupTask, MemberCard, GroupMessage, MainRecord, MainContext };
+export type { Group, GroupDecision, GroupArtifact, GroupMention, GroupTask, MemberCard, GroupMessage, MainRecord, MainContext };
 export interface AttachmentPreview { text?: string | undefined; nextOffset: number|null }
 export interface ConnectionRequirement {id:string;kind:string;purpose?:string;required?:boolean;description?:string;label?:string;protocol?:string;profile?:string|undefined;sourceLabel?:string|undefined;title?:string;configFields?:{key:string;label:string;type:string;required?:boolean;placeholder?:string;options?:(string|{value:string;label:string})[]}[] }
 export interface ConnectionView extends Partial<Pick<ConnectionVersion,"authType"|"provider"|"baseUrl"|"model"|"headerName"|"allowFallback"|"protocol"|"username"|"values"|"oauth"|"status">> { id: string; kind?: string | undefined; configured?: boolean | undefined; hasSecret?: boolean | undefined; authorization?: { status: string } | undefined }
@@ -92,12 +92,18 @@ export interface AgentRuntime {
 }
 export interface GroupMessageView extends Omit<Partial<GroupMessage>, "attachments"> { content: string; role?: string | undefined; diagnostic?: { stage: string; message?: string }; attachments?: { id: string; name?: string | undefined }[] | undefined; actions?: LinkAction[] | undefined; sources?: LinkAction[] | undefined }
 export type LinkAction = string | { type?: string | undefined; href?: string | undefined; url?: string | undefined; sourceLink?: string | undefined; label?: string | undefined; name?: string | undefined };
-export interface MemberView extends MemberCard { profile?: AgentProfile | undefined; task?: unknown; input?: unknown; output?: unknown; boundaries?: unknown; hardBoundaries?: unknown; capabilities?: (NonNullable<MemberCard["capabilities"]>[number] & { label?: string | undefined; description?: string | undefined; requirements?: unknown; verification?: { status: string; checkedAt?: string | undefined; description?: string | undefined } | undefined })[] | undefined }
-export interface GroupView { lastSequence?: number | undefined; group: Group; members: MemberView[]; tasks: GroupTask[]; messages: GroupMessageView[]; artifacts: GroupArtifact[]; materials?: Material[] | undefined; [key: string]: unknown }
+export interface MemberView extends MemberCard { profile?: AgentProfile | undefined; input?: unknown; output?: unknown; boundaries?: unknown; hardBoundaries?: unknown; capabilities?: (NonNullable<MemberCard["capabilities"]>[number] & { label?: string | undefined; description?: string | undefined; requirements?: unknown; verification?: { status: string; checkedAt?: string | undefined; description?: string | undefined } | undefined })[] | undefined }
+export interface GroupView { lastSequence?: number | undefined; group: Group; decisions?: GroupDecision[] | undefined; members: MemberView[]; tasks: GroupTask[]; messages: GroupMessageView[]; artifacts: GroupArtifact[]; materials?: Material[] | undefined; [key: string]: unknown }
 export interface SharedFile { id?: string | undefined; name?: string | undefined; path?: string | undefined; size?: number | undefined }
-export interface ArtifactPreview { text?: string | undefined; content?: string | undefined; preview?: { text?: string | undefined; content?: string | undefined } | undefined; material?: Material | undefined; truncated?: boolean | undefined }
+export interface ArtifactPreview { nextOffset?: number | null; warnings?: string[]; text?: string | undefined; content?: string | undefined; preview?: { text?: string | undefined; content?: string | undefined } | undefined; material?: Material | undefined; truncated?: boolean | undefined }
 export interface ShareFilesResult { files?: SharedFile[] | undefined; attachments?: SharedFile[] | undefined; materials?: SharedFile[] | undefined; truncated?: boolean | undefined }
+export interface GroupContextChange {
+  revision: string; action: "compact" | "lock" | "unlock" | "restore" | "undo"; ids?: string[];
+}
 export interface CollaborationApi {
+ memberContext(id: string, taskId: string, memberId: string): Promise<GroupContextView>;
+ previewContext(id: string, taskId: string, memberId: string, change: GroupContextChange): Promise<GroupContextPreview>;
+ applyContext(id: string, taskId: string, memberId: string, change: GroupContextChange & { confirmation: string }): Promise<{ applied: true; count: number }>;
  groups(): Promise<{ groups: Group[] }>;
  agents(): Promise<{ agents: MemberView[] }>;
  group(id: string, options?: RequestOptions): Promise<GroupView>;
@@ -109,7 +115,7 @@ export interface CollaborationApi {
  events(id: string, after?: number): Promise<{ events: unknown[]; lastSequence: number }>;
  share(id: string, body: unknown): Promise<unknown>;
  upload(id: string, file: File): Promise<{ material?: Material | undefined; attachment?: Material | undefined }>;
- materialPreview(id: string, materialId: string): Promise<ArtifactPreview>;
+ materialPreview(id: string, materialId: string, offset?: number): Promise<ArtifactPreview>;
  materialUrl(id: string, materialId: string, download?: boolean): string;
  artifact(id: string, artifactId: string): Promise<ArtifactPreview>;
  agentMaterials(id: string): Promise<ShareFilesResult>;
@@ -131,7 +137,8 @@ export interface CollaborationApi {
  mainTurnBackground(id: string, body: unknown, options?: StreamOptions): Promise<MainReplyResult>;
  mainTurn(id: string, body: unknown, options?: StreamOptions): Promise<MainReplyResult>;
 }
-export interface GroupTaskView { id: string; conversationId?: string | undefined; goal?: string | undefined; status: string; phase?: string | undefined; createdAt?: string | undefined; updatedAt?: string | undefined; result?: string | undefined; reason?: string | undefined; participants?: { id: string; name?: string | undefined }[] | undefined; children?: { assigneeId?: string | null | undefined; status: string; title: string }[] | undefined }
+export interface GroupTaskView { id: string; ownerId?: GroupTask["ownerId"]; requiresArtifact?: boolean | undefined; replyRelay?: GroupTask["replyRelay"]; conversationId?: string | undefined; goal?: string | undefined; status: string; phase?: string | undefined; createdAt?: string | undefined; updatedAt?: string | undefined; result?: string | undefined; reason?: string | undefined; participants?: { id: string; name?: string | undefined }[] | undefined; children?: (Pick<GroupChild, "status" | "title"> & Partial<GroupChild>)[] | undefined;
+  replyRouting?: GroupTask["replyRouting"]; artifactIds?: string[] | undefined; requests?: GroupTask["requests"] | undefined }
 export interface GroupConversationView extends GroupTaskView { taskId: string; tasks: GroupTaskView[]; order: number }
 export interface MainPanelContext { type: string; agentId?: string | undefined; groupId?: string | undefined; taskId?: string | undefined; draft?: import("./ui-types.js").RequirementDraft | undefined; requirement?: AgentRequirement | undefined; confirmed?: boolean | undefined; status?: string | undefined; lastQuestion?: string | undefined; name?: string | undefined; buildStatus?: string | undefined; buildState?: { status: string; handoff?: import("./ui-types.js").RequirementHandoff | undefined; updateStatus?: import("./ui-types.js").BuildPresentation | null | undefined } | undefined;
   version?: number; systemReviewPending?: boolean; buildSubmission?: { operationId: string; submitted: boolean };

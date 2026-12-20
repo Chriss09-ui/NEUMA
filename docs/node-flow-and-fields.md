@@ -1029,6 +1029,12 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 私聊在当轮消息中更新联网政策，复用会话也要重新判断。群成员分别核对本轮业务权限和联网许可。禁网不妨碍获准的本地处理。用户打开已交付页面后，`runtime/conversation` 观察实际对话与当前选择是否一致，以及滑块等控件的操作手感。
 
+**工作助手参加群组。** 寻址参考群用途 `groupPurpose`、用户确认的 `confirmedDecisions` 和公开职责。成员接收 `replyRouting` 与本轮原话，独立意见及讨论的首轮公开历史截止到提问，分页也用同一范围。两种首轮都只附本条消息明选的材料摘录 `materialExcerpts`，多人讨论另有建议视角 `discussionFocus`。寻址、首轮意见、公开接话及总结不装业务工具。实际工作另经自愿认领。新任务提交后按依赖自动交接，`handoff` 列上游子项、文件版本、有效答复与变更原话编号。指定成员的进度通知只留档，需协调时另行核对，不能在消息轮次产出文件。工作子项只提交本人在该项发布的文件，审阅者读完原稿和交接依据才能通过。实际补充可用 `affectedChildIds` 指定变更范围，见[交接与去重](group-collaboration-plan.md#handoff-plan)。[三人群 H1 实测](group-collaboration-plan.md#handoff-trial)用控制器事件、实际阅读范围和下载文件核对了交接顺序与独立审阅。可用 `check_group_document` 核对本人工作文件，发布时程序重查可识别的引用、计数和算式。聊天区按任务状态展示进度，仅把当次选中的有效文件挂到交付消息下。详见[群组收发与权限](group-collaboration-plan.md#group-fields)和[群组运行](../src/collaboration/group-runtime.mts)。
+
+**成员收到哪些原件。** 独立首答把本条明选的可读文本合计取至多 24,000 个 UTF-16 代码单元，再按预算收缩。`read_group_turn_context` 分页取本轮已有字段。实际工作、带明选资料的独立首轮及同轮讨论的追问和总结另有 `read_group_sources`，可读本轮只读目录、指定发言、明选文字材料及本人本会话仍可恢复的回执。按版本和原文偏移取件，截断、警告和不可用需要保留。首答不读取同轮他人先答。讨论追问与总结只继承本次明选的可解析原件索引，按原版本复核，不继承旧话题的目录。工作时群材料权限和逐页审稿仍经原工具检查。
+
+**成员预算与整理。** 群工作默认输入目标 256,000 token。每次请求先按模型窗口扣一次输出与协议余量，按用户选择、阶段和压力拼装，再核对工具、图片和完整请求。公开接话尚未回复时保留原话，工作输入里其他子任务仍在等回答的问题也保留全文。`context.edits` 保存成员选择和原件版本，`context.calls` 区分工作、摘要、重试与用量。未结算的预留在重启后标为未知。用户只改一位成员下次看到的内容，不改变原稿、工作轮次、审核和工具授权。例子见[工作上下文](group-interaction-guide.md#context)与[请求入口](../src/collaboration/group-request.mts)。
+
 **工作助手私聊中的流程图。** 平台快照 v4 的公共能力目录 v2 向设计和评审提供 `draw_flowchart`。仅需在对话中展示流程或分支对比时可以走轻量交付。已冻结的旧目录仍按原版本核对。新旧工作助手在私聊中均可调用，主聊委派、群组和服务网关没有这个工具。即使会话编号相同，切换私聊、主聊委派或服务网关时也会重新装配工具。既有助手的工作指令不会被改写。
 
 助手提交 `title`、按讲解顺序排列的 `nodes`、`edges`，可选方向 `TB` 或 `LR`。每图 2–30 个节点、1–60 条连线，节点可带标注 `note`、讲解 `detail`、组名 `group`、类型 `kind` 和有序子步骤 `steps`。工具校验编号和引用，转义后的图数据最多 8,000 字符。无效输入返回错误，可在本轮纠正。每轮最多成功一次，成功回执告知助手图将随正文展示。完成时服务端在 `reply` 末尾追加 `neuma-flowchart` 围栏及单行 JSON，取消或失败的轮次不沿用到下一轮。
@@ -1113,3 +1119,4 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 | 4.5 packaging | verifiedSnapshot（含适用的环境回执和产物） + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
 | 5 激活 | package、activationChecks，含页面时加核心交互与按需助手对话的 host-browser 实证 | 通过后切换定义，失败返回 blocked 和 runtimeCheck，研发查询公开同版浏览器实证编号 | definition.json、development/verification/ |
 | 6 运行交付 | `ApplicationTaskInput` | `ApplicationTask`（result + artifacts） | 任务存储（`TaskRecord`） |
+| 6 群组协作 | 本轮原话、有效决定、按成员可见的材料、分工和交接文件索引 | 公开发言、任务、审阅与有效交付，另记成员的请求尝试 | 群记录 `context.calls`、`context.edits` 与独立文件快照 |

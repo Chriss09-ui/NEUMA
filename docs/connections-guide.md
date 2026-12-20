@@ -116,6 +116,46 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 工作台调用 `POST /api/agents/turn` 时，将引用与本轮问题一并组装到 `message`。外部服务网关和 MCP 的参数保持不变。详见[私聊引用字段](node-flow-and-fields.md#工作助手私聊引用说明)。
 
+## 工作台群决定
+
+工作台用 `GET /api/groups/<群编号>` 读取 `group.version`、公开消息及 `decisions`。在群设置里单独向同一路径提交 `POST`，请求体包含刚读到的 `expectedVersion`、本次操作的 `mutationId` 和一项 `decision`。相同请求重试沿用操作编号，版本冲突后重新读取。主助理和群成员没有设置决定的工具。
+
+| `decision.action` | 其他字段 | 行为 |
+| --- | --- | --- |
+| `confirm` | `sourceMessageId`、`text`、可选 `expiresAt` | 来源须为本群用户自己的公开发言。同一来源仅存一条，每群最多 12 条，每条 1～500 字 |
+| `edit` | `id`、`text`、可选 `expiresAt` | 保留来源，更新内容与确认时间。省略到期时间会清除原来的到期日 |
+| `revoke` | `id` | 撤回后不再向后续轮次提供该条决定，保留历史发言 |
+
+`expiresAt` 使用带毫秒和 `Z` 的未来 UTC 时间，工作台将本地所选日期的日末转换后提交。过期项仍可管理，删除来源话题时一并删除对应决定。决定不改变文件、联网或工作权限。见[工作台路由](../src/collaboration/collaboration-api.mts)、[决定校验](../src/collaboration/group-decisions.mts)和[接口测试](../test/collaboration/collaboration-api.test.mts)。
+
+## 工作台群上下文
+
+这些是本机工作台的用户操作。主助理、群成员和业务工具没有代改群预算或他人记录的入口。与[群决定](#工作台群决定)一样，先读群的当前版本。单独向 `POST /api/groups/<群编号>` 发送 `expectedVersion`、`mutationId`，再带一个或两个设置字段。不可混入名称、成员或决定。
+
+| 字段 | 可选值 | 旧记录缺省行为 |
+| --- | --- | --- |
+| `contextBudget` | 数字 `64000`、`128000`、`256000`、`512000`，或字符串 `"model"` | 256,000 token，受单次有效窗口约束 |
+| `contextPolicy` | `auto` 自动，`extract` 无新增模型摘要，`select` 手动，`legacy` 旧版读取 | `auto`。兼容策略仍核对窗口、权限和记账 |
+
+成员记录使用 `/api/groups/<群编号>/tasks/<任务编号>/members/<成员编号>/context`。任务成员还须在群内。读取、预览和应用沿用同一路径。
+
+1. `GET` 返回 `revision`、`target`、`policy`、`items`、`materials`、`directory`、`calls` 和可能存在的 `undo`。逐次记录分开返回有效输入预算 `input`、发送前估算 `estimated` 和可选的 `usage`。本项目归一化后的实际输入合计为 `usage.input + cacheRead + cacheWrite`。没有用量时显示未知，旧任务不推算。
+2. `POST` 预览时带刚读取的 `revision`、`action` 和不重复的 `ids`，一次 1～500 项。操作有 `compact`、`restore`、`lock`、`unlock`。`undo` 取当前成员该任务最后一次编辑，不需要 `ids`。预览返回 `count`、`skipped`、`savings`、`temporary`、`samples` 和 `confirmation`，不会修改记录。
+3. 用户确认后原样重发预览请求并加上 `confirmation`。服务端再次校验并串行写入，返回 `applied` 和 `count`。若成员、任务、原件或选择已变化，重新读取和预览。已应用的确认不能重复使用，响应丢失时先读取核实。归档群只读。
+4. 发言和工具组使用 `items[].id`。新增材料锁定只接受本任务可读原件的 `range:<材料编号>:<start>:<end>`，使用 UTF-16 从零起算的左闭右开区间，单段至多 24,000，每人每任务至多 32 段。旧版本、越界和拆分代理对的选择会被拒绝。长期记录仅存编号和版本。临时回执正文随会话释放。
+
+见[接口实现](../src/collaboration/collaboration-api.mts)、[成员记录校验](../src/collaboration/group-context-history.mts)及[桌面示例](group-interaction-guide.md#context)。
+
+## 工作台群交付
+
+新建任务的 `handoffVersion` 为 `1`。正式工作启动时在 `jobs[].inputVersion` 记录本次输入指纹。工作文件的 `childId` 对应产出子任务，整合者直接发布的汇总文件可以没有该字段。用子任务的 `artifactIds` 查其已提交产出，用整个任务的 `artifactIds` 查最终引用。旧记录缺少版本字段时沿用原规则。无需在发消息时传这些字段，详见[交接规则](group-collaboration-plan.md#handoff-plan)。
+
+工作台沿用 `GET /api/groups/<群编号>` 读取任务、公开消息和文件清单。用户发言的 `attachmentIds` 记录这条消息主动选中的附件，可与任务中继承的材料区分。旧消息没有该字段时，首轮讨论不自动带入历史附件正文。
+
+- 以当前话题、交付消息的 `taskId` 和该任务的 `artifactIds` 共同确认文件，剔除子任务的 `supersededArtifactIds`。文件总表也保留过程稿。部分交付仍按实际状态展示。
+- 用 `GET /api/groups/<群编号>/artifacts/<成果编号>` 读取 `content` 和 `artifact`。工作台将返回正文按 UTF-8 下载。文件校验用 `artifact.sha256`，原有 `hash` 是内部序列化指纹。
+- 新成果可含 `verification`，展示核对到的引文或位置次数、未核验的编号及可识别的口播段落汇总。缺失时不推断已核验。见[核验范围与工具](group-collaboration-plan.md#group-fields)和[工作台接口](../src/collaboration/collaboration-api.mts)。
+
 ## 托管页面的单次组件准入
 
 该入口仅用于工作台本机的研发控制。它不属于已交付助手的 REST 动作或 MCP 工具。研发记录中的 `pageProposal` 给出 `digest`、包名、精确版本、目的、试打包字节数和全部包的来源及许可。目录外的第三方代码与页面共用执行环境，可能接触本页数据和已授权动作。探测只在断网、无真实材料和页面桥的独立浏览器中运行。
