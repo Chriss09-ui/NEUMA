@@ -350,6 +350,8 @@ Linux 编译若缺少 GLib 开发文件，先刷新运行器的 Ubuntu 官方索
 
 `6b21047` 的 [Server 2025 原生 x64 试装](https://github.com/Chriss09-ui/NEUMA/actions/runs/50587806656)、[Windows 11 ARM 模拟 x64 试装](https://github.com/Chriss09-ui/NEUMA/actions/runs/50587906303)和[双架构原生复查](https://github.com/Chriss09-ui/NEUMA/actions/runs/50588292716)均通过。每个任务通过了包括短暂占用在内的 48 项测试，仅跳过一项 POSIX 专用测试，`doctor` 正常。两个 x64 试装入口均完成解包、独立安装和离线桌面旅程，候选与启用版本相同，四类浏览器错误均为空。
 
+在 Windows 上保存智能体 JSON（包括应用进度）时，读取句柄可能暂时阻止原子替换。遇到 `EPERM`、`EBUSY` 或 `EACCES` 时只有限重试同一次重命名。取消、原文件或临时文件变化、持续占用都会中止这次写入，业务动作不会因此重跑。Windows 原生检查用真实读取句柄验证进度保存。
+
 Windows 11 原生 x64 普通用户桌面与真实控制台 Ctrl+C 仍需单独验证。试装清理临时目录时对 Windows 的短暂占用做有限重试。试装和清理同时失败会保留两份错误，任何一项失败均拦截交付包。
 
 ## 7. 发布维护与源码定位
