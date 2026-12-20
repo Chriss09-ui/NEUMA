@@ -1029,7 +1029,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 私聊在当轮消息中更新联网政策，复用会话也要重新判断。群成员分别核对本轮业务权限和联网许可。禁网不妨碍获准的本地处理。用户打开已交付页面后，`runtime/conversation` 观察实际对话与当前选择是否一致，以及滑块等控件的操作手感。
 
-**工作助手参加群组。** 寻址参考群用途 `groupPurpose`、用户确认的 `confirmedDecisions` 和公开职责。成员接收 `replyRouting` 与本轮原话，独立意见及讨论首轮的公开历史截止到提问，分页也用同一范围。寻址、首轮意见、公开接话及总结不装业务工具。实际工作另经自愿认领，检查依赖、审阅、待补充项和文件来源。详见[群组收发与权限](group-collaboration-plan.md#group-fields)和[群组运行](../src/collaboration/group-runtime.mts)。
+**工作助手参加群组。** 寻址参考群用途 `groupPurpose`、用户确认的 `confirmedDecisions` 和公开职责。成员接收 `replyRouting` 与本轮原话，独立意见及讨论的首轮公开历史截止到提问，分页也用同一范围。两种首轮都只附本条消息明选的材料摘录 `materialExcerpts`，多人讨论另有建议视角 `discussionFocus`。寻址、首轮意见、公开接话及总结不装业务工具。实际工作另经自愿认领，检查依赖、审阅和待补充项。可用 `check_group_document` 核对本人工作文件，发布时程序重查可识别的引用、计数和算式。聊天区按任务状态展示进度，仅把当次选中的有效文件挂到交付消息下。详见[群组收发与权限](group-collaboration-plan.md#group-fields)和[群组运行](../src/collaboration/group-runtime.mts)。
 
 **工作助手私聊中的流程图。** 平台快照 v4 的公共能力目录 v2 向设计和评审提供 `draw_flowchart`。仅需在对话中展示流程或分支对比时可以走轻量交付。已冻结的旧目录仍按原版本核对。新旧工作助手在私聊中均可调用，主聊委派、群组和服务网关没有这个工具。即使会话编号相同，切换私聊、主聊委派或服务网关时也会重新装配工具。既有助手的工作指令不会被改写。
 

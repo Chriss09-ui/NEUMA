@@ -128,6 +128,14 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 `expiresAt` 使用带毫秒和 `Z` 的未来 UTC 时间，工作台将本地所选日期的日末转换后提交。过期项仍可管理，删除来源话题时一并删除对应决定。决定不改变文件、联网或工作权限。见[工作台路由](../src/collaboration/collaboration-api.mts)、[决定校验](../src/collaboration/group-decisions.mts)和[接口测试](../test/collaboration/collaboration-api.test.mts)。
 
+## 工作台群交付
+
+工作台沿用 `GET /api/groups/<群编号>` 读取任务、公开消息和文件清单。用户发言的 `attachmentIds` 记录这条消息主动选中的附件，可与任务中继承的材料区分。旧消息没有该字段时，首轮讨论不自动带入历史附件正文。
+
+- 以当前话题、交付消息的 `taskId` 和该任务的 `artifactIds` 共同确认文件，剔除子任务的 `supersededArtifactIds`。文件总表也保留过程稿。部分交付仍按实际状态展示。
+- 用 `GET /api/groups/<群编号>/artifacts/<成果编号>` 读取 `content` 和 `artifact`。工作台将返回正文按 UTF-8 下载。文件校验用 `artifact.sha256`，原有 `hash` 是内部序列化指纹。
+- 新成果可含 `verification`，展示核对到的引文或位置次数、未核验的编号及可识别的口播段落汇总。缺失时不推断已核验。见[核验范围与工具](group-collaboration-plan.md#group-fields)和[工作台接口](../src/collaboration/collaboration-api.mts)。
+
 ## 托管页面的单次组件准入
 
 该入口仅用于工作台本机的研发控制。它不属于已交付助手的 REST 动作或 MCP 工具。研发记录中的 `pageProposal` 给出 `digest`、包名、精确版本、目的、试打包字节数和全部包的来源及许可。目录外的第三方代码与页面共用执行环境，可能接触本页数据和已授权动作。探测只在断网、无真实材料和页面桥的独立浏览器中运行。
