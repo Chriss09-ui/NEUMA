@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkPreviewRelease } from "./check-preview-release.mjs";
-import { windowsSmokeDirectory } from "./package-artifact.mjs";
+import { runSmokeChecks, windowsSmokeDirectory } from "./package-artifact.mjs";
 import { execute } from "./build.mjs";
 
 const windows = process.platform === "win32";
@@ -147,7 +147,7 @@ async function start(port?: number): Promise<string> {
   });
 }
 
-try {
+await runSmokeChecks(async () => {
   const extraction = spawn("tar", ["-xzf", archive, "-C", temporary], { stdio: "ignore" });
   assert.equal((await once(extraction, "exit"))[0], 0);
   const checked = await checkPreviewRelease(root, { artifact: true, bundledBrowser: true });
@@ -220,7 +220,8 @@ try {
   process.stdout.write(`实际 tgz 从独立目录启动，随包浏览器加载工作台，${loaded.size} 个前端模块、vendor、设置和重启均通过。\n`
     + (windows ? "Windows doctor、只读程序文件与强制结束后重启通过。控制台 Ctrl+C 需另行实测。\n" : "只读程序目录和 Ctrl+C 退出通过。\n")
     + (cleanInstall ? "独立安装的生产依赖无 Pi，模拟模型工具往返与 Skill 解析均通过。\n" : "本次解包测试复用了仓库 node_modules。\n"));
-} finally {
-  try { await stop(); }
-  finally { await permissions(root, false).catch(() => {}); await rm(temporary, { recursive: true, force: true }); }
-}
+}, stop, async () => {
+  await permissions(root, false).catch(() => {});
+  // Windows may still hold the terminated process's working directory briefly.
+  await rm(temporary, { recursive: true, force: true, maxRetries: windows ? 5 : 0, retryDelay: 100 });
+});

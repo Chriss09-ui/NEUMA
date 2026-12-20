@@ -8,6 +8,16 @@ import { assertFreshBuild, execute, SOURCE_ROOT, BUILD_PATH } from "./build.mjs"
 
 interface PackResult { filename: string; files: { path: string }[]; [key: string]: unknown }
 
+export async function runSmokeChecks(verify: () => Promise<void>, stop: () => Promise<void>, cleanup: () => Promise<void>) {
+  const errors: unknown[] = [];
+  for (const action of [verify, stop, cleanup]) {
+    try { await action(); }
+    catch (error) { errors.push(error); }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, "试装或清理遇到多项错误");
+}
+
 // Windows can reserve a range that includes a fixture's path-derived lock port.
 // Only choose a new empty fixture before the first startup. Never retry the application itself.
 export async function windowsSmokeDirectory(temporary: string, acquire: (path: string) => Promise<{ release(): Promise<void> }>) {
@@ -72,7 +82,7 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
       const payload = join(temporary, "package");
       await cp(stage, payload, { recursive: true });
       await cp(browser, join(payload, "browser"), { recursive: true, force: false, errorOnExist: true,
-        filter: path => !helpers.length || dirname(path) !== join(browser, "locales")
+        filter: path => process.platform === "darwin" || dirname(path) !== join(browser, "locales")
           || /^(?:en-US|en-GB|zh-CN|zh-TW)(?:_[A-Z]+)?\.pak$/.test(basename(path)),
       });
       const checked = await checkPreviewRelease(payload, { artifact: true, bundledBrowser: true });
