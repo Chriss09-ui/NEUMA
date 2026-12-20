@@ -4,12 +4,15 @@ import { callFixture } from "./helpers/m7-test-boundaries.mjs";
 import { objectFields } from "../src/runtime/type-boundary.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdtemp, mkdir, open, writeFile, readFile, rm, realpath, symlink, link, lstat } from "node:fs/promises";
+import { mkdtemp, mkdir, open, writeFile, readFile, readdir, rm, realpath, symlink, link, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DevelopmentExecutor } from "../src/development/development-executor.mjs";
+import { recoverWindowsIsolation } from "../src/runtime/isolation-native.mjs";
 import { inspectDevelopmentCode } from "../src/development/development-workspace.mjs";
 import { MAX_RUNTIME_FILE_BYTES } from "../src/runtime/file-limits.mjs";
 import { AgentStorage } from "../src/agents/agent-storage.mjs";
@@ -274,6 +277,39 @@ if (process.platform === "win32") test("Windows 隔离 Node 的启动配置由�
   const run = await executor.run({ ...input, workspaceDir, input: "" });
   assert.equal(run.status, "passed");
   assert.deepEqual(run.output, { managed: true, denied: true, local: true });
+});
+
+if (process.platform === "win32") test("Windows 隔离回收能等待短暂的文件占用，脚本只执行一次且不遗留恢复记录", async t => {
+  const input = await fixture(t, `
+    import { appendFileSync, existsSync } from "node:fs";
+    appendFileSync("started", "once");
+    while (!existsSync("locked")) await new Promise(resolve => setTimeout(resolve, 20));
+    console.log(JSON.stringify({ ok: true }));
+  `);
+  const workspaceDir = join(input.root, "work"), temporaryDir = join(input.root, "temp");
+  await mkdir(workspaceDir); await mkdir(temporaryDir);
+  const executor = new DevelopmentExecutor({ temporaryDir, timeoutMs: 15_000 });
+  if (!await requireIsolation(t, executor)) return;
+  assert.ok(executor.nativeHelperPath);
+  // File.OpenRead shares reads only. Acquire after setup and hold across process exit.
+  const locker = promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    while (!(Test-Path -LiteralPath 'work/started')) { Start-Sleep -Milliseconds 20 }
+    $file = [IO.File]::OpenRead((Resolve-Path -LiteralPath 'code/main.mjs').Path)
+    try { New-Item -ItemType File -Path 'work/locked' | Out-Null; Start-Sleep -Milliseconds 650 }
+    finally { $file.Dispose() }
+  `], { cwd: input.root, timeout: 15_000, windowsHide: true });
+  try {
+    const [held, run] = await Promise.allSettled([locker, executor.run({ ...input, workspaceDir, input: "" })]);
+    if (held.status === "rejected") throw held.reason;
+    if (run.status === "rejected") throw run.reason;
+    assert.equal(run.value.status, "passed", run.value.stderr.match(/^NEUMA_ISOLATION_FAIL line=\d+ win32=\d+$/m)?.[0] ?? run.value.reason);
+    assert.deepEqual(run.value.output, { ok: true });
+    assert.equal(await readFile(join(workspaceDir, "started"), "utf8"), "once");
+    assert.deepEqual(await readdir(temporaryDir), []);
+  } finally {
+    assert.ok(await recoverWindowsIsolation({ helperPath: executor.nativeHelperPath, temporaryDir }));
+  }
 });
 
 test("真实隔离运行只写指定用户目录，超时与取消终止正在运行的 Node", async (t) => {
