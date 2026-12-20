@@ -244,7 +244,7 @@ jobs:
         run: |
           $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'
           $out = Join-Path $env:RUNNER_TEMP 'neuma-journey'
-          node dist/ts-build/package/test/journey/cli.mjs --out $out
+          node --import ./dist/ts-build/package/.github/scripts/diagnose-journey.mjs dist/ts-build/package/test/journey/cli.mjs --out $out
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $journey = Get-Content -Raw -LiteralPath (Join-Path $out 'journey-report.json') | ConvertFrom-Json
           $candidate = Get-Content -Raw -LiteralPath $journey.evidence.activationReport | ConvertFrom-Json
