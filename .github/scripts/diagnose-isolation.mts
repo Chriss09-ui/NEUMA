@@ -38,12 +38,6 @@ const startupSignals = {
   fatal: /FATAL ERROR|Fatal process|Fatal error in/i,
   v8: /\bv8\b|Isolate::|Isolate initialization/i,
   memory: /allocation failed|out of memory|heap limit|reserve virtual|page allocation/i,
-  codeRange: /code range|code space|code memory/i,
-  heap: /[Hh]eap::|heap setup|[Rr]ead[Oo]nly[Ss]pace/,
-  alloc: /CommitPage|SetPermissions|[Pp]age[Aa]llocator|[Mm]emory[Aa]llocator/,
-  deserialization: /deserialize|deserialization|Deserializer/i,
-  wasm: /WebAssembly|wasm/i,
-  caged: /sandbox|cage|reservation/i,
   thread: /thread creation|uv_thread_create|WorkerThreadsTaskRunner/i,
   permissions: /access is denied|permission denied|EACCES|EPERM|ERR_ACCESS_DENIED/i,
   workingDirectory: /uv_cwd|current working directory|process\.cwd/i,
@@ -74,13 +68,3 @@ executor.sandboxRun = async (input) => {
 const result = await executor.probe();
 console.log(JSON.stringify({ available: result.available, kind: result.kind }));
 if (!result.available) process.exitCode = 1;
-if (process.platform === "linux" && !result.available) {
-  for (const flags of [["--v8-pool-size=1"], ["--max-semi-space-size=2"], ["--no-node-snapshot"],
-    ["--disable-wasm-trap-handler"], ["--jitless"], ["--single-threaded"], ["--lite-mode"]]) {
-    const check = new DevelopmentExecutor({ spawnImpl: (command, args, options) => {
-      const i = args.indexOf("--");
-      return spawn(command, i < 0 ? args : [...args.slice(0, i + 1), ...flags, ...args.slice(i + 1)], options);
-    } });
-    console.log(JSON.stringify({ node: process.version, flags, available: (await check.probe()).available }));
-  }
-}

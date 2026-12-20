@@ -34,14 +34,14 @@ jobs:
         # Windows Server 2025 is a build/test target, not Windows 11 x64 certification.
         include: >-
           ${{ fromJSON(inputs.target == 'linux-x64' &&
-          '[{"runner":"ubuntu-24.04","platform":"linux","arch":"x64"}]' ||
+          '[{"runner":"ubuntu-24.04","platform":"linux","arch":"x64","preview":true}]' ||
           inputs.target == 'windows-x64-emulated' &&
           '[{"runner":"windows-11-arm","platform":"win32","arch":"x64","preview":true}]' ||
           inputs.target == 'windows-x64' &&
           '[{"runner":"windows-2025","platform":"win32","arch":"x64","preview":true}]' ||
           inputs.target == 'windows' &&
           '[{"runner":"windows-2025","platform":"win32","arch":"x64"},{"runner":"windows-11-arm","platform":"win32","arch":"arm64"}]' ||
-          '[{"runner":"ubuntu-24.04","platform":"linux","arch":"x64"},{"runner":"ubuntu-24.04-arm","platform":"linux","arch":"arm64"},{"runner":"ubuntu-26.04","platform":"linux","arch":"x64"},{"runner":"ubuntu-26.04-arm","platform":"linux","arch":"arm64"},{"runner":"windows-2025","platform":"win32","arch":"x64"},{"runner":"windows-11-arm","platform":"win32","arch":"arm64"}]') }}
+          '[{"runner":"ubuntu-24.04","platform":"linux","arch":"x64","preview":true},{"runner":"ubuntu-24.04-arm","platform":"linux","arch":"arm64"},{"runner":"ubuntu-26.04","platform":"linux","arch":"x64"},{"runner":"ubuntu-26.04-arm","platform":"linux","arch":"arm64"},{"runner":"windows-2025","platform":"win32","arch":"x64","preview":true},{"runner":"windows-11-arm","platform":"win32","arch":"arm64"}]') }}
     env:
       NEUMA_REQUIRE_ISOLATION: '1'
       NODE_OPTIONS: --max-old-space-size=256
@@ -71,7 +71,7 @@ jobs:
             sessionZero = ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0)
             ntfs = ($volume.DriveFormat -eq 'NTFS')
           } | ConvertTo-Json -Compress
-      - name: Install Windows preview dependencies with the original platform constraints
+      - name: Install preview dependencies with the original platform constraints
         if: matrix.preview
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install locked dependencies for the native runner
@@ -207,29 +207,17 @@ jobs:
       - name: Diagnose failed isolation with bounded canary and DLL fields
         if: ${{ failure() && !cancelled() && steps.compiled.outcome == 'success' }}
         run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
-      - uses: actions/setup-node@v7
-        if: failure() && inputs.target == 'linux-x64' && steps.compiled.outcome == 'success'
-        with:
-          node-version: 24.15.0
-          package-manager-cache: false
-      - name: Compare the same Linux canary with Node 24
-        if: failure() && inputs.target == 'linux-x64' && steps.compiled.outcome == 'success'
-        run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
-      - uses: actions/setup-node@v7
-        if: failure() && inputs.target == 'linux-x64' && steps.compiled.outcome == 'success'
-        with:
-          node-version: 22.22.2
-          package-manager-cache: false
-      - name: Compare the same Linux canary with Node 22
-        if: failure() && inputs.target == 'linux-x64' && steps.compiled.outcome == 'success'
-        run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
-      - name: Prepare the matching Windows headless browser
+      - name: Check package rules and CLI before packaging
+        if: matrix.preview
+        working-directory: dist/ts-build/package
+        run: node --test --test-concurrency=1 test/build/preview-release.test.mjs test/build/prepare-package.test.mjs test/installation/installation.test.mjs
+      - name: Prepare the matching headless browser
         if: matrix.preview
         shell: pwsh
         run: |
           $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'
           node node_modules/playwright-core/cli.js install --only-shell chromium
-      - name: Pack and verify the same Windows x64 generation without publishing
+      - name: Pack and verify the same x64 generation without publishing
         if: matrix.preview
         shell: pwsh
         run: |
@@ -251,6 +239,17 @@ jobs:
                 $candidate.$key -isnot [array] -or $candidate.$key.Count -ne 0) { throw "Missing or non-empty error list: $key" }
           }
           Write-Host 'Mock journey passed, verified candidate matches the active version, all browser error lists empty.'
+      - name: Retain the verified native installation package
+        if: success() && matrix.preview && matrix.runner != 'windows-11-arm'
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-package-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            dist/npm/*.tgz
+            dist/npm/pack-result.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
       - name: Upload helper archive for inspection
         if: ${{ !cancelled() && hashFiles(env.TASK_ARCHIVE) != '' }}
         uses: actions/upload-artifact@v7
