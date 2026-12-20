@@ -31,6 +31,30 @@
 | 构建、测试登记和 HTTP 入口 | [分层选择](../test/build/test-layers.test.mts)、[登记](../test/build/hygiene-tests.test.mts)、[服务端](../test/server.test.mts) | 变更编译产物、原生入口或平台矩阵时，核对[构建管线](../test/build/build-pipeline.test.mts)、[Mac CI](../.github/workflows/typescript-check.yml)与[原生 CI](../.github/workflows/native-check.yml)。 |
 | 桌面旅程、录制与回放 | [场景和只读观察](../test/journey/contract.test.mts)、[交互匹配](../test/journey/cassette-match.test.mts)、[录制传输](../test/journey/cassette.test.mts) | 变更旅程使用的协议、提示、工具或样本时，按[自测技能](../.agents/skills/neuma-e2e/SKILL.md)分别检查正常与拦截样本。额外核对[浏览器回放](../test/journey/cassette-browser.test.mts)中的外部请求数和证据绑定。 |
 
+### 自动选测与失败分析
+
+日常修改先在源码仓库运行预览。先看变更和推荐的测试文件，再按上表补充跨进程、权限、浏览器和历史数据方面的验证。
+
+```sh
+npm run test:impact -- --list
+npm run test:impact
+npm run test:impact -- --base origin/main --list
+npm run --silent test:impact -- --commit 525a07b --json
+```
+
+- 默认比较工作区与 `HEAD`，合并已暂存、未暂存和未跟踪的非忽略路径，改名按删除和新增处理。`--base` 指定本地已有的比较版本。`--commit` 只取该提交相对第一父提交的路径。二者互斥。所有模式都使用当前工作区的依赖图和代码，历史分析不能证明旧版本当时的行为。
+- `--list` 和 `--json` 只临时编译分析工具，后者给出所有入选原因和未选中的间接路径。省略这两个参数时先严格构建，再按文件串行运行，沿用当前浏览器与托管 Python 开关。没有变更或仅改仓库根目录和 `docs/` 下的 Markdown 时可直接结束。若有待复核的未知改动且没有选中测试，会报错。选中全部文件时停在预览结果，本地全量仍遵循[执行约定](../AGENTS.md#验证)。
+- [选测脚本](../scripts/test-impact.mts)从每个改动分别反查[依赖图](../scripts/hygiene-graph.mts)。运行时导入可以逐层追溯，纯类型边仅在起点跟随。测试本身改动、直接引用和测试助手链优先保留。只对静态导入难以表达的工具注入、旧平台评估、工作台资源、激活验收等场景补充业务规则。
+- 单个路径关联超过一半测试文件时，保留最短距离的测试、直接引用、仅经过测试代码的路径以及业务规则命中项。其余间接路径列入 `indirect`。动态导入、缺失映射、构建变化或大范围依赖会提示复核。没有找到关联也不能据此判定没有风险。
+
+运行后的 `dist/test-impact/latest.json` 保留本次范围、逐项结果和摘要。下一次运行按 Node 版本、系统、架构与环境开关筛选上一份报告，再按文件及嵌套标题比较。没有可比样本时不推断故障起点。检查报告时按下列顺序处理。
+
+1. 先查 `counts` 和 `unverified`。父级汇总、取消、跳过和待办单独列出。`failureGroups` 按错误类型与消息摘要聚合，组内可能有多个原因。复现时保留 Node 终端输出，报告不存断言原文或调用栈。
+2. 再查 `changes` 与 `unchangedAssertions`。同一构建的结果波动需要复跑。关联测试未改却出现断言失败时，对照需求和旧版行为判断是产品回归还是预期过时。例如平台评估变化后，旧样本要先验证构建被拦截，再验证重新确认后仍保留原有义务。不能直接把实际值写成新预期。
+3. 用 `slowest` 找耗时用例。`repeated` 只标记同文件内完整标题重复的用例，跳过其历史比较。删减前仍须[验证独立证据](#如何验证精简是否安全)。工具不修改或删除用例。
+
+[Mac CI 扩展任务](npm-installation.md#mac-与其他平台的验证范围)用同一批全量结果对照预选清单。`dist/test-impact/ci.json` 的 `missed` 给出预选之外的失败文件。先排查基线失败、环境差异和偶发问题，再为确认漏选的场景补规则和[选测回归](../test/build/test-impact.test.mts)。全量没有失败时，无法由此推算选测的漏检率。
+
 ### 运行与复验
 
 在仓库根目录先构建，后续用同一份产物选择文件。直接调用 `node --test` 前若源码有变化，先重新构建。下例只列出分层清单并运行两组指定测试。

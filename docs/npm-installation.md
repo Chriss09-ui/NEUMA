@@ -122,6 +122,7 @@ neuma --data-dir <同一目标目录>
 | `npm run typecheck` | 严格检查全部自有 TypeScript |
 | `npm run check:hygiene` | 检查源码依赖、测试登记、部分文档链接与误生成文件。覆盖范围见[引用检查](../scripts/hygiene-docs.mts) |
 | `npm run build` | 编译到 `dist/ts-build/package/`，生成源码与产物摘要 |
+| `npm run test:impact -- --list` / `npm run test:impact` | 在 Git 源码仓库预览关联文件与理由，或构建后执行选测。版本范围和本地报告见[自动选测与失败分析](test-maintenance.md#自动选测与失败分析) |
 | `npm run test:unit` / `npm run test:integration` | 先构建，再运行对应层的产物测试 |
 | `npm run e2e:journey` | 编译后在全新临时工作台验证主聊、制作、激活和页面交互 |
 | `npm run test:browser` | 运行桌面页面回归及候选应用激活的放行、拦截实测，记录实际浏览器与跳过原因 |
@@ -150,7 +151,7 @@ node --input-type=module -e 'import { ServiceRuntimeStore } from "./dist/ts-buil
 node --expose-gc --test --test-concurrency=1 dist/ts-build/package/test/services/managed-services.test.mjs dist/ts-build/package/test/services/python-gateway-integration.test.mjs
 ```
 
-单元和集成测试会清除外部浏览器开关。`npm run test:browser` 显式启用浏览器测试。全量回归沿用当前环境，设置 `NEUMA_REQUIRE_BROWSER_TESTS=1` 或指定 `NEUMA_TEST_BROWSER` 可启用外部浏览器。托管页面上线前的浏览器验收独立执行，通过后才能切换版本。
+单元和集成测试会清除外部浏览器开关。`npm run test:browser` 显式启用浏览器测试。改动选测和全量回归沿用当前环境，设置 `NEUMA_REQUIRE_BROWSER_TESTS=1` 或指定 `NEUMA_TEST_BROWSER` 可启用外部浏览器。托管页面上线前的浏览器验收独立执行，通过后才能切换版本。
 
 浏览器驱动使用生产依赖 `playwright-core`。安装包默认启动随包浏览器，使用独立会话，报告中的候选来源为 `bundled`。启动失败会拦住激活并给出原因。源码版可运行 `npm run test:browser`，默认先探测 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。每个候选限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。同一进程在相同选择条件下复用成功结果。显式指定 `NEUMA_TEST_BROWSER` 时只尝试该可执行文件。源码版候选全部不可用时，可运行 `npx playwright-core install chromium --only-shell` 安装缓存浏览器。
 
@@ -277,6 +278,8 @@ HOME="$verify" "$verify/bin/neuma" --version
 当时两台电脑通过 `npm view @chrissliu/neuma@windows version os cpu engines dist.integrity dist-tags --json` 查到 `windows` 指向 `0.1.0-preview.3.windows`。此次 Windows 发布前后 `preview` 均为 `0.1.0-preview.2`，`latest` 均为 `0.1.0-preview.1`。同日稍晚 Mac 发布更新了 `preview`。
 
 ### Mac 与其他平台的验证范围
+
+Mac CI 的 Node 26 扩展任务检出 Git 历史，用 `NEUMA_TEST_IMPACT_BASE` 指定拉取请求的目标提交、推送前提交或手动运行时的 `HEAD^`。测试脚本先生成预选清单，再用原全量测试的实际结果报告预选之外的失败文件。对照没有单独再跑一批测试。基线不可用时报告原因并继续全量。CI 日志打印对照摘要，详细报告保留在该次运行的工作目录中。
 
 TypeScript M8 的本地验收已在 Mac ARM64 上用 Node 22.22.2、24.15.0、26.3.0 分别执行同包 smoke 和独立生产依赖安装，并检查只读程序目录、任意 cwd、网页资源、SDK、原生材料解析、设置保存、重启及 Ctrl+C。证据与当时的包摘要见 [M6–M8 实施与验收](history/typescript-m6-m8-results-2026-10-24.md)。这些是对应代码和安装包的历史结果，后续源码或依赖变化需要重新验证。
 
