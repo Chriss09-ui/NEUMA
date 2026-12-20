@@ -116,6 +116,18 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 工作台调用 `POST /api/agents/turn` 时，将引用与本轮问题一并组装到 `message`。外部服务网关和 MCP 的参数保持不变。详见[私聊引用字段](node-flow-and-fields.md#工作助手私聊引用说明)。
 
+## 工作台群决定
+
+工作台用 `GET /api/groups/<群编号>` 读取 `group.version`、公开消息及 `decisions`。在群设置里单独向同一路径提交 `POST`，请求体包含刚读到的 `expectedVersion`、本次操作的 `mutationId` 和一项 `decision`。相同请求重试沿用操作编号，版本冲突后重新读取。主助理和群成员没有设置决定的工具。
+
+| `decision.action` | 其他字段 | 行为 |
+| --- | --- | --- |
+| `confirm` | `sourceMessageId`、`text`、可选 `expiresAt` | 来源须为本群用户自己的公开发言。同一来源仅存一条，每群最多 12 条，每条 1～500 字 |
+| `edit` | `id`、`text`、可选 `expiresAt` | 保留来源，更新内容与确认时间。省略到期时间会清除原来的到期日 |
+| `revoke` | `id` | 撤回后不再向后续轮次提供该条决定，保留历史发言 |
+
+`expiresAt` 使用带毫秒和 `Z` 的未来 UTC 时间，工作台将本地所选日期的日末转换后提交。过期项仍可管理，删除来源话题时一并删除对应决定。决定不改变文件、联网或工作权限。见[工作台路由](../src/collaboration/collaboration-api.mts)、[决定校验](../src/collaboration/group-decisions.mts)和[接口测试](../test/collaboration/collaboration-api.test.mts)。
+
 ## 托管页面的单次组件准入
 
 该入口仅用于工作台本机的研发控制。它不属于已交付助手的 REST 动作或 MCP 工具。研发记录中的 `pageProposal` 给出 `digest`、包名、精确版本、目的、试打包字节数和全部包的来源及许可。目录外的第三方代码与页面共用执行环境，可能接触本页数据和已授权动作。探测只在断网、无真实材料和页面桥的独立浏览器中运行。
