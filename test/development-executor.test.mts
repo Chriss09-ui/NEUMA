@@ -243,6 +243,30 @@ test("本机实际隔离探测：仅通过系统边界后执行生成代码", as
   assert.equal(result.status, "passed", JSON.stringify(result));
 });
 
+if (process.platform === "win32") test("Windows 隔离 Node 的启动配置由独立运行目录提供，工作目录和脚本都不能改写", async t => {
+  const executor = new DevelopmentExecutor();
+  if (!await requireIsolation(t, executor)) return;
+  const input = await fixture(t, `
+    import { closeSync, openSync, readFileSync } from "node:fs";
+    import { dirname, isAbsolute } from "node:path";
+    const config = process.env.OPENSSL_CONF;
+    const managed = Boolean(config && isAbsolute(config) && dirname(config) === dirname(process.execPath)
+      && dirname(config) !== process.cwd());
+    let denied = false;
+    if (managed) {
+      try { closeSync(openSync(config, "a")); }
+      catch (error) { denied = error.code === "EACCES" || error.code === "EPERM" ||
+        (error.code === "ERR_ACCESS_DENIED" && error.permission === "FileSystemWrite"); }
+    }
+    console.log(JSON.stringify({ managed, denied, local: readFileSync("openssl.cnf", "utf8") === "fixture" }));
+  `);
+  const workspaceDir = join(input.root, "workspace"); await mkdir(workspaceDir);
+  await writeFile(join(workspaceDir, "openssl.cnf"), "fixture");
+  const run = await executor.run({ ...input, workspaceDir, input: "" });
+  assert.equal(run.status, "passed");
+  assert.deepEqual(run.output, { managed: true, denied: true, local: true });
+});
+
 test("真实隔离运行只写指定用户目录，超时与取消终止正在运行的 Node", async (t) => {
   const executor = new DevelopmentExecutor();
   if (!await requireIsolation(t, executor)) return;

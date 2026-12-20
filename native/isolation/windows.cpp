@@ -212,7 +212,12 @@ void save_journal(const std::wstring& path, const Journal& journal) {
   }
   Handle file = private_file(pending, CREATE_NEW);
   write_bytes(file.value, bytes.data(), static_cast<DWORD>(bytes.size())); require(FlushFileBuffers(file.value)); file.reset();
-  require(MoveFileExW(pending.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
+  // A transient reader can hold the flushed file without FILE_SHARE_DELETE.
+  // Keep the old journal intact and require the same atomic replacement before any ACL change.
+  for (DWORD delay = 5; !MoveFileExW(pending.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH); delay *= 2) {
+    if (GetLastError() != ERROR_SHARING_VIOLATION || delay > 40) throw failure_at(__LINE__);
+    Sleep(delay);
+  }
 }
 DWORD take_number(const std::vector<BYTE>& input, size_t& offset) {
   require(offset + sizeof(DWORD) <= input.size()); DWORD result; memcpy(&result, input.data() + offset, sizeof(result)); offset += sizeof(result); return result;
@@ -364,7 +369,8 @@ void ancestors(Journal& journal, const std::wstring& journal_path, const std::ws
     path = parent;
   }
 }
-void grant_tree(Journal& journal, const std::wstring& journal_path, const std::wstring& root, PSID sid, bool writable, bool executable = false) {
+void grant_tree(Journal& journal, const std::wstring& journal_path, const std::wstring& root, PSID sid, bool writable,
+    const std::wstring *executable = nullptr) {
   ancestors(journal, journal_path, root, sid);
   std::vector<std::wstring> paths; walk(root, paths);
   // Capture every old label before changing an inheritable directory label.
@@ -374,7 +380,7 @@ void grant_tree(Journal& journal, const std::wstring& journal_path, const std::w
     size_t index = remember(journal, journal_path, path, writable); const FILE_ID_INFO identity = journal.records[index].identity;
     DWORD flags = attributes(path);
     DWORD rights = FILE_GENERIC_READ;
-    if (executable && !(flags & FILE_ATTRIBUTE_DIRECTORY)) rights |= FILE_GENERIC_EXECUTE;
+    if (executable && same_path(path, *executable) && !(flags & FILE_ATTRIBUTE_DIRECTORY)) rights |= FILE_GENERIC_EXECUTE;
     if (writable) { rights |= FILE_GENERIC_WRITE; if (!same_path(path, root)) rights |= DELETE; if (flags & FILE_ATTRIBUTE_DIRECTORY) rights |= FILE_DELETE_CHILD; }
     grant(path, sid, rights, flags & FILE_ATTRIBUTE_DIRECTORY ? SUB_CONTAINERS_AND_OBJECTS_INHERIT : NO_INHERITANCE, &identity);
     // FILE_TRAVERSE and FILE_EXECUTE share a bit. A container-only ACE grants
@@ -491,10 +497,10 @@ void initialize_helper_profile_environment() {
   } catch (...) { CoUninitialize(); throw; }
   CoUninitialize();
 }
-std::vector<wchar_t> environment(const std::wstring& runtime, const std::wstring& workspace) {
+std::vector<wchar_t> environment(const std::wstring& runtime, const std::wstring& workspace, const std::wstring& openssl_config) {
   const std::wstring system = system_windows_directory();
   std::vector<std::wstring> values{ L"APPDATA=" + workspace, L"HOME=" + workspace, L"LANG=en_US.UTF-8", L"LC_ALL=en_US.UTF-8", L"LOCALAPPDATA=" + workspace,
-    L"OPENSSL_CONF=NUL", L"PATH=" + runtime,
+    L"OPENSSL_CONF=" + openssl_config, L"PATH=" + runtime,
     L"SystemRoot=" + system, L"TEMP=" + workspace, L"TMP=" + workspace, L"TMPDIR=" + workspace, L"USERPROFILE=" + workspace, L"windir=" + system };
   std::sort(values.begin(), values.end(), [](const std::wstring& left, const std::wstring& right) { return _wcsicmp(left.c_str(), right.c_str()) < 0; });
   std::vector<wchar_t> result; for (const auto& value : values) { result.insert(result.end(), value.begin(), value.end()); result.push_back(0); } result.push_back(0); return result;
@@ -579,6 +585,10 @@ int wmain(int argc, wchar_t **argv) {
       nullptr, nullptr, control_acl, nullptr) == ERROR_SUCCESS);
     std::wstring runtime = control + L"\\runtime"; require(CreateDirectoryW(runtime.c_str(), nullptr));
     std::wstring isolated_node = runtime + L"\\node.exe"; require(CopyFileW(node.c_str(), isolated_node.c_str(), TRUE));
+    // LPAC may not have access to the NUL device. Keep the empty Node configuration
+    // in the private runtime tree, never in a caller-controlled working directory.
+    const std::wstring openssl_config = runtime + L"\\openssl.cnf";
+    private_file(openssl_config, CREATE_NEW).reset();
     journal.helperPid = GetCurrentProcessId(); journal.profile = new_profile(); journal.workspace = writable;
     // Save the identity before profile creation so even a crash in setup leaves
     // enough information for the trusted cleanup operation.
@@ -597,7 +607,8 @@ int wmain(int argc, wchar_t **argv) {
     require(registry_read.value != nullptr);
     SID_AND_ATTRIBUTES registry_capability{registry_read.value, SE_GROUP_ENABLED};
     require(SUCCEEDED(CreateAppContainerProfile(journal.profile.c_str(), L"NEUMA isolated Node", L"NEUMA generated-code execution", &registry_capability, 1, &sid.value)));
-    grant_tree(journal, journal_path, runtime, sid.value, false, true); grant_tree(journal, journal_path, code, sid.value, false);
+    grant_tree(journal, journal_path, runtime, sid.value, false, &isolated_node);
+    grant_tree(journal, journal_path, code, sid.value, false);
     if (!readable.empty()) grant_tree(journal, journal_path, readable, sid.value, false);
     grant_tree(journal, journal_path, writable, sid.value, true);
     job.reset(CreateJobObjectW(nullptr, nullptr)); require(job.valid());
@@ -621,7 +632,7 @@ int wmain(int argc, wchar_t **argv) {
     std::wstring command = quoted(isolated_node);
     for (int index = command_index; index < argc; index++) command += L" " + quoted(argv[index]);
     require(command.size() < 32767); std::vector<wchar_t> command_buffer(command.begin(), command.end()); command_buffer.push_back(0);
-    auto child_environment = environment(runtime, writable);
+    auto child_environment = environment(runtime, writable, openssl_config);
     STARTUPINFOEXW start{}; start.StartupInfo.cb = sizeof(start); start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     start.StartupInfo.hStdInput = stdin_handle; start.StartupInfo.hStdOutput = output.write.value; start.StartupInfo.hStdError = errors.write.value; start.lpAttributeList = attributes_list.value;
     PROCESS_INFORMATION launched{};
