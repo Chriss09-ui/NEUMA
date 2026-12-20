@@ -7,6 +7,7 @@ import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { chmod, link, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -260,6 +261,75 @@ test("路径检查撞上原子替换时只重读真实新文件，连续更新�
         kind === "continuous" ? /连续更新/ : kind === "oversized" ? /超过大小限制/ : /不允许链接/);
       assert.equal(swaps, replacements);
     } finally { wrapped.mock.restore(); syncBuiltinESMExports(); }
+  }
+});
+
+test("Windows Agent JSON 仅在短暂占用时重试原子替换，取消或目标变化时保留已有内容", async t => {
+  const storage = new AgentStorage({ dataDir: await fixture(t) }), file = "application/tasks.json";
+  const original = fsPromises.rename;
+  for (const kind of ["transient", "persistent", "cancel", "newer", "pending", "other", "posix"]) {
+    await storage.writeJson("alpha", file, { version: 1 });
+    const platform = t.mock.property(process, "platform", kind === "posix" ? "darwin" : "win32");
+    const controller = new AbortController(), sources = new Set<string>();
+    const error = Object.assign(new Error(kind), { code: kind === "other" ? "ENOSPC" : "EPERM", syscall: "rename" });
+    let attempts = 0;
+    const wrapped = t.mock.method(fsPromises, "rename", async (...args: Parameters<typeof original>) => {
+      sources.add(String(args[0]));
+      if (++attempts > 1 && kind !== "persistent") return original(...args);
+      if (kind === "cancel") controller.abort();
+      if (kind === "newer" || kind === "pending") {
+        const changed = String(args[kind === "pending" ? 0 : 1]);
+        await writeFile(changed + ".other", JSON.stringify({ version: 3 }));
+        await original(changed + ".other", changed);
+      }
+      throw error;
+    });
+    syncBuiltinESMExports();
+    try {
+      const write = storage.writeJson("alpha", file, { version: 2 }, { signal: controller.signal });
+      if (kind === "transient") await write;
+      else if (kind === "cancel") await assert.rejects(write, { name: "AbortError" });
+      else await assert.rejects(write, e => e === error);
+    } finally { wrapped.mock.restore(); syncBuiltinESMExports(); platform.mock.restore(); }
+    if (kind === "persistent") assert.ok(attempts > 1 && attempts <= 8);
+    else assert.equal(attempts, kind === "transient" ? 2 : 1);
+    assert.equal(sources.size, 1);
+    assert.deepEqual(await storage.readJson("alpha", file), { version: kind === "newer" ? 3 : kind === "transient" ? 2 : 1 });
+    assert.deepEqual(await readdir(await storage.directory("alpha", "application")), ["tasks.json"]);
+  }
+});
+
+if (process.platform === "win32") test("Windows Agent JSON 等待读取句柄释放后提交同一次进度", async t => {
+  const storage = new AgentStorage({ dataDir: await fixture(t) }), file = "application/tasks.json";
+  await storage.writeJson("alpha", file, { progress: 0 });
+  const cwd = await storage.directory("alpha", "application");
+  const held = promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    $file = [IO.File]::OpenRead((Resolve-Path -LiteralPath 'tasks.json').Path)
+    try { [Console]::WriteLine('locked'); [void][Console]::ReadLine() }
+    finally { $file.Dispose() }
+  `], { cwd, timeout: 15_000, windowsHide: true });
+  const original = fsPromises.rename;
+  let locked = false;
+  const wrapped = t.mock.method(fsPromises, "rename", async (...args: Parameters<typeof original>) => {
+    try { await original(...args); }
+    catch (error) {
+      locked = true;
+      held.child.stdin?.end("\n");
+      await held;
+      throw error;
+    }
+  });
+  syncBuiltinESMExports();
+  try {
+    await Promise.race([once(held.child.stdout!, "data"), held.then(() => { throw new Error("读取锁提前释放"); })]);
+    await storage.writeJson("alpha", file, { progress: 1 });
+    assert.ok(locked);
+    assert.deepEqual(await storage.readJson("alpha", file), { progress: 1 });
+  } finally {
+    wrapped.mock.restore(); syncBuiltinESMExports();
+    held.child.stdin?.end();
+    await held;
   }
 });
 
