@@ -40,7 +40,6 @@ const desktopBrowsers = [
 const legacyChromiumPaths: Partial<Record<NodeJS.Platform, string>> = {
   darwin: "chrome-mac/Chromium.app/Contents/MacOS/Chromium", win32: "chrome-win/chrome.exe", linux: "chrome-linux/chrome",
 };
-const installCommand = "npx playwright-core install chromium --only-shell";
 const bundledDirectory = fileURLToPath(new URL("../../browser/", import.meta.url));
 
 async function hasBundledBrowser() {
@@ -173,7 +172,10 @@ export function createBrowserSelector(probe = probeBlank) {
       const details = skippedCandidates.map(c => `${c.name} (${c.executablePath}) — ${c.reason}`).join("\n");
       if (explicit !== undefined) throw new BrowserSelectionError(`指定浏览器不可用：${details}`, skippedCandidates);
       if (bundled) throw new BrowserSelectionError(`随包浏览器不可用，请重新安装 NEUMA：${details}`, skippedCandidates);
-      throw new BrowserSelectionError(`未找到通过空白页探活的浏览器。可手动运行 ${installCommand}${details ? "\n" + details : ""}`, skippedCandidates);
+      const hint = process.platform === "linux"
+        ? "请安装支持沙箱的系统版 Google Chrome 或 Chromium，再用普通用户启动。"
+        : "可手动运行 npx playwright-core install chromium --only-shell";
+      throw new BrowserSelectionError(`未找到通过空白页探活的浏览器。${hint}${details ? "\n" + details : ""}`, skippedCandidates);
     }
     // A cancelled journey owns its probe. Other callers can reuse its completed selection.
     if (signal) {

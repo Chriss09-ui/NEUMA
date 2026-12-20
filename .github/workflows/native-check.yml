@@ -210,7 +210,7 @@ jobs:
       - name: Check package rules and CLI before packaging
         if: matrix.preview
         working-directory: dist/ts-build/package
-        run: node --test --test-concurrency=1 test/build/preview-release.test.mjs test/build/prepare-package.test.mjs test/installation/installation.test.mjs
+        run: node --test --test-concurrency=1 test/build/preview-release.test.mjs test/build/prepare-package.test.mjs test/build/browser-selection.test.mjs test/installation/installation.test.mjs
       - name: Prepare the matching headless browser
         if: matrix.preview && runner.os == 'Windows'
         shell: pwsh

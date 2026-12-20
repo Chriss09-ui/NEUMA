@@ -28,7 +28,8 @@ test("原生 CI 从同一编译目录运行原生与安装测试、doctor、故�
   }
   for (const entry of ["test/development-executor.test.mjs", "test/isolation-native.test.mjs", "test/project-platform.test.mjs",
     "test/project-runtime.test.mjs", "bin/neuma.cjs", ".github/scripts/diagnose-isolation.mjs", ".github/scripts/diagnose-journey.mjs", "test/journey/cli.mjs",
-    "test/build/preview-release.test.mjs", "test/build/prepare-package.test.mjs", "test/installation/installation.test.mjs"])
+    "test/build/preview-release.test.mjs", "test/build/prepare-package.test.mjs", "test/build/browser-selection.test.mjs",
+    "test/installation/installation.test.mjs"])
     assert.ok(entries.has(entry), `原生检查缺少编译入口 ${entry}`);
   const version = steps.find(step => step.uses?.startsWith("actions/setup-node@"))?.with?.["node-version"];
   const manifest = JSON.parse(await readFile(join(compiled, "package.json"), "utf8"));

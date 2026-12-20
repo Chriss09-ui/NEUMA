@@ -81,10 +81,10 @@ test("桌面候选不可用时先用缓存 Chromium，移除后重新发现缓�
   assert.equal(fallback.executablePath, cachedFirefox); assert.equal(fallback.engine, "firefox");
 });
 
-test("本机和缓存候选均不可用时报告手动安装命令", async t => {
+test("本机和缓存候选均不可用时提示对应平台的浏览器安装方式", async t => {
   setEnv(t, "NEUMA_TEST_BROWSER");
   const select = createBrowserSelector(async () => { throw new Error("不支持此协议"); });
-  await assert.rejects(select(), /npx playwright-core install chromium/);
+  await assert.rejects(select(), process.platform === "linux" ? /系统.*Chrome.*Chromium/ : /npx playwright-core install chromium/);
 });
 
 test("已取消的旅程停止探活，不改变之后调用的选择", async () => {
