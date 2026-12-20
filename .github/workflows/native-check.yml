@@ -12,6 +12,7 @@ on:
           - all
           - windows
           - windows-x64
+          - windows-x64-emulated
 
 permissions:
   contents: read
@@ -31,7 +32,9 @@ jobs:
       matrix:
         # Windows Server 2025 is a build/test target, not Windows 11 x64 certification.
         include: >-
-          ${{ fromJSON(inputs.target == 'windows-x64' &&
+          ${{ fromJSON(inputs.target == 'windows-x64-emulated' &&
+          '[{"runner":"windows-11-arm","platform":"win32","arch":"x64"}]' ||
+          inputs.target == 'windows-x64' &&
           '[{"runner":"windows-2022","platform":"win32","arch":"x64"},{"runner":"windows-2025","platform":"win32","arch":"x64"}]' ||
           inputs.target == 'windows' &&
           '[{"runner":"windows-2025","platform":"win32","arch":"x64"},{"runner":"windows-11-arm","platform":"win32","arch":"arm64"}]' ||
@@ -59,6 +62,8 @@ jobs:
         run: |
           $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetTempPath()))
           [ordered]@{
+            hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            targetArchitecture = $env:TASK_ARCH
             interactive = [Environment]::UserInteractive
             sessionZero = ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0)
             ntfs = ($volume.DriveFormat -eq 'NTFS')
@@ -202,13 +207,13 @@ jobs:
           $env:TMP = $env:TEMP = $scratch.FullName
           node dist/ts-build/package/bin/neuma.cjs doctor
       - name: Prepare the matching Windows headless browser
-        if: inputs.target == 'windows-x64'
+        if: inputs.target == 'windows-x64' || inputs.target == 'windows-x64-emulated'
         shell: pwsh
         run: |
           $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'
           node node_modules/playwright-core/cli.js install --only-shell chromium
       - name: Pack and verify the same Windows x64 generation without publishing
-        if: inputs.target == 'windows-x64'
+        if: inputs.target == 'windows-x64' || inputs.target == 'windows-x64-emulated'
         shell: pwsh
         run: |
           node --input-type=module -e 'import {runPackageCommand} from "./dist/ts-build/package/scripts/package-artifact.mjs"; for (const command of ["pack", "smoke", "install"]) await runPackageCommand({root: process.cwd(), command});'
