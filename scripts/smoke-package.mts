@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkPreviewRelease } from "./check-preview-release.mjs";
-import { runSmokeChecks, windowsSmokeDirectory } from "./package-artifact.mjs";
+import { runSmokeChecks } from "./package-artifact.mjs";
+import { windowsFixtureDirectory } from "./windows-fixture.mjs";
 import { execute } from "./build.mjs";
 
 const windows = process.platform === "win32";
@@ -171,7 +172,7 @@ await runSmokeChecks(async () => {
   }
   if (windows) {
     const { acquireDataLock } = await packagedModule("installation/instance-lock");
-    dataDir = await windowsSmokeDirectory(temporary, acquireDataLock);
+    dataDir = await windowsFixtureDirectory(dataDir, acquireDataLock);
   }
   if (windows || linux) {
     await execute(process.execPath, [join(root, "bin/neuma.cjs"), "doctor", "--data-dir", dataDir],

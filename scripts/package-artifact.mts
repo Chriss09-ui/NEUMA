@@ -18,23 +18,6 @@ export async function runSmokeChecks(verify: () => Promise<void>, stop: () => Pr
   if (errors.length) throw new AggregateError(errors, "试装或清理遇到多项错误");
 }
 
-// Windows can reserve a range that includes a fixture's path-derived lock port.
-// Only choose a new empty fixture before the first startup. Never retry the application itself.
-export async function windowsSmokeDirectory(temporary: string, acquire: (path: string) => Promise<{ release(): Promise<void> }>) {
-  for (let attempt = 0; ; attempt++) {
-    const directory = join(temporary, attempt ? `用户 数据 ${attempt}` : "用户 数据");
-    let lock;
-    try { lock = await acquire(directory); }
-    catch (error) {
-      if (attempt >= 4 || errorField(error, "code") !== "EACCES" || errorField(error, "syscall") !== "listen"
-        || errorField(error, "address") !== "127.0.0.1") throw error;
-      continue;
-    }
-    await lock.release();
-    return directory;
-  }
-}
-
 async function preparedBrowserDirectory(root: string) {
   const manifest = objectFields(JSON.parse(await readFile(join(root, "package.json"), "utf8")));
   const driverManifestPath = createRequire(join(root, "package.json")).resolve("playwright-core/package.json");
