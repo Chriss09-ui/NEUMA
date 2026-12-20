@@ -11,6 +11,7 @@ on:
         options:
           - all
           - windows
+          - windows-x64
 
 permissions:
   contents: read
@@ -30,7 +31,9 @@ jobs:
       matrix:
         # Windows Server 2025 is a build/test target, not Windows 11 x64 certification.
         include: >-
-          ${{ fromJSON(inputs.target == 'windows' &&
+          ${{ fromJSON(inputs.target == 'windows-x64' &&
+          '[{"runner":"windows-2022","platform":"win32","arch":"x64"},{"runner":"windows-2025","platform":"win32","arch":"x64"}]' ||
+          inputs.target == 'windows' &&
           '[{"runner":"windows-2025","platform":"win32","arch":"x64"},{"runner":"windows-11-arm","platform":"win32","arch":"arm64"}]' ||
           '[{"runner":"ubuntu-24.04","platform":"linux","arch":"x64"},{"runner":"ubuntu-24.04-arm","platform":"linux","arch":"arm64"},{"runner":"ubuntu-26.04","platform":"linux","arch":"x64"},{"runner":"ubuntu-26.04-arm","platform":"linux","arch":"arm64"},{"runner":"windows-2025","platform":"win32","arch":"x64"},{"runner":"windows-11-arm","platform":"win32","arch":"arm64"}]') }}
     env:
@@ -50,6 +53,16 @@ jobs:
           package-manager-cache: false
       - name: Confirm Node platform and architecture
         run: node -e "if (process.arch !== process.env.TASK_ARCH || process.platform !== process.env.TASK_PLATFORM) throw new Error('Runner/Node architecture mismatch')"
+      - name: Check Windows session and temporary volume
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetTempPath()))
+          [ordered]@{
+            interactive = [Environment]::UserInteractive
+            sessionZero = ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0)
+            ntfs = ($volume.DriveFormat -eq 'NTFS')
+          } | ConvertTo-Json -Compress
       - name: Install locked dependencies for the native runner
         shell: bash
         run: |
@@ -175,11 +188,30 @@ jobs:
         working-directory: dist/ts-build/package
         run: node --test --test-concurrency=1 test/development-executor.test.mjs test/isolation-native.test.mjs test/project-platform.test.mjs test/project-runtime.test.mjs
       - name: Check installed helper capabilities
+        id: doctor
         if: ${{ !cancelled() && steps.compiled.outcome == 'success' }}
         run: node dist/ts-build/package/bin/neuma.cjs doctor
       - name: Diagnose failed isolation with bounded canary and DLL fields
         if: ${{ failure() && !cancelled() && steps.compiled.outcome == 'success' }}
         run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
+      - name: Compare an independent Windows temporary directory on probe failure
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.doctor.outcome == 'failure' }}
+        shell: pwsh
+        run: |
+          $scratch = New-Item -Type Directory -Path (Join-Path $env:RUNNER_TEMP 'neuma-probe')
+          $env:TMP = $env:TEMP = $scratch.FullName
+          node dist/ts-build/package/bin/neuma.cjs doctor
+      - name: Prepare the matching Windows headless browser
+        if: inputs.target == 'windows-x64'
+        shell: pwsh
+        run: |
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'
+          node node_modules/playwright-core/cli.js install --only-shell chromium
+      - name: Pack and verify the same Windows x64 generation without publishing
+        if: inputs.target == 'windows-x64'
+        shell: pwsh
+        run: |
+          node --input-type=module -e 'import {runPackageCommand} from "./dist/ts-build/package/scripts/package-artifact.mjs"; for (const command of ["pack", "smoke", "install"]) await runPackageCommand({root: process.cwd(), command});'
       - name: Upload helper archive for inspection
         if: ${{ !cancelled() && hashFiles(env.TASK_ARCHIVE) != '' }}
         uses: actions/upload-artifact@v7

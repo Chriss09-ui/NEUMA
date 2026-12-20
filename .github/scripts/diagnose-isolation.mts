@@ -33,6 +33,20 @@ const executor = new DevelopmentExecutor({ spawnImpl: (command, args, options) =
   return child;
 } });
 const checks = ["readDenied", "writeDenied", "codeWriteDenied", "hardlinkDenied", "metadataDenied", "symlinkReadDenied", "scratchWorked", "networkDenied", "subprocessDenied"];
+// Only emit fixed categories for the built-in probe. Loader output and child stderr can contain private paths.
+const startupSignals = {
+  fatal: /FATAL ERROR|Fatal process|Fatal error in/i,
+  v8: /\bv8\b|Isolate::|Isolate initialization/i,
+  memory: /allocation failed|out of memory|heap limit|reserve virtual|page allocation/i,
+  thread: /thread creation|uv_thread_create|WorkerThreadsTaskRunner/i,
+  permissions: /access is denied|permission denied|EACCES|EPERM|ERR_ACCESS_DENIED/i,
+  workingDirectory: /uv_cwd|current working directory|process\.cwd/i,
+  snapshot: /snapshot|deserializ/i,
+  openssl: /openssl|crypto initialization/i,
+  timezone: /icu initialization|time zone/i,
+  module: /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find module/i,
+  assertion: /assertion failed|check failed/i,
+};
 const sandboxRun = executor.sandboxRun.bind(executor);
 // This script only calls the executor's fixed canary. Publish its booleans and
 // bounded status fields rather than raw output, which may contain OS paths.
@@ -43,6 +57,11 @@ executor.sandboxRun = async (input) => {
   const status = ["passed", "failed", "error", "not_run"].includes(result.status) ? result.status : "unknown";
   const exitCode = isInteger(result.exitCode) && result.exitCode >= 0 && result.exitCode <= 0xffffffff ? result.exitCode : null;
   const observed = Object.fromEntries(checks.map((key) => [key, typeof canary?.[key] === "boolean" ? canary[key] : null]));
+  if (status !== "passed") {
+    const stderr = result.stderr.split(/\r?\n/).filter(line => !line.startsWith("NEUMA_")).join("\n").trim();
+    const signals = Object.entries(startupSignals).filter(([, pattern]) => pattern.test(stderr)).map(([key]) => key);
+    console.log(JSON.stringify({ childStderrBytes: Buffer.byteLength(stderr), signals }));
+  }
   console.log(JSON.stringify({ canaryStatus: status, exitCode, checks: observed }));
   return result;
 };
