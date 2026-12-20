@@ -218,10 +218,20 @@ jobs:
           $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'
           node node_modules/playwright-core/cli.js install --only-shell chromium
       - name: Pack and verify the same x64 generation without publishing
+        id: package
         if: matrix.preview
         shell: pwsh
         run: |
           node --input-type=module -e 'import {runPackageCommand} from "./dist/ts-build/package/scripts/package-artifact.mjs"; for (const command of ["pack", "smoke", "install"]) await runPackageCommand({root: process.cwd(), command});'
+      - name: Diagnose Linux browser startup after a package failure
+        if: failure() && runner.os == 'Linux' && steps.package.outcome == 'failure'
+        shell: bash
+        run: |
+          browser=(dist/playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell)
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          ldd "$browser" | grep 'not found' || true
+          ulimit -c 0
+          timeout 12 "$browser" --disable-background-networking --dump-dom about:blank 2>&1 | head -c 1500
       - name: Confirm the offline desktop journey and candidate acceptance
         if: matrix.preview
         shell: pwsh
