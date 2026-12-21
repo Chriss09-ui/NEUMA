@@ -91,7 +91,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 | 文件 | 什么时候用 |
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | 查开发约定、[未完成任务交接](AGENTS.md#开发任务交接)、[验证要求](AGENTS.md#验证)和[文档同步范围](AGENTS.md#文档同步是完成条件)。 |
-| [README.md](README.md) | 查首次启动和工作台主要入口。 |
+| [README.md](README.md) · [README.en.md](README.en.md) | 查首次启动和工作台主要入口（中文、英文）。 |
 | [节点协作与收发字段](docs/node-flow-and-fields.md) | 节点行为改动后核对职责、字段和恢复说明。 |
 | [架构层改造与 JEV 使用方案](docs/architecture-jev-plan.md) | 查[实施记录](docs/architecture-jev-plan.md#implementation)、共用平台事实、角色提示词、已生效的评分限制和待校准的分类题。 |
 | [研发层改造方案](docs/development-agent-plan.md) | 查[实施记录](docs/development-agent-plan.md#implementation)、[平台一致性](docs/development-agent-plan.md#platform)、[上下文交接](docs/development-agent-plan.md#handoff)、[节点提示词及理由](docs/development-agent-plan.md#prompts)与[研发 JEV 离线对照](docs/development-agent-plan.md#jev)。 |

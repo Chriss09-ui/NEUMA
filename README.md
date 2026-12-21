@@ -2,6 +2,8 @@
 
 <h1>NEUMA</h1>
 
+<p><strong>简体中文</strong> &nbsp;|&nbsp; <a href="./README.en.md" lang="en">English</a></p>
+
 <p><strong>纽玛 · 本机智能体工作台</strong><br>把反复要做的工作，变成可以复用的助手</p>
 
 <p>
