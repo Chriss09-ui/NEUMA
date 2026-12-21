@@ -1,5 +1,5 @@
-> 历史方案原文，非现行开发指令。2026-10-25 从源码基线 `e4f1974` 对应工作区的 `docs/repository-organization-plan.md` 逐字冻结；下方原文 SHA-256：`168c8ee49e9bf0f5c3344bad3b11356a2c7d8808b72d9ebec26f12ef439689d3`。
-> 文中“当前”“拟新增”“待实施”、旧源码路径和测试数字属于原方案语境，不作为今天的实现或验收状态。原始参考链接可能已因迁移失效，不据此恢复旧实现。完成状态与证据见 [归档完成说明](repository-organization-completion-2026-10-25.md)。
+> **历史方案 · 链接校订版**　2026-10-25 在源码基线 `e4f1974` 下归档 `docs/repository-organization-plan.md`。[冻结原件](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/docs/history/repository-organization-plan-2026-10-24.md)从第 6 行起的正文 SHA-256 为 `168c8ee49e9bf0f5c3344bad3b11356a2c7d8808b72d9ebec26f12ef439689d3`。
+> 方案盘点时的 `cca9088` 与主仓库 [3be1c87](https://github.com/Chriss09-ui/NEUMA/commit/3be1c8764ef57b870d7fab530b42fbf0567c8f86) 文件树相同。下文的本机路径已改为该版源码链接，旧测试路径、计划和数字保留当时含义。实施结果见[归档完成说明](repository-organization-completion-2026-10-25.md)。
 
 ---
 
@@ -8,7 +8,7 @@
 - 编写日期：2026-10-24
 - 状态：待实施方案；本文的计划、拟新增文件和验收命令均不代表已经完成。
 - 源码盘点基线：本机主仓库提交 cca9088。后续实施前应重新确认提交、工作区和测试基线。
-- 项目位置：/Users/chriss/Desktop/办公智能体/neuma-requirements
+- 项目位置：[仓库根目录](https://github.com/Chriss09-ui/NEUMA/tree/3be1c8764ef57b870d7fab530b42fbf0567c8f86)
 - 范围：前次评估的第 1、3、4、5、6 项。
 - 文档位置：现有 docs 本地文档库；本次仅新增本文，不调整主仓库与文档库的版本管理策略。
 
@@ -65,14 +65,14 @@
 
 主要源码依据：
 
-- [当前架构说明](/Users/chriss/Desktop/办公智能体/neuma-requirements/ARCHITECTURE.md)
-- [开发约定](/Users/chriss/Desktop/办公智能体/neuma-requirements/AGENTS.md)
-- [构建核心](/Users/chriss/Desktop/办公智能体/neuma-requirements/scripts/build-core.mts)
-- [构建引导器](/Users/chriss/Desktop/办公智能体/neuma-requirements/scripts/build.mjs)
-- [测试运行器](/Users/chriss/Desktop/办公智能体/neuma-requirements/scripts/run-tests.mts)
-- [测试分层回归](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/test-layers.test.mts)
-- [测试编译配置](/Users/chriss/Desktop/办公智能体/neuma-requirements/tsconfig.test.json)
-- [Mac 检查工作流](/Users/chriss/Desktop/办公智能体/neuma-requirements/.github/workflows/typescript-check.yml)
+- [当前架构说明](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/ARCHITECTURE.md)
+- [开发约定](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/AGENTS.md)
+- [构建核心](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/scripts/build-core.mts)
+- [构建引导器](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/scripts/build.mjs)
+- [测试运行器](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/scripts/run-tests.mts)
+- [测试分层回归](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/test-layers.test.mts)
+- [测试编译配置](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/tsconfig.test.json)
+- [Mac 检查工作流](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/.github/workflows/typescript-check.yml)
 
 文件数量和行数只作为本次盘点记录，不设置为长期质量指标。
 
@@ -133,9 +133,9 @@
 
 现有位置：
 
-- [Agent 控制器](/Users/chriss/Desktop/办公智能体/neuma-requirements/src/agents/agent-prototype.mts)
-- [Agent 行为测试](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/agent-prototype.test.mts)
-- [UTF-8 与 NUL 边界测试](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/workspace-utf8-nul.test.mts)
+- [Agent 控制器](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/src/agents/agent-prototype.mts)
+- [Agent 行为测试](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/agent-prototype.test.mts)
+- [UTF-8 与 NUL 边界测试](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/workspace-utf8-nul.test.mts)
 
 拟新增模块：src/agents/agent-workspace.mts。此路径仅为建议命名。
 
@@ -155,9 +155,9 @@
 
 现有位置：
 
-- [架构控制器](/Users/chriss/Desktop/办公智能体/neuma-requirements/src/architecture/architecture.mts)
-- [模型上下文模块](/Users/chriss/Desktop/办公智能体/neuma-requirements/src/architecture/architecture-model-context.mts)
-- [工具诊断模块](/Users/chriss/Desktop/办公智能体/neuma-requirements/src/architecture/architecture-tool-diagnostics.mts)
+- [架构控制器](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/src/architecture/architecture.mts)
+- [模型上下文模块](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/src/architecture/architecture-model-context.mts)
+- [工具诊断模块](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/src/architecture/architecture-tool-diagnostics.mts)
 
 拟新增模块：src/architecture/architecture-input-context.mts。先明确它负责输入材料构造，现有 model-context 负责模型投递与按需读取，避免产生两个重复模块。
 
@@ -184,7 +184,7 @@
 
 ### 4.5 第四批：缩小真实消费者端口
 
-现有 [prototype-port.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/src/agents/prototype-port.mts) 和构造器注入已经提供基础，不另建容器。
+现有 [prototype-port.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/src/agents/prototype-port.mts) 和构造器注入已经提供基础，不另建容器。
 
 先选择一个依赖方向，将具体控制器类型缩为实际调用的方法集合。默认生产实现和实例创建位置保持原状。
 
@@ -234,7 +234,7 @@ test/
 
 ### 5.2 先改发现机制
 
-需要同步修改 [run-tests.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/scripts/run-tests.mts) 与 [test-layers.test.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/test-layers.test.mts)。
+需要同步修改 [run-tests.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/scripts/run-tests.mts) 与 [test-layers.test.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/test-layers.test.mts)。
 
 1. 递归发现 .test.mts 源文件或对应 .test.mjs 产物。
 2. 标识使用相对于 test 根的完整路径，避免不同目录的同名文件冲突。
@@ -251,9 +251,9 @@ helpers、fixtures 和类型反例必须继续被编译或复制到所需位置�
 
 以下三个现有文件仅作为编译期反例使用：
 
-- [m4-architecture.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/types/m4-architecture.mts)
-- [m5-runtime.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/types/m5-runtime.mts)
-- [migration-contracts.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/types/migration-contracts.mts)
+- [m4-architecture.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/types/m4-architecture.mts)
+- [m5-runtime.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/types/m5-runtime.mts)
+- [migration-contracts.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/types/migration-contracts.mts)
 
 有意的 ts-expect-error 必须继续由严格类型检查验证，不能改成忽略整份文件或排除编译。
 
@@ -268,12 +268,12 @@ helpers、fixtures 和类型反例必须继续被编译或复制到所需位置�
 
 ### 5.5 原生工作流固定路径例外
 
-现有 [native-check.yml](/Users/chriss/Desktop/办公智能体/neuma-requirements/.github/workflows/native-check.yml) 固定引用以下四个测试的编译产物：
+现有 [native-check.yml](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/.github/workflows/native-check.yml) 固定引用以下四个测试的编译产物：
 
-- [development-executor.test.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/development-executor.test.mts)
-- [isolation-native.test.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/isolation-native.test.mts)
-- [project-platform.test.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/project-platform.test.mts)
-- [project-runtime.test.mts](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/project-runtime.test.mts)
+- [development-executor.test.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/development-executor.test.mts)
+- [isolation-native.test.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/isolation-native.test.mts)
+- [project-platform.test.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/project-platform.test.mts)
+- [project-runtime.test.mts](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/project-runtime.test.mts)
 
 本轮先保留它们的顶层路径，并在目录说明或分类中注明原因。不改原生工作流，不创建会重复注册测试的包装入口，不把保留路径当作该工作流已经通过的证明。
 
@@ -304,7 +304,7 @@ helpers、fixtures 和类型反例必须继续被编译或复制到所需位置�
 
 ### 6.2 先解决启动方式
 
-现有 [tsconfig.bootstrap.json](/Users/chriss/Desktop/办公智能体/neuma-requirements/tsconfig.bootstrap.json) 只声明 build-core.mts，引导器又会在加载核心后移除临时目录。
+现有 [tsconfig.bootstrap.json](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/tsconfig.bootstrap.json) 只声明 build-core.mts，引导器又会在加载核心后移除临时目录。
 
 因此不能只在 package.json 中加入一个源码树并不存在的 .mjs 脚本，也不能让临时模块删除后再执行相对动态导入。
 
@@ -367,12 +367,12 @@ helpers、fixtures 和类型反例必须继续被编译或复制到所需位置�
 
 | 已有测试 | 已覆盖的主题 |
 |---|---|
-| [session-shutdown](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/session-shutdown.test.mts) | 多个异步等待位置取消、迟到会话隔离、活动会话中止 |
-| [agent-scheduler](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/agent-scheduler.test.mts) | 同 Agent 串行、取消后槽位释放、关闭排队项与复用 |
-| [materials-runner](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/materials-runner.test.mts) | 材料子进程池、取消、超时、关闭后恢复 |
-| [managed-services](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/managed-services.test.mts) | worker 中止、重启、scratch 监督、服务恢复 |
-| [development-executor](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/development-executor.test.mts) | 研发执行取消及进程组终止 |
-| [service-gateway](/Users/chriss/Desktop/办公智能体/neuma-requirements/test/service-gateway.test.mts) | MCP 取消、临时关闭与永久关闭、授权撤销后的迟到读取 |
+| [session-shutdown](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/session-shutdown.test.mts) | 多个异步等待位置取消、迟到会话隔离、活动会话中止 |
+| [agent-scheduler](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/agent-scheduler.test.mts) | 同 Agent 串行、取消后槽位释放、关闭排队项与复用 |
+| [materials-runner](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/materials-runner.test.mts) | 材料子进程池、取消、超时、关闭后恢复 |
+| [managed-services](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/managed-services.test.mts) | worker 中止、重启、scratch 监督、服务恢复 |
+| [development-executor](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/development-executor.test.mts) | 研发执行取消及进程组终止 |
+| [service-gateway](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/test/service-gateway.test.mts) | MCP 取消、临时关闭与永久关闭、授权撤销后的迟到读取 |
 
 ### 7.2 先建立资源归属表
 
@@ -401,7 +401,7 @@ helpers、fixtures 和类型反例必须继续被编译或复制到所需位置�
 
 ### 7.4 优先审计点
 
-[PrototypeAgents.close](/Users/chriss/Desktop/办公智能体/neuma-requirements/src/agents/agent-prototype.mts:1826) 组合了会话、应用、网关、服务、材料、研发和持久化等待，其中部分步骤采用顺序 await。
+[PrototypeAgents.close](https://github.com/Chriss09-ui/NEUMA/blob/3be1c8764ef57b870d7fab530b42fbf0567c8f86/src/agents/agent-prototype.mts#L1826) 组合了会话、应用、网关、服务、材料、研发和持久化等待，其中部分步骤采用顺序 await。
 
 优先通过故障注入验证某个步骤拒绝后，其他需要清理的资源能否完成收尾。阅读源码不足以直接判定存在缺陷，更不能预先写成“已修复”。
 

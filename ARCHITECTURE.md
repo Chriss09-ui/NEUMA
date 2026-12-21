@@ -60,6 +60,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 | 要改的功能 | 先看实现 | 对应测试 |
 | --- | --- | --- |
 | 研发节点怎样核对平台、取得直接依赖与原始报告 | [平台与授权](src/development/development-platform.mts) · [角色提示](src/development/development-prompts.mts) · [交接与重验](src/development/development-handoff.mts) · [首轮材料](src/development/development-context.mts) · [历史读取](src/development/development-history.mts) | [节点与上下文](test/development/development-context.test.mts) · [控制器与跨任务验收](test/development/development.test.mts) |
+| 规划和代码复审如何计轮，研发 JEV 怎样使用上轮证据 | [轮次与快照差异](src/development/development-review-round.mts) · [分组投递](src/development/development-review-dispatch.mts) · [逐条取材](src/development/development-judgment-materials.mts) · [判定与恢复](src/development/development-review-judgment.mts) | [规划复审与探针](test/development/development-work-dispatch.test.mts) · [页面与容量](test/development/development-judgment-materials.test.mts) · [旧判定恢复](test/development/development.test.mts) |
 | 研发如何选页面库、核实新组件并变更依赖 | [选择与复评](src/development/development-dependencies.mts) · [单次准入](src/development/page-library-admission.mts) · [目录](src/services/page-catalog.mts) · [锁](src/services/page-dependencies.mts) | [上下文](test/development/development-context.test.mts) · [审批与激活](test/applications/activation-browser.test.mts) |
 | 托管页面如何离线构建、封存和打开 | [清单](src/applications/page-build-contract.mts) · [隔离入口](src/applications/page-bundle.mts) · [模块与资源](src/applications/page-compiler.mts) · [交付复核](src/development/development-release.mts) | [锁、并发与构建](test/applications/page-bundle.test.mts) · [实例资源](test/applications/application-resources.test.mts) |
 | 包与后台环境如何按需准备及恢复 | [工件缓存](src/services/dependency-cache.mts) · [后台解析](src/services/service-dependencies.mts) · [安装与复用](src/services/service-runtime.mts) · [服务记录](src/services/service-records.mts) | [依赖来源与恢复](test/services/service-dependencies.test.mts) · [服务生命周期](test/services/managed-services.test.mts) |
@@ -81,7 +82,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 | 启动、安装、数据迁移与随包浏览器 | [安装入口](src/installation/) · [构建引导](scripts/build.mjs) · [安装包组装](scripts/package-artifact.mts) · [包清单](package.json) | [安装](test/installation/installation.test.mts) · [迁移](test/installation/installation-migration.test.mts) · [实际包启动浏览器](scripts/smoke-package.mts) |
 | Windows 隔离启动失败或远端试装 | [Windows 隔离程序](native/isolation/windows.cpp) · [失败诊断](.github/scripts/diagnose-isolation.mts) | [手动检查](.github/workflows/native-check.yml) · [Windows x64 云端试装](docs/npm-installation.md#windows-x64-云端试装) |
 | Linux 隔离启动失败或远端试装 | [Linux 隔离程序](native/isolation/linux.c) · [子进程参数](src/runtime/isolation-native.mts) · [桌面门户](native/projects/linux-portal.c) | [原生隔离测试](test/isolation-native.test.mts) · [Linux 与 Windows 云端试装](docs/npm-installation.md#linux-与-windows-云端试装) |
-| 文档链接检查与测试登记 | [引用检查范围](scripts/hygiene-docs.mts) · [分层测试清单](scripts/run-tests.mts) · [登记检查](scripts/hygiene-tests.mts) | [链接检查](test/build/hygiene-docs.test.mts) · [测试登记](test/build/hygiene-tests.test.mts) |
+| 文档链接检查与测试登记 | [引用检查范围](scripts/hygiene-docs.mts) · [分层测试清单](scripts/run-tests.mts) · [登记检查](scripts/hygiene-tests.mts) | [链接检查](test/build/hygiene-docs.test.mts) · [文档引用复核](docs/test-maintenance.md#文档引用复核) · [测试登记](test/build/hygiene-tests.test.mts) |
 | 改动影响哪些测试、失败是否重复 | [依赖图](scripts/hygiene-graph.mts) · [Git 改动与业务规则](scripts/test-impact.mts) · [结果分组与历史对照](scripts/test-impact-report.mts) | [选测与失败复验](test/build/test-impact.test.mts) · [使用指南](docs/test-maintenance.md#自动选测与失败分析) |
 
 <a id="12-文档地图"></a>
@@ -98,8 +99,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 | [群组 Agent 交互参考](docs/group-interaction-guide.md) | 查[常用说法](docs/group-interaction-guide.md#quick)、[讨论和打断](docs/group-interaction-guide.md#discussion)、[成员协作](docs/group-interaction-guide.md#coordination)、[交付](docs/group-interaction-guide.md#delivery)和[续聊与恢复](docs/group-interaction-guide.md#recovery)。 |
 | [群组上下文与局部压缩执行计划](docs/group-context-plan.md) | 查[成员预算](docs/group-context-plan.md#budget)、[共享资料](docs/group-context-plan.md#sharing)、[局部压缩](docs/group-context-plan.md#compression)、[验收](docs/group-context-plan.md#acceptance)、[实测和回退](docs/group-context-plan.md#rollout)与[研究资料](docs/group-context-plan.md#reading)。 |
 | [连接与接口指南](docs/connections-guide.md) | 查业务连接和本机 API/MCP 的配置、授权与调用。 |
-| [安装与发布维护](docs/npm-installation.md) | 查支持版本、安装、迁移、打包与发布验证。 |
-| [测试维护指南](docs/test-maintenance.md) | [按改动选测试](docs/test-maintenance.md#按改动选测试)，查[审计发现](docs/test-maintenance.md#本轮审计结论)、统计口径和精简前的验证方法。 |
+| [安装与发布维护](docs/npm-installation.md) | 查[系统与发布状态](docs/npm-installation.md#1-当前支持与发布状态)、安装、迁移、打包与[三平台发布验收](docs/history/npm-preview-2026-12-20.md)。 |
+| [测试维护指南](docs/test-maintenance.md) | [按改动选测试](docs/test-maintenance.md#按改动选测试)，查[审计记录](docs/test-maintenance.md#审计记录)和[精简前的验证方法](docs/test-maintenance.md#如何验证精简是否安全)。 |
 | [neuma-e2e 自测技能](.agents/skills/neuma-e2e/SKILL.md) | 运行桌面旅程、只读观察、录制回放或浏览器回归，定位失败。 |
-
-追溯以前的方案和验收结果可查[历史档案](docs/history)。
+| [历史档案索引](docs/history/README.md) | 追溯[需求、架构与研发](docs/history/README.md#需求架构与研发)、[测试、安装与运行](docs/history/README.md#测试安装与运行)、[迁移与仓库整理](docs/history/README.md#typescript-迁移与仓库整理)和[早期工作台验收](docs/history/README.md#早期工作台与交付验收)。 |

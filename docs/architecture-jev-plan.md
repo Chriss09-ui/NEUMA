@@ -1,12 +1,12 @@
 # NEUMA 架构层改造与 JEV 使用方案
 
-**状态**　首轮改造已在本地实现，分类改判与分工精简仍在评测　｜　**日期**　2026-12-15　｜　**改造前基线**　`codex/architecture` · `a3154bd`
+**主线已实施**　已按[发布提交 0ac290e](https://github.com/Chriss09-ui/NEUMA/commit/0ac290e5362a8fcfd067a7a46fb7c906e4535b8b)核对平台能力投递、范围复核和分组评分条件。分类改判仅做离线对照，角色精简尚未启用。
 
-先读[实施记录](#implementation)了解本地代码的实际行为。第 1 节和第 2.3 节记录改造前基线，其余章节保留设计目标、题面和分阶段验收条件。实际交接以[节点协作与收发字段](node-flow-and-fields.md)为准。
+先查[实施记录](#implementation)和[节点收发](node-flow-and-fields.md)了解现行行为。后文列出设计目标、实验题面和采用条件。改造前的规则、反例和首轮验证见[2026-12-15 档案](history/architecture-jev-baseline-2026-12-15.md)。
 
 ## 一页决策摘要
 
-**先统一各节点看到的平台能力，再调整评审和 JEV。** 同一个托管页面可以搭配内置动作或受管服务。若需求节点只说第一种，分组评审又漏收页面验收说明，后面再精细的打分也可能奖励错误结论。见[核实记录](#capabilities)、[共用提示词](#shared-prompt)与[跨节点验收](#consistency-tests)。
+**先统一各节点看到的平台能力，再调整评审和 JEV。** 同一个托管页面可以搭配内置动作或受管服务。若需求节点只说第一种，分组评审又漏收页面验收说明，后面再精细的打分也可能奖励错误结论。见[核实记录](history/architecture-jev-baseline-2026-12-15.md#capabilities)、[共用提示词](#shared-prompt)与[跨节点验收](#consistency-tests)。
 
 在事实一致的前提下，把缺陷和改法分开。例如用户要求支持论文链接与 PDF，方案明确只接收 PDF。评审者还要求使用某个指定解析库。正确处理是保留链接缺失这个问题，去掉库的偏好，允许设计者选其他可行实现。改造前的分数可能让这两件事一起被撤销。
 
@@ -19,20 +19,20 @@
 | 如何处理不确定 | JEV 不确定时保留已有独立意见。确有材料缺口才按原职责补证 | 控制误放，同时避免恢复每条灰区都暂停、重判的旧流程 |
 | 哪个改动先做 | 先核对同版能力投递，保护范围结论，再离线校准 JEV，最后分别试验小任务评审与设计精简 | 将材料差异、判断失误和节省成本的效果分开测量 |
 
-**阅读顺序**　[实施记录](#implementation) · [改造前规则](#baseline) · [目标流程](#flow) · [使用边界](#where) · [裁决算法](#policy) · [JEV 题面与样例](#jev) · [角色提示词](#prompts) · [验证与校准](#eval) · [实施清单](#delivery) · [研究依据](#sources)
+**阅读顺序**　[实施记录](#implementation) · [评分规则与风险](#baseline) · [目标流程](#flow) · [使用边界](#where) · [裁决算法](#policy) · [JEV 题面与样例](#jev) · [角色提示词](#prompts) · [验证与校准](#eval) · [实施清单](#delivery) · [研究依据](#sources)
 
 <a id="implementation"></a>
 ## 实施记录
 
-### 2026-12-18　页面构建与运行环境
+### 2026-12-18 至 19 日　页面构建、运行环境与开发试用
 
-本地源码的[平台快照](../src/architecture/platform-contract.mts)在 v4 内显式携带 `environmentVersion: 1`。架构确定交互、运行位置、授权和验证责任，具体页面库由[研发规划](node-flow-and-fields.md#agent-environments)按需选择。仅增加浏览器依赖时可保留内置后台。变更后台宿主仍需架构处理。历史快照按原内容核验，未声明该能力的旧记录不补赋权限。本次未更改 JEV 规则。
+[12 月 18 日的改动](https://github.com/Chriss09-ui/NEUMA/commit/252b65bde3571c6be4a040f775cc30a85016b7ce)使[平台快照](../src/architecture/platform-contract.mts)在 v4 内显式携带 `environmentVersion: 1`。架构确定交互、运行位置、授权和验证责任，具体页面库由[研发规划](node-flow-and-fields.md#agent-environments)按需选择。仅增加浏览器依赖时可保留内置后台。变更后台宿主仍需架构处理。历史快照按原内容核验，未声明该能力的旧记录不补赋权限。本次未更改 JEV 规则。
 
-新建的同版平台快照还可携带 `browserProbeVersion: 1`。有该标记时，平台证据采用 `delivery guidance v3`，说明开发试用、独立复现和正式检查的权限边界。既有 v4 快照保留对应的旧证据与提示，继续按原任务绑定读取。架构仍交付业务场景及可观察目标，研发规划冻结具体手势和验证条件。详见[开发试用与独立复测](node-flow-and-fields.md#开发试用与独立复测)及[新旧快照校验](../test/architecture/platform-contract.test.mts)。
+[12 月 19 日接入开发试用](https://github.com/Chriss09-ui/NEUMA/commit/1f171902044b0c49545845a850c61b8513781e59)后，新建的 v4 快照还可携带 `browserProbeVersion: 1`。有该标记时，[平台证据](../src/architecture/platform-contract.mts#L255-L267)采用 `delivery guidance v3`，说明开发试用、独立复现和正式检查的权限边界。既有 v4 快照保留对应的旧证据与提示，继续按原任务绑定读取。架构仍交付业务场景及可观察目标，研发规划冻结具体手势和验证条件。详见[开发试用与独立复测](node-flow-and-fields.md#开发试用与独立复测)及[新旧快照校验](../test/architecture/platform-contract.test.mts)。
 
 ### 2026-12-15　首轮改造
 
-对应第 8 节的 0 至 3。**本地代码已改变跨节点能力投递、范围结论处理和发起评分的条件。** 日常任务仍沿用既有设计管线、独立范围复核和程序验收。新分类题没有接入线上调用。以下验证只涉及本地源码、编译产物及隔离测试目录。
+对应第 8 节的 0 至 3。[首轮改造](https://github.com/Chriss09-ui/NEUMA/commit/4bd6507dc80e3df972f9474b1ac09f3d8b2886d0)调整了跨节点能力投递、范围结论处理和发起评分的条件。 日常任务仍沿用既有设计管线、独立范围复核和程序验收。新分类题没有接入线上调用。以下验证只涉及本地源码、编译产物及隔离测试目录。
 
 | 场景 | 这版实际执行 | 依据及回归入口 |
 | --- | --- | --- |
@@ -40,7 +40,7 @@
 | 选择托管页或下载文件 | 托管页允许内置 JS 协议 2 或受管服务协议 3。纯页面可无公开动作。无页面可做后端操作。下载 HTML 不证明执行脚本。开发检查资源，宿主在上线前实测页面 | [需求与历史证据](../src/architecture/platform-contract.mts) · [共用段](../src/runtime/platform-boundaries.mts) · [页面旅程](../test/journey/cassette-browser.test.mts) |
 | 权限与返需 | 工具仍按角色装配，业务与联网开关分开。限网时禁止网页及对外业务请求。只允许就业务缺口或已证超出宿主能力且用户必须取舍的事项提返需 | [群与私聊](../src/agents/agent-prototype.mts) · [返需复核](../src/architecture/architecture-handoff-verification.mts) |
 | 新建范围复核 | 不向 JEV 发范围题。已证缩水按原限制修订，证据不足保留原检查，手动补证按原位置分派。独立核对、重新评审与程序校验都保留 | [范围控制器](../src/architecture/architecture.mts#L2375-L2400) · [范围反例](../test/architecture/architecture-fidelity-revision.test.mts) |
-| 历史记录 | 新 v4 本地证据标明 `delivery guidance v2`，旧摘要按原文复验。已保存的 v1 范围裁决按原材料和次数恢复。旧版仅撤销部分限制时，仍绑定当时的有效报告，手动补证找回完整未证原文。原判未证即使历史分数转正，也不能据此复用、仅改格式、进入研发或重新标记就绪。已激活的原版和历史文件不被重写 | [历史读取](../src/architecture/architecture-revision-source.mts) · [交付检查](../src/architecture/architecture-storage-boundary.mts) · [旧版回归](../test/architecture/architecture-deferred-verification.test.mts) |
+| 历史记录 | 首轮改造生成的 v4 本地证据标明 `delivery guidance v2`，启用开发试用的新快照使用 v3，旧摘要按原文复验。已保存的 v1 范围裁决按原材料和次数恢复。旧版仅撤销部分限制时，仍绑定当时的有效报告，手动补证找回完整未证原文。原判未证即使历史分数转正，也不能据此复用、仅改格式、进入研发或重新标记就绪。已激活的原版和历史文件不被重写 | [历史读取](../src/architecture/architecture-revision-source.mts) · [交付检查](../src/architecture/architecture-storage-boundary.mts) · [旧版回归](../test/architecture/architecture-deferred-verification.test.mts) |
 | 新建分组评分 | 仅无代码、只用对话、无持久状态、连接、外部操作、关键未知、程序阻塞或未结历史的轻量候选有机会评分。原需求和后移义务还须符合条件。无阻塞时程序汇总，不发评分请求 | [任务条件](../src/architecture/architecture-review-dispatch.mts) · [控制器回归](../test/architecture/architecture-design-integration.test.mts) |
 | 分组提出负评 | 只接收单条设计阻塞，主题限最简性或验证设计。当前只开放组件用途或必要性，有一条对应的原需求引用，且覆盖和验收能建立关联。缺证、无关引用、另有阻塞、取材遗漏、容量超限、算术事实、平台断言等交独立主审核对。已发出的旧评分须按原绑定结算 | [引用核对](../src/architecture/architecture-judgment-materials.mts) · [评分入口](../src/architecture/architecture-review-judgment.mts) |
 
@@ -48,56 +48,27 @@
 
 ### 本地对照结果
 
-[架构集成测试](../test/architecture/architecture-design-integration.test.mts)捕获本地替身模型实际收到的请求。无页面和托管 Python 两案都包含顾问、13 条验收和分组续读。七种角色的共用段逐字相同，页面指南按条件提供，子组未获主审工具。故意追加“托管页面只能使用内置动作”或“文件可自动删除”会触发反例检查。该检查针对已知冲突，不能识别任意同义改写。Python 样本验证到架构交接，未运行真实受管服务。
-
-| 对照 | 可重复观察到的结果 | 能说明什么 |
-| --- | --- | --- |
-| 原有评分请求 | 有完整依据的单条阻塞首次评分 1 次，进入修订后累计仍为 1 次。只有主题负评、已有程序阻断、新任务范围未证与缩水分别为 0 次 | 验证实际请求入口和重复调用控制 |
-| 六条合成异议 | 原评分保留 3 条，撤销 3 条。两题保留 3 条，反证撤销、后续验证、非阻塞建议各 1 条。关闭评分保留 6 条。两种评分保留的异议只有 1 条重合 | [固定输入与逐行预期](../test/architecture/architecture-review-choice.test.mts)使用独立编写的回执。验证程序分支，不能据此估算误放率 |
-| 同一单模块四条验收 | 现行分组 9 次请求，沿用分阶段设计并走单主审 5 次，在测试内用同一完整稿直接提交并单审 3 次。三路均覆盖八项主题、完整验收与独立范围 | 只统计指定替身场景的请求。直接稿由测试提供。未测真实生成质量、返工、费用或端到端加速 |
+[首轮对照与回归](history/architecture-jev-baseline-2026-12-15.md#results)验证了七种角色收到的共用说明和实际评分请求次数。六条合成异议只验证程序分支，单模块对照只统计指定场景的请求次数。两组结果都不足以决定是否启用新策略。
 
 [两道分类题实现](../src/architecture/architecture-review-choice.mts)仅供离线比较。按同一候选、平台原文、证据清单、用户选择、异议、模型、题面和独立标注生成绑定值。外层回放记录须带回该值，不能把另一条材料的答案拿来用。风险标注和反证适用性由独立标注者负责，程序只核对可结构化验证的部分。结果不能直接写入架构、改变权限或生成验收凭据。
 
-**桌面与验收**　原提示更新后，两份旧回放均在首个主聊请求的摘要处报出漂移。确认是系统提示的变化后，在隔离目录用本地替身模型重录。比对场景、工具响应、模型回答和停点无变化，仅更新录制日期与受影响的请求摘要，放行样本变动 18 条，拦截样本变动 25 条。默认桌面旅程和放行样本均通过，候选验收版本与实际激活版本一致。拦截样本在上线前浏览器检查发现 `#plot` 应隐藏却可见，未获得新交付版本。两次回放分别完整消费 23/23、28/28 条请求，均为零上游请求，页面、控制台、网络请求和 HTTP 错误记录均为空。单独的受管 JavaScript 页面通过实际浏览器、助手及截图流程。模型响应和依赖源均使用本地替身。
-
-**本地验证范围**　`npm run build`、`npm run check:hygiene` 与 `git diff --check` 通过。本轮按文件去重统计，架构目录 1,051 项、26 个跨层文件 503 项、页面激活与回退 15 项、强制浏览器的录制回放 1 项通过，共 1,570 项通过，0 项失败。5 项受管 Python 的真实宿主验收因未提供已校验的 `NEUMA_TEST_SERVICE_PYTHON` 环境目录跳过。未运行全仓测试、真实收费模型或用户业务任务。统计不包含改造前复现失败、同一文件的重复运行或另跑的桌面命令。
-
-**启用前仍需完成**　按[校准方法](#eval)做脱敏真实样本的独立标注与留出验证。第 4 至 7 步均未作为新默认策略启用。第 5、6 步只有测试内的请求次数对照。不能把本轮的六条样例或一次单模块对照当成上线依据。
+**启用前仍需完成**　按[校准方法](#eval)做脱敏真实样本的独立标注与留出验证。第 4 至 7 步均未作为新默认策略启用。第 5、6 步只有测试内的请求次数对照。
 
 <a id="changed-files"></a>
-<details>
-<summary>改动文件清单（45 个文件）</summary>
-
-按本地分支相对 `a3154bd` 的累计差异列出，含前一轮方案和导航。两份 JSON 仅更新录制日期与对应请求摘要。
-
-- **平台规则与主聊**　[main-agent.mts](../src/main/main-agent.mts) · [platform-boundaries.mts](../src/runtime/platform-boundaries.mts)
-- **需求和工作助手**　[agent-prototype.mts](../src/agents/agent-prototype.mts) · [requirement-verification.mts](../src/agents/requirement-verification.mts)
-- **架构控制与分工**　[architecture-controller-port.mts](../src/architecture/architecture-controller-port.mts) · [architecture-design-pipeline.mts](../src/architecture/architecture-design-pipeline.mts) · [architecture-model-context.mts](../src/architecture/architecture-model-context.mts) · [architecture-prompts.mts](../src/architecture/architecture-prompts.mts) · [architecture.mts](../src/architecture/architecture.mts) · [platform-contract.mts](../src/architecture/platform-contract.mts)
-- **评审与 JEV**　[architecture-judgment-materials.mts](../src/architecture/architecture-judgment-materials.mts) · [architecture-review-choice.mts](../src/architecture/architecture-review-choice.mts) · [architecture-review-dispatch.mts](../src/architecture/architecture-review-dispatch.mts) · [architecture-review-judgment.mts](../src/architecture/architecture-review-judgment.mts)
-- **范围、返需、修订与交付**　[architecture-fidelity-judgment.mts](../src/architecture/architecture-fidelity-judgment.mts) · [architecture-fidelity-revision.mts](../src/architecture/architecture-fidelity-revision.mts) · [architecture-handoff-verification.mts](../src/architecture/architecture-handoff-verification.mts) · [architecture-instruction-revision.mts](../src/architecture/architecture-instruction-revision.mts) · [architecture-revision-source.mts](../src/architecture/architecture-revision-source.mts) · [architecture-storage-boundary.mts](../src/architecture/architecture-storage-boundary.mts) · [requirement-fidelity.mts](../src/architecture/requirement-fidelity.mts)
-- **研发与修复**　[development-repair.mts](../src/development/development-repair.mts) · [development.mts](../src/development/development.mts)
-- **架构测试**　[architecture-deferred-verification.test.mts](../test/architecture/architecture-deferred-verification.test.mts) · [architecture-design-integration.test.mts](../test/architecture/architecture-design-integration.test.mts) · [architecture-fidelity-revision.test.mts](../test/architecture/architecture-fidelity-revision.test.mts) · [architecture-handoff-verification.test.mts](../test/architecture/architecture-handoff-verification.test.mts) · [architecture-platform.test.mts](../test/architecture/architecture-platform.test.mts) · [architecture-review-choice.test.mts](../test/architecture/architecture-review-choice.test.mts) · [platform-contract.test.mts](../test/architecture/platform-contract.test.mts) · [requirement-fidelity.test.mts](../test/architecture/requirement-fidelity.test.mts)
-- **跨层与旅程测试**　[agent-web-runtime.test.mts](../test/agents/agent-web-runtime.test.mts) · [agent-collaboration-runtime.test.mts](../test/collaboration/agent-collaboration-runtime.test.mts) · [cassette-browser.test.mts](../test/journey/cassette-browser.test.mts) · [model.mts](../test/journey/model.mts) · [hosted-page-blocked.sample.json](../test/journey/samples/hosted-page-blocked.sample.json) · [hosted-page-pass.sample.json](../test/journey/samples/hosted-page-pass.sample.json) · [requirement-verification.test.mts](../test/requirements/requirement-verification.test.mts)
-- **测试登记与文档**　[AGENTS.md](../AGENTS.md) · [ARCHITECTURE.md](../ARCHITECTURE.md) · [README.md](../README.md) · [architecture-jev-plan.md](#implementation) · [node-flow-and-fields.md](node-flow-and-fields.md) · [test-maintenance.md](test-maintenance.md) · [run-tests.mts](../scripts/run-tests.mts)
-</details>
+首轮的[45 个改动文件](history/architecture-jev-baseline-2026-12-15.md#changed-files)以 `a3154bd` 为基线统计，后续变更见本页[实施记录](#implementation)。
 
 <a id="baseline"></a>
-## 1. 改造前规则与风险
+<a id="1-改造前规则与风险"></a>
+## 1. 评分规则与风险
 
 ### 1.1 改造前的四条业务判断路径
 
-| 位置 | 基线交给 JEV 的问题 | 基线程序如何使用结果 |
-| --- | --- | --- |
-| [需求澄清](../src/requirements/core.mts)与[回答判断](../src/requirements/answer-review.mts) | 符合条件时选一个业务疑点，回答充分度为 0–2 档，建议采纳为接受、拒绝、附条件、不明确四选一 | 某档概率严格大于其余之和才明确，否则保留不明。是否再问由后续逻辑处理。不能据此批准制作、外发或扩权 |
-| [架构分组评审](../src/architecture/architecture-review-judgment.mts) | 对阻塞问题、未通过主题、不充分验收、未关闭旧问题逐条核对。组内已有对应具体问题时跳过相应汇总标记 | 新判定采用 `group-jev-v5`。必要性和过严度决定是否保留打回。依据分类、置信度及分歧只记录。有效结论也用于核对旧候选是否确需修订 |
-| [架构范围裁决](../src/architecture/architecture-fidelity-judgment.mts) | 范围报告非 `preserved` 且列出限制时，逐条询问必要性和过严度。没有依据分类题 | 过滤被撤销限制，按剩余限制关联的需求编号生成有效报告，之后再做结构和冻结事实校验 |
-| [研发评审](../src/development/development-review-judgment.mts) | 规划、任务、整体评审中的阻塞异议，同样有两分一分类 | 新策略 v9 仍用 75/50。自 v6 起 `contradicted` 会把有效必要分归零，`unproven` 不能自行区分证据不足。实际测试与验收结果仍独立有效 |
+[改造前的规则表](history/architecture-jev-baseline-2026-12-15.md#baseline)对照了需求澄清、架构分组、范围裁决和研发评审。首轮改造后，新任务的范围复核不再发起评分。下面的公式仍用于符合准入条件的架构分组异议。
 
-另有[设置页连通性测试](../src/model-connection.mts)，它只检验服务能否返回合法结果。不能用试连成功证明模型在本项目判得准。接口与题面见[请求实现](../src/requirements/providers.mts)，源码默认型号为 `jev-1.14.0`，可配置。未检查任何个人配置或真实服务。
-
+<a id="score"></a>
 ### 1.2 “75 分”到底指什么
 
-架构两道 Score 都是五档。令 `p0…p4` 表示五档概率，供应商返回的原始分是档位期望值。NEUMA 再乘 25。程序使用实际数值比较，显示时四舍五入的分数不参与决策。
+架构两道 Score 都是五档。令 `p0…p4` 表示五档概率，程序用档位期望值核验供应商返回的原始分，再将通过校验的原始分乘 25。程序使用实际数值比较，显示时四舍五入的分数不参与决策。
 
 ```text
 按概率核对的期望值 E = p1 + 2p2 + 3p3 + 4p4
@@ -131,15 +102,7 @@
 
 ### 1.3 已复现的范围合并错误
 
-[范围报告校验](../src/architecture/requirement-fidelity.mts#L202-L216)对 `narrowed` 要求负向检查与限制逐项对应。`unproven` 没有相同的对应要求。[有效报告生成](../src/architecture/architecture-fidelity-judgment.mts#L52-L59)对未出现在保留限制列表中的需求统一写入三个正向标记。
-
-用下面的最小测试检查[范围入口](../src/architecture/architecture.mts#L2375-L2400)、报告生成、再次校验和恢复读取四处实际结果。
-
-1. 原报告是 `unproven`。R1 的 `deliveryPreserved=false`，无法证明附件已完整纳入输出，未列 R1 限制。R2 有一条关于文件格式的具体限制。
-2. 固定回执只撤销 R2 的限制，检查 R1 的三项标记是否被改写，整体是否变成 `preserved`。
-3. 新策略用同一原报告另建测试，检查范围 JEV 零调用、R1 保持未证。只有同版材料的独立正面核对才能更改。再测同一需求下两条限制只被反证一条。
-
-**复现结果**　模拟旧回执撤销 R2 后，原算法将 R1 的未证标记改为正向，重新校验仍能通过。修复后新任务不发范围评分，旧回执可核验但不能证明 R1。已验证[两个限制只撤销一个](../test/architecture/architecture-fidelity-revision.test.mts)、[旧交付的复用和就绪](../test/architecture/architecture-deferred-verification.test.mts)。这是受控反例，未据此认定任何真实交付误放。
+[旧版范围报告的复现步骤](history/architecture-jev-baseline-2026-12-15.md#scope)记录了一个受控反例。撤销 R2 的限制时，旧算法把 R1 的未证结论也改成了通过。修复后，旧回执仍可核验，R1 仍须独立举证。见[范围修订回归](../test/architecture/architecture-fidelity-revision.test.mts)和[历史交付复用检查](../test/architecture/architecture-deferred-verification.test.mts)。
 
 <a id="flow"></a>
 ## 2. 目标流程与交接
@@ -199,27 +162,7 @@
 
 **同一任务、同一版平台、同一交付方式和同一组前提，所有节点必须得到相同的能力结论。** 可以不同的是谁有权调用、谁做设计、谁做验证、当前是否已经通过。若设计与评审看到的前提不同，先修正投递。调整 JEV 权重无法补回缺失的前提。
 
-**改造前核实到的差异**　下表描述基线源码与当时抓取的开场，链接指向本轮修改后的对应位置。修正后的测试见[实施记录](#implementation)。
-
-| 位置 | 基线证据 | 处理办法 |
-| --- | --- | --- |
-| 需求预评估与架构选型 | [需求说明](../src/architecture/platform-contract.mts#L185-L206)把托管页写成使用 `node-action` 协议 2，另列受管服务。[原测试](../test/architecture/platform-contract.test.mts#L207-L224)还匹配这句话。[架构规程](../src/architecture/architecture-prompts.mts#L51-L55)、[范围复核](../src/architecture/requirement-fidelity.mts#L487)和[研发配置](../src/development/development-execution-config.mts#L13-L27)允许托管页搭配受管服务，见[现有页面用例](../test/applications/activation-browser.test.mts#L723-L752) | 页面决定交互入口和研发验收责任。后台按已批准的 `execution` 选择。需求阶段说明两条合法路径，保留用户目标，不替架构选语言 |
-| 主评审与分组评审 | [主审](../src/architecture/architecture.mts#L2416-L2431)有平台上下文。[组内派单](../src/architecture/architecture.mts#L2285-L2303)传入了摘要用于绑定，但[冻结材料](../src/architecture/architecture-review-evidence.mts#L105-L112)和[子组载荷](../src/architecture/architecture-review-dispatch.mts#L180-L188)缺平台版本与快照。[最终开场](../src/architecture/architecture.mts#L1401-L1405)因此跳过 [v4 边界段](../src/architecture/architecture-model-context.mts#L225) | 在派单前从同一冻结记录生成下文的共用段。主审和每个子组都带上它。保留各自的材料范围、工具权限和提交渠道 |
-| 专项顾问、模块与整合 | [专项取材](../src/architecture/architecture-blueprint-consultation.mts#L64-L72)和[模块取材](../src/architecture/architecture-design-pipeline.mts#L922-L945)省略完整草稿。开场按 `draft.interaction.page !== false` 选择页面详单，缺草稿也选中 | 由控制器传已确认的页面选择、助手开关与用途，避免重发完整草稿。缺失、未确认、明确关闭分别处理。不得由候选或字段缺省反推用户意愿 |
-| 范围 JEV 与当前验收 | [范围题面](../src/architecture/architecture-fidelity-judgment.mts#L19-L41)直接引用[旧句](../src/runtime/platform-boundaries.mts#L43-L44)，把 DOM、渲染和交互留给运行期。[当前宿主](../src/runtime/platform-boundaries.mts#L21-L26)在激活前实测新托管页核心交互 | 新范围路径按第 4.4 节停用自动裁决。其他新题若涉及验收，只摘同版、同条件的事实。旧范围回执和[研发 v5 材料](../src/development/development-test-capabilities.mts#L16-L23)保留原文与校验 |
-| 返需条件 | [开场末段](../src/architecture/architecture-model-context.mts#L246)仅写需求不清。[返需复核](../src/architecture/architecture-handoff-verification.mts#L29)另允许已证超出平台且要用户决定可接受交付范围 | 共用 `HANDOFF_POLICY` 的业务判据。技术疑问、缺少配置和环境故障由系统处理。只有开放返需渠道的角色可提案 |
-| 群成员的当轮权限 | [群任务](../src/collaboration/group-runtime.mts#L428-L429)分别传业务权限和联网限制。[执行器](../src/agents/agent-prototype.mts#L1861-L1886)按两者装配，但群成员提示只看业务权限就说可公共联网。[执行层仍会拦截禁网请求](../src/runtime/web-capabilities.mts#L240-L244) | 用当轮有效策略渲染可用操作。允许本地业务且禁网时，保留获准的本地操作，明确禁止外部请求。这里查到的是告知差异，未发现据此绕过执行限制的证据 |
-
-**改造前复核方法与边界**　以基线源码构造 v4 禁网、托管页、Python 受管动作的模拟候选。调用 `architectureReviewEvidenceContext` 和 `runArchitectureReviewDispatch` 取得实际分组载荷，使用 `ArchitectureDesigner.role` 的替身会话工厂截取传入的 `systemPrompt` 和工具名。主审核对走同一角色入口，提供带版本和页面选择的上下文。另用 `blueprintConsultationContext` 构造无页面专项。用内存存储复核得到相同结果。未发模型请求、运行真实任务、执行候选或验证实际环境。
-
-| 观察点 | 存储边界段 | 完整页面指南 | 提到 `host-browser` | 提到 `managed-service` | 配有 `check_platform_contract` |
-| --- | --- | --- | --- | --- | --- |
-| 托管页主审 | 有 | 有 | 有 | 有 | 有 |
-| 同候选分组评审 | 缺 | 缺 | 缺 | 有 | 无 |
-| 同一子组仅在内存补入版本和页面选择 | 有 | 有 | 有 | 有 | 无 |
-| 明确无页面的专项顾问 | 有 | 有 | 有 | 有 | 无 |
-
-改造前同一任务的提示确有差异。子组仍持有运行契约与验收资料，不能推断它完全没有依据。当时在内存中补值仅用于定位原因。该探针未验证模型最终会怎样判断。其余差异根据源码和现有测试静态核对。
+[改造前的六处差异和模拟请求](history/architecture-jev-baseline-2026-12-15.md#capabilities)说明了为什么需要统一投递。首轮改造把冻结的平台快照和已确认的交付选择直接传给各角色。对照[实际实施范围](#implementation)与[跨节点验收清单](#consistency-tests)核对后续变更。
 
 <a id="fact-source"></a>
 ### 2.4 一份能力定义，按条件生成每个节点的提示
@@ -227,11 +170,11 @@
 1. **先冻结事实。** 复用[本轮平台快照](../src/architecture/architecture.mts#L1667-L1675)、[能力目录](../src/architecture/platform-contract.mts#L134-L155)、[运行契约](../src/runtime/runtime-capability-contract.mts)、[边界与验证说明](../src/runtime/platform-boundaries.mts)和[验收契约](../src/verification/acceptance-contract.mts)。快照负责版本与政策，目录负责能力编号，运行契约负责方法、限额和单位，验收契约负责各阶段能证明什么。再关联已确认交付选择、后移验证义务、当前候选和真实回执。技术检索、历史建议和候选自述不能改写这些来源。
 2. **再按条件生成。** 在现有 `renderPlatformBoundaries`、`renderPlatformRules`、`renderRequirementDeliveryFacts` 基础上共用一套选择逻辑。每条规则在源码一处维护适用对象、触发条件、允许做法、禁止推断和验证阶段。第 6.1 节给出拟用原文。相同条件引用同一段文字，数值、单位、能力名与状态从契约读取。详单可以裁剪，裁剪时连同例外和不适用条件一起保留。不要让每个角色自己重述规则。
 3. **把能力与权限分开。** 控制器先算平台及本任务允许的交付路径，再根据当前角色的实际工具、当轮限制、授权与就绪情况生成操作说明。需求未确认时标明待定。进入架构后锁定已确认选择。研发只消费已批准的执行配置。运行时按当前交付版本、最新授权、连接状态、任务范围再收紧。不能从架构批准推导当前授权，也不能因评审者无联网工具否定工作助手的获准能力。
-4. **在真正发送处组装。** 关键事实进入系统提示或等价的受控当轮材料，正文和示例按需读取。发送前由程序对照同版任务应有的共用段和已组装请求，核对必需段无缺失、同条件正文逐字一致、没有遗留占位符。另测详细规程、工具说明、拒绝反馈与历史摘要是否给出相反指令。[架构控制器](../src/architecture/architecture.mts#L607)把传入长提示存为 `roleGuide`，[研发控制器](../src/development/development.mts#L387-L396)另存 `platformGuide`。仅更新长文不能保证开场可见。JEV 没有后续查阅机会，所需条件必须完整放入本题材料。
+4. **在真正发送处组装。** 关键事实进入系统提示或等价的受控当轮材料，正文和示例按需读取。发送前由程序对照同版任务应有的共用段和已组装请求，核对必需段无缺失、同条件正文逐字一致、没有遗留占位符。另测详细规程、工具说明、拒绝反馈与历史摘要是否给出相反指令。[架构控制器](../src/architecture/architecture.mts#L607)把传入长提示存为 `roleGuide`，[研发控制器](../src/development/development.mts#L390-L395)另存 [`platformGuide`](../src/development/development.mts#L796)。仅更新长文不能保证开场可见。JEV 没有后续查阅机会，所需条件必须完整放入本题材料。
 5. **缺失和冲突有明确去处。** 对同一对象、版本、范围和阶段先核对是否真的冲突。能从同版记录补齐的由控制器补齐。新任务缺必要来源或同条件仍矛盾时，暂停依赖该事实的判断，指出来源和缺项，交负责投递或校验的程序处理。不得让模型投票、判候选失败、重领额度或让用户解释平台。问题只在候选设计时再退回有修改权的角色。
 6. **兼容历史。** [v4 快照](../src/architecture/platform-contract.mts#L78-L101)保留旧内置路线及字段。`hostedApplication.runtime` 描述内置路径，不能解释成所有页面的唯一后端。`browserExecution` 描述助手的浏览器能力，不能用来否定宿主验收。[历史证据摘录](../src/architecture/platform-contract.mts#L253-L267)最多 6000 个字符串单元，使用冻结文案，不能代替全量现行指南。新任务绑定规则版本、已有平台与运行摘要、验证指南摘要和已确认选择。改语义或参与哈希的材料时另开版本，旧任务仍按原绑定恢复。旧来源无法确认的能力不得自动补成可用。
 
-**两套证据渠道必须分清。** [设计声明及查询](../src/architecture/architecture-platform-claims.mts#L14-L25)只支持 `runtimeCapabilities` 和 `acceptanceAdapterGuide`，且要看角色是否实际有工具。[评审意见](../src/architecture/architecture-review-evidence.mts#L14-L23)的 `factClaims` 仅支持 `runtimeCapabilities`、`contextManifest`，[平台类意见](../src/architecture/architecture-review-evidence.mts#L166-L182)还必须包含前者。运行契约的方法表只列部分方法。不得凭缺项判不支持，也不要求子组调用未开放工具、编造 `platformSnapshot` 引用或借无关路径证明联网授权。首版让程序核对已确认开关和政策。若需要新增可引用来源，先同步冻结材料、读取权限、提交结构、回填、校验、摘要与历史回放，再改提示。
+**两套证据渠道必须分清。** [设计声明及查询](../src/architecture/architecture-platform-claims.mts#L14-L25)只支持 `runtimeCapabilities` 和 `acceptanceAdapterGuide`，且要看角色是否实际有工具。[评审意见](../src/architecture/architecture-review-evidence.mts#L14-L23)的 `factClaims` 仅支持 `runtimeCapabilities`、`contextManifest`，[平台类意见](../src/architecture/architecture-review-evidence.mts#L167-L182)还必须包含前者。运行契约的方法表只列部分方法。不得凭缺项判不支持，也不要求子组调用未开放工具、编造 `platformSnapshot` 引用或借无关路径证明联网授权。首版让程序核对已确认开关和政策。若需要新增可引用来源，先同步冻结材料、读取权限、提交结构、回填、校验、摘要与历史回放，再改提示。
 
 <a id="where"></a>
 ## 3. JEV 调用边界
@@ -535,7 +478,7 @@ profile、交互入口和执行位置分别判断。workflow、custom、托管�
 确需分段时可研发受控动作，按段编号分别保存，校验缺段、重复和完整性后汇总。仍须验证每次封装、状态总量、最终文件和恢复路径。没有现成的追加写入或无限容量承诺。
 ```
 
-**托管页面、对话与验收**　明确有页面或正在评估页面可行性时追加。只下载文件的路径保留“不适用页面验收”一句。需要签名和事件结构时从 [HOSTED_PAGE_GUIDE](../src/runtime/platform-boundaries.mts#L21-L48)拼入对应明细，同一事实只出现一次。
+**托管页面、对话与验收**　明确有页面或正在评估页面可行性时追加。只下载文件的路径保留“不适用页面验收”一句。需要签名和事件结构时从 [HOSTED_PAGE_GUIDE](../src/runtime/platform-boundaries.mts#L50-L53)拼入对应明细，同一事实只出现一次。
 
 ```text
 托管页面经宿主桥调用已交付的公开动作。页面助手仅在确认启用时提供，保留用户确认的用途。普通聊天回复只在聊天区显示，不能直接推送给页面、修改 DOM 或修改代码。
@@ -562,14 +505,14 @@ profile、交互入口和执行位置分别判断。workflow、custom、托管�
 
 | 节点与入口 | 在共用事实之上追加的任务句 |
 | --- | --- |
-| [主聊](../src/main/main-agent.mts#L724)、[需求处理、预评估和独立复核](../src/requirements/providers.mts#L864-L865)、[宿主核实](../src/agents/requirement-verification.mts#L45-L58) | 只判断业务目标和约束是否有合法路径。用户未确认的入口保持待定。技术事实走宿主核实，不让用户选语言、协议或验证工具。 |
+| [主聊](../src/main/main-agent.mts#L731-L734)、[需求草稿](../src/requirements/providers.mts#L891-L893)、[预评估](../src/requirements/providers.mts#L1053-L1055)、[独立复核](../src/requirements/providers.mts#L1299-L1301)、[宿主核实](../src/agents/requirement-verification.mts#L45-L58) | 只判断业务目标和约束是否有合法路径。用户未确认的入口保持待定。技术事实走宿主核实，不让用户选语言、协议或验证工具。 |
 | [蓝图、专项、模块和整合](../src/architecture/architecture-design-pipeline.mts) | 用已确认选择核对允许的交付组合。蓝图定全局，专项回答局部问题，模块遵守已定接口，整合只处理允许修改的冲突。 |
 | [主审与分组](../src/architecture/architecture-review-dispatch.mts)、[评审返修](../src/architecture/architecture-review-revision.mts) | 评审对照同一能力依据查缺口。分组只提交分配项。返修先核实原意见，不能把建议、旧稿或技术偏好升级成平台限制。 |
 | [范围复核](../src/architecture/requirement-fidelity.mts#L482-L494)、[返需复核](../src/architecture/architecture-handoff-verification.mts#L109) | 范围只看输入、用户义务和结果是否改变。返需只看是否存在仍需用户选择的业务结果。经确认超出平台且无等价方案时，明确可选结果的差别。 |
 | [局部指令修订与独立检查](../src/architecture/architecture-instruction-revision.mts#L21-L51) | 只核对原有能力内的交付格式变化。若需要新工具、数据源、权限或交付通道，不能走局部修订。 |
 | [研发规划、开发、任务评审和集成评审](../src/development/development.mts#L680-L694)、[修复](../src/development/development-repair.mts#L175-L197) | 使用批准的执行配置。规划冻结用例和可观察结果。开发依授权实现。评审按同一阶段的证据检查。上游路径不可行时交回负责方。 |
-| [激活候选助手](../src/agents/agent-prototype.mts#L86-L92)、[视觉评审](../src/verification/activation-visual-review.mts#L74-L106)、[运行期验收](../src/verification/conversation-verification.mts#L125) | 只判断本轮获准观察或执行的结果。候选助手无动作时仅回答，有指定工具时最多调用一次。截图只支持可见性结论。 |
-| [工作助手私聊](../src/agents/agent-prototype.mts#L1691-L1739)、[群成员](../src/agents/agent-prototype.mts#L1861-L1886) | 按当前实际装配、任务范围和联网限制执行。未获准或未交付的动作不承诺执行。只有本轮有相应回执才能声称已完成。 |
+| [激活候选助手](../src/agents/agent-prototype.mts#L88-L93)、[视觉评审](../src/verification/activation-visual-review.mts#L74-L106)、[运行期验收](../src/verification/conversation-verification.mts#L125) | 只判断本轮获准观察或执行的结果。候选助手无动作时仅回答，有指定工具时最多调用一次。截图只支持可见性结论。 |
+| [工作助手私聊](../src/agents/agent-prototype.mts#L1691-L1739)、[群成员](../src/agents/agent-prototype.mts#L1861-L1891) | 按当前实际装配、任务范围和联网限制执行。未获准或未交付的动作不承诺执行。只有本轮有相应回执才能声称已完成。 |
 | [JEV](#jev) | 只判断本题原文关系或最低责任。当前已知的能力、权限和验证事实不交给你决定。缺决定性条件时按该题的不确定选项回答。 |
 
 **一条需求如何贯穿各节点**　假设用户已确认在工作台查看本地表格，让浮窗按选中行重算结果，禁止外部请求。平台提供受管服务，候选选用 Python。下列是目标行为示范，未实测这项业务。
@@ -726,7 +669,7 @@ profile、交互入口和执行位置分别判断。workflow、custom、托管�
 <a id="consistency-tests"></a>
 ### 7.2 跨节点能力一致性是首项验收
 
-先做下面的检查，再用同一批材料比较 JEV 或角色数量。每个用例保留同一份已确认输入，只切换表中指定条件。下表是长期验收清单。基线见[第 2.3 节](#capabilities)，已验证的样本和限制见[实施记录](#implementation)。
+先做下面的检查，再用同一批材料比较 JEV 或角色数量。每个用例保留同一份已确认输入，只切换表中指定条件。下表是长期验收清单。基线见[改造前的请求对照](history/architecture-jev-baseline-2026-12-15.md#capabilities)，已验证的样本和限制见[实施记录](#implementation)。
 
 | 编号 | 正反例或故障 | 必须同时满足的结果 |
 | --- | --- | --- |
@@ -792,7 +735,7 @@ profile、交互入口和执行位置分别判断。workflow、custom、托管�
 
 | 顺序 | 建议修改位置和动作 | 完成条件 |
 | --- | --- | --- |
-| 0　保护基线 | 在[架构评判测试](../test/architecture/architecture-review-judgment.test.mts)、[范围修订测试](../test/architecture/architecture-fidelity-revision.test.mts)及[集成测试](../test/architecture/architecture-design-integration.test.mts)保留旧版输入与预期。按 B01 至 B12 补针对性失败用例 | 先复现第 2.3 节的差异和 A10，或说明在哪一层已被拦截。未复现不得宣布修复。旧 75/50 路由能重验 |
+| 0　保护基线 | 在[架构评判测试](../test/architecture/architecture-review-judgment.test.mts)、[范围修订测试](../test/architecture/architecture-fidelity-revision.test.mts)及[集成测试](../test/architecture/architecture-design-integration.test.mts)保留旧版输入与预期。按 B01 至 B12 补针对性失败用例 | 先复现[第 2.3 节的差异](history/architecture-jev-baseline-2026-12-15.md#capabilities)和 A10，或说明在哪一层已被拦截。未复现不得宣布修复。旧 75/50 路由能重验 |
 | 0A　统一来源 | 从[平台边界](../src/runtime/platform-boundaries.mts)、[平台契约](../src/architecture/platform-contract.mts)提取可复用的条件与文案。修正需求预评估的单一路线描述、返需互斥语句，保留老证据与版本 | B01、B02、B06、B07 对照真实分流与校验器。禁止项、合法路径、例外和验证范围均可追到来源 |
 | 0B　补齐架构投递 | [控制器](../src/architecture/architecture.mts)在裁剪草稿前生成同版选择和必要能力段。[专项](../src/architecture/architecture-blueprint-consultation.mts)、[模块与整合](../src/architecture/architecture-design-pipeline.mts)、[子组](../src/architecture/architecture-review-dispatch.mts)、主审、范围、返需、局部修改和独立返修按第 6 节组装。核对[实际开场](../src/architecture/architecture-model-context.mts)、规程和纠错消息，删去冲突副本 | B02 至 B04、B08、B09、B11、B12 通过。只补事实，不给子组主审工具。若改证据集，另做版本迁移 |
 | 0C　核对上下游 | [需求服务](../src/requirements/providers.mts)、[研发入口](../src/development/development.mts)、[研发提示](../src/development/development-prompts.mts)、[助手和群成员](../src/agents/agent-prototype.mts)复用适用段，按实际权限收紧。冻结旧 JEV 路径，核对尚未启用的新题材料 | 验证 B01 至 B12 中所有提示和执行条件。B10 先验旧回执与新样题，下一步再验停用行为。记录修正投递后未调分的结果，作为后续实验基线 |
@@ -810,7 +753,7 @@ profile、交互入口和执行位置分别判断。workflow、custom、托管�
 2. **版本化。** 建议新组内策略用独立版本，例如 v6，保留 v1–v5 的题面、取材、旧策略迁移分支和既有回执重验。范围旧回执 v1 保留。若增加新范围记录，用单独版本。更新类型联合、运行时校验、摘要、已完成报告匹配、修订读取和回放测试。禁止只改常量。
 3. **分开原稿和有效稿。** 控制器保留原意见、证据位置、派生动作、触发规则与概率。区分“原判断不成立”“转研发”“设计已修复”。只有最后一种能声明修复。不能把后续义务静默删掉。
 4. **请求与恢复。** 按候选、平台、证据、分组、题面、策略、配置模型和材料版本绑定，同一回执不得重复使用到不同候选。每次真实发送前持久化次数，存储失败不发请求。区分传输重试、三次无效评分结构、正常低把握、取消和业务退回。恢复只接匹配记录，不重开预算。
-5. **保留正常制作的止损规则。** 当前[制作控制器](../src/agents/agent-prototype.mts#L1424-L1459)对符合条件的评审与范围自动修订共用最多 3 轮。同一原因、同一候选不重复派发。补证不能伪造新版本重领次数。格式纠正、传输重试和业务修订分开统计。
+5. **保留正常制作的止损规则。** 当前[制作控制器](../src/agents/agent-prototype.mts#L1434-L1469)对符合条件的评审与范围自动修订共用[最多 3 轮](../src/agents/agent-prototype.mts#L105)。同一原因、同一候选不重复派发。补证不能伪造新版本重领次数。格式纠正、传输重试和业务修订分开统计。
 6. **回退。** 新策略只对新任务选择并保存版本。若发现退化，后续新任务恢复上一稳定策略，已启动的任务仍按各自绑定恢复。已知存在误放风险的候选先阻止激活并留证，按独立复核处理。不能靠降级、清空检查点或删历史跨过阻断。
 
 ### 8.2 开发后的验证入口

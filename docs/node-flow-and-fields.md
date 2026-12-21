@@ -120,7 +120,7 @@
 | `conflict` | 需求冲突 | `null` |
 | `taskSpec` | 任务规格 | 见下表 |
 
-任务规格 `TaskSpecV1`（`src/contracts/versions.d.mts:11`）：
+任务规格 [`TaskSpecV1`](../src/contracts/versions.d.mts#L11)：
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
@@ -249,7 +249,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | `handoffText` | 非空白正文 ≤6000 码点 | 给下游和整合节点的设计说明 | `"扫描件缺页时保留可读页，列出缺页页码。"` |
 | `components[].requirementIds[]` | 需求编号 | 声明本组件负责的需求，宿主据此生成覆盖清单 | `["req-003"]` |
 | `dependencyCoverage[]` | 上游组件引用 | 仅用于主责需求引用直接上游组件 | `[{moduleId:"contract-ingest",id:"parser",requirementIds:["req-003"]}]` |
-| `components[].id/purpose/necessity/inputs/outputs` | 组件 | 内部组件 | `{ id:"risk-classifier", purpose:"条款风险分级", necessity:"分级是交付标准", inputs:"条款文本", outputs:"{level:'高|中|低'}" }` |
+| `components[].id/purpose/necessity/inputs/outputs` | 组件 | 内部组件 | `{ id:"risk-classifier", purpose:"条款风险分级", necessity:"分级是交付标准", inputs:"条款文本", outputs:"{level:'高\|中\|低'}" }` |
 | `steps[].id` | string | 步骤编号（局部唯一） | `"step-score"` |
 | `steps[].componentId` | `StageReference` | 所属组件（跨模块用 `{moduleId,id}`） | `"risk-classifier"` 或 `{ moduleId:"contract-ingest", id:"step-parse" }` |
 | `steps[].input` / `output` / `completion` | string | 步骤输入/输出/完成判据 | `"条款文本数组"` / `"分级结果数组"` / `"每条条款均有 level"` |
@@ -353,7 +353,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 ### JEV 请求失败的交接
 
-研发评审的字段和样本见[研发 JEV v6 逐条取材](#研发-jev-v6-逐条取材)。以下回执分别定位架构和研发的待判位置。
+研发评审的字段与版本差异见[研发 JEV 逐条取材](#研发-jev-逐条取材)。以下回执分别定位架构和研发的待判位置。
 
 单题预检超限返回 `review_judgment_material_capacity`。服务商报告超限的 HTTP 400 保留 `providerReason=max_tokens_exceeded`。HTTP 回执保存 `httpStatus`、脱敏摘要或跳过原因，400 另附 `judgmentStateBytes` 与 `judgmentStateShape`。本条 `attempts` 记录实际发送次数，最终传输失败可带白名单 `code`、`modelTransport`，原报告与格式计数保留。[预检、等待与重试](../ARCHITECTURE.md#模型输出等待与重试)
 
@@ -363,22 +363,8 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 | 历史架构范围裁决续判 | `fidelity_judgment_request` | `index`，从 0 起算的限制条目 |
 | 研发评审 | `review_judgment_request` | `groupId`、`issueId` |
 
-### JEV 中文材料预检校准
-
-2026-12-01 离线核对 `jev-1.14.0`。实测列取每份成功回包的 `usage.input_tokens`。本地按原始 `state` 配上每一道单题，分别计算紧凑 JSON 的字节数和估算 token，表中列各次请求的单题最大值。历史四组共 17 份，按本机 `.neuma/test-runs/` 中同号的 `jev-input-*` 和 `jev-response-*` 配对。[预检公式与上限](../ARCHITECTURE.md#模型输出等待与重试)
-
-| 样本 | 单题字节数 | 实测输入 token | 旧估算 | 新估算 |
-| --- | ---: | ---: | ---: | ---: |
-| 历史分组评审（4 份） | 33,890–35,615 | 15,200–15,867 | 26,537–27,975 | 18,325–19,231 |
-| 历史阶段范围复核（2 份） | 36,626–36,772 | 16,206–16,308 | 29,050–29,121 | 19,684–19,798 |
-| 历史二元判定（5 份） | 39,566–49,081 | 17,460–21,847 | 31,646–37,969 | 21,203–26,562 |
-| 历史读取纠正后恢复（6 份） | 42,077–51,767 | 18,394–22,724 | 34,257–40,974 | 22,463–27,906 |
-| v49 第 1 条 | 30,447 | 12,942 | 25,424 | 15,821 |
-| v49 第 2 条 | 24,418 | 10,711 | 20,291 | 12,767 |
-| v49 第 3 条 | 35,986 | 原预检拦截，无回包 | 30,035 | 18,677 |
-| v46 超大请求 | 96,998 | HTTP 400，无用量 | 83,337 | 49,713 |
-
-19 份成功回包的新估算均高于实测，单题最大值高出 19.2%–22.8%。v49 前两条重建材料的 `stateHash` 与原回执一致，第三条按新公式通过本地预检。v46 的 98,623 B 是含模型名和全部三题的完整请求，按现行单题口径重算时同时超过 token 和字节上限。
+<a id="jev-中文材料预检校准"></a>
+单题预检见[容量检查](../src/runtime/jev-material.mts)。2026-12-01 的[中文材料校准记录](history/jev-material-replay-2026-12-04.md#jev-中文材料预检校准)保留了 19 份成功回包的估算与实测值，以及两条超限样本。
 
 ### 宿主绑定的评审材料
 
@@ -487,7 +473,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 开发自测触发仲裁时，规划接收 `caseRevision` 中的原用例、失败差异、原计划与代码哈希、报告编号、连续次数、相关代码摘录和已有的研发说明。可读取同一快照的代码文件及 `caseResult` 原始结果。规划通过 `submit_case_arbitration` 返回 `kind,reason,guidance,updates`。例如用例订正可提交 `{"kind":"case","reason":"补齐默认字段增加 29 字节","guidance":"","updates":[{"path":"/assertions/0/expectedJson","value":"16413"}]}`。路径相对于这一条原用例。独立计划评审核对订正依据、原需求和覆盖标准。该评审的 `subjectVersion=3`，`caseRevisionHash` 绑定订正证据。通过后控制器保存新计划哈希，保留旧稿和评审记录。 候选订正经独立评审退回后，只能继续交 `kind=case` 的实际订正，不能改判代码问题绕过复评。
 
-**输出（最全形态）** `DevelopmentPlan`（`src/contracts/development.d.mts:33`）：
+**输出（最全形态）** [`DevelopmentPlan`](../src/contracts/development.d.mts#L31-L34)：
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
@@ -605,7 +591,7 @@ v2/v3 规划者只在独立的 `development/workspaces/<runId>/planning/` 目录
 | `TaskProgress.attempts/repairs/turns` | int | 已发生的尝试、修复和模型轮次，内容退回另记在 `retryPolicy` | `1` / `0` / `6` |
 | `TaskProgress.taskHash` / `verifiedCodeHash` | sha256 | 任务/已验证代码哈希 | `"9f86d081…0a08"` |
 | `TaskProgress.nextAction` / `summary` | string | 下一步 / 摘要 | `"verify"` / `"分级器已实现并自测"` |
-| `handoffs[].summary/changedFiles/knownIssues/nextAction/continue` | `DevelopmentWork` 交接（`development.d.mts:39`） | 作者声明的接口与未决问题，continue 为真时仍在本任务 | `{ summary:"分级器完成", changedFiles:["src/classify.js"], knownIssues:["长合同截断待观察"], nextAction:"接入报告组装", continue:true }` |
+| `handoffs[].summary/changedFiles/knownIssues/nextAction/continue` | [`DevelopmentWork`](../src/contracts/development.d.mts#L40-L41) 交接 | 作者声明的接口与未决问题，continue 为真时仍在本任务 | `{ summary:"分级器完成", changedFiles:["src/classify.js"], knownIssues:["长合同截断待观察"], nextAction:"接入报告组装", continue:true }` |
 | `handoffs[].caseObjection` / `selfTestReportId` | 可选异议与程序绑定的自测报告 | 开发引用本任务最新自测中的失败用例并说明依据 | `{"caseId":"snapshot_defaults","reason":"补齐的两个字段应计入总字节数"}` |
 | `handoffs[].dependencyRequest` / `dependencyPlanHash` | 页面或后台依赖申请与原计划摘要 | `packages` 是新直接依赖全集，空数组表示移除。后台给精确版本，页面有包时给现有模块路径 | `{"target":"browser","module":"ui/plot.js","packages":[{"name":"katex"}],"reason":"需排版公式并打包字体"}` |
 | `snapshot` | `DevelopmentSnapshot` | 代码快照 files 清单 | `[{ path:"src/classify.js", hash:"9f86d081…0a08", … }]` |
@@ -642,10 +628,11 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 
 **输入**：固定代码快照 + 冻结用例（任务回归；全部完成后整体验收）。
 
-| 代码评审交接 | 字段与用途 |
+| 规划与代码评审交接 | 字段与用途 |
 | --- | --- |
-| 控制器 → 单组或分组评审 | 同一 `task:<id>` 或 `integration` 的第二轮起投递 `reviewRound:{round,isReReview,priorBlockingIssues,changedFiles}`。上一轮阻断保留 `id,kind,taskIds,files,description,remedy`。按路径排序的增删改清单来自两份快照文件哈希，空数组表示没有变化，`null` 表示缺少可比元数据。 |
-| 评审 → 隔离验证器 | `probe_action({actionId,input})` 指定已声明的 Node 动作或受管服务。旧 `node-json` 的入参为 `{input:"文本"}`。探针额度、隔离范围和证据用途见[独立评审与探针](#独立评审与探针)。 |
+| 控制器 → 单组或分组评审 | 按 `plan`、`task:<id>` 或 `integration` [分别计轮](../src/development/development-review-round.mts)。首轮不发 `reviewRound`。复审发送 `{round,isReReview,priorBlockingIssues,changedFiles}`。上一轮阻断保留 `id,kind,taskIds,files,description,remedy`。规划的 `changedFiles` 为 `null`。代码复审按两份快照的文件哈希列出增删改路径并排序，`[]` 表示没有变化，`null` 表示缺少可比元数据。 |
+| 控制器 → 研发 JEV | v9 对每条阻断评分时都带轮次。首轮示例为 `reviewRound: {round:1, isReReview:false, priorBlockingIssues:[], changedFiles:null}`。复审按[本条意见取材](#研发-jev-逐条取材)。 |
+| 代码评审 → 隔离验证器 | `probe_action({actionId,input})` 指定已声明的 Node 动作或受管服务。旧 `node-json` 的入参为 `{input:"文本"}`。探针额度、隔离范围和证据用途见[独立评审与探针](#独立评审与探针)。 |
 | 验证器 → 本组评审和 JEV | 工具返回 `readOnly,formalAcceptance:false,ok,status,codeHash` 以及观察摘要或拒绝原因。运行记录 `reviewProbes` 按 `subjectHash,groupId,codeHash` 校验。`pendingReview.probeHashes` 同次保存各组摘要，恢复可检出整组回执丢失。先占额后运行，同一动作和相同序列化输入读回既有结果。中途退出保留 `not_run/probe_interrupted`。 |
 | 生效评审 → 开发或修复 | `unresolvedIssues` 取各活动责任方最近完整评审的去重阻断。历史 `reviews[]`、退回次数与凭据保留，正式测试失败独立交接。 |
 
@@ -671,7 +658,7 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 
 代码评审可对声明动作或旧文本入口调用 `probe_action`。输入最多 16 KiB UTF-8，回传最多 4 KiB 输出。分组各有 3 次，单组有 6 次，同组同快照的相同动作与输入复用回执。控制器仅通过隔离验证器运行，使用空替身、全新临时范围和 8 秒执行期限。受管服务核验已准备的本地验证工件，缺件即报告未执行。探针既不追加正式用例，也不产生验收台账项。
 
-代码复审按责任方计轮，集成修复与整体评审同属集成责任。第二轮起，先复核上一轮仍阻断的事项与快照变更，再检查具体回归及确认的硬要求和安全边界。开发者只改获授权的代码。冻结测试通过、常规输入及合理边界或回退有效且已说明局限时，从实现阈值逆推的病态反例、额外数学完备性要求或新增正式用例的要求只作建议。
+规划、任务和整合分别按责任方计轮。整合修复和整体评审共用 `integration` 的轮次。[单组](../src/development/development.mts#L945-L961)和[分组](../src/development/development-review-dispatch.mts#L65-L98)评审从第二轮起，先复核上一轮仍阻断的事项与快照变更，再检查具体回归及确认的硬要求和安全边界。开发者只改获授权的代码。冻结测试通过、常规输入及合理边界或回退有效且已说明局限时，从实现阈值逆推的病态反例、额外数学完备性要求或新增正式用例的要求只作建议。
 
 启用分组策略时，以下任一情况会触发分组评审。需求超过 24 条，计划任务超过 4 个，研发与激活用例合计超过 12 个，或快照文件超过 8 个。触发后，需求每组最多 24 条，用例每组最多 6 例，代码每组最多 8 个文件，另有接口组。[分组条件与分配](../src/development/development-review-dispatch.mts)
 
@@ -709,9 +696,10 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 
 夹具和输入拒绝的边界见 [development-fixtures.test.mts](../test/development/development-fixtures.test.mts) · [development-input-admission.test.mts](../test/development/development-input-admission.test.mts)。
 
-#### 研发 JEV v6 逐条取材
+<a id="研发-jev-v6-逐条取材"></a>
+#### 研发 JEV 逐条取材
 
-每条研发阻断意见的 `state` 含以下字段。
+新评分使用 v9。控制器按阻断意见分别组装 `state`，复用 v6 的基础字段，再按当前计划和评审范围补充材料。下表两处 4,096 字节限制均按相应字段序列化为 JSON 后的 UTF-8 字节数计算。
 
 | 字段 | 发送范围 |
 | --- | --- |
@@ -721,61 +709,33 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 | `design.related`、`acceptanceIndex` | 所有意见按引用与点名保留设计原文和相关验收，每条均附全部验收的路径、编号与类型。间接组件和步骤各至多一项摘要。 |
 | `programFacts`、`report`、`code` | 选中用例的准入事实、计划测量及对应报告结果。测量文本与输入的字节数、SHA-256 相同时合并并保留 UTF-16 长度，空数组计数及未测量的信封省略。代码取自冻结快照，带文件位置和指纹。 |
 | `reviewerProbes` | 本组冻结快照的执行回执。每项含动作或文本入口、输入摘要、输入与输出的原始字节数、摘录、状态和原因。JEV 的输入和输出摘录分别最多 512 和 768 字节。仅可用实际可见的同一输入和输出作为反证。 |
-| `reviewRound` | 代码评审的责任轮次、上一轮阻断与变更文件。规划为 `null`。较大轮次材料按本条意见摘录并标出原数量。 |
+| [`reviewRound`](../src/development/development-judgment-materials.mts#L475-L492) | 规划与代码评分都按责任方绑定轮次。4,096 字节内发送完整对象。超出时标记 `excerpted:true`，保留轮次、复审标识、`priorIssueCount` 和 `changedFileCount`。按意见编号、文件和任务的关联度选至多 4 条上轮阻断，按字节预算摘录，变更路径仅取与本条意见相交的部分。 |
+| [`pageReview`、`pageAcceptance`](../src/development/development-judgment-materials.mts#L494-L504) | 有托管页面时附页面规程与冻结检查。任务评审中，任务不负责页面资源时省略这两项。检查包含 `browserChecks`、`assistantCheck` 和适用的 `requiredVisual`。超过 4,096 字节时改发 `stepCount`、`assistant` 和提示 `notice`，具体争议按引用的冻结字段核对。 |
+| `caseRevision` | 有用例订正材料时随本条意见发送。 |
 
 `repeatedValues` 以原位置指向本包中第一次出现的完全相同的值。例如 `plan/cases/17/mocks` 可以引用 `plan/cases/14/mocks`。测量路径以 `caseFacts/cases/` 开头。仅映射表中的位置使用 `null` 占位，原始计划、测量及引用位置均可核对。
 
-新判定把本组探针和完整轮次材料的摘要纳入绑定。继续未完成的研发 v1–v5 时，控制器逐层重建历史材料哈希，完整来源存于 `previousPolicy`。已结算分项保留原回执，其余按 v6 逐题预检。[架构逐条取材](../src/architecture/architecture-judgment-materials.mts) · [研发逐条取材](../src/development/development-judgment-materials.mts)
+[新判定](../src/development/development-review-judgment.mts#L139-L157)用本组探针和摘录前的完整轮次材料计算 `reviewEvidenceHash`。v6–v8 按原版本恢复，旧规划评分的 `reviewRound` 仍为 `null`。[继续未完成的 v1–v5](../src/development/development-review-judgment.mts#L180-L197) 时，控制器逐层核验历史材料，将完整来源存入 v6 的 `previousPolicy`，保留已结算回执和用量，其余按 v6 逐题预检。v5 沿用当时的工具说明。
 
-历史版本的评分按冻结材料核对，其中 v5 沿用当时的工具说明。诊断回执见[架构与研发的 JEV 请求失败](#jev-请求失败的交接)。
+[评分版本和恢复](../src/development/development-review-judgment.mts) · [研发取材](../src/development/development-judgment-materials.mts) · [架构取材](../src/architecture/architecture-judgment-materials.mts) · [规划首轮与复审](../test/development/development-work-dispatch.test.mts#L475-L534) · [代码复审无文件变化](../test/development/development-work-dispatch.test.mts#L576-L579) · [页面与容量测试](../test/development/development-judgment-materials.test.mts) · [旧版恢复测试](../test/development/development.test.mts) · [请求失败诊断](#jev-请求失败的交接)
 
 <a id="研发-jev-v5-逐条取材"></a>
-
-##### 2026-12-04 规划复审的 14 条阻断意见
-
-只读重放 `dev_a53537fe12084590990b866e5c3d6ffc` 的第二次分组规划评审。核对冻结计划及分组绑定，逐条重建 `state`，以生产预检计算三个单题信封，表中取 UTF-8 字节数及估算 tokens 的最大值。14 条均由必要性题取得最大值。v4 有 2 条超限，v5 的 42 处直接引用均能按原位置还原，14 条全部通过。当前复审的 5 条 v4 评分均通过原材料验签，已结束组的 2 条沿用原版本，未完成组的 3 条在内存升级后与原回执完全一致。
-
-| 组 | 意见 | UTF-8 字节 | 估算 tokens |
-| ---: | --- | ---: | ---: |
-| 1 | `req_session_lifecycle` | 28,170 | 14,495 |
-| 1 | `req_snapshot_support` | 30,208 | 15,510 |
-| 4 | `precision_action_oracle` | 22,196 | 12,059 |
-| 4 | `dense_html_boundary` | 27,858 | 14,959 |
-| 4 | `guard_isolation_and_delivery` | 22,386 | 11,676 |
-| 4 | `delivery_mock_unique_names` | 40,599 | 21,988 |
-| 4 | `singularity_alternative` | 25,342 | 13,542 |
-| 5 | `file_failure_mock_name_unsupported` | 35,321 | 18,870 |
-| 6 | `g5_host_evidence_unavailable` | 29,571 | 15,714 |
-| 7 | `iface_filename` | 43,348 | 23,555 |
-| 7 | `iface_dense` | 31,349 | 16,699 |
-| 7 | `iface_missing_action_cases` | 37,340 | 20,453 |
-| 7 | `iface_snapshot` | 29,567 | 15,200 |
-| 7 | `iface_host_audit` | 34,132 | 18,087 |
-
-##### 历史材料对照
-
-2026-12-01 用同一份合成输入对照旧版与新版组包，统计紧凑 JSON 的 `state` UTF-8 字节数。逐题预算检查另计问题本身。
-
-| 合成争议 | 旧版字节数 | 新版字节数 |
-| --- | ---: | ---: |
-| 架构接口争议，含 24 组无关归档材料和一条 1,600 个整数的相关验收 | v4 · 95,902 | v5 · 19,303 |
-| 研发代码争议，含大型无关架构决策、平台资料及位于文件中段的争议符号 | v2 · 366,832，触发原 128 KiB 本地上限 | v3 · 7,520 |
-
-架构样本核对了未被意见引用的流程、异常反证和确认引文。研发样本核对了真实测试快照的代码位置、关联用例和对应的模拟执行报告。[架构样本](../test/architecture/architecture-review-judgment.test.mts) · [研发样本](../test/development/development.test.mts)
-
-##### 研发 JEV v4 逐条取材
-
-2026-12-04 离线核对研发记录 `dev_a53537fe12084590990b866e5c3d6ffc` 中 7 组已提交的 18 条规划阻断意见。按冻结计划重建评审与分组哈希、准入和用例测量，用同一套评分问题逐题计算紧凑 JSON 的 UTF-8 字节数与估算 tokens。v3 有 13/18 条通过预检，v4 为 18/18。每条保留全部 28 个用例索引，52 处直接引用均能还原原值或对应集合行数。`req_node_check_missing` 与 `INT-3` 均含 `sys_001` 及其需求原文。最大单题为 `INT-4` 的 41,481 字节、24,085 tokens，含 4 条完整用例。引用 6 条用例的 `INT-5` 为 40,681 字节、22,502 tokens。此次仅核对发送前材料。[取材与容量回归](../test/development/development-judgment-materials.test.mts) · [历史回执与恢复](../test/development/development.test.mts)
+<a id="2026-12-04-规划复审的-14-条阻断意见"></a>
+<a id="历史材料对照"></a>
+<a id="研发-jev-v4-逐条取材"></a>
+历史回放可查[合成材料对照](history/jev-material-replay-2026-12-04.md#历史材料对照)、[v4 的 18 条规划意见](history/jev-material-replay-2026-12-04.md#v4)与[v5 的 14 条复审意见](history/jev-material-replay-2026-12-04.md#v5)。这些样本核对取材容量和引用还原。
 
 ### 4.5 阶段节点：packaging 打包
 
 **输入**：`verifiedSnapshot` + `AcceptanceLedger` + 应用清单。
-**输出（最全形态）** `DevelopmentPackage`（`development-controller-types.mts:36`）：
+**输出（最全形态）** [`DevelopmentPackage`](../src/development/development-controller-types.mts#L48-L50)：
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
-| `pageAcceptanceVersion` | `1` | 宿主打包新托管页面时写入。激活核对清单与冻结检查，历史包按原字段读取 | `1` |
-| `release` | 可选 `{version:1,sourceHash}` | 新环境交付的源码摘要。老包没有该标识，不自动补锁 | `{version:1,sourceHash:"9f86…"}` |
+| `protocolVersion` | `2` 或 `3` | `node-action` 用 2，`managed-service` 用 3。旧文本入口省略 | `3` |
+| `pageAcceptanceVersion` | `1` 或 `2` | [打包托管页面](../src/development/development.mts#L1549-L1558)时，批次有 `pageProbes` 写 2，否则写 1。没有页面时省略，历史包按原字段读取 | `2` |
+| `pageRegressionHash` | 可选 SHA-256 | 存在已确认的页面回归项时写入。[激活前](../src/agents/agent-prototype.mts#L671-L674)重新核对回归依据与摘要 | `"9f86d081…0a08"` |
+| `release` | 可选 `{version:1,sourceHash}` | 交付快照与源码快照不同时记录源码摘要。旧包不自动补锁 | `{version:1,sourceHash:"9f86…"}` |
 | `id` / `buildId` | string | 交付包 / 构建 ID | `"pkg-31"` / `"bld-77"` |
 | `architectureRef` | 引用 | `{version:3, candidateHash:"9f86d081…0a08"}` | — |
 | `codeHash` / `planHash` | sha256 | 交付快照 / 计划哈希。含环境时前者覆盖源码、回执、库版本和全部构建产物 | `"9f86d081…0a08"` |
@@ -784,7 +744,8 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 | `application` | `ApplicationManifest` | 应用清单（见节点 6） | — |
 | `verificationId` | string | 验收报告引用 | `"rpt-15"` |
 | `acceptanceLedger` | 台账 | 随包冻结 | 见 4.4 |
-| `deliveries[].status/failureReportId` | 交付历史 | 状态 / 失败报告 | `"delivered"` / 无 |
+
+[研发记录的 `deliveries[]`](../src/development/development-controller-types.mts#L75) 另存每次交付的 `package` 和 `status`。打包后为 `verified`，[激活结果](../src/development/development.mts#L1578-L1591)可更新为 `activated` 或 `blocked`，适用时记录 `runtimeCheck`。收到[缺陷反馈](../src/development/development.mts#L360)后，对应交付标为 `defective` 并记录 `failureReportId`。
 
 研发状态、当前阶段与运行就绪分别保存。研发可以已完成而交付仍待连接或待运行层接入；已取消、失败、阻塞和中断必须如实保留。新的失败版本不能替代旧活动版本，也不能借旧版可运行冒充新版已经交付。
 
@@ -994,7 +955,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 | `activationChecks[]` | 冻结检查 | 引用研发/专用用例 | `[{ acceptanceId:"acc-host-01", caseIds:["case-act-001"] }]` |
 | `activationEvidence` | 证据 | 真实隔离环境执行结果（非替身） | `{ kind:"host-integration", caseIds:["case-act-001"], status:"passed" }` |
 
-### 输出（最全形态）`AgentDefinition`（`src/agents/prototype-port.mts:18`）
+### 输出（最全形态）[`AgentDefinition`](../src/agents/prototype-port.mts#L18)
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
@@ -1048,7 +1009,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 > 收：任务请求 `ApplicationTaskInput` → 出：`ApplicationTask`（result + artifacts）。符合上述无代码轻量条件的助手直接生成工作指令，随后进入工作对话。
 
-### 输入（最全形态）`ApplicationTaskInput`（`src/contracts/application.d.mts:23`）
+### 输入（最全形态）[`ApplicationTaskInput`](../src/contracts/application.d.mts#L44-L46)
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
@@ -1058,11 +1019,14 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 | `deliveryVersion` | string | 绑定的交付版本 | `"dlv-9"` |
 | `source` | `{scope,kind?}` | 来源（私聊/群/API/MCP） | `{ scope:"conversation", kind:"chat" }` |
 
-### 输出（最全形态）`ApplicationTask`（`src/contracts/application.d.mts:29`）
+### 输出（最全形态）[`ApplicationTask`](../src/contracts/application.d.mts#L50-L57)
 
 | 字段 | 类型 | 含义 | 示例 |
 | --- | --- | --- | --- |
+| 继承的输入 | `ApplicationTaskInput` | 保留原动作、入参、幂等标识、交付版本和来源 | 见上表 |
 | `id` / `agentId` / `sequence` | 标识 | 任务 ID / 智能体 / 序号 | `"task-9f21"` / `"agent-7c9e"` / `12` |
+| `createdAt` / `updatedAt` | 时间字符串 | 创建和最后更新时间 | `"2026-10-25T09:30:00.000Z"` |
+| `execution?` / `waiting?` | [执行尝试](../src/contracts/execution.d.mts#L1-L3) / 等待信息 | 按本次执行和等待状态保存 | `execution.phase: "dispatched"` |
 | `status` | 状态机 | `queued`→`running`→（`waiting_input`/`needs_review`）→终态 `completed`/`failed`/`cancelled`/`interrupted` | `"completed"` |
 | `requestHash` | sha256 | 请求哈希 | `"9f86d081…0a08"` |
 | `progress` / `result` | 进度/结果 | 执行进度与动作结果 | `result:{ risks:[{clause:"…",level:"高"}] }` |
@@ -1073,10 +1037,10 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 运行配置结构（激活时随清单交付）：
 
-- `ApplicationManifest`（`application.d.mts:18`）：`{ protocolVersion:3, runtime:"managed-service", entrypoint:"src/main.js", page:{ entrypoint:"index.html", resources:[{path:"index.html",sha256:"9f86d081…0a08"}] }, actions:[{ id:"analyze_contract", title:"审查合同", inputSchema:{type:"object",…}, outputSchema:{type:"object",…}, connectionIds:[] }], stateVersion:1, evidenceIds:["ev-01"], service:{…} }`。
-- `ServiceManifest`（`service.d.mts:9`）：`{ schemaVersion:1, language:"javascript", host:"managed", entrypoint:"src/main.js", operations:[{ id:"analyze_contract", title:"审查合同", inputSchema:…, outputSchema:…, visibility:"public" },{ id:"extract_risks", inputSchema:…, outputSchema:…, idempotent:false, visibility:"internal" }], dependencies:{ packages:[{ name:"pdf-parse", version:"1.1.1", url:"…", sha256:"9f86d081…0a08", filename:"pdf-parse-1.1.1.tgz" }] }, resources:{ timeoutMs:600000, memoryMiB:512, scratchMiB:256, logBytes:1048576 }, capabilities:["pdf-render"], dataVersion:1, workflow:{ schemaVersion:1, entryActionId:"analyze_contract", steps:[{ id:"risks", actionId:"extract_risks", dependsOn:[], idempotent:false, maxRetries:0 }], outputs:["risks"] } }`。
+- [`ApplicationManifest`](../src/contracts/application.d.mts#L37-L40)：`{ protocolVersion:3, runtime:"managed-service", entrypoint:"src/main.js", page:{ entrypoint:"index.html", resources:[{path:"index.html",sha256:"9f86d081…0a08"}] }, actions:[{ id:"analyze_contract", title:"审查合同", inputSchema:{type:"object",…}, outputSchema:{type:"object",…}, connectionIds:[] }], stateVersion:1, evidenceIds:["ev-01"], service:{…} }`。
+- [`ServiceManifest`](../src/contracts/service.d.mts#L9)：`{ schemaVersion:1, language:"javascript", host:"managed", entrypoint:"src/main.js", operations:[{ id:"analyze_contract", title:"审查合同", inputSchema:…, outputSchema:…, visibility:"public" },{ id:"extract_risks", inputSchema:…, outputSchema:…, idempotent:false, visibility:"internal" }], dependencies:{ packages:[{ name:"pdf-parse", version:"1.1.1", url:"…", sha256:"9f86d081…0a08", filename:"pdf-parse-1.1.1.tgz" }] }, resources:{ timeoutMs:600000, memoryMiB:512, scratchMiB:256, logBytes:1048576 }, capabilities:["pdf-render"], dataVersion:1, workflow:{ schemaVersion:1, entryActionId:"analyze_contract", steps:[{ id:"risks", actionId:"extract_risks", dependsOn:[], idempotent:false, maxRetries:0 }], outputs:["risks"] } }`。
 - `ApplicationState`：`{ state:{…}, version:3, stateVersion:1 }`（写入带 `expectedVersion` 乐观锁）。
-- `activeRuntime`（`agent-prototype.mts:321`）：`{ architecture, development, application }`，仅定义已批准且 `delivery:"ready"` 时非空。
+- [`activeRuntime`](../src/agents/agent-prototype.mts#L371-L388)：`{ architecture, development, application }`，仅定义已批准且 `delivery:"ready"` 时非空。
 
 ### 受管服务与流程
 
@@ -1115,8 +1079,8 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 | 4.2 规划分组修复 | 评审问题、本组授权路径、基底摘要 | 原位替换或数组末尾追加，合并后校验计划 | 研发记录的 `repairBatches` |
 | 4.3 implementing | 任务、文件授权、直接依赖的接口与验收证据、当前需求和最近完整评审的阻断，页面及整合任务加 `pageAcceptance` 与可用的 `pageImports` | `TaskProgress` + `DevelopmentWork`（可申请依赖变更） + 快照 | development/ 各目录 |
 | 4.3 自测转规划 | `caseRevision`、原报告、代码快照和可选异议 | 代码指引或单例订正，独立计划评审通过后重验 | `reports,caseArbitrations,planAttempts,reviews` |
-| 4.4 verifying | 固定快照、冻结用例，按阶段和范围独立评审，代码复审另收 `reviewRound` | 正式测试、独立评审及适用的验收台账 | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
-| 4.5 packaging | verifiedSnapshot（含适用的环境回执和产物） + 台账 + 清单 | `DevelopmentPackage` + deliveries | 研发记录 |
+| 4.4 verifying | 固定快照、冻结用例。评审员从复审起收 `reviewRound`，v9 JEV 从首轮阻断评分起收轮次 | 正式测试、独立评审及适用的验收台账 | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
+| 4.5 packaging | 交付快照、适用的环境回执和产物、台账、清单与已确认的页面回归项 | `DevelopmentPackage`，适用时含 `release`、`pageAcceptanceVersion`、`pageRegressionHash` | 研发记录的 `package` 与 `deliveries[]` |
 | 5 激活 | package、activationChecks，含页面时加核心交互与按需助手对话的 host-browser 实证 | 通过后切换定义，失败返回 blocked 和 runtimeCheck，研发查询公开同版浏览器实证编号 | definition.json、development/verification/ |
 | 6 运行交付 | `ApplicationTaskInput` | `ApplicationTask`（result + artifacts） | 任务存储（`TaskRecord`） |
 | 6 群组协作 | 本轮原话、有效决定、按成员可见的材料、分工和交接文件索引 | 公开发言、任务、审阅与有效交付，另记成员的请求尝试 | 群记录 `context.calls`、`context.edits` 与独立文件快照 |

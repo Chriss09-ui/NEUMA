@@ -1,10 +1,11 @@
-> 历史档案，非当前开发规范。本文逐字冻结 2026-10-25 整理前的 `docs/development-layer-design.md` 编年正文；来源为本机独立 docs 文档库在主仓库源码基线 `e4f1974` 下的原文件。当前研发规范见 [development-layer-design.md](../development-layer-design.md)，总体架构见 [ARCHITECTURE.md](../../ARCHITECTURE.md)。
+> **研发编年 · 链接校订版**　来源为 2026-10-25 整理前本机文档库中的 `docs/development-layer-design.md`，对应主仓库基线 `e4f1974`。当前研发流程见[节点协作与收发字段](../node-flow-and-fields.md#研发会话与上下文)，源码与测试见[架构导航](../../ARCHITECTURE.md#研发交付与本机运行)。
 >
-> 原文含不同日期的迭代记录、已被后续规则覆盖的架构预算、迁移前源码路径及当时的外部参考。其中“当前”“必须”“首版”等均属于记录当时的语境，不得覆盖现行文档、当前源码与测试。保留失效链接是为了完整保存历史，不要求开发前阅读。
+> 旧预算、迭代记录与设计依据按当时语境保留。下文的 `.mjs` 源码链接指向迁移前的快照。外部参考只记录原项目内的路径，不要求本机有该项目。
 >
-> 以下原文共 671 行，UTF-8 原始字节 SHA-256：`66098c1bc56ddac12a0531025a7f88f1badfeb9f7d2a9659fbee68ee533463ee`。本头部之后以“原文开始”分隔，分隔后的字节与归档前原文件完全相同。
+> [冻结原件](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/docs/history/development-chronicle-2026-10.md)从第 8 行起的正文共 671 行，UTF-8 原始字节 SHA-256 为 `66098c1bc56ddac12a0531025a7f88f1badfeb9f7d2a9659fbee68ee533463ee`。此摘要用于复核原件。
 
-<!-- 原文开始 -->
+---
+
 # NEUMA 研发层最终设计
 
 ## 2026-10-23 上游模块边界蓝图
@@ -604,11 +605,11 @@ Pi 负责单个角色的模型与工具循环；控制器负责五阶段流转�
 
 本设计吸收参考项目的文件交接、执行与验收分工、失败检查点和有界修复，并补足其反馈传递、上下文续接与证据版本绑定。它没有迁移参考项目的 Claude 会话实现。
 
-- [NEUMA 当前架构基线](/Users/chriss/Desktop/办公智能体/neuma-requirements/ARCHITECTURE.md)
-- [现有 Pi 会话封装](../src/runtime/pi-runtime.mjs)
-- [现有结构化提交与独立角色机制](../src/architecture/architecture.mjs)
-- [参考项目研发层节点契约](/Users/chriss/Desktop/harness-clean-integration/src/sinan/coding/NODES.md)
-- [参考项目独立验收](/Users/chriss/Desktop/harness-clean-integration/src/sinan/coding/nodes/evaluator_qa.py:65)
+- [NEUMA 当时的架构基线](architecture-chronicle-2026-10.md)
+- [现有 Pi 会话封装](https://github.com/Chriss09-ui/NEUMA/blob/a3c8db1924e29f4bd23004c7039e6cfb2a8e1400/src/runtime/pi-runtime.mjs)
+- [现有结构化提交与独立角色机制](https://github.com/Chriss09-ui/NEUMA/blob/a3c8db1924e29f4bd23004c7039e6cfb2a8e1400/src/architecture/architecture.mjs)
+- 参考项目研发层节点契约 `harness-clean-integration/src/sinan/coding/NODES.md`
+- 参考项目独立验收 `harness-clean-integration/src/sinan/coding/nodes/evaluator_qa.py` 第 65 行
 - [Pi SDK 官方说明](https://pi.dev/docs/latest/sdk)
 
 入口拒绝与独立页面Node检查不准备或探测无关托管服务；只有真实业务动作才调用服务准备和执行。报告以servicePrepared区分实际服务准备，入口拒绝仍记录actionExecuted:false，不冒充Python运行证据。末快照前后复核取消信号，动作完成后的取消也不能返回整体通过。

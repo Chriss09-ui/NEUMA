@@ -4,6 +4,8 @@
 
 原计划见 [五项改进计划](runtime-reliability-improvement-plan-2026-10-26.md)，现行行为以 [ARCHITECTURE.md](../../ARCHITECTURE.md) 为准。保留原工作树已有的测试调整和 `domain-contract-ports.mts` 删除；本次没有恢复或覆盖这些改动。
 
+下文的 Pi 适配器与用户指南链接固定到[当时的实现](https://github.com/Chriss09-ui/NEUMA/commit/e1c96fdfd985c3e41b7c7c2a5ea4ebc81a190e2a)。现行的会话和文件工具入口见[架构导航](../../ARCHITECTURE.md#架构设计与模型调用)。
+
 ## 用户现在可以做什么
 
 1. 主对话、架构构建和研发先保存请求，再后台执行。刷新或重新打开后查看同一任务；停止按钮绑定当前任务代次。
@@ -44,8 +46,8 @@
 | --- | --- |
 | [execution-port.mts](../../src/runtime/execution-port.mts) | 自有消息、事件、工具、会话、准入与能力类型；事件名沿用兼容词汇，不从 SDK 联合类型派生 |
 | [execution-runtime.mts](../../src/runtime/execution-runtime.mts) | 正式 Pi 适配、事件映射、上下文容量；业务对象不包含原生 manager/settings |
-| [execution-history.mts](../../src/runtime/execution-history.mts)、[pi-session-state.mts](../../src/runtime/pi-session-state.mts) | 自有只读历史/来源接口；适配器继续执行原路径、链接、UTF-8、树结构、绑定及摘要校验 |
-| [pi-file-tools.mts](../../src/runtime/pi-file-tools.mts) | 原生文件工具工厂；所有实际文件操作仍通过原安全工作区实现 |
+| [execution-history.mts](../../src/runtime/execution-history.mts)、[pi-session-state.mts](https://github.com/Chriss09-ui/NEUMA/blob/e1c96fdfd985c3e41b7c7c2a5ea4ebc81a190e2a/src/runtime/pi-session-state.mts) | 自有只读历史/来源接口；适配器继续执行原路径、链接、UTF-8、树结构、绑定及摘要校验 |
+| [pi-file-tools.mts](https://github.com/Chriss09-ui/NEUMA/blob/e1c96fdfd985c3e41b7c7c2a5ea4ebc81a190e2a/src/runtime/pi-file-tools.mts) | 原生文件工具工厂；所有实际文件操作仍通过原安全工作区实现 |
 | [model-admission.mts](../../src/runtime/model-admission.mts) | 持久化成功后再次检查取消，再放行请求；不读写领域预算 |
 | [execution-lifecycle.mts](../../src/runtime/execution-lifecycle.mts) | 幂等释放本次拥有的资源，继续清理其余资源并汇总异常 |
 | [hygiene-graph.mts](../../scripts/hygiene-graph.mts) | 同时限制业务的 SDK 类型/运行时依赖及原生会话管理器入口 |
@@ -73,7 +75,7 @@
 - [operation-view.mts](../../src/runtime/operation-view.mts) 返回操作身份、代次与已提交快照游标；游标相同省略正文，变化或过期时 reset 并返回完整快照。
 - [operation-view.ts](../../public/operation-view.ts) 串行观察、核对身份、取消监听与有限断线重试。前端用快照替换内容，避免重复拼接；主对话重新打开时依据原请求恢复查看，制作页面通过 operationReference 找到后台任务。
 - 群和应用有相同快照格式的 view 入口，复用原 Store、事件序号、作用范围及调度；旧 events 接口保持兼容。
-- 原主 messages、agents/build、development/stream 等接口继续保留既有语义。默认桌面入口已切换新后台协议；完整路径见 [用户指南](../user-guide.md)。
+- 原主 messages、agents/build、development/stream 等接口继续保留既有语义。默认桌面入口已切换新后台协议；完整路径见 [用户指南](https://github.com/Chriss09-ui/NEUMA/blob/e1c96fdfd985c3e41b7c7c2a5ea4ebc81a190e2a/docs/user-guide.md)。
 
 本轮采用持久快照重同步，未增加独立的逐 token 日志。已有定时保存和领域事件是权威来源，因此不需要处理两套“成功状态”一致性。查看接口不会启动任务，重启不会自动恢复模型或外部动作。
 

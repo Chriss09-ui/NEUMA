@@ -1,22 +1,24 @@
 # NEUMA npm 安装、数据与发布维护
 
-- 2026-12-13 的两次发布均基于 `1128b17`。Mac 包包含当时的本机文档更新，Windows 包包含该平台的适配改动。两次发布的验证范围见[发布验证记录](#6-验证证据与边界)。
+- 快速查[当前支持与发布状态](#1-当前支持与发布状态)、[安装与更新](#2-安装启动与更新)或[试用包验收记录](history/npm-preview-2026-12-20.md#preview-6)。
 - 本文记录当前源码、本地打包流程和已核实的公开发布结果。日常开发规则见 [AGENTS.md](../AGENTS.md)，运行与权限边界见 [ARCHITECTURE.md](../ARCHITECTURE.md)。
 - 整理前的安装文档已[全文归档](history/npm-installation-chronicle-2026-10.md)。旧发布摘要、测试数量、分支状态与远程原生检查均保留为历史证据，不用于证明最新源码已经公开发布。
 
 ## 1. 当前支持与发布状态
 
-当前源码版本为 `0.1.0-preview.6`。试用包由各目标系统独立构建。每个包及其发布锁限定一组系统和处理器，Linux 还限定 glibc。下表描述构建目标，已发布版本以 npm 标签为准。
+当前源码版本为 `0.1.0-preview.6`。[发布提交 0ac290e](https://github.com/Chriss09-ui/NEUMA/commit/0ac290e5362a8fcfd067a7a46fb7c906e4535b8b) 的三平台试用包已于 2026-12-20 发布到 npm。2026-12-21 复核了下表中的公开标签、版本和包摘要。`latest` 仍为 `0.1.0-preview.1`，安装或更新请明确选择平台标签。
 
-本版包含[群组协作](group-interaction-guide.md)、[成员上下文管理](group-context-plan.md#execution)和[自动交接与去重](group-collaboration-plan.md#handoff-plan)。源码合并提交为 `17c560e`。从上一版升级后，新任务采用自动交接，已创建的任务保留原来的处理规则。安装或更新时仍按下表选择平台标签。可用本文下方的 `npm view` 命令核实当前公开版本及摘要。
+本版包含[群组协作](group-interaction-guide.md)、[成员上下文管理](group-context-plan.md#execution)和[自动交接与去重](group-collaboration-plan.md#handoff-plan)。这些改动经 `17c560e` 合入主线。升级后新任务采用自动交接，已创建的任务保留原处理规则。
 
-| 试用包 | npm 标签 | 安装范围 | Node.js |
-| --- | --- | --- | --- |
-| Windows 桌面 | `windows` | `win32/x64`，实测 Windows 11 | x64 26+，实测 26.15.0 |
-| Linux 桌面 | `linux` | `linux/x64`，glibc，目标 Ubuntu 24.04 | x64 22.22.2+（22.x）、24.15+（24.x）或 26+ |
-| Apple 芯片 Mac | `preview` | `darwin/arm64`，macOS 14+ | ARM64 22.22.2+（22.x）、24.15+（24.x）或 26+ |
+| 试用包 | npm 标签 | 复核时的公开版本 | 安装范围 | Node.js |
+| --- | --- | --- | --- | --- |
+| Windows 桌面 | `windows` | `0.1.0-preview.6.windows` | `win32/x64` | x64 26+ |
+| Linux 桌面 | `linux` | `0.1.0-preview.6.linux` | `linux/x64`，glibc，目标 Ubuntu 24.04 | x64 22.22.2+（22.x）、24.15+（24.x）或 26+ |
+| Apple 芯片 Mac | `preview` | `0.1.0-preview.6` | `darwin/arm64`，macOS 14+ | ARM64 22.22.2+（22.x）、24.15+（24.x）或 26+ |
 
-Windows 和 Linux 产物在源码版本后分别加 `.windows` 和 `.linux`。没有单独的 Windows ARM64、Linux ARM64、musl 或 Intel Mac 试用包。历史发布包括 2026-12-13 的 [Mac 0.1.0-preview.4](https://www.npmjs.com/package/@chrissliu/neuma/v/0.1.0-preview.4) 和 [Windows 0.1.0-preview.3.windows](https://www.npmjs.com/package/@chrissliu/neuma/v/0.1.0-preview.3.windows)。
+试用包由各目标系统独立构建。每个包及其发布锁限定一组系统和处理器，Linux 还限定 glibc。没有单独的 Windows ARM64、Linux ARM64、musl 或 Intel Mac 试用包。
+
+[preview.6 的 Windows 试装](history/npm-preview-2026-12-20.md#验证范围)覆盖 Windows Server 2025 原生 x64 和 Windows 11 ARM 模拟 x64。Windows 11 原生 x64 桌面与 Node 26.15.0 的[实测记录](history/npm-preview-2026-12-13.md#windows-x64-试用版实测)对应 12 月 13 日的历史包。
 
 Mac 的材料解析原生依赖要求 macOS 14+，锁定依赖中的 `which@7` 要求表中的 Node 分支。Windows 额外依赖 Node 26 的网络权限限制。CLI 在加载应用模块前检查版本。
 
@@ -231,7 +233,7 @@ npm run e2e:journey -- --replay test/journey/samples/hosted-page-blocked.sample.
 
 仓库中的两份样本在 2026-12-14 录制的基础上，于 2026-12-18 用临时工作台和本机回环模拟模型更新。新平台能力、交互契约与试用工具改变了请求。沿用原话术、页面断言和预期停点。当前放行、拦截样本分别有 24、28 条交互。按各自样本核对完整消费与零上游请求。`pass` 核对画面变化和浏览器错误。`blocked` 在填写备注后检查 `#plot` 隐藏，候选仍显示该图形时退出码为 1，报告指向候选失败截图。样本和旅程工具随源码提供。[样本格式](../test/journey/cassette.mts) · [场景契约](../test/journey/scenario.mts) · [页面检查契约](../src/applications/browser-check-contract.mts)
 
-源码维护的真实研发续测使用编译后的 `scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发续测](node-flow-and-fields.md#研发续测)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
+源码维护的真实研发续测使用编译后的 `dist/ts-build/package/scripts/resume-development.mjs`，参数、后台查询和日志说明见[研发续测](node-flow-and-fields.md#研发续测)。它需要显式指定原数据目录和研发编号，不属于安装版自动启动或恢复流程。
 
 发布包包含白名单中的编译后程序、前端与运行资源、Windows 或 Mac 的 Chrome Headless Shell 及其许可文件、Windows 或 Linux 对应的隔离与项目管理程序、命令入口、必要发布检查、README 演示图和依赖清单。实际文件检查拒绝 TypeScript 源码、用户数据、凭据、会话、材料、测试、开发日志及捆绑的本机 `node_modules`。依赖通过 `npm-shrinkwrap.json` 锁定。
 
@@ -280,30 +282,11 @@ Mac 和 Windows 随包浏览器版本由锁定的 Playwright 依赖决定。打�
 
 ## 6. 验证证据与边界
 
-### Apple 芯片 Mac 试用版实测
+[2026-12-20 三平台验收](history/npm-preview-2026-12-20.md)分开记录同日先后发布的 preview.5 和 preview.6。查询 [preview.6 原包与 SHA-512](history/npm-preview-2026-12-20.md#公开包与摘要)或[各环境通过、跳过和复验情况](history/npm-preview-2026-12-20.md#验证范围)。
 
-2026-12-13 在 Apple 芯片 Mac 上使用 Node 26.3.0 和 npm 11.16.0 发布 `@chrissliu/neuma@0.1.0-preview.4`。发版分支 `codex/npm-macos-release` 的本地提交为 `fa53ee5`。npm 公开记录显示 `preview` 从 `0.1.0-preview.2` 更新到 `0.1.0-preview.4`，`latest` 保持 `0.1.0-preview.1`，`windows` 保持 `0.1.0-preview.3.windows`。
-
-本次通过 Mac 发布检查、13 项发布规则测试、仓库规范检查和免费桌面旅程。使用匹配 Playwright 修订号 1255 的本机 Chrome Headless Shell 缓存，已核对签名和版本。实际安装包的解包启动与独立临时安装均通过，包括随包浏览器、47 个前端模块、设置保存、重启和 Ctrl+C。未运行全量回归。安装包共 349 个文件，SHA-1 为 `a919f19865c260ed500c9e5f26c95f6eff358c2d`，打包记录中的 SHA-1 和 SHA-512 均与 npm 公开记录一致。
-
-公开下载地址最初返回 404，稍后恢复。分段下载的 101,294,351 字节与本地安装包逐字节一致。以下命令在独立目录安装公开包并核对版本，返回 `0.1.0-preview.4`。本次安装约用 50 分钟，期间 npm 提示间接依赖 `node-domexception@1.0.0` 已弃用。
-
-```sh
-verify=$(mktemp -d /tmp/neuma-npm-check.XXXXXX) &&
-npm install -g --prefix "$verify" @chrissliu/neuma@preview --registry=https://registry.npmjs.org/ --ignore-scripts --no-fund --no-audit --prefer-online &&
-HOME="$verify" "$verify/bin/neuma" --version
-```
-
-### Windows x64 试用版实测
-
-2026-12-13 在 Windows 11 x64 桌面使用 Node.js 26.15.0 和 npm 11.21.3 验证。源码基线为 `1128b17` 加上本机改动，npm 上的发布时间为 13:32:48（UTC+8）。本次公开发布仅涉及 Windows 试用包。
-
-- 发布前执行了 `npm ci --ignore-scripts`、严格构建、试用版发布检查、实际包解压和独立安装测试。两组定向测试共 74 项通过，2 项依赖 POSIX 信号行为的测试在 Windows 跳过。另以独立 Windows 控制台向编译后的 CLI 发送 Ctrl+C，退出码为 0，端口可以重新绑定。未运行全量测试。
-- 免费桌面旅程使用本机模拟模型和锁定版本的 Chrome Headless Shell。上线工作台的 15 项和候选报告的 22 项检查全部通过，版本与助手动作通知一致，两份报告均无页面、控制台、请求或 HTTP 错误。
-- 公开包共 419 个文件，压缩后 124,044,377 字节。上传的文件、打包记录和 npm 的 `dist.integrity` 一致，摘要为 `sha512-0np/SvHJlCueHgvqTYs/vmIkLEj7YnaTKHRAoKnSnRmp2ZjoLIAF/dmuAfR/0HSSuFj0BWDbILfeNMYgiVYFlw==`。
-- 发布后从官方仓库用 `npm.cmd install -g @chrissliu/neuma@windows` 指定独立前缀和缓存进行实装。两个原生程序的 SHA-256 与打包前一致。`neuma.cmd doctor` 通过，安装版工作台健康检查返回 `ready`，随包浏览器确认主聊输入框可编辑，四类浏览器错误均为零。验证使用新数据目录，未调用真实模型。受管 JavaScript 和 Python 服务仍限 Apple 芯片 Mac。
-
-当时两台电脑通过 `npm view @chrissliu/neuma@windows version os cpu engines dist.integrity dist-tags --json` 查到 `windows` 指向 `0.1.0-preview.3.windows`。此次 Windows 发布前后 `preview` 均为 `0.1.0-preview.2`，`latest` 均为 `0.1.0-preview.1`。同日稍晚 Mac 发布更新了 `preview`。
+<a id="apple-芯片-mac-试用版实测"></a>
+<a id="windows-x64-试用版实测"></a>
+2026-12-13 的 [Mac 0.1.0-preview.4](history/npm-preview-2026-12-13.md#apple-芯片-mac-试用版实测)和 [Windows 0.1.0-preview.3.windows](history/npm-preview-2026-12-13.md#windows-x64-试用版实测)基于 `1128b17` 及各自的本机改动。历史安装结果仅适用于对应的包。
 
 ### Mac 与其他平台的验证范围
 
@@ -366,7 +349,7 @@ npm publish "$windows_tgz" --tag windows --access public --registry=https://regi
 npm publish "$linux_tgz" --tag linux --access public --registry=https://registry.npmjs.org/ --dry-run
 ```
 
-核实三个版本都可用后，去掉 `--dry-run` 分别上传。保留 `latest`。每次上传后比较 npm 版本、系统、处理器、libc、标签和 `dist.integrity` 与实际包记录。三个上传独立生效。若中途失败，先查已成功的版本及摘要，避免重复发布。
+核实三个版本都可用后，去掉 `--dry-run` 分别上传。保留 `latest`。每次上传后比较 npm 版本、系统、处理器、libc、标签和 `dist.integrity` 与实际包记录。三个上传独立生效。按精确版本和标签复查，再从公开地址取回文件，比对原包摘要。已收到成功回执但索引或下载地址尚未更新时，保留回执并只读复查，避免重复发布。
 
 `npm run release:check` 保留原有三平台完整发布门槛。它读取版本、辅助程序摘要及完整认证记录，不能通过手写未执行项为 true 放行。三种桌面试用包使用独立的试用版检查，完整系统认证仍由原流程裁定。
 

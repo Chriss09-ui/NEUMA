@@ -1,0 +1,202 @@
+# NEUMA 测试审计、精简与全量回归（2026-12-14）
+
+摘自[测试维护指南](../test-maintenance.md)，保留精简前后的源码摘要、实验条件和 12 月 18 日的分层补记。带行号的链接定位到[精简提交 8b9e82f](https://github.com/Chriss09-ui/NEUMA/commit/8b9e82f74a979a44354b16371a11f108a40b0321)，方便复查用例。实验数字按各次记录的基线解读。当前测试入口见[选测表](../test-maintenance.md#按改动选测试)。
+
+[精简与回归](#本次精简与全量回归) · [审计发现](#本轮审计结论) · [独立运行与故障对照](#必要性与独立性验证) · [统计口径](#数量和统计口径)
+
+## 本次精简与全量回归
+
+2026-12-14，分支 `codex/neuma-agent-runtime`，基于 `5325835` 加本机未提交变更。精简后构建的源码摘要为 `0087172097a9bdd14fcb065931772f6eeb394cb92935eac248198f1c66447ec8`。本次只调整测试和维护记录，保留全部 282 个文件及原分层。
+
+| 改动和保留位置 | 减少项数 | 保留的独立检查 |
+| --- | ---: | --- |
+| B1 [结构化提交](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/development/development-submission-continuation.test.mts#L257) | 2 | 三条成功用例的请求顺序和会话次数相同。现在一次核对规划、开发、评审各自的正式提交，每个会话一次提示，开发写文件、包内入口内容及独立评审通过。各角色的拒绝和续交场景仍分开。 |
+| B3 [格式锁定后重启](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/development/development-submission-continuation.test.mts#L210) | 1 | 保留旧配置从 1 调高到 12 的重启，合入按规划角色核对原会话文件的检查。恢复后仍有 4 次请求、3 次续交，无旧上限、无新增请求。 |
+| B4 [异常集合](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/build/hygiene-tests.test.mts#L7)与[真实登记](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/build/hygiene-tests.test.mts#L25) | 1 | 两处都包含合法跨层文件，去掉单独放行用例。用非空发现集和登记差异替代文件数大于 240 的门槛，仍检查漏登、失效、重复及例外过期。 |
+| B6 [文件库弹窗](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/agents/agent-details.test.mts#L876) | 1 | 两条静态结构检查合为一条，核对控件唯一性、弹窗归属和可访问标签指向的真实标题。[关闭与焦点恢复](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/agents/agent-details.test.mts#L939)独立保留。 |
+| B7 [模型画像与预算](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/model-profile.test.mts#L129) | 1 | 纯计算在一处检查官方目录、显式配置、未知与错配模型，补充超额申请封顶。执行循环仍检查[实际请求和短探针](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/agent-loop.test.mts#L95)。 |
+| B2 [群聊气泡](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/collaboration/collaboration-ui.test.mts#L1388) | 0 | 去掉类名整串相等要求。继续核对角色、归属、发送者、接收者及正文顺序。 |
+| B5 [确认需求](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/collaboration/main-requirements.test.mts#L28)与[主聊交接](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/collaboration/main-agent.test.mts#L531-L546) | 0 | 去掉底层两条重复文案断言。底层核对先确认再保存、保存一次及需求绑定，主聊核对用户看到的提示和动作目标。 |
+
+**全量结果。** 按用户要求运行一次 `npm test`，在 Apple 芯片 Mac 上启用本机 Google Chrome 与托管 Python。3,787 项全部通过，失败、取消、跳过、待办均为 0。测试阶段耗时 958.92 秒。逐一核对了 3,592 个顶层标题及 53 个父项下的 195 个子测试。未运行真实模型、Windows 或远端 CI。
+
+**定向复验。** 9 个相关文件在默认顺序和随机种子 73 下各通过 329 项。9 个文件内部的执行顺序均有变化。另做 24 组内存对照，分别破坏各角色提交、恢复数据、气泡角色、跨层登记、主聊交接、弹窗关联和模型额度，22 组错误均被对应检查捕获。两组等价的类名、属性换序均通过。定向复验和故障对照不计入全量汇总。
+
+**统计。** 顶层用例从 3,598 减至 3,592，另有 195 个子测试。单元 115 个文件、1,764 项，集成 157 个文件、1,997 项，浏览器 11 个文件、38 项。[制作进度](../../test/agents/agent-build-view.test.mts)在后两层重复登记，合计时只算一次，扣除 12 项。精简前的分布和统计方法见[原始基线](#数量和统计口径)。
+
+## 本轮审计结论
+
+下文记录精简前的审计，源码摘要为 `f252c6c23ceb580076391f7e8b4a6bc931ea7a03829ed2817961311c15a979f1`。日期、分支与上方相同。B1–B7 已完成，A 和 C 项保持原审计结论。
+
+### 优先修复会漏检的用例
+
+对照实验在独立 Node 进程中进行。先对原始编译文件按名称筛选，再仅在内存中改变指定输入或增加观测点。使用合成数据和本机模拟服务。实验检验的是测试能否发现故障，不能由此推断正式程序已经出现同样的故障。
+
+| 编号与保护目标 | 实测现象 | 建议的验收标准 |
+| --- | --- | --- |
+| A1 [架构修订拒绝损坏来源或新契约](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-review-revision.test.mts#L177)，另见[契约变化](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-review-revision.test.mts#L218) | 两条用例本应拦在角色派发之前。模拟错误派发 6 次，仍然 2/2 通过。`assert.rejects` 接受了 `runRole` 内 `assert.fail` 产生的异常。 | 先确认前置中断确实落在预期步骤并保存旧账。再匹配[来源核验](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/src/architecture/architecture-review-revision.mts#L359)的具体错误，在回调外断言无新增派发、写入或额度重置。强行派发一次须失败。 |
+| A2 [范围复核损坏回执与额度](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/requirement-fidelity-recovery.test.mts#L234) | 原测试声称两次用尽。缺失、错误、截断和重复回执分别触发了一次 `charge`。回调自己抛错，测试仍通过。显式使用旧模式 `meterRequests: false` 后同一用例通过且未进入回调。[计数实现](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/src/architecture/requirement-fidelity.mts#L414)在该回调之后累计。 | 初始、中断、恢复使用一致的额度模式。旧模式在回调外检查零新增记账尝试、零新请求、无有效结果。现行模式单独核对坏回执不能直接恢复成功。保留[有真实回执时免重跑](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/requirement-fidelity-recovery.test.mts#L197)。实验只观察到回调进入，未产生真实扣费。 |
+| A3 [工作进程输入字节](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/requirements/input-framing-integration.test.mts#L57) | 将[发送端](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/src/services/managed-service-manager.mts#L100)行尾从 LF 换成 CRLF，测试仍通过。子进程按行读取，去掉换行后自行补上 LF。 | 子进程直接累计原始字节到首个 LF，按独立构造的协议字段、动态请求编号与一个 LF 比对。CRLF、多余字段和编码错误应失败。保留[输入上界](../../test/requirements/input-framing.test.mts)验证。 |
+| A4 [头像资源路由](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/server.test.mts#L223-L239) | 模拟将六个遮罩请求都送到同一张 `core.png`，测试仍通过。当前只查状态、类型与解码后的文本长度。 | 用响应 `body` 与每个目标资产的原始字节对照。调换两张图应失败。保留 MIME、未知路径和越界拒绝。[素材本身的解码与尺寸](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/agents/agent-avatar.test.mts#L35)仍有独立价值。 |
+| A5 [关闭服务等待正在执行的请求](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/model-connection-api.test.mts#L142)，另见同文件第 253、315 行 | 在内存中移除[等待活动请求](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/src/server.mts#L694-L706)这一步，三项仍通过。观测到四次关闭执行到此时活动请求数均已归零。`Promise.all` 验证最终都结束，无法证明先后关系。 | 让探针收到取消后等待受控放行。先验证关闭尚未完成，再释放探针、核对服务退出和新请求 503。三条路由保留各自的取消和迟到响应检查。 |
+
+**复验顺序。** 先证明原输入可通过，再让错误实现或错误条件确实到达被测位置，补强断言，确认同一错误能让用例失败，最后用原始实现重跑。A2 要先决定该用例验证当前模式还是旧版兼容规则，不能把旧额度加回现行流程。
+
+### 可合并与可改写项
+
+B1–B7 的[改动和保留位置](#本次精简与全量回归)已更新。合并前的对照结果见[故障对照后的处理建议](#故障对照后的处理建议)。
+
+### 需要补证据的候选
+
+以下为初查时提出的问题，按顺序编号 C1–C7。后续实测结果见[故障对照后的处理建议](#故障对照后的处理建议)。
+
+| 范围 | 下一步检查 |
+| --- | --- |
+| [项目切页保留启动草稿](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/projects/projects-ui.test.mts#L347-L356) | 当前只看列表版本和渲染次数。用[有启动表单的项目](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/public/project-view.ts#L119)实际输入未提交参数，轮询与切页后检查原值或最终提交。单独保留列表无变化时不重建。 |
+| [连接探针时限](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/helpers/connection-probe.mts#L76) | 两组共享用例只能证明完全停滞时会取消。对照[普通模型持续有正文仍成功](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/model-connection.test.mts#L153)，给 [Jev](../../test/requirements/jev-connection.test.mts) 增加持续来数据但累计超时的受控时钟用例。共享标题改为描述停滞。 |
+| [Skill 恢复冲突](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/installation/skills-boundaries.test.mts#L251) | 当前接受任意拒绝。匹配真实冲突原因，模拟无关的权限错误时应失败。保留新旧目录内容与回收记录验证，对照[重启恢复](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/installation/skills.test.mts#L191)。 |
+| [用尽旧预算](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/execution-runtime.test.mts#L43-L47) | 除了最后一次请求和零提交，核对拒绝来自轮次耗尽，而非无关异常。对照[正式续交](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-submission-continuation.test.mts#L107-L121)确认累计用量与续交次数。 |
+| [原生 CI 入口](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/build/build-pipeline.test.mts#L11) | 路径和构建顺序值得保留。检查删除 `--test` 或 `doctor` 参数是否会失败，按命令语义验证，避免锁死整行。 |
+| [架构修订恢复矩阵](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-revision-recovery.test.mts#L84-L92) | 两个角色乘以 11 种故障。先对照[原因判断和角色分支](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/src/architecture/architecture-revision-source.mts#L406-L415)。只有证明故障共享判断且无角色特例时，才把原因表集中验证。分别保留设计者重启和评审者续评、输出截断、未知错误、历史绑定和额度断言。 |
+| [研发恢复与旧回执](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/development/development-session-recovery.test.mts#L191-L227) | [材料回执用例](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/development/development-session-recovery.test.mts#L229-L273)直接覆盖默认模式，[生产调用](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/src/development/development.mts#L728)明确传 `latestOnly: true`。先找历史兼容消费者，并核对压缩后的第一份实际请求。恢复前压缩与工具续轮压缩是两个时序，不凭最后一轮正确就合并。 |
+
+### 保留的独立验证
+
+| 看起来相似的测试 | 各自能发现的故障 |
+| --- | --- |
+| [网关授权](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/services/service-gateway.test.mts#L339)和[读取后复查](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/services/service-gateway.test.mts#L266) | 初始授权正确也可能在等待磁盘时被撤销。产物、单任务、列表走不同读取路径，任一路遗漏二次核验都可能返回旧数据。 |
+| [旧版重启](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/agents/agent-active-runtime.test.mts#L28)、[版本判定](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/agents/agent-runtime.test.mts#L127)和[工作台](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/agents/agents-ui.test.mts#L2077) | 分别发现重启丢绑定、错误放行、界面丢失失败进度或输入草稿。 |
+| [页面来源和幂等](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/applications/application-ui.test.mts#L186)、[重载后的在途响应](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/applications/application-context-ui.test.mts#L90)和[激活浏览器](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/applications/activation-browser.test.mts#L269) | 分别检测伪造来源、旧文档响应进入新页面、正确数据在真实浏览器中没有绘制。 |
+| [工作进程](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/services/managed-services.test.mts#L39)和[完整 Python 网关](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/services/python-gateway-integration.test.mts#L243) | 前者检查同一进程连续调用与隔离，后者跨 HTTP、MCP 和文件边界检查完整字节、分页及下载。 |
+| [协议录制](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/journey/cassette.test.mts#L16)、[离线重放](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/journey/cassette-browser.test.mts#L16)与[桌面旅程](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/journey/desktop.test.mts#L84) | 前者保护隐私和匹配规则，第二项验证关闭上游后仍可在新目录重走，第三项覆盖当前流程、失败证据和服务清理。旧样本与新流程可分别失效。 |
+| [执行历史](../../test/runtime/execution-history.test.mts)、[流式模型](../../test/runtime/model-stream-bounds.test.mts)、[工具编号](../../test/runtime/model-adapter.test.mts)与[并行取消](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/session-state.test.mts#L410) | 损坏记录被静默忽略、无效字节被替换、重复调用实际执行、取消丢失拒绝回执是四种独立故障。四条回归均有此前先失败再通过的验证记录。 |
+
+## 必要性与独立性验证
+
+2026-12-14 在精简前的源码基线上验证。**运行顺序**和**能抓住哪些缺陷**分开判断。独立运行通过说明在本机能脱离其他顶层用例执行。要判断是否值得单独保留，还需比较同一个故障条件下相邻用例的结果。只要有独自发现的故障，就要保留那份证据。没有发现差异也只能说明在已试条件下重叠。
+
+- 优先补强 A1–A5 和 C 项中的漏检。A1、A3、A4、A5 的临时改写都在正常实现上通过，在相应故障下失败。A2 还须区分现行与历史额度规则。
+- B1、B3、B4、B6、B7 有重复流程或计算。B2、B5 只涉及断言。精简后复核了各组的故障检测能力。
+- [15 对相似用例](#15-对相似用例的差异验证)中，14 对都找到了只能由各自一侧发现的不同故障，另一对只有一侧证明了独有价值。没有按相似度删除任何测试。
+
+### 执行独立性
+
+以 Node 26.3.0、Apple 芯片 Mac 的同一编译产物为基线。按完整标题筛选，每个顶层用例单独启动 Node 进程，核对标题、子测试数、通过数、跳过数和退出码。父项内的子测试仍继承该父项的准备过程。文件顶层初始化、公共夹具及平台环境仍会加载。
+
+- **重点文件。** 44 个文件、915 个顶层用例及 29 个子测试，共 944 项。默认顺序、随机种子 73 和 20261214 均通过，零跳过。43 个可换序文件在种子 73 下都改变了文件内部顺序。915 个顶层用例再逐条单跑，结果与整组一致。
+- **定向补测。** 在其他 54 个文件中补测 214 个顶层用例与 166 个子测试。按文件筛选后使用种子 73，另逐条独立运行，两个条件下 380 项均通过。两批合计覆盖全部多标题注册点、带子测试的父项及下表 15 对相似用例。
+- **其他文件。** 剩余 184 个文件各自选 1 项单独运行，优先选取消、恢复、错误或边界场景，184 项均通过。这部分没有做文件内换序对照。
+
+合计在 282 个文件中用 1,313 个独立进程核对顶层标题，连同 195 个子测试共 1,508 项，零失败、零跳过。其余 2,285 项没有在本轮单跑。每个进程仍会执行模块初始化。未验证所有执行顺序、同进程并发和不同平台的资源隔离。数量按同一标题去重，多次重复运行只计一次。
+
+要复核顺序，可在支持随机化的 Node 26.3.0 上先构建，比较下列命令的实际输出。单跑前应核对完整标题，正则元字符需要转义。单条测试文件本身没有顺序可变。
+
+```sh
+node --expose-gc --test dist/ts-build/package/test/build/hygiene-tests.test.mjs
+node --expose-gc --test --test-randomize --test-random-seed=73 dist/ts-build/package/test/build/hygiene-tests.test.mjs
+node --expose-gc --test --test-name-pattern='^真实源码树的测试登记完整且无重复$' dist/ts-build/package/test/build/hygiene-tests.test.mjs
+```
+
+精简前的独立性实验只在临时进程里替换指定位置，执行结束后复核构建摘要。该阶段未改动产品、测试、CI 和样本，也未运行本地全量回归、真实模型、用户业务任务或远端 CI。上面的单跑命令使用精简后仍保留的标题。
+
+### 故障对照后的处理建议
+
+**先处理断言漏检。** A1–A5 均在独立进程里临时改用更强的检查。正常对照均通过，反向实验的行为如下。这里的“捕获”指测试因预期问题失败。实验版本没有写入仓库。
+
+| 编号 | 临时检查 | 与原检查的实际差别 |
+| --- | --- | --- |
+| A1 | 在回调外核对角色调用次数及新增保存记录 | 错误派发时原两条均通过，补强后两条都能拦住。仍应限定拒绝原因。 |
+| A2 | 计数放到回调外，分别核对当前与旧版额度模式 | 强制旧模式时零新增尝试。把当前模式误当成旧版两次上限时，计数检查能揭示额外尝试。应分开验证预算与证据是否可恢复。 |
+| A3 | 在子进程中截取到首个 LF 的原始数据，以独立构造的协议对象比对 | 正常 LF 通过，改成 CRLF 时只有补强版失败。 |
+| A4 | 逐个比较响应与目标资源的实际字节 | 正确文件通过，首个被错换的遮罩即被识别。 |
+| A5 | 让主模型探针收到取消后等待放行，先查关闭是否完成 | 正常实现会等待。移除等待后，旧检查到达该点时有 0 项在途，补强后仍有 1 项，成功识别提前退出。Jev 和构建能力的取消检查仍保留。 |
+
+**合并前的证据。** 下表保留当时的行号和处置建议。精简后的源码位置、实际处理与复验见[本次精简与全量回归](#本次精简与全量回归)。
+
+| 编号 | 验证结果 | 处置 |
+| --- | --- | --- |
+| B1 | 分别让规划、开发、评审的结构化提交失效，三种故障每次均被全部三条捕获。原始请求角色顺序和会话次数相同 | 可将三次成功流程合为一次，保留三种角色的实际提交证据。这是本轮最明确的整条合并机会 |
+| B2 | 改为检查角色成员关系后，合法调序通过，错误角色仍被捕获 | 换掉整串类名比较，保留角色、正文和归属 |
+| B3 | 改变恢复后的文件名只有第 222 行发现，恢复旧上限只有第 210 行发现，清零续交数两条均发现 | 可共用一次重启过程，不能直接删任一边的检查 |
+| B4 | 误拒合法混合文件时第 7、25、30 行都失败。放过非法重复仅第 7 行失败。模拟 240 个有效条目时数量门槛误报，去掉门槛后漏扫文件仍被发现 | 可以合并第 25 行的单独正例、去除数量门槛，保留真实树和异常集合 |
+| B5 | 两段确认文字分别删掉时两层均捕获。去掉底层两条文字检查后，主聊仍能发现。错绑需求内容仅底层发现，动作目标错位仅主聊发现 | 去掉底层重复文案检查，保留两条业务测试 |
+| B6 | 两条都查按钮关联。缺文件列表或标签错绑只有第一条发现，重复按钮只有第二条发现。标题元素改名造成悬空引用时原检查都漏过 | 共用属性解析，补标题真实存在。临时合并版对五种错误均失败，等价属性换序通过 |
+| B7 | 两条都发现已知额度回退与默认值错误。目录来源损坏只有循环文件的纯计算用例发现，显式来源损坏只有画像用例发现。取消未知模型封顶时原六条均通过 | 可集中计算表并补超额输入。临时合并表通过正常对照并捕获六种错误。短探针 512 被替换为大额度时只有实际请求用例发现，单独保留 |
+
+**补充候选的判定。** C1–C7 与上方“需要补证据的候选”按行对应。
+
+| 编号 | 实测区分结果 | 处置 |
+| --- | --- | --- |
+| C1 项目草稿 | 列表或详情重建能被发现。切页时清空启动参数仍通过。接入真实详情渲染、填入启动参数并核对返回值后，清空会导致失败 | 保留刷新次数，补表单真实值 |
+| C2 探针时限 | Jev 的总时限改为空闲时限，五条原检查均通过。临时增加持续分片时，正确实现一次请求超时并取消，错误实现成功。普通模型反向改成总时限时，现有持续正文用例能区分 | 补 Jev 的持续分片对照，保留两类探针的停滞与取消 |
+| C3 Skill 冲突 | 用权限错误替代冲突，重启测试能识别，现场检查漏过。反向损坏新文件内容时只有现场检查发现 | 现场匹配冲突原因并核对两份原文，保留重启检查 |
+| C4 旧预算 | 把已用 4 次再加 1 次的累计值误报为 1，三条原用例全过。补强后只有续跑回放能发现。改错耗尽原因后，从头用尽和续跑两边都能发现 | 补具体原因、累计 5 次、零续交，保留从头与恢复两种起点 |
+| C5 原生 CI | 单独去掉测试标志或诊断命令参数，原检查仍过。删一条入口能被发现。临时按子命令语义核对后，两种漏参均失败，合法顺序调整通过 | 保留路径与构建顺序，补子命令。该实验只检查工作流配置 |
+| C6 架构恢复矩阵 | 逐个排除 11 种共享原因，两个角色的相应用例都失败。仅损坏某个角色的恢复分支时，限流和输出截断对照都只有该角色失败 | 保留两个恢复分支。可以研究集中检查共享原因，暂不能证明其余交叉组合可删 |
+| C7 研发恢复 | 恢复前压缩后，只在首个开发请求丢失原要求，后续请求正常，原检查漏过。工具后压缩的首个开发请求缺失时，对应检查失败。禁用旧回执复用和错误接受异绑定分别只有第 229、256 行发现 | 补首个请求的检查。当前三个控制器场景的 24 次调用均走最新投递。旧路径正反例有独立价值，保留到兼容边界确认 |
+
+**对原先建议保留的六类测试也做了抽样。** 以下按 R1–R6 排列。下列结果验证的是局部独立价值，不能证明每一层里的所有用例都有必要。
+
+- 网关 12 项中，分别模拟单任务、列表、文件读取后漏查，只有对应的 2、2、1 项失败。中央授权验证不能代替三个读完后的检查。
+- 旧版可用性分别模拟错取最新架构、取消时误判和切回时清空草稿，三个目标各自只有一条失败。
+- 页面桥分别丢失文档代次、请求去重、解绑后禁止回复的保护，三个故障各自只触发一条失败。
+- 让 Python 进程不再累计状态和损坏下载页，前者只有托管进程测试发现，后者只有网关测试发现。
+- 回放匹配分别忽略工具声明、破坏修复任务编号绑定、把用户文本当临时工作目录处理，三条匹配测试各自只发现一种。这次没有重新覆盖整个录制和桌面闭环。
+- 在八条运行时对照中，角色类型、无效字节、调用编号以及并行取消故障只影响各自的目标。取消时若遇迟到成功就立刻抛错，只有迟到成功排在拒绝之前的排列会暴露回执丢失。
+
+### 15 对相似用例的差异验证
+
+对 3,447 个不同注册点的编译回调做结构筛选。把字符串、数值归一化，保留标识符与运算符，取连续 5 个词法单元组成的集合，以交集大小除以并集大小。至少 32 个词法单元的 3,445 个注册点中，有 15 对相似度达到 0.75。这个阈值只用于挑选人工复核对象。另有 84 个注册点展开多个标题，同一注册点的重复运行需单独看参数是否改变行为，见 B1。
+
+每行的故障只改变对应路径或输入。左、右分别指前后两个源码位置。前 14 对具有双向证据，最后一对只取得单向证据。一个位置可能展开多个标题，不能由一对的结果外推到其他参数组合。
+
+下表保留配对实验的原编号。部分用例后来移动过，链接按精简提交中的用例名称重新定位。
+
+| 左侧与右侧 | 只被左侧发现 | 只被右侧发现 |
+| --- | --- | --- |
+| 面板拖动 [254](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/ui/panel-resize.test.mts#L254) / [265](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/ui/panel-resize.test.mts#L265) | 最小宽度停顿后松手误折叠 | 向右调宽后仍累计上次拉动 |
+| 面板预览 [452](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/ui/panel-resize.test.mts#L452) / [461](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/ui/panel-resize.test.mts#L461) | 松手后把受限宽度存为偏好 | 预览时越过宽度上限 |
+| 栏目开合 [259](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/ui/shell.test.mts#L259) / [299](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/ui/shell.test.mts#L299) | 主导航写存储失败时抛错 | 项目栏写存储失败时抛错 |
+| 制作入口 [78](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/agents/agent-build-view.test.mts#L64) / [85](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/agents/agent-build-view.test.mts#L71) | 模块已保存后丢失继续整合按钮标签 | 已有评审时丢失评审修订按钮标签 |
+| 文档引用 [28](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/build/hygiene-docs.test.mts#L28) / [44](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/build/hygiene-docs.test.mts#L44) | 把外部链接当成本地文件 | 先解码再分离锚点，误截文件名内的井号 |
+| 架构准入 [144](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-module-output-limit.test.mts#L144) / [161](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-module-output-limit.test.mts#L161) | 漏记设计者顶层拒发 | 汇总时漏记子模块拒发 |
+| [提交续接 124](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-submission-continuation.test.mts#L124) / [未提交草稿 336](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-unsubmitted-draft.test.mts#L336) | 额外新建无用会话 | 虚增草稿次数。只有截断分支实际收到了完整 JSON，错误和取消分支不能代替它 |
+| 已解决问题复用 [95](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-feedback-closure-reuse.test.mts#L95) / [102](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-feedback-closure-reuse.test.mts#L102) | 只按旧编号找，改名后误判 | 改名且移动后按全局同文错误复用 |
+| 群内追问 [145](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/collaboration/group-replies.test.mts#L145) / [157](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/collaboration/group-replies.test.mts#L157) | 多允许一层自动接话 | 禁止向前一个发言者正常追问 |
+| 需求删除 [491](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/requirements/requirements-ui.test.mts#L471) / [505](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/requirements/requirements-ui.test.mts#L485) | 忽略导入记录的删除标记 | 忽略待同步状态的删除标记 |
+| 服务错误 [110](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/model-connection-api.test.mts#L110) / [222](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/model-connection-api.test.mts#L222) | 主模型路由暴露合成的内部错误 | Jev 路由暴露合成的内部错误 |
+| 关闭取消 [142](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/model-connection-api.test.mts#L142) / [253](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/model-connection-api.test.mts#L253) | 主模型探针漏传取消信号 | Jev 探针漏传取消信号。两者都不能证明关闭等待顺序，见 A5 |
+| 模型设置 [105](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/settings-ui.test.mts#L105) / [117](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/settings-ui.test.mts#L117) | Vertex 项目名残留首尾空格 | OpenAI 发出错误认证标记 |
+| 测试中取消 [178](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/settings-ui.test.mts#L178) / [337](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/settings-ui.test.mts#L337) | 只禁用主模型的取消按钮 | 只禁用 Jev 的取消按钮 |
+| 探针额度 [245](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/model-connection.test.mts#L245) / [275](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/runtime/model-connection.test.mts#L275) | 尚未找到独有错误。放宽到五轮时两条都失败 | 同一失败轮重复撤回预算。暂保留普通路径和重试路径 |
+
+## 数量和统计口径
+
+2026-12-18 新增页面构建单元测试。当前分层以[运行脚本](../../scripts/run-tests.mts)和 `npm run check:hygiene` 的去重登记为准。以下历史审计保留当时的文件数和执行范围。
+
+**精简前的审计基线（3,793 项）**，不设最低用例数。表中每行按测试文件所在目录归属，跨领域用例只归入一行。最后一列仅指 2026-12-14 上一轮维护的 44 个定向文件与 11 个浏览器文件，不含本次实验、之前迁移时运行的其他批次或独立脚本。
+
+| 目录 | 文件 | 顶层 | 子测试 | 合计 | 上轮通过 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [architecture](../../test/architecture/) | 65 | 899 | 128 | 1,027 | 192 |
+| [development](../../test/development/) | 44 | 532 | 33 | 565 | 189 |
+| [collaboration](../../test/collaboration/) | 23 | 422 | 8 | 430 | 10 |
+| [agents](../../test/agents/) | 23 | 391 | 5 | 396 | 116 |
+| [runtime](../../test/runtime/) | 24 | 331 | 2 | 333 | 171 |
+| [requirements](../../test/requirements/) | 21 | 279 | 2 | 281 | 0 |
+| [ui](../../test/ui/) | 12 | 148 | 0 | 148 | 5 |
+| [applications](../../test/applications/) | 18 | 127 | 10 | 137 | 17 |
+| [services](../../test/services/) | 12 | 114 | 5 | 119 | 17 |
+| [installation](../../test/installation/) | 8 | 99 | 0 | 99 | 0 |
+| [projects](../../test/projects/) | 9 | 96 | 2 | 98 | 17 |
+| [test 根目录](../../test/) | 5 | 76 | 0 | 76 | 29 |
+| [build](../../test/build/) | 13 | 70 | 0 | 70 | 13 |
+| [journey](../../test/journey/) | 5 | 14 | 0 | 14 | 14 |
+| **去重合计** | **282** | **3,598** | **195** | **3,793** | **790** |
+
+- 分层清单为单元 115 个文件、1,766 项，集成 157 个文件、2,001 项，浏览器 11 个文件、38 项。[制作进度](../../test/agents/agent-build-view.test.mts)在后两层各登记一次，包含 10 项普通状态检查和 2 项浏览器验证。合计扣除 1 个文件、12 项。分层为文件归类，浏览器层 38 项中还有不启动浏览器的用例。
+- [登记检查](../../scripts/hygiene-tests.mts)只核对文件。本次核实产物摘要后，在临时进程接收 `node:test` 注册参数而不执行测试回调，按入口逐个导入。按调用位置匹配回源码的 3,447 个注册点，保留循环和[共享连接夹具](../../test/helpers/connection-probe.mts)生成的不同标题。再逐处核对 53 个父测试中的 54 处 `t.test` 及参数表，展开 195 个子测试。按此口径回算上轮定向为 718 个顶层加 34 个子测试，与 752 项实跑结果一致。
+- 3,793 包含父测试和子测试。若只数不再包含子测试的条目，则为 3,740。普通循环里的多次断言不拆分计数。不同平台、开关和提前失败都会影响实际汇总。源码行数、注册数与通过数都不能代替覆盖率。
+- 全部顶层标题和回调文本经机械比较，未找到完全同名的顶层条目或不同注册点上逐字相同的编译后回调。B1 说明同一注册点也会生成重复行为。另有 15 项回调内未直接出现 `assert` 调用，已查到[拒绝原因辅助断言](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/architecture/architecture-repair-evidence.test.mts#L46)和[布局辅助断言](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/helpers/sidebar-layout.mts#L164)等委托路径。53 项出现直接检查类名相关属性的写法，属于复核线索。不能据这些匹配数批量裁剪。
+- 上轮 752 项定向测试在并发 2 下约 122 秒，38 项浏览器测试串行约 290 秒。其中[录制与回放](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/journey/cassette-browser.test.mts#L16)约 74 秒，[候选通过与拦截](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/applications/activation-browser.test.mts#L269)约 51 秒，[空白遮层复核](https://github.com/Chriss09-ui/NEUMA/blob/8b9e82f74a979a44354b16371a11f108a40b0321/test/applications/activation-browser.test.mts#L187)约 42 秒。三项合计约占该次浏览器层耗时的 58%。先检查重复启动成本，保留独立工作目录、浏览器上下文和失败证据。这是一次本机测量，不能当作稳定耗时预算。
+- 精简前的盘点覆盖文件、注册标题、层级、参数化和静态特征，重点复核了以上风险和相邻实现。未逐个证明所有条目的独立必要性。当时未运行本地全量回归、真实模型、Windows 或远端 CI。独立桌面命令、打包验证和工作台自检不加入 Node 测试数量。

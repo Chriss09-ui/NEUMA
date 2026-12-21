@@ -22,7 +22,7 @@ NEUMA 保留现有的需求澄清、架构设计、独立评审、研发验收�
 
 ### 2.1 以现行源码为准
 
-架构依据为 [ARCHITECTURE.md](../../ARCHITECTURE.md)，研发规则依据为 [研发层设计](../development-layer-design.md)。现有测试中的模型返回和外部服务替身不证明真实模型质量或真实业务服务已验收。
+架构与研发规则可对照 2026 年 10 月的[架构基线](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/ARCHITECTURE.md)和[研发层设计](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/docs/development-layer-design.md)。当时的 Pi 适配器链接固定到该版本。现行运行时见[架构导航](../../ARCHITECTURE.md#架构设计与模型调用)。测试中的模型返回和外部服务替身不证明真实模型质量或真实业务服务已验收。
 
 本计划涉及的主要现行入口如下。具体实现前应重新核对工作树和调用关系，不依赖固定行号。
 
@@ -30,10 +30,10 @@ NEUMA 保留现有的需求澄清、架构设计、独立评审、研发验收�
 | --- | --- |
 | HTTP 与任务入口 | [server.mts](../../src/server.mts)、[collaboration-api.mts](../../src/collaboration/collaboration-api.mts)、[main-agent.mts](../../src/main/main-agent.mts) |
 | 架构与研发 | [architecture.mts](../../src/architecture/architecture.mts)、[architecture-design-pipeline.mts](../../src/architecture/architecture-design-pipeline.mts)、[development.mts](../../src/development/development.mts)、[development-sessions.mts](../../src/development/development-sessions.mts) |
-| 运行适配 | [pi-port.mts](../../src/runtime/pi-port.mts)、[pi-runtime.mts](../../src/runtime/pi-runtime.mts)、[pi-session-state.mts](../../src/runtime/pi-session-state.mts) |
+| 运行适配 | [pi-port.mts](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/src/runtime/pi-port.mts)、[pi-runtime.mts](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/src/runtime/pi-runtime.mts)、[pi-session-state.mts](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/src/runtime/pi-session-state.mts) |
 | 已有后台执行 | [groups.mts](../../src/collaboration/groups.mts)、[application-service.mts](../../src/applications/application-service.mts)、[task-store.mts](../../src/applications/task-store.mts)、[agent-scheduler.mts](../../src/runtime/agent-scheduler.mts) |
 | 外部操作与恢复 | [workflow-controller.mts](../../src/services/workflow-controller.mts)、[workflow-records.mts](../../src/services/workflow-records.mts)、[agent-connections.mts](../../src/agents/agent-connections.mts)、[http-adapter.mts](../../src/connections/http-adapter.mts)、[mcp-adapter.mts](../../src/connections/mcp-adapter.mts) |
-| 测试基础 | [http-model.mts](../../test/helpers/http-model.mts)、[失败模式说明](../../test/fixtures/architecture-recorded-failures.md)、[development-session-recovery.test.mts](../../test/development/development-session-recovery.test.mts)、[测试分层登记](../../scripts/run-tests.mts) |
+| 测试基础 | [http-model.mts](../../test/helpers/http-model.mts)、[失败样本的来源说明](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/test/fixtures/architecture-recorded-failures.json#L3-L8)、[development-session-recovery.test.mts](../../test/development/development-session-recovery.test.mts)、[测试分层登记](../../scripts/run-tests.mts) |
 
 ### 2.2 保留的业务规则
 
@@ -125,7 +125,7 @@ M1 先复用当前 SessionFactory 和回环模型服务，避免等待新接口�
 
 ### 5.1 目标与已有基础
 
-为固定的模型行为提供可重复的测试过程，检查工具调用、正式提交、预算、恢复和最终状态。现有 [失败模式说明](../../test/fixtures/architecture-recorded-failures.md) 已明确其夹具是脱敏最小模式，部分原始回复缺失；这些用例继续作为局部回归，不能改称完整原始转录。
+为固定的模型行为提供可重复的测试过程，检查工具调用、正式提交、预算、恢复和最终状态。现有 [失败样本的来源说明](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/test/fixtures/architecture-recorded-failures.json#L3-L8) 已明确其夹具是脱敏最小模式，部分原始回复缺失；这些用例继续作为局部回归，不能改称完整原始转录。
 
 ### 5.2 第一版回放格式
 
@@ -204,7 +204,7 @@ M1 先复用当前 SessionFactory 和回环模型服务，避免等待新接口�
 3. 先迁一次性会话，再迁研发会话，最后处理长期工作会话和群协作。任务结束只释放本次拥有的资源，不能关闭跨轮复用会话、共享连接或其他任务仍在使用的服务。
 4. 提取模型准入顺序。候选模块为拟新增 `src/runtime/model-admission.mts`：调用领域检查与保存回调，确认保存成功，再检查取消和当前绑定，最后放行请求。公共代码不自行读写领域预算，也不选择新的默认额度。
 5. 每迁一个领域，分别验证网络重试、工具后续请求、压缩、正常提交和取消。架构与研发的重试不重复扣逻辑轮次；压缩及群预留继续按各自原有账本处理。
-6. 优先复用 [agent-scheduler.mts](../../src/runtime/agent-scheduler.mts)、[model-limits.mts](../../src/runtime/model-limits.mts) 和 [pi-session-state.mts](../../src/runtime/pi-session-state.mts)。公共运行索引和查看层不得新增第二套工作槽或模型预算。
+6. 优先复用 [agent-scheduler.mts](../../src/runtime/agent-scheduler.mts)、[model-limits.mts](../../src/runtime/model-limits.mts) 和 [pi-session-state.mts](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/src/runtime/pi-session-state.mts)。公共运行索引和查看层不得新增第二套工作槽或模型预算。
 7. 最后核对检查点的外围重复。只有语义相同的串行化、原子性和绑定传递才提取；原 schema、恢复验证和权限条件继续留在原模块。
 
 ### 6.3 验收标准
@@ -296,7 +296,7 @@ M1 先复用当前 SessionFactory 和回环模型服务，避免等待新接口�
 ### 8.3 实施步骤
 
 1. 根据现有控制器消费字段建立判别联合事件和自有消息类型。自有事件不得继续通过 Exclude 或继承上游事件集合获得定义。
-2. 在 [pi-runtime.mts](../../src/runtime/pi-runtime.mts) 和相邻适配模块中完成 Pi 到自有语义的转换，先保留旧导出作为过渡。按需将项目管理专属工具和提示词移回所属领域，避免适配器继续承担项目业务。
+2. 在 [pi-runtime.mts](https://github.com/Chriss09-ui/NEUMA/blob/23c95c7569632fd80816c1cb65cf584ec4e4af42/src/runtime/pi-runtime.mts) 和相邻适配模块中完成 Pi 到自有语义的转换，先保留旧导出作为过渡。按需将项目管理专属工具和提示词移回所属领域，避免适配器继续承担项目业务。
 3. 保留每次 HTTP 尝试检查、逻辑调用记账、网络重试和压缩的区别。取消、截断和底层失败不能丢失原因，也不能从未知用量推算消耗。
 4. 先迁主对话等较小调用面，再迁工作 Agent、架构、研发和独立复核；首个领域完成后必须跑 M1 回放，再扩大范围。
 5. 收口历史访问。原只读历史的路径、符号链接、硬链接、UTF-8、树结构、bindingHash 和 sessionHash 校验由 Pi 适配能力保留，领域获取受限数据与来源证明。
@@ -394,11 +394,11 @@ M0 在现有合法记录容量内建立短、中和接近上限的合成样本�
 
 ## 12 参考实现
 
-以下路径指向本机 DS Harness 参考仓库，用于核对设计来源，不作为 NEUMA 的运行依赖或可直接采用的 API。参考能力需要按 NEUMA 当前业务规则重新验证。
+以下内容来自当时本机的 DS Harness 参考仓库。路径以 `deepseek-harness/` 为根，仅记录设计来源。采用相关思路前仍需按 NEUMA 的业务规则验证。
 
-- [运行架构与日志职责](</Users/chriss/Desktop/ds harness/deepseek-harness/docs/architecture.zh.md>)。
-- [会话录制回放](</Users/chriss/Desktop/ds harness/deepseek-harness/packages/test-support/llm-replay/src/index.ts>)。
-- [持久化检查点策略](</Users/chriss/Desktop/ds harness/deepseek-harness/packages/session/session-checkpoint-policy/src/index.ts>)。
-- [未开始与未知结果的恢复](</Users/chriss/Desktop/ds harness/deepseek-harness/packages/core/session/src/repair.ts>)。
-- [基于游标的重连与缺口补齐](</Users/chriss/Desktop/ds harness/deepseek-harness/packages/api/gateway/src/client/journal-stream.ts>)。
-- [注册与释放的生命周期](</Users/chriss/Desktop/ds harness/deepseek-harness/packages/core/scope/src/store.ts>)。
+- 运行架构与日志职责 `docs/architecture.zh.md`
+- 会话录制回放 `packages/test-support/llm-replay/src/index.ts`
+- 持久化检查点策略 `packages/session/session-checkpoint-policy/src/index.ts`
+- 未开始与未知结果的恢复 `packages/core/session/src/repair.ts`
+- 基于游标的重连与缺口补齐 `packages/api/gateway/src/client/journal-stream.ts`
+- 注册与释放的生命周期 `packages/core/scope/src/store.ts`
