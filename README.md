@@ -24,11 +24,22 @@
 
 </div>
 
+<p align="center">
+  <strong>下个周五，不用从头说</strong> · 90 秒产品演示 · 建议开启声音
+</p>
+
+https://github.com/user-attachments/assets/a2ce0a3c-3229-4dd3-ae2c-f1924bbbc089
+
 你可以在主对话里描述一项反复要做的工作，例如把每周的零散记录整理成周报。NEUMA 会和你一起确定输入和交付格式，再制作一个可以反复使用的助手。已有的助手可以组成群组，共享材料、分工并汇总结果。
+
+<details>
+<summary>查看工作台截图</summary>
 
 ![NEUMA 主对话与右侧需求说明，示例为待确认的周报助手](docs/images/readme-workspace.jpg)
 
 *周报需求在右侧整理，确认后即可开始制作。两张图取自源码版，使用演示数据（2026-11-15）。*
+
+</details>
 
 ## 快速开始
 
