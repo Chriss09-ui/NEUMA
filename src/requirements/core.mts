@@ -10,15 +10,15 @@ interface NextDecision { status: string; question: string | null; selectedGap: s
 interface TurnResult { draft: RequirementDraft; status: string; question: string | null; summary: string; confirmed: boolean; confirmationQuestion: string | null;
   dialogue?: DialogueTurn | undefined;
   jev: { used: boolean; reason: string; selectedGap: string | null; model: string | null; appliedGap: string };
-  diagnostic: { model: UnknownRecord; jev: { policy?: 2; verdict?: string; point?: string; itemId?: string; used: boolean; durationMs: number | null; answers: JevResult["answers"] | null; failure: ProviderDiagnostic | null }; review?: ReaskReview;
+  diagnostic: { model: UnknownRecord & { rejection?: ProviderDiagnostic }; jev: { policy?: 2; verdict?: string; point?: string; itemId?: string; used: boolean; durationMs: number | null; answers: JevResult["answers"] | null; failure: ProviderDiagnostic | null }; review?: ReaskReview;
     decision: Omit<NextDecision, "status" | "question"> & { skipOptionalBoundary?: boolean; needsConfirmationClarification?: boolean } };
   consultation?: Consultation; confirmationGate?: ReturnType<typeof consultationGate>; confirmation?: RequirementReceipt }
-import { answerChecks, answerVerdict, explicitAnswer, guardExternalAction, pointValue, validJevAnswers, withdrawNamedMethods, withholdAnswer } from "./answer-review.mjs";
+import { answerChecks, answerVerdict, explicitAnswer, guardExternalAction, pointValue, priorInputOption, recoverAcceptedInput, validJevAnswers, withdrawNamedMethods, withholdAnswer } from "./answer-review.mjs";
 import { constrainMethodSelection, inputQuestionTopic, methodSelection, recordMethods, recoverPriorSelection } from "./input-methods.mjs";
 import { contentHash, emptyTaskSpec, mergeEvidence, mergeTaskSpec, normalizeTaskSpec, substantiveRequirementHash, validateTaskEvidence, validateTaskSpecTransition } from "./task-spec.mjs";
-import { currentAnswers, reconcileAnswers, retainKnownFields, sourceQuestion } from "./answer-state.mjs";
+import { currentAnswers, questionsForReview, reconcileAnswers, retainKnownFields, sourceQuestion } from "./answer-state.mjs";
 import { isAssessmentContinuation, isAssessmentStatusQuestion } from "./requirement-progress.mjs";
-import { evidenceSinceAssessment, consultationGate, evaluateConsultation, issueConfirmation, mergeConsultationIssues, newConsultation, separateSystemUnresolved } from "./consultation.mjs";
+import { evidenceSinceAssessment, consultationGate, evaluateConsultation, issueConfirmation, mergeConsultationIssues, newConsultation, queueQuestionReview, separateSystemUnresolved } from "./consultation.mjs";
 import { normalizeVerificationContext } from "../applications/input-framing.mjs";
 import { textLength, textWithinLimit, truncateText } from "../runtime/text-length.mjs";
 import { assertRequirementDraftSize, REQUIREMENT_HISTORY_MAX_CHARACTERS, REQUIREMENT_HISTORY_MAX_MESSAGES, REQUIREMENT_MESSAGE_MAX_CHARACTERS, REQUIREMENT_NAME_MAX_CHARACTERS } from "./requirement-limits.mjs";
@@ -478,7 +478,7 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
   const awaitingConfirmation = isConfirmationPrompt(controlQuestion);
   // A discussion can leave a real decision open without asking another question.
   // Do not run finish(): it records evidence, invalidates previews and may start an assessment.
-  const discuss = (dialogue: DialogueTurn, startedAt?: number, rejectedChange?: string): TurnResult => {
+  const discuss = (dialogue: DialogueTurn, startedAt?: number, rejection?: ProviderDiagnostic): TurnResult => {
     const draft = normalizeDraft(request.draft);
     const result = confirmationOnly(draft, false, null, "discussion");
     if (request.consultation) result.consultation = structuredClone(request.consultation);
@@ -489,7 +489,7 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     }
     result.diagnostic.decision = { gaps: [], ruleGaps: [], jevAddedGaps: [], selectedGap: "none", selectedBy: "discussion", questionSource: "none" };
     if (startedAt !== undefined) Object.assign(result.diagnostic.model, { used: true, durationMs: Date.now() - startedAt,
-      ...(rejectedChange ? { rejectedChange } : {}) });
+      ...(rejection ? { rejectedChange: rejection.reason, rejection } : {}) });
     result.jev.appliedGap = "none";
     result.dialogue = dialogue;
     return result;
@@ -508,18 +508,26 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
         { ...(messageId ? { id: messageId } : {}), role: "user", content: message }]);
   }
   const userId = consultation?.evidenceMessages.findLast(entry => entry.role === "user" && entry.content === message)?.id;
-  const validateEvidence = (draft: RequirementDraft, merge = false, incremental = false) => {
+  let pendingReview = new Set<string>();
+  const validateEvidence = (draft: RequirementDraft, candidate?: GeneratedDraft) => {
     if (!consultation) return;
     draft.taskSpec ??= emptyTaskSpec();
     try {
       validateTaskEvidence(draft.taskSpec, consultation.evidenceMessages);
-      if (merge) draft.taskSpec = mergeTaskSpec(previousDraft.taskSpec, draft.taskSpec, consultation.evidenceMessages, message, userId, incremental);
-      validateTaskSpecTransition(previousDraft.taskSpec, draft.taskSpec, consultation.evidenceMessages, message);
-    } catch (error) { throw new ProviderError(String(objectFields(error).message), { stage: "llm", reason: "invalid_evidence" }); }
+      if (candidate) {
+        draft.taskSpec = mergeTaskSpec(previousDraft.taskSpec, draft.taskSpec, consultation.evidenceMessages, message, userId, candidate.incremental === true);
+        pendingReview = questionsForReview(previousDraft, draft, consultation, candidate.changes);
+      }
+      validateTaskSpecTransition(previousDraft.taskSpec, draft.taskSpec, consultation.evidenceMessages, message, pendingReview);
+    } catch (error) {
+      const { message: detail, rejection, itemIds } = objectFields(error);
+      throw new ProviderError(String(detail), { stage: "llm", reason: "invalid_evidence", ...(rejection ? { rejection, itemIds } : {}) });
+    }
   };
   const finish = async (result: TurnResult): Promise<TurnResult> => {
     if (!consultation) return result;
     validateEvidence(result.draft);
+    queueQuestionReview(consultation, previousDraft, result.draft, pendingReview);
     delete consultation.displayedReviewHash;
     const gap = result.diagnostic.decision.selectedGap;
     if (result.dialogue?.mode === "pause") {
@@ -631,29 +639,53 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     return finish(result);
   }
   const modelStartedAt = Date.now();
+  const acceptedInput = priorInputOption(previousDraft, consultation);
   let modelResult: GeneratedDraft, dialogue: DialogueTurn | null = null, draft: RequirementDraft;
-  try {
-    modelResult = await generateDraft!({ message, previousDraft, lastQuestion, userMessages, signal,
-      ...(request.dialogue ? { dialogue: request.dialogue } : {}),
-      ...(enforceConsultation ? { evidenceMessages: consultation?.evidenceMessages, consultation, platform, taskSpecVersion: 1 } : {}) });
-    signal?.throwIfAborted();
-    dialogue = readDialogueTurn(modelResult?.dialogue);
-    if (modelResult?.dialogue !== undefined && !dialogue)
-      throw new ProviderError("本轮对话内容无效，原草稿已保留。", { stage: "llm", reason: "invalid_dialogue" });
-    if (dialogue?.mode === "discuss") return discuss(dialogue, modelStartedAt);
-    draft = requireModelDraft(modelResult?.draft);
-    validateEvidence(draft, true, modelResult.incremental === true);
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (!(error instanceof ProviderError) || !["invalid_draft", "invalid_task_spec", "invalid_evidence"].includes(error.diagnostic.reason)) throw error;
-    const explanation = dialogue ?? readDialogueTurn(error.dialogue);
-    if (!explanation?.answer) throw error;
-    return discuss({ mode: "discuss", answer: explanation.answer + "\n\n这次修改没有通过核对，未生效。原草稿已保留，你可以直接说要改哪一项。" },
-      modelStartedAt, error.diagnostic.reason);
+  let changes: ReturnType<typeof currentAnswers>, recoveredMethod: string | undefined;
+  let correction: ProviderDiagnostic | undefined, repairedEvidence = false;
+  for (;;) {
+    try {
+      dialogue = null;
+      modelResult = await generateDraft!({ message, previousDraft, lastQuestion, userMessages, signal,
+        ...(request.dialogue ? { dialogue: request.dialogue } : {}),
+        ...(correction ? { correction } : {}),
+        ...(enforceConsultation ? { evidenceMessages: consultation?.evidenceMessages, consultation, platform, taskSpecVersion: 1,
+          onEvidenceRepair: () => { repairedEvidence = true; } } : {}) });
+      signal?.throwIfAborted();
+      dialogue = readDialogueTurn(modelResult?.dialogue);
+      if (modelResult?.dialogue !== undefined && !dialogue)
+        throw new ProviderError("本轮对话内容无效，原草稿已保留。", { stage: "llm", reason: "invalid_dialogue" });
+      if (dialogue?.mode === "discuss") {
+        if (correction) throw new ProviderError("没有收到修正后的草稿", correction);
+        return discuss(dialogue, modelStartedAt);
+      }
+      draft = requireModelDraft(modelResult?.draft);
+      validateEvidence(draft, modelResult);
+      if (selection) constrainMethodSelection(selection, draft, previousDraft);
+      changes = currentAnswers(modelResult.changes, draft, userId);
+      recoveredMethod = recoverAcceptedInput(previousDraft, draft, acceptedInput, modelResult.changes, changes);
+      if (acceptedInput && dialogue?.mode === "update" && modelResult.proposedGap === "none" && !dialogue.options
+        && !modelResult.question && (!draft.inputSource.value || pendingScale(draft))) {
+        throw new ProviderError("已有输入选择需要与草稿核对", { stage: "llm", reason: "invalid_draft",
+          rejection: "input_decision_missing", field: "inputSource", itemIds: [acceptedInput.material.id] });
+      }
+      break;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof ProviderError) || !["invalid_draft", "invalid_task_spec", "invalid_evidence"].includes(error.diagnostic.reason)) throw error;
+      const explanation = dialogue ?? readDialogueTurn(error.dialogue);
+      if (!explanation && !correction) throw error;
+      if (consultation && !correction && !repairedEvidence && explanation?.mode === "update") {
+        correction = error.diagnostic;
+        onProgress?.({ type: "status", phase: "checking", label: "正在重新核对草稿…" });
+        continue;
+      }
+      const answer = /[?？]/u.test(message) && explanation?.mode === "update" ? explanation.answer : "";
+      return discuss({ mode: "discuss", answer: [answer, "我没能核实这次整理的内容，修改未生效。原草稿已保留。"].filter(Boolean).join("\n\n") },
+        modelStartedAt, { ...error.diagnostic, attempts: correction || repairedEvidence ? 2 : 1 });
+    }
   }
   const modelMs = Date.now() - modelStartedAt;
-  if (selection) constrainMethodSelection(selection, draft, previousDraft);
-  const changes = currentAnswers(modelResult.changes, draft, userId);
   withdrawNamedMethods(draft, consultation?.answers, changes, message, userId);
   retainKnownFields(previousDraft, draft, consultation, message);
   if (draft.constraints.length > 20) throw new ProviderError("合并后约束超过 20 项，已保留原草稿", { stage: "llm", reason: "invalid_draft" });
@@ -670,7 +702,7 @@ export async function processTurn(request: TurnRequest, { generateDraft, judgeJe
     && lastQuestion && proposedQuestion === lastQuestion && !alternative
     && explicitAnswer(message, lastQuestion, pointValue(draft, answeredPoint), answeredPoint === "deliverable" ? suggestedDelivery : undefined);
   const checks = answerChecks({ draft, previous: previousDraft, message, lastQuestion, offerId: offer?.messageId,
-    answeredPoint, alternative, evidence: consultation?.evidenceMessages ?? [], suggestedDelivery, methods, changes, userId });
+    answeredPoint, alternative, evidence: consultation?.evidenceMessages ?? [], suggestedDelivery, methods, changes, userId, recoveredMethod });
   const check = !skipOptionalBoundary && !isAssessmentContinuation(message)
     ? checks.find(item => !item.direct && item.answeredPoint !== "external_boundary" && item.item?.critical !== false) : undefined;
 

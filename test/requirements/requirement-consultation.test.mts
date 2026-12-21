@@ -259,6 +259,138 @@ test("按次粘贴且无规模承诺时可以保留非关键未知，核实边�
   assert.equal(real.requests.length, 2);
 });
 
+function pendingInput() {
+  const value = draft(), consultation = newConsultation();
+  const input = "仅在页面内选择知识点或手动输入函数，按次操作，不上传文件";
+  const offer = { id: "offer", role: "assistant" as const, content: `建议采用“${input}”` };
+  const yes = { id: "yes", role: "user" as const, content: "可以" };
+  const evidence = [offer, yes].map(({ id, content }) => ({ messageId: id, quote: content }));
+  consultation.evidenceMessages = [offer, yes];
+  consultation.answers = [{ itemId: "material", topic: "material", status: "accepted" }];
+  value.inputSource = { value: "", source: "unknown" };
+  value.unresolved = ["source"];
+  value.taskSpec.items = [
+    { id: "material", dimension: "input_scale", content: "知识点和函数", applicability: "applies", critical: true,
+      source: { kind: "accepted", evidence } },
+    ...["method", "count"].map((id): TaskSpecV1["items"][number] => ({ id, dimension: "input_scale",
+      content: id === "method" ? "输入方式待定" : "数量待定", applicability: "unknown", critical: true, source: { kind: "unknown", evidence: [] } })),
+  ];
+  const update = { incremental: true, dialogue: { mode: "update", answer: "接下来进入预评估。" }, proposedGap: "none",
+    draft: { taskSpec: { version: 1, items: [
+      { ...value.taskSpec.items[1], applicability: "applies", content: input, source: { kind: "accepted", evidence } },
+      { ...value.taskSpec.items[2], content: "数量未约定，超出范围时提示", critical: false,
+        source: { kind: "unknown", evidence: [], reason: "用户选择按次操作，不承诺批量处理。" } },
+    ] } },
+    changes: [{ itemId: "method", topic: "method", status: "accepted" }, { itemId: "count", topic: "quantity", status: "deferred" }] };
+  return { request: { message: "不需要改", draft: value, consultation }, update, input };
+}
+
+test("旧草稿补录已采纳的输入方式，数量暂缓须独立复核，原话不能直接确认制作", async () => {
+  const { request, update, input } = pendingInput();
+  const real = scriptedPreflight([update, await sufficientPreflight(), (body: FixtureModelRequest) => {
+    const { knownIssues } = JSON.parse(fixtureText(body.messages[1]!.content));
+    return { decisions: [{ issueId: knownIssues[0].id, status: "resolved", reason: "同意按次手动输入，超出单次范围提示即可。",
+      evidence: [{ messageId: "yes", quote: "可以" }] }] };
+  }]);
+  const result = await processTurn(request, real, strict);
+  assert.equal(result.status, "ready");
+  assert.equal(result.confirmed, false);
+  assert.equal(result.draft.inputSource.value, input);
+  assert.deepEqual(result.draft.unresolved, []);
+  assert.deepEqual(result.consultation!.answers, [...request.consultation.answers!, ...update.changes]);
+  assert.equal(real.requests.length, 3);
+  assert.deepEqual(result.consultation!.issues[0]!.requirementIds, ["count"]);
+  assert.equal(result.consultation!.issues[0]!.status, "resolved");
+  assert.equal(consultationGate(result.draft, result.consultation, strict.platform).allowed, true);
+  assert.equal(request.draft.taskSpec.items[2]!.critical, true);
+});
+
+test("缺少暂缓理由时只修正一次，复核仍需业务选择时只问实际缺口", async () => {
+  const { request, update } = pendingInput();
+  const invalid = structuredClone(update);
+  Reflect.deleteProperty(invalid.draft.taskSpec.items[1]!.source, "reason");
+  const question = "需要一次同时对比多少个函数？";
+  const real = scriptedPreflight([invalid, update, (body: FixtureModelRequest) => {
+    const { previousIssues } = JSON.parse(fixtureText(body.messages[1]!.content));
+    return assessmentWith([{ ...previousIssues[0], question, impact: "影响同时展示的范围" }]);
+  }, (body: FixtureModelRequest) => {
+    const { knownIssues } = JSON.parse(fixtureText(body.messages[1]!.content));
+    return { decisions: [{ issueId: knownIssues[0].id, status: "open", reason: "同时展示的范围影响交付。", evidence: [] }] };
+  }]);
+  const result = await processTurn(request, real, strict);
+  const retry = JSON.parse(real.requests[1]!.messages[1]!.content);
+  assert.deepEqual(retry.correction.itemIds, ["count"]);
+  assert.equal(retry.correction.rejection, "critical_item_changed");
+  assert.equal(retry.currentDraft.taskSpec.items[2].critical, true);
+  assert.equal(real.requests.length, 4);
+  assert.equal(result.question, question);
+  assert.equal(result.dialogue?.answer, "");
+  assert.equal(result.status, "needs_input");
+  assert.equal(result.confirmationGate?.allowed, false);
+});
+
+test("暂缓提议不能靠泛化通过、旧评估或遗漏问题绕过独立复核", async () => {
+  const { request, update } = pendingInput();
+  const { generateDraft } = scriptedPreflight([update]);
+  const result = await processTurn(request, { generateDraft: generateDraft!, preflight: sufficientPreflight }, strict);
+  assert.equal(result.consultation!.issues[0]!.status, "open");
+  assert.equal(result.confirmationGate!.allowed, false);
+  assert.ok(result.consultation!.assessments.at(-1)?.failure);
+  const replay = await evaluateConsultation({ draft: result.draft, consultation: null, platform: {}, preflight: sufficientPreflight });
+  replay.issues = result.consultation!.issues;
+  assert.equal(consultationGate(result.draft, replay, {}).allowed, false);
+});
+
+test("关键的输入方式与有冲突的数量不能改作可暂缓问题", async () => {
+  for (const topic of ["method", "quantity"] as const) {
+    const { request, update } = pendingInput();
+    if (topic === "quantity") request.consultation.answers!.push({ itemId: "count", topic, status: "conflict" });
+    else update.changes[1]!.topic = topic;
+    const real = scriptedPreflight([update]);
+    const result = await processTurn(request, real, strict);
+    assert.equal(real.requests.length, 2);
+    assert.equal(result.diagnostic.model.rejection?.rejection, "critical_item_changed");
+    assert.deepEqual(result.draft, request.draft);
+    assert.deepEqual(result.consultation, request.consultation);
+  }
+});
+
+test("声称无缺口却漏记已有选择时反馈原条目，不把整组输入问题交还用户", async () => {
+  const { request, update } = pendingInput();
+  const real = scriptedPreflight([{ ...update, draft: {}, changes: [] }, update]);
+  const result = await processTurn(request, { generateDraft: real.generateDraft!, preflight: async ({ previousIssues }) => ({
+    ...await sufficientPreflight(), issueDecisions: [{ issueId: previousIssues![0]!.id, status: "resolved",
+      reason: "采用原来明确的按次方案", evidence: [{ messageId: "yes", quote: "可以" }] }],
+  }) }, strict);
+  assert.equal(real.requests.length, 2);
+  assert.deepEqual(JSON.parse(real.requests[1]!.messages[1]!.content).correction.itemIds, ["material"]);
+  assert.equal(result.status, "ready");
+  assert.equal(result.confirmed, false);
+});
+
+test("已改口时不能沿用旧的输入方式", async () => {
+  const { request, update } = pendingInput();
+  request.consultation.evidenceMessages.push({ id: "changed", role: "user", content: "不要手动输入了" });
+  const real = scriptedPreflight([update]);
+  const result = await processTurn(request, real, strict);
+  assert.equal(real.requests.length, 1);
+  assert.equal(result.draft.taskSpec!.items[1]!.applicability, "unknown");
+  assert.equal(result.draft.inputSource.source, "unknown");
+  assert.equal(result.status, "needs_input");
+});
+
+test("沿用原要求不能成为撤销或缩减已约定批量的依据", async () => {
+  const prior = priorTask(), message = "不需要改";
+  prior.draft.taskSpec.items[0]!.content = "全部逐项核对";
+  prior.draft.taskSpec.items[0]!.source.evidence = [{ messageId: "batch", quote: "全部逐项核对" }];
+  const evidenceMessages = [...prior.evidenceMessages, { id: "batch", role: "user" as const, content: "全部逐项核对" },
+    { id: "keep", role: "user" as const, content: message }];
+  const changed = structuredClone(prior.draft);
+  changed.taskSpec.items[0]!.content = "只抽样核对";
+  changed.taskSpec.items[0]!.source.evidence = [{ messageId: "keep", quote: message }];
+  await assert.rejects(processTurn({ draft: prior.draft, message, evidenceMessages }, providers(changed), strict), /修改依据/);
+});
+
 test("批量全覆盖的量级仍是关键未知时，先问业务范围，跳过技术预评估", async () => {
   const value = draft(); value.taskSpec.items.push({ id: "scale", dimension: "input_scale", content: "材料规模待明确",
     critical: true, applicability: "unknown", source: { kind: "unknown", evidence: [] as { messageId: string; quote: string }[] } });
@@ -892,6 +1024,19 @@ test("无版本化旧稿、未知字段和不完整字段不能作为增量草�
   const real = scriptedPreflight([{ incremental: true, draft: { unresolved: [] } }]);
   await assert.rejects(real.generateDraft!({ ...args, previousDraft: validDraft() }), /增量/);
   await assert.rejects(real.generateDraft!({ previousDraft: args.previousDraft, message: args.message }), /增量/);
+});
+
+test("草稿修正和来源修复共享一次纠错机会，两种顺序均不追加第三次请求", async () => {
+  const incorrect = { ...generatedWithReference("错引"), dialogue: { mode: "update", answer: "即将进入预评估。" } };
+  const malformed = { ...incorrect, draft: { ...incorrect.draft, task: null } };
+  for (const responses of [[malformed, sourcePatchResponse], [{ ...malformed, draft: {} }, incorrect]]) {
+    const real = scriptedPreflight(responses);
+    const result = await processTurn({ message: sourceEvidence[0]!.content, draft: draft(), evidenceMessages: sourceEvidence }, real, strict);
+    assert.equal(real.requests.length, 2);
+    assert.equal(result.diagnostic.model.rejection?.attempts, 2);
+    assert.doesNotMatch(result.dialogue!.answer, /预评估|错引/);
+    assert.deepEqual(result.draft, draft());
+  }
 });
 
 test("真实需求生成器对错字引用只修复一次，只应用来源补丁并保留初始候选业务字段", async () => {

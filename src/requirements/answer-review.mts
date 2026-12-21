@@ -1,9 +1,10 @@
-import type { EvidenceMessage, RequirementAnswer, RequirementDraft } from "../contracts/requirements.mjs";
+import type { Consultation, EvidenceMessage, RequirementAnswer, RequirementDraft } from "../contracts/requirements.mjs";
 import type { TaskSpecV1 } from "../contracts/versions.mjs";
 import type { Adoption, JudgeInput, JevResult } from "./requirement-provider-port.mjs";
 import { isRecord } from "../runtime/type-boundary.mjs";
-import { points } from "./answer-state.mjs";
+import { isAnswerList, points } from "./answer-state.mjs";
 import { inputMethodFor, type InputMethod } from "./input-methods.mjs";
+import { keepsRequirements } from "./task-spec.mjs";
 
 const choices: Adoption[] = ["accepted", "rejected", "conditional", "unclear"];
 const probability = (p: unknown): p is number => typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 1;
@@ -153,9 +154,51 @@ export function pointValue(draft: RequirementDraft, point: string): string {
 
 export interface AnswerCheck extends JudgeInput { item?: Item; direct?: "rejected" | "unclear" }
 
-export function answerChecks({ draft, previous, message, lastQuestion, offerId, answeredPoint, alternative, evidence, suggestedDelivery, methods, changes, userId }: {
+// Old conversations may have retained the material but not the method from a single accepted option.
+// Restore only that whole option (including exclusions), never a new interpretation of a short reply.
+export function priorInputOption(previous: RequirementDraft, consultation: Consultation | null) {
+  if (!consultation || previous.inputSource.value || !previous.unresolved.includes("source")
+    || consultation.answers?.some(a => a.topic === "method" && a.status !== "unclear")) return;
+  const known = previous.taskSpec?.items.filter(entry => entry.dimension === "input_scale" && entry.source.kind === "accepted"
+    && entry.applicability === "applies" && consultation.answers?.some(a => a.itemId === entry.id && a.topic === "material" && a.status === "accepted"));
+  if (known?.length !== 1) return;
+  const material = known[0]!, history = consultation.evidenceMessages, refs = material.source.evidence;
+  const offer = history.find(entry => entry.role === "assistant" && refs.some(ref => ref.messageId === entry.id));
+  const reply = history.find(entry => entry.role === "user" && refs.some(ref => ref.messageId === entry.id));
+  const option = offer && /^建议采用“([^“”\n]+)”$/u.exec(offer.content)?.[1];
+  if (!offer || !reply || refs.length !== 2 || !option || !agrees.test(compact(reply.content))
+    || !refs.some(ref => ref.messageId === offer.id && ref.quote.includes(option))
+    || !refs.some(ref => ref.messageId === reply.id && ref.quote === reply.content)) return;
+  if (history.slice(history.indexOf(reply) + 1).some(entry => entry.role === "user" && !agrees.test(compact(entry.content))
+    && !keepsRequirements(entry.content) && !/^(?:继续|重试|继续核实)$/u.test(compact(entry.content)))) return;
+  return { material, option };
+}
+
+export function recoverAcceptedInput(previous: RequirementDraft, draft: RequirementDraft, prior: ReturnType<typeof priorInputOption>,
+  proposed: unknown, changes: Map<string, RequirementAnswer>) {
+  if (!prior || !isAnswerList(proposed)) return;
+  const { material, option } = prior;
+  const methods = proposed.filter(answer => answer.topic === "method" && answer.status === "accepted");
+  if (methods.length !== 1) return;
+  const answer = methods[0]!;
+  const old = previous.taskSpec?.items.find(item => item.id === answer.itemId);
+  const item = draft.taskSpec?.items.find(entry => entry.id === answer.itemId);
+  if (old?.dimension !== "input_scale" || old.applicability !== "unknown" || old.source.kind !== "unknown"
+    || item?.dimension !== old.dimension || item.applicability !== "applies" || item.source.kind !== "accepted"
+    || item.source.evidence.length !== 2 || !option.includes(item.content)
+    || !material.source.evidence.every(ref => item.source.evidence.some(entry => entry.messageId === ref.messageId))
+    || !draft.taskSpec?.items.some(entry => entry.id === material.id && entry.content === material.content && entry.source.kind === "accepted")) return;
+  item.content = option;
+  item.source = structuredClone(material.source);
+  draft.inputSource = { source: "user", value: option };
+  changes.set(item.id, answer);
+  return item.id;
+}
+
+export function answerChecks({ draft, previous, message, lastQuestion, offerId, answeredPoint, alternative, evidence, suggestedDelivery, methods, changes, userId, recoveredMethod }: {
   draft: RequirementDraft; previous: RequirementDraft; message: string; lastQuestion: string;
   offerId?: string | undefined;
+  recoveredMethod?: string | undefined;
   answeredPoint: string; alternative: string; evidence: EvidenceMessage[]; suggestedDelivery: string | undefined;
   methods: InputMethod[];
   changes: Map<string, RequirementAnswer>; userId: string | undefined;
@@ -167,6 +210,7 @@ export function answerChecks({ draft, previous, message, lastQuestion, offerId, 
   let selectionKept = false;
   const proposed = draft.taskSpec?.items.filter(item => item.source.kind === "accepted" && item.applicability === "applies") ?? [];
   for (const item of proposed) {
+    if (item.id === recoveredMethod) continue;
     const before = originals.get(item.id);
     if (before?.source.kind === "accepted" && before.content === item.content && before.dimension === item.dimension
       && before.applicability === item.applicability && before.critical === item.critical) continue;

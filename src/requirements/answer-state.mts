@@ -53,6 +53,24 @@ export function currentAnswers(raw: unknown, draft: RequirementDraft, userId: st
   return answers;
 }
 
+export function questionsForReview(previous: RequirementDraft, draft: RequirementDraft, consultation: Consultation, changes: unknown) {
+  const ids = new Set<string>();
+  if (!isAnswerList(changes)) return ids;
+  for (const item of previous.taskSpec?.items ?? []) {
+    const proposed = changes.find(answer => answer.itemId === item.id);
+    if (!item.critical || item.applicability !== "unknown" || item.source.kind !== "unknown"
+      || proposed?.status !== "deferred") continue;
+    const replacement = draft.taskSpec?.items.find(entry => entry.id === item.id);
+    if (!replacement || replacement.dimension !== item.dimension || replacement.source.kind !== "unknown"
+      || !replacement.source.reason || !consistent(proposed, replacement)) continue;
+    const prior = consultation.answers?.find(answer => answer.itemId === item.id);
+    if (prior && (prior.status !== "unclear" || prior.topic !== proposed.topic)) continue;
+    if (!["quantity", "size", "task", "deliverable"].includes(proposed.topic)) continue;
+    ids.add(item.id);
+  }
+  return ids;
+}
+
 const fields = { goal: "goal", scenario: "scenario", inputSource: "source", task: "task", deliverable: "deliverable",
   successCriteria: "boundary" } as const;
 export function retainKnownFields(previous: RequirementDraft, draft: RequirementDraft, consultation: Consultation | null, message: string) {

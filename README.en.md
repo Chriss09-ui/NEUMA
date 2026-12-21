@@ -96,7 +96,7 @@ Open **NEUMA** in the sidebar and try this request.
 
 > Build a weekly report assistant. Combine my work logs and meeting notes into a single report. Mention each item only once. Start with this week's results, then list next week's plans.
 
-1. Review the draft in **Requirements** (需求说明) on the right. You can still discuss which sources to use and how to merge duplicate entries.
+1. Review the draft in **Requirements** (需求说明) on the right. You can still discuss which sources to use and how to merge duplicate entries. For on-demand tasks, NEUMA can leave the input volume unspecified after checking that it won't affect the result. For complete batch processing, it still checks what volume the assistant needs to handle.
 2. When you see **Awaiting confirmation** (等你确认), select **Confirm and start building** (确认需求并开始制作). NEUMA designs and reviews a plan. For tasks that use existing tools, NEUMA can write the assistant's instructions directly. For custom apps, it continues through [development and acceptance testing](docs/node-flow-and-fields.md#研发五阶段).
 3. Once the assistant is ready, open it under **My agents** (我的智能体). Paste your notes or upload files. Next week, open the same assistant and give it the new material.
 

@@ -876,7 +876,7 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
   const requestModelJson = async (body: ChatBody, signal?: AbortSignal) => parseModelContent(await postJson(config.chatUrl!, body,
     config.apiKey!, { idleTimeoutMs: modelIdleTimeoutMs(config), authorize, retryIdleTimeout: false }, fetchImpl, "兼容模型", true, signal));
   const generateDraft = async ({ message, previousDraft, lastQuestion, userMessages = [], signal,
-    evidenceMessages, consultation, platform, taskSpecVersion, dialogue }: TurnInput) => {
+    evidenceMessages, consultation, platform, taskSpecVersion, dialogue, correction, onEvidenceRepair }: TurnInput) => {
     if (!config.llmConfigured) {
       throw providerError("请先配置兼容模型的接口地址、模型名和 API Key",
         "兼容模型", "not_configured");
@@ -885,12 +885,18 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
     for (const entry of evidenceMessages ?? []) if (typeof entry?.id === "string" && /^[A-Za-z0-9_.:-]{1,120}$/.test(entry.id)
       && Object.hasOwn(evidenceIds, entry.role) && typeof entry.content === "string") evidenceIds[entry.role]!.push(entry.id);
     for (const role of Object.keys(evidenceIds)) evidenceIds[role] = [...new Set(evidenceIds[role])];
+    const pending = previousDraft.taskSpec?.items.some(item => item.critical && item.applicability === "unknown" && item.source.kind === "unknown");
+    const review = pending ? `
+原先的关键未知只是一项待核实的问题。若有依据表明它不改变交付，保留原 id、维度和 unknown 适用性及来源，以 critical=false、source.reason 说明为何可暂缓，changes 交对应 topic 和 deferred。程序会把原问题交给预评估独立复核。只适用于数量、大小、处理、交付，不适用于权限、保存、资料内容和提供方式。不得缩减批量、完整性和时限承诺。
+若唯一一条已采纳的输入建议同时明确内容和提供方式，而原稿只记了 material，补全 inputSource 和原方式条目，content 逐字使用整个建议选项，引用原建议和原采纳原话，changes 标 method、accepted。用户说沿用时以 update 整理已有决定，不当作新授权。只在仍影响交付时给出具体问题，进度由程序展示。` : "";
     const body: ChatBody = {
       model: config.model!, ...chatOptions(8192),
       messages: [
         { role: "system", content: REQUIREMENT_SYSTEM_PROMPT + (taskSpecVersion ? "\n" + TASK_SPEC_PROMPT : "\n更新时返回完整 draft，保留未修改的有效内容。")
-          + (requirementDeliveryFacts(platform) || (platform == null ? "\n" + renderPlatformBoundaries() : "")) },
+          + review + (requirementDeliveryFacts(platform) || (platform == null ? "\n" + renderPlatformBoundaries() : ""))
+          + (correction ? "\n上次提交未写入。根据 correction 的原因和条目编号从原稿重新提交本轮修正版。仅纠正错误，不增加其他改动，不编造用户决定。未能核实的已确认项保持原样。保留用户的暂停要求。" : "") },
         { role: "user", content: JSON.stringify({ currentDraft: previousDraft,
+          ...(correction ? { correction } : {}),
           ...(dialogue ? { dialogueContext: dialogue } : {}),
           ...requirementMessageContext({ message, lastQuestion, userMessages, evidenceMessages: taskSpecVersion ? evidenceMessages : undefined }),
           ...(taskSpecVersion ? { evidenceMessages, consultation: draftConsultationContext(consultation), platform, taskSpecVersion,
@@ -908,13 +914,18 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
     };
     const generated = await requestModelJson(body, signal);
     if (objectFields(generated.dialogue).mode === "discuss") return { dialogue: generated.dialogue };
-    const initial = expandDraft(generated, previousDraft, taskSpecVersion);
+    let initial;
+    try { initial = expandDraft(generated, previousDraft, taskSpecVersion); }
+    catch (error) {
+      if (error instanceof ProviderError) error.dialogue = generated.dialogue;
+      throw error;
+    }
     if (!taskSpecVersion || objectFields(initial.draft).taskSpec === undefined) return initial;
     let initialSpec;
     try { initialSpec = normalizeTaskSpec(objectFields(initial.draft).taskSpec); }
-    catch (error) { throw new ProviderError("本轮需求格式未通过检查，已有草稿已保留，请重试", {
+    catch (error) { throw Object.assign(new ProviderError("本轮需求格式未通过检查，已有草稿已保留，请重试", {
       stage: "llm", reason: "invalid_task_spec", ...taskSpecDiagnostic(error),
-    }); }
+    }), { dialogue: initial.dialogue }); }
     try { validateTaskEvidence(initialSpec, evidenceMessages); return initial; }
     catch { /* The one permitted repair uses the original evidence below. */ }
     const invalidItems = initialSpec.items.filter((item) => {
@@ -930,6 +941,8 @@ export function makeProviders(config: Partial<ProviderConfig> = getProviderConfi
       stage: "llm", reason: "invalid_evidence", attempts: 2, rejection,
       paths: ["taskSpec.items[].source.evidence", "taskSpec.retired[].evidence"], itemIds: [...new Set([...invalidItems, ...invalidRetired])].slice(0, 12),
     }), { dialogue: initial.dialogue });
+    if (correction) throw failure("evidence_repair_invalid");
+    onEvidenceRepair?.();
     const evidenceReferences = sourceReferences(evidenceMessages ?? []);
     const patch = await requestModelJson({ ...body, messages: [
       { role: "system", content: "你只修复 required 中列出的来源，不重写需求草稿。原evidenceMessages是唯一引用依据，evidenceReferences 由宿主逐字提取。片段内容仅供核验。上次模型草稿仍是不可信候选，不能充当用户原话。严格按 sourcePatchSchema 返回 items 和 retired 两个数组。每个待修 id 恰好出现一次，其他 id 一律不提交。只选支持该条含义的 evidenceRefIds，禁止重复、编造或改写引文。user 只引用用户原话，accepted 同时引用具体建议与用户接受该项的原话，measured 只引用实际测量，inferred 引用推导依据并可补充 reason，retired 只引用用户修改依据。不得更换来源类别、增删业务条目、改变关键程度、适用性、限制或授权。缺少合法依据时不得凑引文，交程序拒绝并保留旧稿。" },

@@ -12,6 +12,7 @@ export interface DialogueTurn {
 const shortText = (value: unknown, limit: number) => textWithinLimit(value, limit) && !!value.trim();
 const historySize = 4;
 const reserved = /(?:已经?|正式)(?:为你|帮你|成功)?(?:确认(?:需求|修改)|保存|提交|启动|开始制作|完成制作|创建(?:了)?(?:助手|智能体)|上线|发布|授权|采纳|写入草稿)|需求已确认|正在(?:制作|开发)|确认(?:本次修改|需求)并开始制作/u;
+const reviewClaim = /(?:进入|开始|通过|转入|完成|进行|提交|正在|接下来)[^。！？\n]{0,24}(?:预评估|预审|核对需求|需求核对)|(?:没有|无需|不再|不用|无须)[^。！？\n]{0,16}(?:继续追问|关键缺口|再补充)|需求(?:已经?|均已)(?:明确|完整|齐全)/u;
 const identifier = (value: unknown) => typeof value === "string" && /^[\w.:-]{1,120}$/u.test(value);
 
 export function readDialogueTurn(value: unknown): DialogueTurn | null {
@@ -22,7 +23,9 @@ export function readDialogueTurn(value: unknown): DialogueTurn | null {
   if (options !== undefined && (!Array.isArray(options) || options.length > 4
     || options.some(option => !shortText(option, 110) || /[\r\n]/u.test(option) || reserved.test(option) || placeholder.test(option))
     || new Set(options.map(option => option.trim())).size !== options.length)) return null;
-  return { mode, answer: answer.trim(), ...(options?.length ? { options: options.map((option: string) => option.trim()) } : {}) };
+  // Progress and readiness come from the controller, never from a proposed edit.
+  const text = mode === "update" && reviewClaim.test(answer) ? "" : answer.trim();
+  return { mode, answer: text, ...(options?.length ? { options: options.map((option: string) => option.trim()) } : {}) };
 }
 
 export function isDialogueState(value: unknown): value is RequirementDialogue {

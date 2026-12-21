@@ -156,7 +156,7 @@ export async function advanceRequirement(requirement: MainRequirement, message: 
       summary: !change && requirement.status === "needs_input" ? result.summary : requirement.summary,
       dialogue: rememberDialogue(requirement.dialogue, result.dialogue, message, reply, assistantId, false) };
     return { requirement: next, context: requirementContext(next)!, reply, dialogueMode: result.dialogue.mode,
-      action: undefined, source: undefined };
+      rejection: result.diagnostic.model.rejection, action: undefined, source: undefined };
   }
   const next: MainRequirement = { ...structuredClone(requirement), draft: result.draft, status: result.confirmed ? "needs_build" : result.status,
     confirmed: result.confirmed, lastQuestion: result.question ?? result.confirmationQuestion ?? "", question: result.question,

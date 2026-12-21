@@ -35,14 +35,16 @@
 **答疑与决定**　[对话处理](../src/requirements/dialogue.mts)在同一次需求整理中接收面向用户的解释、可选建议和草稿候选。主聊与独立会话共用核对和答复规则，先解释，再展示核对后的变化或预览。有未决事项时仍可停在解释上。需要用户处理的冲突和对外动作仍按控制器的规则核对。
 
 - 纯讨论 `discuss` 只给答复，可附建议。保留原草稿、正式依据、待定事项和有效预览，不发起预评估、保存正式需求或制作。即使模型附带新草稿也忽略。
-- 补充或修改 `update` 可同时解释和提交有依据的变更。草稿或引用未通过核对时，可保留可独立展示的解释并说明修改未生效。模型请求失败和取消沿用原有处理。
+- 补充或修改 `update` 可同时解释和提交有依据的变更。进度和确认以程序核对结果为准。草稿格式、依据或跨轮修改未通过时，整理模型最多有一次纠错机会，与原有的引文修复共用。修正后仍不合格就保留原稿，按讨论返回，独立答疑可保留，不要求用户替程序修草稿。主聊在该请求的 `diagnostic` 记录原因、尝试次数和可定位的字段或条目编号，独立会话保留 `diagnostic.model.rejection`。模型请求失败和取消沿用原有处理。
 - 修改后暂停 `pause` 保留核对后的草稿，本轮不接着追问或预评估。旧预览不能确认改动后的版本。面板显示“讨论中”时暂不重复旧问题。
 
 会话的 `dialogue.recent` 保留最近四轮的限长上下文。`dialogue.offer` 记录实际展示的有序选项、对应回复编号和可核实的事项编号。插问不清除原选项。出现多组可能的指代时，先核对名称。主聊成功请求的 `requirementDialogue` 标记用于重载后区分讨论与决定，纯讨论不回填为正式依据。主聊保留实际消息，独立会话按请求编号保留结果。没有这些字段的旧记录沿用原读取方式。
 
 **整理与追问**　用户只说宽泛目标时，先给一条具体建议和一个有实质差别的选项。修改时更新有依据的内容，保留其他有效条目和编号，最多问一个当前需要决定的问题。输入内容、来源和交给方式要有用户依据。按次处理且能说明超限时怎样处理、规模不影响承诺的，可把未约定规模单列为非关键未知。批量、全量、容量和时限会影响结果时先问相关量级。系统继续核实承载能力，不把未知解释成小规模、无限处理或允许截断。
 
-**回答判断**　[需求控制器](../src/requirements/core.mts)先核对逐字依据，再按稳定编号[合并任务要求](../src/requirements/task-spec.mts)。漏写已约定条目或关键未知项时保留原项。改写已约定内容、撤销或恢复时核对本轮用户原话。来源补丁限一次，只修待修编号。
+**回答判断**　[需求控制器](../src/requirements/core.mts)先核对逐字依据，再按稳定编号[合并任务要求](../src/requirements/task-spec.mts)。漏写已约定条目或关键未知项时保留原项。改写已约定内容、撤销或恢复时核对本轮用户原话。“不需要改”不能作为缩减承诺的依据。来源补丁只修待修编号。
+
+**暂缓追问**　原先的关键疑问若仍未得到回答，但根据新信息可能不影响交付，整理模型可提议暂缓。原条目保留编号、维度和两处 `unknown`，填写 `critical:false`、`source.reason` 和 `changes[].status=deferred`。只适用于数量、篇幅或大小、处理、工作过程和交付。已知的冲突、资料内容、提供方式、保存与对外权限不走此路径。程序把原问题和暂缓理由登记为仍阻断的 `consultation.issues[]`，通过 `previousIssues` 交给[预评估与独立复核](../src/requirements/consultation.mts)。遗漏、笼统通过或旧评估都不能解除阻断。复核按实际依据决定关闭、继续追问或交给相应阶段核实，用户仍须确认展示的当前版本。
 
 [逐项回答状态](../src/requirements/answer-state.mts)按 `taskSpec.items[].id` 关联本轮整理结果 `changes[]`，核对主题、适用性、来源和消息编号。只将与有效条目一致的状态保存在 `consultation.answers[]`，供下一轮使用。未改变的条目继承原决定，已撤销的条目退出当前选择。旧会话允许缺少此字段，无需改写历史。状态本身不授予权限。
 
@@ -55,6 +57,8 @@
 [资料提供方式](../src/requirements/input-methods.mts)以实际展示的选项或会话保存的 `lastQuestion` 及消息原文为依据。上一问明确列出多种交付资料的方式时，“都有吧”只选中当时列出的方式。即使整理模型遗漏条目，程序也会为能核实的选项逐项保留 `input_scale` 条目、建议与答复引文以及 `method` 状态。摘要 `inputSource` 可据此恢复漏写的方式，同时保留新数量。改口只撤销对应选项。条件、否定和对外授权另行核对。缺少资料内容、关键数量或篇幅时仍需追问对应事项。
 
 提供方式明确后，若上一问还在核对数量，用户只修改交付要求时仍保留数量问题。用户答“每次一篇”后，若模型只更新了用户说明的 `inputSource`、标明回答点是 `source` 且没有新问题，程序会清除增量草稿沿用的旧 `source` 标记。有关键未知项或核验争议时仍保留缺口。见[增量草稿回归](../test/requirements/requirement-consultation.test.mts)。
+
+旧草稿若只记下已采纳的资料内容，仍缺输入方式，可用同一条明确建议及当时的接受原话补录。例如用户同意“仅在页面内选择知识点或手动输入函数，按次操作，不上传文件”，后来表示沿用，整理模型补交原方式条目和 `method/accepted`。程序按原始两条消息核对并保留完整选项中的限制。改口、多选或缺少采纳依据时不自动补录。只说没有缺口却仍漏记已有选择，会触发同一次纠错。
 
 旧会话下一次澄清时，若仍在重复问提供方式且缺少逐项状态，程序可从原问和紧接的明确回答恢复。例如后来列了四项，用户说“这三种情况都会有”，可沿用先前明确选中的上传、粘贴和提供公开链接。缺少唯一依据或存在改选时，只问用户指的是哪几种。恢复沿用正常的草稿保存和确认流程，不替用户确认制作。该场景由[连续对话回归](../test/requirements/core.test.mts)用模拟模型返回值验证。
 
@@ -79,6 +83,7 @@
 | `attachments[]` | 材料引用（≤10 项） | 本条消息引用的上传材料 ID | `["mat-8f3a2b"]` |
 | `evidenceMessages[]` | `{id,role,content}` | 主对话本轮原话和近期成功请求的消息，可另附实际测量；纯讨论、失败、被拒、取消及偏好回合保留在审计历史 | 用户回复“每次最多 20 份” |
 | `dialogueContext` | 服务端可选的会话记录 | 近期问答及当前建议，供需求整理理解指代。采纳时仍须引用建议和本轮同意的原话 | “第二种”对应本轮看得到的第二个选项 |
+| `correction` | 可选的草稿核对反馈 | 仅纠错请求携带，按原稿及本轮证据重新提交 | `{"stage":"llm","reason":"invalid_evidence","rejection":"critical_item_changed","itemIds":["count"]}` |
 | `assessment` | `PreflightAssessment`（服务端生成） | 本轮交付前评估，见 1.2 输出表 | `verdict:"sufficient"` |
 | `systemChecks[]` | `SystemCheck` | 当轮读取的宿主事实。`verified` 表示读取成功，`unavailable` 表示冻结版本未声明能力，`unknown` 表示未取得所需事实 | `{id:"page_activation_check",status:"verified",message:"已核对托管入口",evidence:[{source:"platform",reference:"platform.deliveryRoutes.hostedApplication",detail:"支持托管页面"}]}` |
 
@@ -127,12 +132,12 @@
 | `version` | `1` | 结构版本 | `1` |
 | `items[].id` | string | 稳定条目编号 | `"req-001"` |
 | `items[].dimension` | 六维度枚举 | 输入规模 `input_scale` / 处理要求 `processing` / 交付标准 `delivery` / 工作过程 `workflow` / 数据生命周期 `data_lifecycle` / 外部条件 `external_conditions` | `"input_scale"` |
-| `items[].content` | string（≤25112 字符） | 需求正文 | `"单次最多 20 份合同，单份 PDF ≤20 MiB"` |
+| `items[].content` | string（≤2000 字符） | 需求正文 | `"单次最多 20 份合同，单份 PDF ≤20 MiB"` |
 | `items[].applicability` | 枚举 | 适用性 | `"applies"` |
-| `items[].critical` | boolean | 关键项删除、降级、从适用改为不适用或未知，以及同编号改写已约定内容或维度时，需引用本轮用户修改依据 | `true` |
+| `items[].critical` | boolean | 改写或撤销已约定要求须有本轮用户依据。关键未知转为暂缓时，原问题继续阻断至独立复核 | `true` |
 | `items[].source.kind` | 枚举 | 来源：`user` 用户说明 / `accepted` 接受建议 / `measured` 实际测量 / `inferred` 直接推导 / `unknown` 未知 | `"user"` |
 | `items[].source.evidence[]` | `{messageId,quote}` | 原文证据（服务端消息 ID + 逐字摘录） | `[{ messageId:"msg-1024", quote:"每次上传合同 PDF" }]` |
-| `items[].source.reason` | string? | 推导理由（inferred 时） | `"由 20 MiB 上传上限推导"` |
+| `items[].source.reason` | string? | 推导理由或原关键疑问的暂缓理由 | `"按次手动输入，无批量承诺，超出范围时提示"` |
 | `retired[]` | `{id,reason,evidence}` | 撤回记录 | `[{ id:"req-007", reason:"用户改口不需要 Word", evidence:[…] }]` |
 
 **正式确认**　新建只接受“确认”“确认需求”，迭代只接受“确认”“确认修改”“确认本次修改”。按钮提交对应短句。“可以”“按建议”、问句、附加条件和模型返回的 `confirmed` 均不能签发确认。迭代先展示相对已保存版本的变化，无变更不再次开工。确认制作不增加对外发送、修改、删除等执行权限。 “确认？”会解释确认的后果，保留有效预览。预览后若另有尚未采纳的选项，先重新展示当前有效版本，不凭这次短答开工。
@@ -1066,7 +1071,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 | 节点 | 输入 | 输出 | 持久化 |
 | --- | --- | --- | --- |
-| 1 需求澄清与确认 | 本轮原话、近期问答、实际选项、所见草稿版本和证据 → 回答问题，有变更时按条目核对，按需单项判断和六维预评估 | 答疑、可选建议、待选问题、系统复查或确认摘要，明确确认后签发 `RequirementReceipt` | 会话的 `dialogue`、`consultation` 及可选的 `answers[]`、迭代时的 `baselineReviewHash`、已保存的 `requirements.json` 和独立的制作回执 |
+| 1 需求澄清与确认 | 本轮原话、近期问答、实际选项、所见草稿版本和证据 → 按条目核对，按需纠错、单项判断、六维预评估和暂缓事项复核 | 答疑、可选建议、待选问题、系统复查或确认摘要，明确确认后签发 `RequirementReceipt` | 会话的 `dialogue`、`consultation.issues[]` 及可选的 `answers[]`、请求诊断、迭代时的 `baselineReviewHash`、已保存的 `requirements.json` 和独立的制作回执 |
 | 构建入口 | 已确认需求 + 活动定义 + 最新架构的冻结义务与验收 | 可直接复用的原版本，或交架构处理的构建请求 | `definition.json`、`architecture.json` |
 | 2.1 蓝图 | requirements + taskSpec + 冻结验证义务（如有） + 平台快照 + 预算 | `ArchitectureBlueprint` | `architecture.json`→checkpoint.blueprint |
 | 2.2 模块（最多同时 3 个） | assignment + blueprint + dependencyInterfaces + requirements | `ArchitectureModule` | →checkpoint.modules[] |

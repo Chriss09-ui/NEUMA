@@ -188,6 +188,11 @@ export function validateTaskEvidence(taskSpec: unknown, evidenceMessages: Eviden
   return spec;
 }
 
+export function keepsRequirements(message: string) {
+  return /^(?:可以|好的?)?(?:没(?:有)?其[他它]要求了?|不(?:需要|用)改(?:动|了)?|不(?:需要|用)修改(?:了)?|其[他它]不变|保持原样)$/u
+    .test(message.replace(/[\s，,。！!]/gu, ""));
+}
+
 // Merge only after checking the candidate's quotes. Omission is not a user edit.
 export function mergeTaskSpec(previous: TaskSpecV1 | undefined, current: TaskSpecV1, evidenceMessages: EvidenceMessage[],
   latestMessage: string, latestMessageId?: string, incremental = false): TaskSpecV1 {
@@ -196,7 +201,8 @@ export function mergeTaskSpec(previous: TaskSpecV1 | undefined, current: TaskSpe
   if (!previous) return current;
   const latest = evidenceMessages.findLast(entry => entry.role === "user" && entry.content === latestMessage
     && (latestMessageId === undefined || entry.id === latestMessageId));
-  const citesLatest = (refs: EvidenceReference[]) => refs.some(ref => ref.messageId === latest?.id && latestMessage.includes(ref.quote));
+  const citesLatest = (refs: EvidenceReference[]) => !keepsRequirements(latestMessage)
+    && refs.some(ref => ref.messageId === latest?.id && latestMessage.includes(ref.quote));
   const confirmed = (item: TaskSpecV1["items"][number]) => item.source.kind === "accepted" || item.source.kind === "user";
   const history = previous.retired ?? [];
   const retired = (current.retired ?? []).filter(entry => !history.some(old => old.id === entry.id));
@@ -205,7 +211,8 @@ export function mergeTaskSpec(previous: TaskSpecV1 | undefined, current: TaskSpe
     const replacement = pending.get(old.id);
     const retirement = retired.find(entry => entry.id === old.id);
     if (retirement) {
-      if (!citesLatest(retirement.evidence)) throw new Error(`撤销要求 ${old.id} 缺少本轮用户修改依据`);
+      if (!citesLatest(retirement.evidence)) throw Object.assign(new Error(`撤销要求 ${old.id} 缺少本轮用户修改依据`),
+        { rejection: "retirement_without_change", itemIds: [old.id] });
       continue;
     }
     if (!replacement) {
@@ -220,7 +227,8 @@ export function mergeTaskSpec(previous: TaskSpecV1 | undefined, current: TaskSpe
         continue;
       }
       if (!confirmed(replacement) || !citesLatest(replacement.source.evidence))
-        throw new Error(`要求 ${old.id} 不能在没有用户修改依据时改写或降级`);
+        throw Object.assign(new Error(`要求 ${old.id} 不能在没有用户修改依据时改写或降级`),
+          { rejection: "agreed_item_changed", itemIds: [old.id] });
     }
     items.push(replacement);
   }
@@ -233,7 +241,8 @@ export function mergeTaskSpec(previous: TaskSpecV1 | undefined, current: TaskSpe
     ...(previous.retired || current.retired ? { retired: [...history.filter(old => !pending.has(old.id)), ...retired] } : {}) });
 }
 
-export function validateTaskSpecTransition(previous: unknown, current: unknown, evidenceMessages: EvidenceMessage[], latestMessage: string) {
+export function validateTaskSpecTransition(previous: unknown, current: unknown, evidenceMessages: EvidenceMessage[], latestMessage: string,
+  pendingReview?: ReadonlySet<string>) {
   if (!previous) return;
   const messages = new Map(evidenceMessages.map((item) => [item.id, item]));
   const next = normalizeTaskSpec(current);
@@ -244,13 +253,18 @@ export function validateTaskSpecTransition(previous: unknown, current: unknown, 
     if (replacement?.critical && (item.applicability !== "applies" || replacement.applicability === "applies")
       && (!agreed || replacement.dimension === item.dimension && replacement.content === item.content
         && ["accepted", "user"].includes(replacement.source.kind))) continue;
-    if (replacement && ["user", "accepted"].includes(replacement.source.kind)
+    // Only an unanswered question can move to independent review. The same ID must remain unknown.
+    if (pendingReview?.has(item.id) && item.applicability === "unknown" && item.source.kind === "unknown"
+      && replacement?.dimension === item.dimension && replacement.applicability === "unknown"
+      && !replacement.critical && replacement.source.kind === "unknown" && replacement.source.reason) continue;
+    if (!keepsRequirements(latestMessage) && replacement && ["user", "accepted"].includes(replacement.source.kind)
       && replacement.source.evidence.some((ref) => messages.get(ref.messageId)?.role === "user"
         && messages.get(ref.messageId)?.content === latestMessage && latestMessage.includes(ref.quote))) continue;
     const retirement = next.retired?.find((entry) => entry.id === item.id);
-    if (replacement || !retirement?.evidence.some((ref) => messages.get(ref.messageId)?.role === "user"
+    if (replacement || keepsRequirements(latestMessage) || !retirement?.evidence.some((ref) => messages.get(ref.messageId)?.role === "user"
       && messages.get(ref.messageId)?.content === latestMessage && latestMessage.includes(ref.quote)))
-      throw new Error(`关键要求 ${item.id} 不能在没有用户修改依据时删除、改写或降级`);
+      throw Object.assign(new Error(`关键要求 ${item.id} 不能在没有用户修改依据时删除、改写或降级`),
+        { rejection: "critical_item_changed", itemIds: [item.id] });
   }
 }
 

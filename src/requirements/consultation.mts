@@ -55,6 +55,21 @@ export function newConsultation(): Consultation {
   return { version: 1, revision: 0, evidenceMessages: [], assessments: [], issues: [], receipts: [] };
 }
 
+// Keep the old question blocking in the issue ledger until the independent reviewer
+// has checked the rationale against the conversation, even across a pause or retry.
+export function queueQuestionReview(consultation: Consultation, previous: RequirementDraft, draft: RequirementDraft, ids: ReadonlySet<string>) {
+  for (const itemId of ids) {
+    const old = previous.taskSpec!.items.find(item => item.id === itemId)!;
+    const item = draft.taskSpec!.items.find(entry => entry.id === itemId)!;
+    const id = "review_" + contentHash([itemId, old.content, consultation.revision]).slice(0, 24);
+    if (consultation.issues.some(issue => issue.id === id && issue.current && issue.blocking && issue.status === "open")) continue;
+    consultation.issues.push({ id, owner: "user", stage: "requirements", blocking: true, current: true, status: "open",
+      question: `原先待明确的事项是否仍影响交付？${truncateText(old.content, 900)}`,
+      impact: `草稿建议暂缓追问，须独立核对用户原话和适用范围。仍影响交付时保留具体问题。暂缓理由为${item.source.reason}`,
+      requirementIds: [itemId] });
+  }
+}
+
 export function separateSystemUnresolved(draft: RequirementDraft, consultation: Consultation | null | undefined) {
   if (!draft.taskSpec || !draft.unresolved?.length || !consultation || consultation.notes !== undefined && !Array.isArray(consultation.notes)) return null;
   const requirementHash = substantiveRequirementHash(draft);
@@ -370,6 +385,8 @@ export function consultationGate(draft: RequirementDraft, consultation: Consulta
     return { allowed: false, reason: "handoff_pending", issue,
       message: issue?.question ?? "方案评审提出的技术条件尚未处理，可以回复“重试”重新评估。" };
   }
+  if (consultation?.issues.some(issue => issue.current && issue.blocking && issue.status === "open"))
+    return { allowed: false, reason: "assessment_stale", message: "还有影响交付的问题需要复核。" };
   return { allowed: true, requirementHash, platformHash: assessment.platformHash, assessmentId: assessment.id };
 }
 

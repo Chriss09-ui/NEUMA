@@ -19,6 +19,7 @@ function acceptance() {
 }
 interface MainTurn {
   requirementDialogue?: MainRequest["requirementDialogue"];
+  requirementRejection?: ProviderDiagnostic | undefined;
   conversationId: string; message: string; mutationId: string; fingerprint: string; attachmentIds: string[]; attachments: MainAttachment[];
   expectedReplyId?: string | undefined;
   visibleAttachmentIds: Set<string>; onProgress: Progress; controller: AbortController; reply: string; sources: MainSource[]; actions: MainAction[]; operations: Map<string, unknown>;
@@ -303,6 +304,7 @@ export class MainAgent {
       Object.assign(assistant, { content: ctx.reply, sources: structuredClone(ctx.sources), actions: structuredClone(ctx.actions.filter((action) => effective === "complete" || action.type !== "build_agent")), status: effective, updatedAt: new Date().toISOString() });
       if (ctx.pendingRequirement && effective === "complete") {
         if (ctx.requirementDialogue) request.requirementDialogue = ctx.requirementDialogue;
+        if (ctx.requirementRejection) request.diagnostic = ctx.requirementRejection;
         ctx.requirementBefore ??= { requirement: structuredClone(record.requirement ?? null), requirements: structuredClone(record.requirements ?? []), context: structuredClone(record.context ?? null) };
         rememberRequirement(record, ctx.pendingRequirement);
         const submitted = assistant.actions.find(action => action.type === "open_agent" && action.agentId === ctx.pendingRequirement!.agentId);
@@ -581,6 +583,7 @@ export class MainAgent {
     if (result.source) ctx.sources.push(result.source);
     ctx.pendingRequirement = result.requirement;
     ctx.requirementDialogue = result.dialogueMode;
+    ctx.requirementRejection = result.rejection;
     ctx.forcedReply = result.reply; ctx.session?.setAutoCompactionEnabled?.(false);
     ctx.context = result.context; ctx.contextChanged = true;
     ctx.onProgress({ type: "context", context: structuredClone(result.context) });

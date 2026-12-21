@@ -987,6 +987,27 @@ test("切换群和普通聊天不误确认旧需求，草稿保留且相关工�
   assert.equal(chat.conversation.requirement!.confirmed, false);
 });
 
+test("纠错耗尽记录失败字段和次数，保留草稿且不展示未经核对的进度", async t => {
+  const f = await fixture(t, async () => assert.fail("不能启动业务会话"), { requirementRouter: async () => "continue" });
+  const base = await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "open" });
+  const seen: TurnInput[] = [];
+  f.providers.generateDraft = async input => {
+    seen.push(input);
+    return { dialogue: { mode: "update", answer: "没有需要继续追问的关键缺口，接下来进入预评估。" },
+      draft: { ...validDraft(), inputSource: null } };
+  };
+  const result = await f.main.prompt(f.input("没有其他要求了", "invalid"));
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1]!.correction?.field, "inputSource");
+  assert.doesNotMatch(result.reply, /预评估|关键缺口|要改哪一项/);
+  assert.match(result.reply, /保留/);
+  assert.deepEqual(result.context?.draft, base.context?.draft);
+  assert.deepEqual(result.actions, []);
+  const request = result.conversation.requests.at(-1)!;
+  assert.equal(request.requirementDialogue, "discuss");
+  assert.deepEqual(request.diagnostic, { stage: "llm", reason: "invalid_draft", field: "inputSource", attempts: 2 });
+});
+
 test("双向沟通主聊保留真实选项编号，多组指代先澄清，插问不回流到需求依据", async t => {
   const f = await fixture(t, async () => assert.fail("讨论需求不能调用业务主模型"));
   const initial = await f.main.activateRequirements({ conversationId: f.conversation.id, mutationId: "practice" });
