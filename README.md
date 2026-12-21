@@ -5,9 +5,11 @@
 <p><strong>纽玛 · 本机智能体工作台</strong><br>把反复要做的工作，变成可以复用的助手</p>
 
 <p>
-  <a href="ARCHITECTURE.md"><img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&amp;logo=typescript&amp;logoColor=white" alt="TypeScript" height="24"></a>
+  <a href="#源码开发"><img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&amp;logo=typescript&amp;logoColor=white" alt="TypeScript" height="24"></a>
   &nbsp;
   <a href="#快速开始"><img src="https://img.shields.io/badge/Node.js-339933?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" alt="Node.js" height="24"></a>
+  &nbsp;
+  <a href="#快速开始"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-black?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="macOS · Apple Silicon" height="24"></a>
   &nbsp;
   <a href="https://github.com/Chriss09-ui/NEUMA/stargazers"><img src="https://img.shields.io/github/stars/Chriss09-ui/NEUMA?style=flat-square&amp;logo=github&amp;label=Stars" alt="GitHub Stars" height="24"></a>
 </p>
@@ -17,49 +19,157 @@
   &nbsp; · &nbsp;
   <a href="#工作台入口">工作台入口</a>
   &nbsp; · &nbsp;
-  <a href="#文档">文档</a>
+  <a href="#数据与运行范围">数据与运行范围</a>
+  &nbsp; · &nbsp;
+  <a href="#源码开发">源码开发</a>
 </p>
-
-<p><strong>下个周五，不用从头说</strong> · 90 秒产品演示 · 建议开启声音</p>
 
 </div>
 
+<p align="center">
+  <strong>下个周五，不用从头说</strong> · 90 秒产品演示 · 建议开启声音
+</p>
+
 https://github.com/user-attachments/assets/a2ce0a3c-3229-4dd3-ae2c-f1924bbbc089
 
-## 快速开始
+你可以在主对话里描述一项反复要做的工作，比如把每周的零散记录整理成周报。NEUMA 会和你一起确认需要哪些材料、按什么规则整理、最后交付什么，再制作一个可以反复使用的助手。
 
-Windows 需要 x64 版 Node.js 26+，Mac 和 Linux 推荐使用 Node.js 26+。[查看系统要求](docs/npm-installation.md#1-当前支持与发布状态)
-
-| 平台 | 安装试用版 | 启动 |
-| --- | --- | --- |
-| Windows x64 · PowerShell | `npm.cmd install -g @chrissliu/neuma@windows` | `neuma.cmd` |
-| macOS 14+ · Apple 芯片 | `npm install -g @chrissliu/neuma@preview` | `neuma` |
-| Linux x64 · glibc | `npm install -g @chrissliu/neuma@linux` | `neuma` |
-
-启动后，在 **设置 → 模型服务** 中连接模型。回到 **NEUMA** 说出需求，确认方案后即可制作助手。
-
-> 把工作记录和周会纪要整理成周报，合并重复事项，先写本周成果，再列下周安排
-
-## 工作台入口
-
-- **我的智能体**　使用已有助手，或点「让 NEUMA 迭代」添加新功能
-- **我的群组**　让多个助手共享材料、分工协作、汇总结果
-- **管理项目**　启动本机项目，查看运行状态和端口
-- **Skill 管理**　导入、查看和编辑本机技能
+需要表单、筛选或导出时，NEUMA 还可以生成配套应用。多个助手也能组成群组，共享材料、分工并汇总结果。
 
 <details>
 <summary>查看工作台截图</summary>
 
 ![在主对话里创建周报助手，右侧核对需求](docs/images/readme-workspace.jpg)
 
-![在项目管理页启动周报看板](docs/images/readme-projects.jpg)
-
-*截图来自源码版，使用演示数据。*
+*主对话和右侧的需求说明，使用演示数据。*
 
 </details>
 
-工作数据默认保存在本机。模型请求会发给你选择的服务商，可能产生费用。
+## 快速开始
+
+### 1. 安装并启动工作台
+
+[试用包](https://www.npmjs.com/package/@chrissliu/neuma)按平台发布。先核对[系统要求](docs/npm-installation.md#1-当前支持与发布状态)，再运行对应平台的命令。
+
+**Windows x64** · 需要 x64 版 Node.js 26+。登录 Windows 桌面后，打开 PowerShell 运行。
+
+```powershell
+npm.cmd install -g @chrissliu/neuma@windows
+neuma.cmd doctor
+neuma.cmd
+```
+
+**Apple 芯片 Mac** · 需要 macOS 14+，推荐 ARM64 版 Node.js 26+。
+
+```sh
+npm install -g @chrissliu/neuma@preview
+neuma
+```
+
+**Linux x64** · 需要 glibc，推荐 Ubuntu 24.04 桌面版和 x64 版 Node.js 26+。页面验收使用支持沙箱的系统版 Chrome 或 Chromium。
+
+```sh
+npm install -g @chrissliu/neuma@linux
+neuma doctor
+neuma
+```
+
+首次使用可运行 `neuma doctor`（Windows 用 `neuma.cmd doctor`）检查本机运行和隔离能力。启动后请保持终端运行。如果浏览器没有自动打开，访问终端显示的地址，默认是 `http://127.0.0.1:3000`。
+
+更新时先按 Ctrl+C 停止服务，再重复安装和启动命令。[启动参数与更新说明](docs/npm-installation.md#2-安装启动与更新)
+
+### 2. 连接模型
+
+打开左下角 **设置 → 模型服务**，选择服务商，填好配置后可点「测试连接」再保存。测试和日常请求都可能产生模型费用。
+
+| 服务 | 需要准备 |
+| --- | --- |
+| OpenAI | 填写 OpenAI API Key，或在启动前设置 `OPENAI_API_KEY` |
+| Google Cloud · Vertex AI | 启用 Vertex AI API，填写项目 ID，首次使用时运行 `gcloud auth application-default login` |
+| 兼容接口 | 填写以 `/chat/completions` 结尾的接口地址、模型名和 API Key。模型需支持流式回复和工具调用 |
+
+### 3. 创建第一个智能体
+
+在左侧打开 **NEUMA**，试着输入这句话。
+
+> 帮我做个周报助手，把工作记录和周会纪要整理成一份周报。同一件事只写一次，先写本周成果，再列下周安排。
+
+1. 在右侧 **需求说明** 中核对草稿。材料从哪来、重复事项怎样合并，都可以在确认前继续讨论。
+2. 看到「等你确认」后，点 **确认需求并开始制作**。NEUMA 会设计并评审方案。能用现有工具完成的任务可直接生成助手的工作指令，需要开发应用时则继续[研发和验收](docs/node-flow-and-fields.md#研发五阶段)。
+3. 助手就绪后，从 **我的智能体** 打开周报助手，粘贴工作记录或上传文件。下周打开同一个助手，换上新材料即可。
+
+### 4. 在原助手上迭代
+
+想跟进下周的任务时，在「我的智能体」里找到周报助手，点 **让 NEUMA 迭代**。
+
+> 原来的周报照常生成。把下周安排另列成跟进清单，显示负责人、事项和截止时间，能按负责人筛选并导出。
+
+核对变更后点「确认本次修改并开始制作」。如果交付内容包含页面，可以在「应用」和「对话」之间切换，也可以在页面里展开「助手」。
+
+## 工作台入口
+
+| 入口 | 常用操作 |
+| --- | --- |
+| **NEUMA** | 创建或修改助手，向群组派发任务，查询进度 |
+| **我的智能体** | 打开助手和应用，查看历史记录、记忆和产物，复用已上传的材料 |
+| **我的群组** | 让多个助手共享材料、分工处理、互相审阅并汇总结果 |
+| **管理项目** | 添加已有的本机项目，配置启动方式，查看运行状态和端口 |
+| **Skill 管理** | 搜索、导入本机技能，查看配套文件，编辑可写的 `SKILL.md` |
+
+在助手对话里，可以选中文字引用追问，也可以让助手把步骤画成流程图，逐步查看或下载 SVG、PNG。未发送的文字和附件可以在「草稿」里找回。
+
+### 多个助手一起工作
+
+在「我的群组」点「创建群组」，填写群名，选择成员。发送消息时选中要共享的材料，用 `@` 指定成员，也可以让成员自行分工。
+
+例如，让资料助手整理本周成果、纪要助手核对负责人和时间，最后由周报助手合稿。在「任务」查看分工和进度，在「材料与成果」查看或下载定稿。[群组协作指南](docs/group-interaction-guide.md#quick)
+
+### 管理已有本机项目
+
+打开「管理项目」，点「＋ 添加项目」，选择项目文件夹后点击「添加并自动配置」。识别启动方式后，点「打开项目」即可使用。「运行与端口」可以查看哪些项目正在运行。
+
+<details>
+<summary>查看项目管理截图</summary>
+
+![在项目管理页查看并启动周报看板](docs/images/readme-projects.jpg)
+
+</details>
+
+### 外部连接与本机接口
+
+- 在「连接与模型」里为单个助手配置模型、搜索服务以及 HTTP 或 MCP 业务连接。[配置指南](docs/connections-guide.md#配置流程)
+- 要从本机 Codex 或其他程序调用助手，在「运行与接口」里开启本机接口，按需授权对话或指定动作。[Codex 与 REST 接入](docs/connections-guide.md#从-codex-调用智能体)
+
+## 数据与运行范围
+
+- 可上传文档、表格、演示文稿、PDF、图片和代码等。每条消息最多关联 **10 个文件**，单个文件上限 **20 MiB**。读取图片和扫描件需要支持图片输入的模型。
+- **安装版**默认把设置、对话和助手工作目录保存在 `~/.neuma/`。**源码版**的工作数据在仓库内的 `.neuma/`，模型设置在根目录的 `.env`。
+- **模型请求**会发送给所选服务商。助手默认可以搜索和读取公开网页，你可以在任务中明确要求不使用网络搜索。
+- 只要本机服务还在运行，**关闭浏览器后任务仍可继续**。回到原对话即可查看进度。暂不支持定时任务、外部事件触发或公有云部署。
+- **生成的程序**在隔离环境中运行，已有本机项目按当前用户权限启动。受管 JavaScript 和 Python 服务仅支持 Apple 芯片 Mac，使用容器还需要本机 Docker 引擎。[运行环境与数据迁移](docs/npm-installation.md#3-数据与运行环境)
+
+## 源码开发
+
+以下以 Apple 芯片 Mac 为例。Windows 和 Linux 还需按[构建指南](docs/npm-installation.md#5-构建测试与打包)编译原生辅助程序。
+
+```sh
+git clone https://github.com/Chriss09-ui/NEUMA.git neuma
+cd neuma
+npm ci --ignore-scripts
+cp .env.example .env
+npm start
+```
+
+`npm start` 会先编译 TypeScript，再启动工作台。改用 `npm start -- --open` 可自动打开浏览器。服务端在 `src/`，桌面界面在 `public/`，测试在 `test/`。
+
+| 命令 | 用途 |
+| --- | --- |
+| `npm run check:hygiene` | 检查模块依赖、测试登记和文档链接 |
+| `npm run typecheck` | 检查 TypeScript 类型 |
+| `npm run test:impact` | 根据工作区改动选择并运行相关测试 |
 
 ## 文档
 
-[安装与更新](docs/npm-installation.md) · [群组协作](docs/group-interaction-guide.md) · [外部连接与 API](docs/connections-guide.md) · [源码开发](ARCHITECTURE.md) · [开发约定](AGENTS.md)
+[安装与更新](docs/npm-installation.md) · [群组协作](docs/group-interaction-guide.md) · [外部连接与 API](docs/connections-guide.md) · [架构与源码导航](ARCHITECTURE.md) · [节点协作](docs/node-flow-and-fields.md) · [测试指南](docs/test-maintenance.md) · [开发约定](AGENTS.md)
+
+NEUMA 读作「纽玛」，名字取自中世纪音乐记谱中用来指示旋律走向的记号 [*neuma*](https://www.treccani.it/vocabolario/neuma/)。
