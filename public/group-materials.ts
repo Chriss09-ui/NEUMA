@@ -5,6 +5,7 @@ interface MaterialSource { id: string; name?: string | undefined; path?: string 
 import { pageElement, type PageElements } from "./page-elements.js";
 import { errorInfo } from "./ui-types.js";
 import { button, node, notice, deliveryFiles } from "./group-view.js";
+import { createMaterialChip } from "./chat-ui.js";
 import { saveFileDownload } from "./artifact-download.js";
 import { renderAgentAvatar } from "./agent-avatar.js";
 import { createSelectMenu } from "./select-menu.js";
@@ -45,7 +46,7 @@ export function createGroupMaterials({ api, current, refresh, changed }: { api: 
   function render() {
     const refs = selected(), materials = current()?.materials || [], target = byId("group-pending-materials");
     target.replaceChildren(); target.hidden = !refs.size;
-    for (const materialId of refs) target.append(button(`${materials.find((item) => item.id === materialId)?.name || "已选材料"} ×`, () => { refs.delete(materialId); render(); }, "group-material-chip"));
+    for (const materialId of refs) target.append(createMaterialChip(document, materials.find((item) => item.id === materialId) || { name: "已选材料" }, () => { refs.delete(materialId); render(); }));
     byId("group-files-count").textContent = String(materials.length + (current()?.artifacts || []).length);
     if (byId("group-files-dialog").open && visible()) fileList();
     syncControls();

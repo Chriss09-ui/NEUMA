@@ -19,18 +19,49 @@ const attachmentTypes: Record<string, [string, string, string]> = {
 
 export interface AttachmentElement<E> {className:string;textContent:string|null;dataset:Record<string,string|undefined>;type?:string;disabled?:boolean;title?:string;append(...children:E[]):unknown;setAttribute(name:string,value:string):unknown;addEventListener(type:string,callback:()=>unknown):unknown}
 export interface RecoveryInput {value:string;dispatchEvent(event:Event):unknown;focus():unknown}
+
+function resolveAttachmentType(name: string): [string, string, string] {
+  const extension = name.split(".").at(-1)!.toLowerCase();
+  return attachmentTypes[extension] || (/^[a-z\d]{1,8}$/i.test(extension)
+    ? [extension.toUpperCase(), "文件", "file"] : ["FILE", "附件", "file"]);
+}
+
+function formatAttachmentSize(size: number | undefined): string {
+  if (!Number.isSafeInteger(size) || !size || size <= 0) return "";
+  const unit = Math.min(3, Math.floor(Math.log(size) / Math.log(1024)));
+  return `${Number((size / 1024 ** unit).toFixed(1))} ${["B", "KB", "MB", "GB"][unit]}`;
+}
+
+/** 输入框上方的待发送材料标签：类型角标 + 文件名 + 元信息 + 独立移除按钮。 */
+export function createMaterialChip<E extends AttachmentElement<E> = HTMLElement>(document:{createElement(tag:string):E}, attachment: Partial<Material> = {}, onRemove: () => unknown) {
+  const element = (tag:string, className: string, text = "") => {
+    const value = document.createElement(tag); value.className = className; value.textContent = text; return value;
+  };
+  const name = attachment.name || "已选材料";
+  const [symbol, type, tone] = resolveAttachmentType(name);
+  const size = formatAttachmentSize(attachment.size);
+  const chip = element("div", "material-chip");
+  chip.dataset.tone = tone;
+  const icon = element("span", "material-chip-icon", symbol); icon.setAttribute("aria-hidden", "true");
+  const body = element("span", "material-chip-body");
+  const label = element("span", "material-chip-name", name); label.title = name;
+  body.append(label, element("span", "material-chip-meta", size ? `${type} · ${size}` : type));
+  const remove = element("button", "material-chip-remove", "×");
+  remove.type = "button"; remove.title = `移除 ${name}`; remove.setAttribute("aria-label", `移除 ${name}`);
+  remove.addEventListener("click", onRemove);
+  chip.append(icon, body, remove);
+  return chip;
+}
+
 export function createAttachmentCard<E extends AttachmentElement<E> = HTMLElement>(document:{createElement(tag:string):E}, attachment: Partial<Material> = {}, { className = "", status = "", statusText = "", onOpen }: { className?: string | undefined; status?: string | undefined; statusText?: string | undefined; onOpen?: (() => unknown) | undefined } = {}) {
   const element = (tag:string, className: string, text = "") => {
     const value = document.createElement(tag); value.className = className; value.textContent = text; return value;
   };
-  const name = attachment.name || "已保存的附件", extension = name.split(".").at(-1)!.toLowerCase();
-  const [symbol, type, tone] = attachmentTypes[extension] || (/^[a-z\d]{1,8}$/i.test(extension)
-    ? [extension.toUpperCase(), "文件", "file"] : ["FILE", "附件", "file"]);
+  const name = attachment.name || "已保存的附件";
+  const [symbol, type, tone] = resolveAttachmentType(name);
   const details = [type];
-  if (Number.isSafeInteger(attachment.size) && attachment.size! > 0) {
-    const unit = Math.min(3, Math.floor(Math.log(attachment.size!) / Math.log(1024)));
-    details.push(`${Number((attachment.size! / 1024 ** unit).toFixed(1))} ${["B", "KB", "MB", "GB"][unit]}`);
-  }
+  const size = formatAttachmentSize(attachment.size);
+  if (size) details.push(size);
   const card = element("div", `attachment-card ${className}`.trim());
   card.dataset.tone = tone;
   if (status) card.dataset.status = status;

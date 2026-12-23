@@ -23,7 +23,7 @@ import type { DisplayAgent } from "../../public/ui-types.js";
 const read = async (file: unknown) => (await readFile(new URL(`../../public/${file}`, import.meta.url), "utf8"))
   .replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "");
 const contextModule = [await read("group-context-items.js"), await read("group-context.js")].join("\n");
-const groupsSource = [...await Promise.all(["collaboration-api.js", "group-view.js", "group-materials.js", "group-capabilities.js", "group-decisions.js"].map(read)),
+const groupsSource = [...await Promise.all(["chat-ui.js", "collaboration-api.js", "group-view.js", "group-materials.js", "group-capabilities.js", "group-decisions.js"].map(read)),
   `const createGroupContext = (() => { ${contextModule}\n return createGroupContext; })();`, await read("groups.js")].join("\n");
 const mainSource = (await Promise.all(["chat-ui.js", "agent-runtime.js", "collaboration-api.js", "group-view.js", "main-materials.js", "main-context.js", "main-agent.js"].map(read))).join("\n");
 const settle = async () => { for (let index = 0; index < 4; index++) await new Promise(setImmediate); };

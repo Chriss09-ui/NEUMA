@@ -3,6 +3,7 @@ import type { Material } from "./ui-types.js";
 import { pageElement, type PageElements } from "./page-elements.js";
 import { errorInfo } from "./ui-types.js";
 import { button, node, notice } from "./group-view.js";
+import { createMaterialChip } from "./chat-ui.js";
 
 export function createMainMaterials({ api, current, create, changed, onError }: { api: CollaborationApi; current: () => { id: string } | null; create: () => Promise<unknown>; changed: () => unknown; onError: (message?: string) => unknown }) {
   const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id), selections = new Map<string, Set<string>>(), descriptions = new Map<string, Material>();
@@ -36,7 +37,7 @@ export function createMainMaterials({ api, current, create, changed, onError }: 
   const description = (id: string) => descriptions.get(`${current()?.id}:${id}`);
   function render() {
     const refs = selection(), target = byId("main-pending-materials"); target.replaceChildren(); target.hidden = !refs.size;
-    for (const id of refs) target.append(button(`${description(id)?.name || "已选材料"} ×`, () => { refs.delete(id); render(); changed(); }, "group-material-chip"));
+    for (const id of refs) target.append(createMaterialChip(document, description(id) || { name: "已选材料" }, () => { refs.delete(id); render(); changed(); }));
     syncControls();
     byId("main-material-status").textContent = uploading ? "正在上传材料…" : refs.size ? `本轮使用 ${refs.size} 份材料` : "单个文件不超过 20 MiB，每次最多 10 个";
   }
