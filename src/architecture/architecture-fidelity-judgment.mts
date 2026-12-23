@@ -2,7 +2,7 @@ import type { FidelityJudgmentCheckpoint, FidelityJudgmentReceipt, FidelityRepor
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ModelConfig } from "../contracts/model.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { jevRequestDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
+import { DEFAULT_JEV_MODEL, jevRequestDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
 import { jevMaterialOverflow, recordRows } from "../runtime/jev-material.mjs";
 import { FROZEN_PAGE_JUDGMENT_BOUNDARY, PLATFORM_BOUNDARIES } from "../runtime/platform-boundaries.mjs";
 import { repairHash } from "../runtime/repair-scheduler.mjs";
@@ -113,7 +113,7 @@ export async function judgeArchitectureFidelity(options: Options): Promise<Fidel
     if (checkpoint.receipts[index]?.assessment) continue;
     const state = judgmentState(options.context, restriction), overflow = jevMaterialOverflow(state, questions);
     if (overflow) stop("fidelity_judgment_material_capacity", "本条范围异议超过 JEV 普通输入容量，原报告已保存。", { index, ...overflow });
-    const model = config.jevModel || "jev-1.14.0";
+    const model = config.jevModel || DEFAULT_JEV_MODEL;
     const receipt = checkpoint.receipts[index] ??= { model, stateHash: repairHash(state), attempts: 0, responses: [], transportFailures: [], assessment: null, formatFailures: 0 };
     if (receipt.model !== model) invalid();
     while (!receipt.assessment && receipt.formatFailures < 3) {

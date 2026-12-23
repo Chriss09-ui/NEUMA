@@ -3,7 +3,7 @@ import type { ModelConfig } from "../contracts/model.mjs";
 import type { UnknownRecord } from "../contracts/json.mjs";
 import type { ReviewDiagnostic } from "../contracts/architecture.mjs";
 import { InputError } from "../requirements/core.mjs";
-import { jevRequestDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
+import { DEFAULT_JEV_MODEL, jevRequestDiagnostic, requestJevDecision } from "../requirements/providers.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { containsPath, jevMaterialOverflow, stringIds } from "../runtime/jev-material.mjs";
 import { judgmentMaterials, judgmentRequirementContext, linkedJudgmentRequirement, relatedJudgmentDesign, type JudgmentReference } from "./architecture-judgment-materials.mjs";
@@ -306,7 +306,7 @@ interface JudgmentOptions { config: ModelConfig; candidateHash: string; context:
 
 function judgmentBinding(options: JudgmentOptions, version: PolicyVersion) {
   return repairHash({ candidateHash: options.candidateHash, context: options.context, priorFindings: options.priorFindings ?? null,
-    groups: options.groups, rubric: rubrics[version], model: options.config.jevModel || "jev-1.14.0" });
+    groups: options.groups, rubric: rubrics[version], model: options.config.jevModel || DEFAULT_JEV_MODEL });
 }
 
 /** A settled source review already supplied the revision's issues, including any program blockers. */

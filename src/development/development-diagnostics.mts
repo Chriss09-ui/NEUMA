@@ -42,6 +42,7 @@ const remedies: Readonly<Record<string, string>> = Object.freeze({
   undeclared_connection: "仅引用架构已设计的连接，不自行增加依赖。",
   action_case_invalid: "业务动作验收必须填写 actionId 和 mocks 数组，不得指定其他 entrypoint。",
   node_check_invalid: "node-check 只用于页面验收，使用独立检查入口，不填 actionId 或 mocks。",
+  page_check_file_missing: "承担 page-resources 验收的任务必须在 files 中预留至少一个独立的 .mjs/.js 检查脚本（如 checks/page.mjs），不能只列页面资源或公开入口。",
   action_missing: "用例 actionId 必须匹配实际动作，并为每个公开动作安排验收。",
   mock_capability_invalid: "只使用平台已列出的能力替身，参数与结果填写合法 JSON。",
   task_acceptance_mismatch: "用例 acceptanceId 必须已分配给其 taskId 对应任务。",
@@ -74,6 +75,9 @@ const remedies: Readonly<Record<string, string>> = Object.freeze({
   activation_case_unassigned: "激活专用用例必须被其自身host-business验收的activationChecks引用，不能跨项或冒充研发覆盖。",
   case_limit: "cases与activationCases合计最多200例，保留必要边界及冻结断言。",
   activation_check_frozen: "修订时保留旧启用验收及全部用例映射，只可扩展不能删除或减弱。",
+  architecture_acceptance_conflict: "已批准架构的验收覆盖与当前交付要求冲突；研发无权改写已批准架构验收，请使用 submit_development_blocker 报告上游架构缺口。",
+  acceptance_action_missing: "当前计划声明了公开动作，但已批准架构没有 development/action 验收项。纯前端页面请将 application.actions 设为 [] 并使用 page-resources 验收；若确实需要公开动作，请使用 submit_development_blocker 报告上游架构缺口。",
+  acceptance_verification_invalid: "已批准架构的验收分工配置无效。研发无权改写已批准架构验收，请使用 submit_development_blocker 报告上游架构缺口。",
 });
 
 const contractRules = new Map<string, [string, string]>([
@@ -318,6 +322,29 @@ function diagnoseSubmission(input: unknown, schema: ToolSchema, { root, error: e
     }
   }
   const message = typeof error?.message === "string" ? error.message : "";
+  if (message.startsWith("验收验证契约无效：")) {
+    const acceptanceMessage = message.slice("验收验证契约无效：".length);
+    const allowedIds = new Set((architecture?.requirements ?? []).map((item) => item.id).filter(
+      (id): id is string => typeof id === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(id)));
+    const rawMissing = objectFields(error.validationIssue).missingReferences;
+    const missingReferences = Array.isArray(rawMissing)
+      ? [...new Set(rawMissing.filter((id): id is string => typeof id === "string" && allowedIds.has(id)))].slice(0, 12)
+      : [];
+    const missingText = missingReferences.length ? `（缺失要求：${missingReferences.join("、")}）` : "";
+    const withMissing = (path: string, reason: string, remedy: string): SubmissionIssue[] => [
+      { path, reason, remedy, ...(missingReferences.length ? { missingReferences } : {}) },
+    ];
+    if (acceptanceMessage === "后续验证义务缺少原阶段验收，不能只改签至其他阶段或适配器")
+      return withMissing(root, "architecture_acceptance_conflict", `已批准架构的后续验证义务缺少原阶段验收${missingText}。研发无权改写已批准架构验收，请使用 submit_development_blocker 报告上游架构缺口。`);
+    if (acceptanceMessage === "实际操作及其任务、交付要求必须有研发动作验收，不能全部转成宿主或运行期待验")
+      return withMissing(root, "architecture_acceptance_conflict", `已批准架构缺少业务操作所需的研发动作验收${missingText}。研发无权改写已批准架构验收，请使用 submit_development_blocker 报告上游架构缺口。`);
+    if (acceptanceMessage === "托管页面的核心任务与交付要求必须有研发页面资源或动作验收，不能全部转成宿主或运行期待验")
+      return withMissing(root, "architecture_acceptance_conflict", `已批准架构的托管页面核心要求缺少研发 page-resources 或 action 验收${missingText}。研发无权改写已批准架构验收，请使用 submit_development_blocker 报告上游架构缺口。`);
+    if (acceptanceMessage === "应用声明了公开动作，但已批准架构缺少研发动作验收；纯前端页面可使用空动作清单，否则须由架构补充动作验收")
+      return [issue(`${root}.application.actions`, "acceptance_action_missing")];
+    if (["每项新验收必须明确阶段、负责方及验证适配器", "验证分工结构无效", "验证阶段、负责方与实际适配器不匹配", "后续验证义务必须保留有效正式要求及原阶段"].includes(acceptanceMessage))
+      return [issue(root, "acceptance_verification_invalid")];
+  }
   const contractMessage = message.replace(/^研发契约无效：/, "");
   if (architecture && /缺少研发任务|缺少验收用例|缺少实际用例|缺少实际验收用例/.test(contractMessage)) {
     const trusted = (value: unknown) => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(value);

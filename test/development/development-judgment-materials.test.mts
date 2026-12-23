@@ -124,7 +124,7 @@ test("开发争议保留直接设计行、验收和验证义务，限制间接�
   assert.deepEqual(acceptance.materials.find(row => row.source === "design" && row.path === "/acceptance/0")?.value, architecture.design.acceptance[0]);
 });
 
-test("v9 有页面时保留原页面规程与冻结检查，未启用助手也可按原材料恢复", async t => {
+test("v10 有页面时保留原页面规程与冻结检查，未启用助手也可按原材料恢复", async t => {
   const { architecture, plan } = materialsFixture();
   const page = plan.application!.page = { entrypoint: "index.html", resources: [],
     browserChecks: [{ kind: "click" as const, selector: "#submit" }, { kind: "assert-visible" as const, selector: "#result" }] };
@@ -142,11 +142,11 @@ test("v9 有页面时保留原页面规程与冻结检查，未启用助手也�
   const run = () => callFixture(judgeDevelopmentReview, undefined, [{ config: { jevApiKey: "fixture-only" }, guard() {}, async save() {} },
     { record, signal: new AbortController().signal }, "single", "plan", original, { plan, planHash }]);
   const result = await run();
-  assert.equal(Object.values(record.reviewJudgments)[0]!.version, 9);
+  assert.equal(Object.values(record.reviewJudgments)[0]!.version, 10);
   assert.deepEqual(await run(), result); assert.equal(fetch.mock.callCount(), 1);
 });
 
-test("v9 对直接引用的大用例在任何发送和扣次前执行逐题容量检查", async t => {
+test("v10 对直接引用的大用例在任何发送和扣次前执行逐题容量检查", async t => {
   const { plan, architecture } = materialsFixture();
   plan.cases[0]!.input = JSON.stringify("x".repeat(65536));
   const planHash = hashValue(plan), issue = { ...developmentIssue("plan"), candidatePaths: ["/cases/0"] };
@@ -162,7 +162,7 @@ test("v9 对直接引用的大用例在任何发送和扣次前执行逐题容�
     return true;
   });
   const saved = Object.values(record.reviewJudgments)[0]!;
-  assert.equal(saved.version, 9); assert.equal(saved.effective, null); assert.deepEqual(saved.receipts, {});
+  assert.equal(saved.version, 10); assert.equal(saved.effective, null); assert.deepEqual(saved.receipts, {});
   assert.equal(fetch.mock.callCount(), 0);
 });
 
@@ -254,4 +254,101 @@ test("相同冻结替身可沿原位置完整还原，独立输入计量与准�
   assert.deepEqual(inputs[0]!.arrayLengths, firstInput.arrayLengths);
   assert.equal(objectFields(inputs[2]!.taskEnvelope).status, "measured");
   assert.deepEqual(inputs[2]!.taskEnvelope, objectFields(facts.cases[2]!.input).taskEnvelope);
+});
+
+test("v10 默认使用 jev-1.16.0 并精简无关文件与已通过测试大输出，避免间接扇出撑爆预算", async t => {
+  const { architecture, plan } = materialsFixture();
+  const [first, second] = plan.tasks;
+  first!.files = ["page/index.html", "page/styles.css", "page/src/plot.js", "page/src/view.js", "page/src/app.js", "checks/page.mjs"];
+  second!.files = ["index.mjs", "page/src/bridge.js", "checks/bridge.mjs"];
+  const bigSchema: Record<string, unknown> = { type: "object", properties: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`param_${i}`, { type: "number", description: "可视化演示参数说明".repeat(4) }])) };
+  plan.application!.actions[0]!.inputSchema = bigSchema as never;
+  const passedCases = Array.from({ length: 6 }, (_, i) => ({
+    id: `case_passed_${i}`,
+    taskId: i < 2 ? first!.id : second!.id,
+    acceptanceId: architecture.design.acceptance[i < 2 ? 0 : 1]!.id,
+    kind: "node-check" as const,
+    entrypoint: i < 2 ? "checks/page.mjs" : "checks/bridge.mjs",
+    input: JSON.stringify({ mode: "check", idx: i, detail: "正常输入参数".repeat(20) }),
+    assertions: [{ path: "ok", expectedJson: "true" }],
+  }));
+  plan.cases = passedCases;
+  const report = {
+    id: "rep_passed_all",
+    status: "passed",
+    mode: "integration",
+    codeHash: "a".repeat(64),
+    results: passedCases.map(row => ({
+      caseId: row.id, taskId: row.taskId, kind: "node-check", entrypoint: row.entrypoint,
+      acceptanceId: row.acceptanceId, status: "passed", exitCode: 0, reason: "",
+      input: row.input, stdout: JSON.stringify({ ok: true, samples: Array.from({ length: 60 }, (_, k) => ({ x: k, y: k * k, label: "采样点数据说明" })) }), stderr: "",
+    })),
+  };
+  const allFiles = [...first!.files, ...second!.files];
+  const contents = new Map(allFiles.map(path => [path, Buffer.from(`// ${path}\n` + "export const value = 1234567890;\n".repeat(260), "utf8")]));
+  const code = { hash: "a".repeat(64), files: allFiles.map(path => ({ path, size: contents.get(path)!.length, hash: hashValue(path) })), contents };
+  const planHash = hashValue(plan);
+  const envIssue: Issue = {
+    ...developmentIssue("environment"),
+    id: "env_runtime_block",
+    files: [],
+    taskIds: [second!.id],
+    description: `宿主浏览器验证失败；本组 6 条开发阶段用例（${passedCases.map(c => c.id).join("、")}）均已通过，未发现新的代码阻断缺陷。`,
+    remedy: "排查并恢复宿主浏览器验证后重跑。",
+  };
+  const original = developmentReview(planHash, { verdict: "revise", issues: [envIssue] });
+  const record = { id: "slim-env", architecture, architectureRef: { version: 1, candidateHash: architecture.candidateHash }, tasks: [],
+    phase: "verifying", reviewJudgments: {} as Record<string, DevelopmentJudgmentCheckpoint> };
+  const seenRequests: { model: string; state: Record<string, unknown>; questions: Record<string, unknown> }[] = [];
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const parsed = JSON.parse(String(init.body));
+    seenRequests.push(parsed);
+    return Response.json(developmentJevResponse(2, 3));
+  });
+  const fakeWorkspace = { async validateSnapshot() { return { path: "unused" }; } };
+  const controller = { config: { jevApiKey: "fixture-only" }, guard() {}, async save() {}, workspace: fakeWorkspace };
+  // Use a real temp dir snapshot for inspectDevelopmentCode
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { dirname, join } = await import("node:path");
+  const snapDir = await mkdtemp(join(tmpdir(), "neuma-jev-slim-"));
+  t.after(() => rm(snapDir, { recursive: true, force: true }));
+  for (const [rel, buf] of contents) {
+    await mkdir(dirname(join(snapDir, rel)), { recursive: true });
+    await writeFile(join(snapDir, rel), buf);
+  }
+  const { inspectDevelopmentCode } = await import("../../src/development/development-workspace.mjs");
+  const inspected = await inspectDevelopmentCode(snapDir);
+  const snapshot = { path: snapDir, hash: inspected.hash, files: inspected.files };
+  report.codeHash = inspected.hash;
+  fakeWorkspace.validateSnapshot = async () => snapshot;
+  await callFixture(judgeDevelopmentReview, undefined, [controller, { record, signal: new AbortController().signal },
+    "review_3", "integration", original, { plan, planHash, report }, snapshot, { kind: "cases", ids: passedCases.map(c => c.id) }]);
+  assert.equal(fetch.mock.callCount(), 1);
+  const saved = Object.values(record.reviewJudgments)[0]!;
+  assert.equal(saved.version, 10);
+  assert.equal(seenRequests[0]!.model, "jev-1.16.0");
+  const sentState = seenRequests[0]!.state;
+  assert.equal(jevMaterialOverflow(sentState, seenRequests[0]!.questions), null);
+  assert.deepEqual(sentState.code, [], "未指明代码文件的环境阻断不应扇出任务源码文件");
+  assert.ok(Buffer.byteLength(JSON.stringify(sentState)) < 25_000, "精简后的争议材料应远低于 64KB / 28K token 上限");
+
+  // Code issue naming 1 file while mentioning 6 passed cases in prose: only keeps that 1 file and bounded passed stdout!
+  const codeIssue: Issue = {
+    ...developmentIssue("code"),
+    id: "single_file_bug",
+    files: ["page/src/bridge.js"],
+    taskIds: [second!.id],
+    description: `page/src/bridge.js 未校验 stale；另外本组 6 条开发用例（${passedCases.map(c => c.id).join("、")}）均已通过。`,
+    remedy: "在 page/src/bridge.js 校验 event.stale !== true。",
+  };
+  const codeReview = developmentReview(planHash, { verdict: "revise", issues: [codeIssue] });
+  await callFixture(judgeDevelopmentReview, undefined, [controller, { record, signal: new AbortController().signal },
+    "review_3", "integration", codeReview, { plan, planHash, report }, snapshot, { kind: "cases", ids: passedCases.map(c => c.id) }]);
+  assert.equal(fetch.mock.callCount(), 2);
+  const codeSent = seenRequests[1]!.state;
+  assert.equal(jevMaterialOverflow(codeSent, seenRequests[1]!.questions), null);
+  assert.deepEqual((codeSent.code as { path: string }[]).map(c => c.path), ["page/src/bridge.js"]);
+  const sentResults = objectFields(codeSent.report).results as { status: string; stdout?: string; stdoutExcerpted?: boolean }[];
+  assert.ok(sentResults.every(row => !row.stdout || Buffer.byteLength(row.stdout) <= 400), "已通过用例的 stdout 应精简为短摘录");
 });

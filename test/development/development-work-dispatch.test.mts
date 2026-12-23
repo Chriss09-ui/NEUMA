@@ -22,7 +22,9 @@ import { objectFields } from "../../src/runtime/type-boundary.mjs";
 import { openExecutionHistory } from "../../src/runtime/execution-history.mjs";
 import { createDevelopmentTaskCheckpoint, repairHash, runDevelopmentTaskSchedule } from "../../src/runtime/repair-scheduler.mjs";
 import { runDevelopmentParts, type DevelopmentPart } from "../../src/development/development-dispatch.mjs";
-import { planningCaseDispatch, validatePlanningOutline } from "../../src/development/development-planning-dispatch.mjs";
+import { outlineSchema, planningCaseDispatch, validatePlanningOutline } from "../../src/development/development-planning-dispatch.mjs";
+import { PLAN_V3_SCHEMA } from "../../src/development/development-contract.mjs";
+import { submissionIssues } from "../../src/development/development-diagnostics.mjs";
 import { planningCaseAllowances } from "../../src/development/development-planning-capacity.mjs";
 import { planningAdmissionFacts } from "../../src/development/development-fixtures.mjs";
 import { developmentSessionBinding } from "../../src/development/development-sessions.mjs";
@@ -560,7 +562,7 @@ test("每组 JEV 只收到本组冻结探针，评分中断恢复同一材料且
   assert.equal(frozen.groupId, probeState.groupId);
   assert.deepEqual(frozen.receipts.map(row => JSON.parse(row.outputExcerpt!)), [{ n: 19 }, { n: 20 }, { n: 21 }]);
   const probeJudgment = Object.values(interrupted.reviewJudgments!).find(row => row.original.subjectHash === frozen.subjectHash)!;
-  assert.equal(probeJudgment.version, 9); assert.equal(probeJudgment.receipts.style!.stateHash, repairHash(probeState));
+  assert.equal(probeJudgment.version, 10); assert.equal(probeJudgment.receipts.style!.stateHash, repairHash(probeState));
   const stateIndex = states.length;
   interruptProbeJudgment = false;
   const result = await f.restart().run(f.architecture, { resume: true });
@@ -852,4 +854,99 @@ test("v3 动作自测异议经分组计划评审，中断后复用原裁决并�
     assert.ok(Array.isArray(assertions)); assert.equal(objectFields(assertions[0]).expectedJson, expected);
   }
   assert.deepEqual(result.reports[0], stopped.reports[0]);
+});
+
+test("规划骨架在冻结前核对 page-resources 独立检查脚本与动作前置条件，防止用例组死锁", () => {
+  const schema: ValueSchema = { type: "object", properties: {}, required: [], additionalProperties: false };
+  const requirements = [
+    { id: "task", text: "核心页面交互计算" },
+    { id: "deliverable", text: "固定交互页面" },
+    { id: "interaction", text: "浮窗助手辅助控制" },
+  ];
+  const architecture = {
+    agentId: "agent_outline_page_check",
+    version: 1,
+    candidateHash: "a".repeat(64),
+    requirements,
+    draft: { interaction: { defaultEntry: "application", page: true, operations: [] } },
+    design: {
+      schemaVersion: 3,
+      connections: [],
+      execution: { language: "javascript", hosting: "builtin" },
+      interaction: { defaultEntry: "application", page: true, operations: false, assistant: { enabled: true, purpose: "解释并切换画面" } },
+      acceptance: [
+        { id: "acc_engine", kind: "success", requirementIds: ["task"], input: "x", expected: "y",
+          verification: { stage: "development", owner: "generated-code", adapterId: "page-resources" } },
+        { id: "acc_ui", kind: "success", requirementIds: ["deliverable"], input: "x", expected: "y",
+          verification: { stage: "development", owner: "generated-code", adapterId: "page-resources" } },
+        { id: "acc_assist", kind: "success", requirementIds: ["interaction"], input: "x", expected: "y",
+          verification: { stage: "development", owner: "generated-code", adapterId: "action" } },
+      ],
+    },
+  } as unknown as PassedDevelopmentArchitecture;
+
+  const baseOutline = {
+    plan: {
+      summary: "纯前端页面加浮窗控制动作",
+      schemaVersion: 3,
+      runtime: "node-action",
+      entrypoint: "src/index.js",
+      tasks: [
+        { id: "task_engine", title: "引擎", description: "计算", requirementIds: ["task"], acceptanceIds: ["acc_engine"], dependsOn: [], files: ["page/engine.js"] },
+        { id: "task_ui", title: "页面", description: "界面", requirementIds: ["deliverable"], acceptanceIds: ["acc_ui"], dependsOn: ["task_engine"], files: ["page/index.html", "page/app.js"] },
+        { id: "task_bridge", title: "动作", description: "助手控制", requirementIds: ["interaction"], acceptanceIds: ["acc_assist"], dependsOn: ["task_ui"], files: ["src/index.js"] },
+      ],
+      application: {
+        protocolVersion: 2,
+        runtime: "node-action",
+        entrypoint: "src/index.js",
+        stateVersion: 1,
+        evidenceIds: [],
+        page: {
+          entrypoint: "page/index.html",
+          resources: [
+            { path: "page/index.html", sha256: "" },
+            { path: "page/engine.js", sha256: "" },
+            { path: "page/app.js", sha256: "" },
+          ],
+          browserChecks: [{ kind: "click", selector: "#go" }, { kind: "assert-visible", selector: "#out" }],
+          assistantCheck: { prompt: "切换主题", expectAction: "selectTopic", expectPageChecks: [{ kind: "assert-visible", selector: "#out" }] },
+        },
+        actions: [{ id: "selectTopic", title: "切换", connectionIds: [], inputSchema: schema, outputSchema: schema }],
+      },
+    },
+    actionOwners: [{ actionId: "selectTopic", taskId: "task_bridge", acceptanceId: "acc_assist" }],
+    activationScopes: [],
+  };
+
+  let caught: unknown;
+  try { validatePlanningOutline(baseOutline, architecture); } catch (error) { caught = error; }
+  assert.ok(caught, "缺少独立检查脚本的 page-resources 骨架必须被拒绝");
+  const issues = submissionIssues(baseOutline, outlineSchema(PLAN_V3_SCHEMA), { root: "plan", error: caught, architecture });
+  assert.deepEqual(issues.map(row => [row.path, row.reason]), [
+    ["plan.tasks[0].files", "page_check_file_missing"],
+    ["plan.tasks[1].files", "page_check_file_missing"],
+  ]);
+  assert.ok(issues.every(row => /page-resources/.test(row.remedy) && /\.mjs\/\.js/.test(row.remedy) && /node-check/.test(row.remedy)));
+
+  const cjsOnly = structuredClone(baseOutline);
+  cjsOnly.plan.tasks[0]!.files.push("checks/engine.cjs");
+  cjsOnly.plan.tasks[1]!.files.push("checks/ui.mjs");
+  assert.throws(() => validatePlanningOutline(cjsOnly, architecture), /page_check_file_missing/);
+
+  const valid = structuredClone(baseOutline);
+  valid.plan.tasks[0]!.files.push("checks/engine.mjs");
+  valid.plan.tasks[1]!.files.push("checks/ui.js");
+  assert.deepEqual(validatePlanningOutline(valid, architecture), valid);
+
+  const emptyActions = structuredClone(valid);
+  emptyActions.plan.application.actions = [];
+  emptyActions.plan.application.page.assistantCheck = { prompt: "解释当前画面" } as typeof emptyActions.plan.application.page.assistantCheck;
+  emptyActions.actionOwners = [];
+  let actionErr: unknown;
+  try { validatePlanningOutline(emptyActions, architecture); } catch (error) { actionErr = error; }
+  assert.ok(actionErr, "分配了 action 验收但 actions 为空时必须在骨架阶段拒绝");
+  const actionIssues = submissionIssues(emptyActions, outlineSchema(PLAN_V3_SCHEMA), { root: "plan", error: actionErr, architecture });
+  assert.equal(actionIssues[0]!.path, "plan.application.actions");
+  assert.equal(actionIssues[0]!.reason, "action_missing");
 });

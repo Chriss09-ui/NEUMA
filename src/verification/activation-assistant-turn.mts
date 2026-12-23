@@ -25,7 +25,7 @@ export class CandidateConversation {
   private options?: Parameters<CandidateSessionFactory>[0];
   private session?: ExecutionSession;
   private closed = false;
-  previous?: { revision: number; instanceId: string; deliveryVersion: string };
+  previous?: { revision: number; instanceId: string; deliveryVersion: string; viewId: string; hadAction: boolean };
   async open(factory: CandidateSessionFactory, options: Parameters<CandidateSessionFactory>[0]) {
     if (this.closed) throw new InputError("候选对话已经结束");
     this.options = options;
@@ -109,9 +109,13 @@ async function executeTurn(application: ApplicationService, id: string, prompt: 
   if (!context || ![context.snapshot.title, context.snapshot.summary, context.snapshot.viewId].some(text => text.trim()))
     throw new CandidateAssistantMismatch("候选页面尚未发布当前视图快照，请由页面调用 assistant.setContext。");
   const previous = options?.conversation.previous;
+  const mustAdvance = Boolean(previous && (previous.hadAction || previous.viewId !== options?.expected.expectViewId));
   if (options && (options.expected.prompt !== prompt || options.expected.expectViewId !== context.snapshot.viewId
-    || previous && (previous.instanceId !== context.instanceId || previous.deliveryVersion !== context.deliveryVersion || previous.revision >= context.revision)))
-    throw new CandidateAssistantMismatch("追问必须绑定同一页面实例的新视图修订和本轮约定视图。");
+    || previous && (previous.instanceId !== context.instanceId || previous.deliveryVersion !== context.deliveryVersion
+      || (mustAdvance ? previous.revision >= context.revision : previous.revision > context.revision))))
+    throw new CandidateAssistantMismatch(mustAdvance
+      ? "追问必须绑定同一页面实例的新视图修订和本轮约定视图。"
+      : "追问必须绑定同一页面实例的当前或更新视图修订和本轮约定视图。");
   const prior = new Set((await application.store.list(id)).map(task => task.id));
   const workspace = await application.agents.storage.directory(id, "workspace", { create: true });
   const tools = await application.tools({ id }, { workspaceRoot: workspace, allowNetwork: () => false, getApplicationContext: () => context });
@@ -197,7 +201,8 @@ async function executeTurn(application: ApplicationService, id: string, prompt: 
         if (objectFields(state.state)[expected.expectState.key] !== expected.expectState.value)
           throw new CandidateAssistantMismatch("本轮隔离业务状态与约定值不符。");
       }
-      options.conversation.previous = { revision: context.revision, instanceId: context.instanceId, deliveryVersion: context.deliveryVersion };
+      options.conversation.previous = { revision: context.revision, instanceId: context.instanceId, deliveryVersion: context.deliveryVersion,
+        viewId: context.snapshot.viewId, hadAction: Boolean(expected.expectAction) };
     }
     return { reply, instanceId: context.instanceId, deliveryVersion: context.deliveryVersion, revision: context.revision,
       viewId: context.snapshot.viewId, modelRequests: requestTrace.length, ...(task && binding.instanceId === context.instanceId

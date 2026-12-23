@@ -1487,7 +1487,7 @@ test("大型研发架构只投递本条的任务、用例、实测与相关代�
   assert.equal(effective.verdict, "revise"); assert.equal(requests, 1);
 });
 
-test("v9 区分普通输入的能力缺失、额外要求和同入口同输入已被实测反证的意见", async t => {
+test("v10 区分普通输入的能力缺失、额外要求和同入口同输入已被实测反证的意见", async t => {
   const f = await fixture(t), architecture = f.architecture, agentId = architecture.agentId;
   architecture.requirements[0]!.text = "支持单条和批量录入，返回所有已录入的记录。";
   const plan = developmentPlan(architecture), planHash = hashValue(plan);
@@ -1522,7 +1522,7 @@ test("v9 区分普通输入的能力缺失、额外要求和同入口同输入�
   const run = () => callFixture(judgeDevelopmentReview, undefined, [controller, { record, signal: new AbortController().signal }, groupId, "task",
     original, { plan, planHash, task: plan.tasks[0] }, snapshot]);
   const result = await run(), saved = Object.values(record.reviewJudgments)[0]!;
-  assert.equal(saved.version, 9); assert.equal(result.verdict, "revise");
+  assert.equal(saved.version, 10); assert.equal(result.verdict, "revise");
   assert.deepEqual(result.issues.map(issue => issue.blocking), [true, false, false]);
   assert.equal(saved.receipts.batch!.assessment!.necessity, 75); assert.equal(saved.receipts.extra!.assessment!.strictness, 50);
   assert.equal(saved.receipts.single!.assessment!.necessity, 0);
@@ -1978,4 +1978,68 @@ for (const change of ["需求禁网", "范围未证", "历史范围原判未证"
   assert.deepEqual(result.retryPolicy!.content, {});
   const file = join(await f.controller.workspace.workspacePath(result.agentId, result.id), "main.mjs");
   assert.match(await readFile(file, "utf8"), /simulated model task core/);
+});
+
+test("整体验收已通过但激活阶段因环境阻断时，恢复直接复核并重跑激活，不倒退重审或带入运行态环境死循环", async t => {
+  const { developmentReviewRound } = await import("../../src/development/development-review-round.mjs");
+  let activateCalls = 0, reviewerCalls = 0, runtimeReviewed = false;
+  const f = await fixture(t, {
+    onPrompt: async ({ record, payload, respond, submit }) => {
+      if (record.role === "reviewer") {
+        reviewerCalls++;
+        if (payload.mode === "integration" && objectFields(payload.report).mode === "runtime") {
+          runtimeReviewed = true;
+          const firstTask = (objectFields(payload.plan).tasks as { id: string }[])[0]!;
+          return submit(developmentReview(payload.subjectHash!, {
+            verdict: "revise",
+            summary: "宿主验证环境异常，需恢复后重跑激活检查。",
+            issues: [{
+              id: "runtime_env_block",
+              kind: "environment",
+              blocking: true,
+              taskIds: [firstTask.id],
+              files: [],
+              description: "运行态验收报告中宿主浮窗展示异常，非代码缺陷。",
+              remedy: "恢复宿主浮窗后重新执行 runtime 验收。",
+            }],
+          }));
+        }
+      }
+      return respond();
+    },
+  });
+  const first = await f.controller.run(f.architecture, {
+    activate: async () => {
+      activateCalls++;
+      return {
+        delivery: "blocked",
+        reason: "activation_browser_failed",
+        summary: "宿主浮窗验收失败",
+        repair: { status: "failed", summary: "浮窗展示异常", results: [{ caseId: "host_browser", status: "failed", reason: "浮窗异常" }] },
+      };
+    },
+  });
+  assert.equal(first.status, "blocked");
+  assert.equal(first.phase, "packaging");
+  assert.equal(runtimeReviewed, true);
+  assert.equal(activateCalls, 1);
+
+  // Even when code changes later, a runtime environment block must NOT be injected into verifying's integration reviewRound
+  const nextRound = developmentReviewRound(first, "integration", first.verifiedSnapshot!);
+  assert.deepEqual(nextRound.priorBlockingIssues, [], "激活运行态的环境阻断不应跨阶段注入开发整体验收轮次");
+
+  const reviewersBeforeResume = reviewerCalls;
+  const verifyBeforeResume = f.executor.calls.verify.length;
+  const resumed = await f.controller.run(f.architecture, {
+    resume: true,
+    activate: async () => {
+      activateCalls++;
+      return { delivery: "ready", summary: "激活验收已通过" };
+    },
+  });
+  assert.equal(resumed.status, "completed", resumed.summary);
+  assert.equal(resumed.delivery, "ready");
+  assert.equal(activateCalls, 2);
+  assert.equal(reviewerCalls, reviewersBeforeResume, "同快照已通过整体验收时恢复不应重跑整体评审");
+  assert.equal(f.executor.calls.verify.length, verifyBeforeResume, "同快照已通过整体验收时恢复不应重跑整体验证");
 });

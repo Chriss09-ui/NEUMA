@@ -226,12 +226,29 @@ export function validateAcceptanceCoverage(architecture: DevelopmentArchitecture
     const verification = validateAcceptanceVerification(item);
     return verification.stage === "development" && verification.adapterId === "action";
   });
-  const hasOperations = application ? application.actions?.length > 0 : architecture.design?.interaction?.operations === true;
-  const missing = requiredActionAcceptanceRequirementIds(architecture).filter(id => hasOperations
-    && !actionAcceptance.some(entry => entry.requirementIds?.includes(id)));
-  if (deferredMissing.length || hasOperations && (!actionAcceptance.length || missing.length)) fail(
+  const codeAcceptance = acceptance.filter((item) => {
+    const verification = validateAcceptanceVerification(item);
+    return verification.stage === "development" && (verification.adapterId === "action" || verification.adapterId === "page-resources");
+  });
+  const hostedPage = architecture.design?.interaction?.page === true;
+  const declaredOperations = architecture.design?.interaction?.operations === true
+    || (architecture.draft?.interaction?.operations?.length ?? 0) > 0;
+  const hasApplicationActions = (application?.actions?.length ?? 0) > 0;
+  const requiresActionCoverage = declaredOperations || (!hostedPage && hasApplicationActions);
+  const requiresHostedPageCodeCoverage = hostedPage && !requiresActionCoverage;
+  const missing = requiredActionAcceptanceRequirementIds(architecture).filter(id => {
+    if (requiresActionCoverage) return !actionAcceptance.some(entry => entry.requirementIds?.includes(id));
+    if (requiresHostedPageCodeCoverage) return !codeAcceptance.some(entry => entry.requirementIds?.includes(id));
+    return false;
+  });
+  const missingActions = (requiresActionCoverage || hasApplicationActions) && !actionAcceptance.length;
+  if (deferredMissing.length || missingActions || missing.length) fail(
     deferredMissing.length ? "后续验证义务缺少原阶段验收，不能只改签至其他阶段或适配器"
-      : "实际操作及其任务、交付要求必须有研发动作验收，不能全部转成宿主或运行期待验",
+      : requiresHostedPageCodeCoverage && missing.length
+        ? "托管页面的核心任务与交付要求必须有研发页面资源或动作验收，不能全部转成宿主或运行期待验"
+        : requiresHostedPageCodeCoverage && missingActions
+          ? "应用声明了公开动作，但已批准架构缺少研发动作验收；纯前端页面可使用空动作清单，否则须由架构补充动作验收"
+          : "实际操作及其任务、交付要求必须有研发动作验收，不能全部转成宿主或运行期待验",
     { path: "design.acceptance", reason: "missing_coverage", allowedReferences,
       missingReferences: [...new Set([...deferredMissing, ...missing])] });
 }

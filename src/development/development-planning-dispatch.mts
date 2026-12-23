@@ -17,7 +17,7 @@ import { PLAN_ARTIFACT_LIMITS } from "./development-artifacts.mjs";
 import type { DevelopmentController } from "./development.mjs";
 import type { DevelopmentContext, DevelopmentRunRecord } from "./development-controller-types.mjs";
 import { readDevelopmentWorkCheckpoint, runDevelopmentParts, type DevelopmentPart } from "./development-dispatch.mjs";
-import { submissionIssues } from "./development-diagnostics.mjs";
+import { submissionIssues, type SubmissionIssue } from "./development-diagnostics.mjs";
 import { checkPlanningInputAdmission, PlanningInputConflict } from "./development-input-admission.mjs";
 
 interface Assignment { taskId?: string; acceptanceId: string; actionIds: string[] }
@@ -154,6 +154,28 @@ export function validatePlanningOutline(input: unknown, architecture: Developmen
       && !available.has(plan.entrypoint)) throw new InputError(`任务${task.id}需要执行代码，入口必须包含在当前或已完成任务的文件授权中。`);
     task.status = "verified";
   }
+  const pageResources = new Set((plan.application?.page?.resources ?? []).map(resource => resource.path));
+  const outlineConflicts: SubmissionIssue[] = [];
+  for (const [taskIndex, task] of plan.tasks.entries()) {
+    const hasPageResources = task.acceptanceIds.some(id => architecture.design.acceptance.find(row => row.id === id)?.verification?.adapterId === "page-resources");
+    if (hasPageResources && !task.files.some(file => /\.(?:mjs|js)$/.test(file) && file !== plan.entrypoint && !pageResources.has(file))) {
+      outlineConflicts.push({
+        path: `plan.tasks[${taskIndex}].files`,
+        reason: "page_check_file_missing",
+        remedy: "该任务承担 page-resources 验收，必须在 files 中预留至少一个独立的 .mjs/.js 检查脚本（如 checks/page.mjs），且不能同时列入 application.page.resources 或与公开入口同名，以便后续用例组编写 node-check。",
+      });
+    }
+  }
+  const availableActions = plan.application?.service?.operations ?? plan.application?.actions ?? [];
+  if (plan.tasks.some(task => task.acceptanceIds.some(id => ["action", "input-contract"].includes(architecture.design.acceptance.find(row => row.id === id)?.verification?.adapterId ?? "action")))
+    && !availableActions.length) {
+    outlineConflicts.push({
+      path: "plan.application.actions",
+      reason: "action_missing",
+      remedy: "已分配 action 或 input-contract 验收，application.actions 不能为空；请补充对应公开动作，若架构验收存在冲突请使用 submit_development_blocker 报告。",
+    });
+  }
+  if (outlineConflicts.length) throw new PlanningInputConflict(outlineConflicts.slice(0, 12));
   caseGroups(outline, architecture, 3);
   return structuredClone(outline);
 }
@@ -174,8 +196,11 @@ export async function planDevelopmentParts(controller: DevelopmentController, ct
   const previous = savedOutlines(ctx).at(-1);
   const validateOutline = (input: unknown) => validatePlanningOutline(input, architecture, previous);
   const binding = { runId: ctx.record.id, architectureHash: hashValue(architecture), kind: "initial_planning" };
+  const outlineInstruction = "仅规划全局接口和可运行任务骨架，不写用例或文件。plan不能包含cases、activationCases或activationChecks。每任务最多24条需求、6项验收；按模块拆分。actionOwners为每个公开动作和迁移/验证动作指定taskId与acceptanceId。activationScopes逐项声明真实启用验收的isolated/shared范围。用例交由后续独立Agent设计。直接调用submit_development_plan_part提交。";
+  const needsPageCheckFile = architecture.design.acceptance.some(item => item.verification?.adapterId === "page-resources");
   const [outline] = await runDevelopmentParts(controller, ctx, "planning_outline", binding, [{ id: "outline", role: "planner", schema,
-    instruction: "仅规划全局接口和可运行任务骨架，不写用例或文件。plan不能包含cases、activationCases或activationChecks。每任务最多24条需求、6项验收；按模块拆分。actionOwners为每个公开动作和迁移/验证动作指定taskId与acceptanceId。activationScopes逐项声明真实启用验收的isolated/shared范围。用例交由后续独立Agent设计。直接调用submit_development_plan_part提交。",
+    instruction: outlineInstruction,
+    ...(needsPageCheckFile ? { liveInstruction: outlineInstruction + " 承担 page-resources 验收的每个任务必须在自身 files 中预留至少一个独立的 .mjs/.js 检查脚本（如 checks/page.mjs，不能同时列入 application.page.resources 或与公开入口同名），供后续用例组编写 node-check。" } : {}),
     payload: { ...controller.base(ctx), planSchema: schema, ...(ctx.record.libraryDecisions ? {libraryDecisions:ctx.record.libraryDecisions} : {}) },
     ...(previous ? { delivery: { previousPlan: previous.plan,
       planningRepair: "沿用最新稿和上一轮反馈修正输入输出契约及测试可行性，可同步摘要、标题和任务说明。错误输入要能到达约定检查方，错误结果须能通过输出契约；故障触发手段以testCapabilities为准，不能把待开发代码当作可模拟工具。真实架构缺口按planningBlockerContract报告。相关既有样本和预期按需读取；任务编号、依赖、动作、文件授权、运行配置及验收分配保持。" } } : {}),

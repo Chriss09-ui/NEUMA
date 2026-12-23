@@ -93,3 +93,28 @@ test("历史托管交付按原计划摘要激活，仅执行基础体检；新�
   assert.equal(hashValue(restored.plan), legacy.planHash);
   assert.equal(JSON.stringify(restored), bytes);
 });
+
+test("宿主验证浮窗展示回复异常时拦住激活但不误归因为候选代码缺陷", { timeout: 60_000 }, async t => {
+  let failDrawer = false;
+  const f = await startDashboardApplicationFixture({ browserVerifier: async runtime => {
+    const result = await passingBrowserVerifier(runtime);
+    if (!failDrawer) return result;
+    const checks = result.checks.map(row => row.kind === "助手回复"
+      ? { ...row, status: "failed" as const, detail: "浮窗没有显示当前候选助手的完整回复。" } : row);
+    return { ...result, ok: false, url: "http://127.0.0.1:41001/session", mountedFrameUrl: "http://127.0.0.1:41002/frame/index.html", checks };
+  } }).catch((error: unknown) => {
+    if (objectFields(error).reason !== "isolation_unavailable" || process.env.NEUMA_REQUIRE_ISOLATION === "1") throw error;
+    t.skip("当前系统没有可用的动作隔离环境"); return null;
+  });
+  if (!f) return;
+  t.after(f.close);
+  failDrawer = true;
+  const result = await f.agents.develop(id);
+  assert.equal(result.development?.delivery, "blocked");
+  const record = (await f.agents.readDevelopmentRun(result.development!.id))!;
+  const report = JSON.parse(await readFile(String(objectFields(record.runtimeCheck).reportPath), "utf8"));
+  assert.equal(report.browserVerified, false);
+  assert.equal(report.pendingEvidence, true);
+  assert.equal(report.candidateFailure, undefined);
+  assert.equal(record.reports.some(item => item.mode === "runtime"), false);
+});

@@ -1,8 +1,9 @@
 import {callFixture} from "../helpers/m7-test-boundaries.mjs";
 import {objectFields} from "../../src/runtime/type-boundary.mjs";
 import type {AcceptanceAdapterId,AcceptanceVerification,AcceptanceLedger,AcceptanceLedgerItem,AcceptanceEvidence} from "../../src/contracts/verification.mjs";
-import type {DevelopmentPlan,DevelopmentReport,SavedDevelopmentReview} from "../../src/contracts/development.mjs";
-interface FixtureArchitecture {agentId:string;version:number;candidateHash:string;requirements:{id:string;text:string}[];draft:{interaction:{operations:string[]}};design:{interaction:{operations:boolean};acceptance:{id:string;requirementIds:string[];verification?:AcceptanceVerification}[]};deferredVerifications?:{issues:{requirementId:string;stage:string}[]}}
+import type {DevelopmentApplication,DevelopmentPlan,DevelopmentReport,SavedDevelopmentReview} from "../../src/contracts/development.mjs";
+import type {ValueSchema} from "../../src/contracts/application.mjs";
+interface FixtureArchitecture {agentId:string;version:number;candidateHash:string;requirements:{id:string;text:string}[];draft:{interaction:{operations:string[]}};design:{interaction:{page?:boolean;operations:boolean;assistant?:{enabled:boolean;purpose?:string}};acceptance:{id:string;requirementIds:string[];verification?:AcceptanceVerification}[]};deferredVerifications?:{issues:{requirementId:string;stage:string}[]}}
 interface MutableIndependent {plan:DevelopmentPlan;planReview?:SavedDevelopmentReview;integrationReview:SavedDevelopmentReview;report:DevelopmentReport}
 interface MutableLedger {items:(Omit<AcceptanceLedgerItem,"status"|"evidence">&{status:string;evidence?:Partial<AcceptanceEvidence>|null})[]}
 import { failureFields } from "../helpers/failure-fields.mjs";
@@ -169,6 +170,60 @@ test("missing action coverage reports only approved requirement ids rather than 
     assert.deepEqual(failureFields(error).validationIssue!.missingReferences, ["task", "deliverable"]);
     assert.equal(failureFields(error).validationIssue!.path, "design.acceptance"); return true;
   });
+});
+
+test("pure hosted page with assistant control actions keeps page-resources core coverage while enforcing action and code floors", () => {
+  const value = fixture();
+  value.architecture.requirements.push({ id: "interaction", text: "浮窗助手辅助操作页面" });
+  value.architecture.design.interaction = { page: true, operations: false, assistant: { enabled: true, purpose: "结合当前图像解释并切换页面状态" } };
+  value.architecture.design.acceptance = [
+    { id: "page_core", requirementIds: ["task", "deliverable"], verification: descriptor("page-resources") },
+    { id: "assist_action", requirementIds: ["interaction"], verification: descriptor("action") },
+    { id: "files", requirementIds: ["artifact"], verification: descriptor("host-files") },
+    { id: "missing", requirementIds: ["conversation"], verification: descriptor("conversation") },
+  ];
+  const schema: ValueSchema = { type: "object", properties: {}, required: [], additionalProperties: false };
+  const application: DevelopmentApplication = {
+    protocolVersion: 2, runtime: "node-action", entrypoint: "index.mjs", stateVersion: 1, evidenceIds: [],
+    page: { entrypoint: "page/index.html", resources: [{ path: "page/index.html", sha256: "" }] },
+    actions: [{ id: "selectTopic", title: "切换知识点", connectionIds: [], inputSchema: schema, outputSchema: schema }],
+  };
+  const hostedPlan: DevelopmentPlan = {
+    summary: "纯前端页面与浮窗控制动作", schemaVersion: 2, runtime: "node-action", entrypoint: "index.mjs",
+    tasks: [
+      { id: "ui", title: "页面逻辑", description: "实现页面", requirementIds: ["task", "deliverable"], acceptanceIds: ["page_core"], dependsOn: [], files: ["page/index.html", "checks/page.mjs"] },
+      { id: "bridge", title: "浮窗控制", description: "实现辅助动作", requirementIds: ["interaction"], acceptanceIds: ["assist_action"], dependsOn: ["ui"], files: ["index.mjs"] },
+    ],
+    application,
+    cases: [
+      { id: "c_page", taskId: "ui", acceptanceId: "page_core", kind: "node-check", entrypoint: "checks/page.mjs", input: "", assertions: [{ path: "", expectedJson: "true" }] },
+      { id: "c_action", taskId: "bridge", acceptanceId: "assist_action", kind: "action", actionId: "selectTopic", mocks: [], input: "{}", assertions: [{ path: "", expectedJson: "{}" }] },
+    ],
+  };
+  assert.doesNotThrow(() => validateAcceptanceCoverage(value.architecture));
+  assert.doesNotThrow(() => validateAcceptanceCoverage(value.architecture, { application }));
+  assert.doesNotThrow(() => createAcceptanceLedger({ ...value, plan: hostedPlan }));
+
+  const withoutActionAcceptance = structuredClone(value.architecture);
+  withoutActionAcceptance.design.acceptance[1]!.verification = descriptor("page-resources");
+  assert.doesNotThrow(() => validateAcceptanceCoverage(withoutActionAcceptance, { application: { ...application, actions: [] } }));
+  assert.throws(() => validateAcceptanceCoverage(withoutActionAcceptance, { application }), /公开动作.*研发动作验收/);
+
+  for (const adapterId of ["conversation", "delivery-review", "host-runtime", "input-contract"] as const) {
+    const dodged = structuredClone(value.architecture);
+    dodged.design.acceptance[0]!.verification = descriptor(adapterId);
+    for (const options of [undefined, { application }, { application: { ...application, actions: [] } }]) {
+      assert.throws(() => validateAcceptanceCoverage(dodged, options), (error) => {
+        assert.match(String(failureFields(error).message), /页面资源或动作验收/);
+        assert.deepEqual(failureFields(error).validationIssue!.missingReferences, ["task", "deliverable"]);
+        return true;
+      });
+    }
+  }
+
+  const nonPageWithActions = structuredClone(value.architecture);
+  nonPageWithActions.design.interaction = { page: false, operations: false };
+  assert.throws(() => validateAcceptanceCoverage(nonPageWithActions, { application }), /研发动作验收/);
 });
 
 test("actual execution evidence must match case, task, action and all frozen version bindings", () => {

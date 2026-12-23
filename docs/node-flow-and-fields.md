@@ -232,7 +232,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 ### 2.2 子节点：模块设计（module）
 
-模块按业务职责提交组件和步骤，一份场景可承担多条主责需求。模块、完整候选及评审补丁按同一交付路径核对验收。无代码轻量方案只可显式填写 `{stage:"runtime",owner:"conversation",adapterId:"conversation"}`。研发或激活适配器冲突会指出该行的 `verification.adapterId`。选择 `page-resources` 还须有托管页面。
+模块按业务职责提交组件和步骤，一份场景可承担多条主责需求。模块、完整候选及评审补丁按同一交付路径核对验收。无代码轻量方案只可显式填写 `{stage:"runtime",owner:"conversation",adapterId:"conversation"}`。研发或激活适配器冲突会指出该行的 `verification.adapterId`。选择 `page-resources` 还须有托管页面；纯前端托管页面的核心任务与交付要求须由 `page-resources` 或 `action` 覆盖，不能全部转给宿主或运行期。
 
 **输入**由 `architecture-design-pipeline.mts` 按模块分工生成。
 
@@ -456,7 +456,7 @@ v7 可在顶层提交全局字段，以 `handoffText` 对应规范蓝图的 `glo
 
 **输入**包括冻结架构、正式需求和已有的历史规划失败参考。程序先从批准方案生成 `executionConfig`，再按[本轮分工](../src/development/development-prompts.mts)和实际工具组装提示。完整规划在 v2/v3 用文件工具准备计划，只提交 `indexPath`。旧 `node-json` 沿用完整计划提交。骨架组只交 `plan,actionOwners,activationScopes`，用例组只交 `cases,activationCases`。只有实际开放技术阻断工具的规划者才能正式报阻断。
 
-已批准托管页面时，规划与骨架收到桥接签名及检查规则。资源与共享逻辑交给 `page-resources`，纯页面可用空动作数组。相关用例组和仲裁收到冻结的 `pageAcceptance` 与验证分工。承担页面职责的开发、评审和修复收到对应实现或核对说明。只有开启助手才要求助手对话与事件检查。用例组另收 `caseAssignments`、本组任务与验收、当前接口及 `testFixtureLimits`、`jsonValueSchemaGuide`、`testFixtureSchema`。`fullDesign`、`fullRequirements`、`acceptanceAdapterGuide` 通过 `read_development_context` 按需分页。
+已批准托管页面时，规划与骨架收到桥接签名及检查规则。资源与共享逻辑交给 `page-resources`，纯页面可用空动作数组；当架构仅交付纯托管页面（`interaction.operations=false` 且无专属后台操作）但为页面助手声明了公开控制动作时，核心页面要求保持由 `page-resources` 或 `action` 覆盖，公开动作本身须对应至少一项 `development/action` 验收，不再强迫所有核心页面要求改用 `action`。分组规划骨架冻结前同步检查两类前置条件：承担 `page-resources` 验收的任务须在自身 `files` 中预留至少一个独立的 `.mjs/.js` 检查脚本（不能同时列入 `application.page.resources` 或与公开入口同名，缺失报 `page_check_file_missing`），已分配 `action`/`input-contract` 验收时动作清单不能为空（缺失报 `action_missing`），避免冻结无解骨架导致后续用例组死锁。规划提交触发[验收覆盖契约](../src/verification/acceptance-contract.mts)冲突时，[研发提交诊断](../src/development/development-diagnostics.mts)透传受控的缺失要求编号并区分 `architecture_acceptance_conflict`、`acceptance_action_missing` 与 `acceptance_verification_invalid`（上游架构缺口引导使用 `submit_development_blocker`），不再吞成通用的 `contract_invalid`。相关用例组和仲裁收到冻结的 `pageAcceptance` 与验证分工。承担页面职责的开发、评审和修复收到对应实现或核对说明。只有开启助手才要求助手对话与事件检查。用例组另收 `caseAssignments`、本组任务与验收、当前接口及 `testFixtureLimits`、`jsonValueSchemaGuide`、`testFixtureSchema`。`fullDesign`、`fullRequirements`、`acceptanceAdapterGuide` 通过 `read_development_context` 按需分页。
 
 <a id="agent-environments"></a>
 #### 页面与后台依赖
@@ -635,8 +635,8 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 
 | 规划与代码评审交接 | 字段与用途 |
 | --- | --- |
-| 控制器 → 单组或分组评审 | 按 `plan`、`task:<id>` 或 `integration` [分别计轮](../src/development/development-review-round.mts)。首轮不发 `reviewRound`。复审发送 `{round,isReReview,priorBlockingIssues,changedFiles}`。上一轮阻断保留 `id,kind,taskIds,files,description,remedy`。规划的 `changedFiles` 为 `null`。代码复审按两份快照的文件哈希列出增删改路径并排序，`[]` 表示没有变化，`null` 表示缺少可比元数据。 |
-| 控制器 → 研发 JEV | v9 对每条阻断评分时都带轮次。首轮示例为 `reviewRound: {round:1, isReReview:false, priorBlockingIssues:[], changedFiles:null}`。复审按[本条意见取材](#研发-jev-逐条取材)。 |
+| 控制器 → 单组或分组评审 | 按 `plan`、`task:<id>` 或 `integration` [分别计轮](../src/development/development-review-round.mts)。首轮不发 `reviewRound`。复审发送 `{round,isReReview,priorBlockingIssues,changedFiles}`。上一轮阻断保留 `id,kind,taskIds,files,description,remedy`；开发整体验收（非 `mode: "runtime"` 报告）会过滤来自激活运行态评审的环境类阻断，避免跨阶段死循环。规划的 `changedFiles` 为 `null`。代码复审按两份快照的文件哈希列出增删改路径并排序，`[]` 表示没有变化，`null` 表示缺少可比元数据。 |
+| 控制器 → 研发 JEV | v10（默认型号 `jev-1.16.0`）对每条阻断评分时都带轮次。首轮示例为 `reviewRound: {round:1, isReReview:false, priorBlockingIssues:[], changedFiles:null}`。复审按[本条意见取材](#研发-jev-逐条取材)。 |
 | 代码评审 → 隔离验证器 | `probe_action({actionId,input})` 指定已声明的 Node 动作或受管服务。旧 `node-json` 的入参为 `{input:"文本"}`。探针额度、隔离范围和证据用途见[独立评审与探针](#独立评审与探针)。 |
 | 验证器 → 本组评审和 JEV | 工具返回 `readOnly,formalAcceptance:false,ok,status,codeHash` 以及观察摘要或拒绝原因。运行记录 `reviewProbes` 按 `subjectHash,groupId,codeHash` 校验。`pendingReview.probeHashes` 同次保存各组摘要，恢复可检出整组回执丢失。先占额后运行，同一动作和相同序列化输入读回既有结果。中途退出保留 `not_run/probe_interrupted`。 |
 | 生效评审 → 开发或修复 | `unresolvedIssues` 取各活动责任方最近完整评审的去重阻断。历史 `reviews[]`、退回次数与凭据保留，正式测试失败独立交接。 |
@@ -659,7 +659,7 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 
 独立评审按 `mode` 选择一个阶段。计划评审核对可执行的设计、覆盖和验证归属。任务评审检查当前及已完成的实现，整体评审检查跨任务结果与待激活的义务。单组用 `submit_development_review`，分组按 `reviewScope` 用 `submit_development_review_part`。每条阻断说明原要求、触发条件、观察差异和业务后果，改法写最低修复目标。计划评审核对稳定选择器、动作和任务说明能覆盖核心路径。边缘按钮和主观样式偏好不作为打回依据。任务及整合评审按冻结检查核对 DOM、桥接和动作；Node 报告的 `browserVerified:false` 属于正常阶段交接。
 
-规划和编码使用独立会话。评审检查冻结的计划、任务或整体交付，按本组职责提交完整报告。研发新评分使用 `development-group-jev-v9`，按阶段和冻结的页面声明判断。已有判定按原材料核验，采用[研发 JEV 评分规则](../ARCHITECTURE.md#jev-评分规则)。实际探针反证所称输出时，依据为 `contradicted`，必要分归零。控制器汇总生效报告，正式测试、环境、隔离、权限和存储校验仍独立决定能否交付。没有 JEV 配置时使用普通评审，已开始的判定保留原停点。 [研发两道分类题](../src/development/development-review-choice.mts)仅供离线对照，无线上请求或改判入口。
+规划和编码使用独立会话。评审检查冻结的计划、任务或整体交付，按本组职责提交完整报告。研发新评分使用 `development-group-jev-v10`（缺省模型 `jev-1.16.0`），按阶段和冻结的页面声明判断。已有判定按原材料核验，采用[研发 JEV 评分规则](../ARCHITECTURE.md#jev-评分规则)。实际探针反证所称输出时，依据为 `contradicted`，必要分归零。控制器汇总生效报告，正式测试、环境、隔离、权限和存储校验仍独立决定能否交付。没有 JEV 配置时使用普通评审，已开始的判定保留原停点。 [研发两道分类题](../src/development/development-review-choice.mts)仅供离线对照，无线上请求或改判入口。
 
 代码评审可对声明动作或旧文本入口调用 `probe_action`。输入最多 16 KiB UTF-8，回传最多 4 KiB 输出。分组各有 3 次，单组有 6 次，同组同快照的相同动作与输入复用回执。控制器仅通过隔离验证器运行，使用空替身、全新临时范围和 8 秒执行期限。受管服务核验已准备的本地验证工件，缺件即报告未执行。探针既不追加正式用例，也不产生验收台账项。
 
@@ -704,7 +704,7 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 <a id="研发-jev-v6-逐条取材"></a>
 #### 研发 JEV 逐条取材
 
-新评分使用 v9。控制器按阻断意见分别组装 `state`，复用 v6 的基础字段，再按当前计划和评审范围补充材料。下表两处 4,096 字节限制均按相应字段序列化为 JSON 后的 UTF-8 字节数计算。
+新评分使用 v10（缺省模型 `jev-1.16.0`）。控制器按阻断意见分别组装 `state`，在 v6 基础上收紧直接锚点与间接扇出：仅在评语顺带提及的已通过用例不再拉入无关任务及源码文件；未指明代码文件的 `environment` 阻断不扇出任务源码；已通过用例的 `input`/`stdout`/`stderr` 精简为短摘录（带原字节数标记）；若整体仍超出普通 JEV 28,000 token / 64 KiB 预算，按固定优先级仅收缩间接补充材料并写入 `omittedIndirectEvidence`，不静默截断直接引用的 `candidatePaths`（直接引用本身超限时仍在发送前返回 `review_judgment_material_capacity`）。下表两处 4,096 字节限制均按相应字段序列化为 JSON 后的 UTF-8 字节数计算。
 
 | 字段 | 发送范围 |
 | --- | --- |
@@ -720,7 +720,7 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 
 `repeatedValues` 以原位置指向本包中第一次出现的完全相同的值。例如 `plan/cases/17/mocks` 可以引用 `plan/cases/14/mocks`。测量路径以 `caseFacts/cases/` 开头。仅映射表中的位置使用 `null` 占位，原始计划、测量及引用位置均可核对。
 
-[新判定](../src/development/development-review-judgment.mts#L139-L157)用本组探针和摘录前的完整轮次材料计算 `reviewEvidenceHash`。v6–v8 按原版本恢复，旧规划评分的 `reviewRound` 仍为 `null`。[继续未完成的 v1–v5](../src/development/development-review-judgment.mts#L180-L197) 时，控制器逐层核验历史材料，将完整来源存入 v6 的 `previousPolicy`，保留已结算回执和用量，其余按 v6 逐题预检。v5 沿用当时的工具说明。
+[新判定](../src/development/development-review-judgment.mts#L140-L162)用本组探针和摘录前的完整轮次材料计算 `reviewEvidenceHash`。v6–v9 按原版本与原默认模型（`jev-1.14.0`）恢复，v6–v8 的旧规划评分 `reviewRound` 仍为 `null`。[继续未完成的 v1–v5](../src/development/development-review-judgment.mts#L190-L210) 时，控制器逐层核验历史材料，将完整来源存入 v6 的 `previousPolicy`，保留已结算回执和用量，其余按 v6 逐题预检。v5 沿用当时的工具说明。
 
 [评分版本和恢复](../src/development/development-review-judgment.mts) · [研发取材](../src/development/development-judgment-materials.mts) · [架构取材](../src/architecture/architecture-judgment-materials.mts) · [规划首轮与复审](../test/development/development-work-dispatch.test.mts#L475-L534) · [代码复审无文件变化](../test/development/development-work-dispatch.test.mts#L576-L579) · [页面与容量测试](../test/development/development-judgment-materials.test.mts) · [旧版恢复测试](../test/development/development.test.mts) · [请求失败诊断](#jev-请求失败的交接)
 
@@ -750,7 +750,7 @@ Windows x64 桌面使用低权限 AppContainer、作业对象和 Windows 子进�
 | `verificationId` | string | 验收报告引用 | `"rpt-15"` |
 | `acceptanceLedger` | 台账 | 随包冻结 | 见 4.4 |
 
-[研发记录的 `deliveries[]`](../src/development/development-controller-types.mts#L75) 另存每次交付的 `package` 和 `status`。打包后为 `verified`，[激活结果](../src/development/development.mts#L1578-L1591)可更新为 `activated` 或 `blocked`，适用时记录 `runtimeCheck`。收到[缺陷反馈](../src/development/development.mts#L360)后，对应交付标为 `defective` 并记录 `failureReportId`。
+[研发记录的 `deliveries[]`](../src/development/development-controller-types.mts#L75) 另存每次交付的 `package` 和 `status`。打包后为 `verified`，[激活结果](../src/development/development.mts#L1578-L1591)可更新为 `activated` 或 `blocked`，适用时记录 `runtimeCheck`。收到[缺陷反馈](../src/development/development.mts#L360)后，对应交付标为 `defective` 并记录 `failureReportId`。同一 `(planHash, codeHash)` 若已具备哈希精确匹配的通过版整体验收报告与整体评审通过记录、无缺陷交付包及后续非环境阻断且页面回归复核通过，恢复时单调复用已通过的整体验收结果直接进入打包与激活，不再倒退重审。
 
 研发状态、当前阶段与运行就绪分别保存。研发可以已完成而交付仍待连接或待运行层接入；已取消、失败、阻塞和中断必须如实保留。新的失败版本不能替代旧活动版本，也不能借旧版可运行冒充新版已经交付。
 
@@ -938,7 +938,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 启用助手的新页面执行冻结的 `assistantCheck`。验证浮窗在发话时取得页面发布的快照。候选工作模型只可使用隔离的候选应用动作。每轮限 45 秒、最多 4 次模型请求（含重试及动作后的答复）、一次动作。旧单轮声明继续核对正常结束和有内容的答复。无助手声明的历史清单沿用原检查。
 
-`version: 2` 让首次发话和 1–3 条 `followUps` 共用同一实例与临时会话。每轮都有 `prompt`、`expectViewId` 和 `expectReply`，追问须有新的视图修订。答复核对指定片段及数字边界。可用 `expectState: {"key":"period","value":"month"}` 核实隔离业务状态。更新型发话须成对声明 `expectAction` 和 `expectPageChecks`。iframe 必须收到同一任务、交付和本轮快照修订的 `tasks.changed` 完成通知，目标显示也必须变化。`assert-changed` 的基线取自发话前。上轮回执和迟到通知不能充当本轮结果。
+`version: 2` 让首次发话和 1–3 条 `followUps` 共用同一实例与临时会话。每轮都有 `prompt`、`expectViewId` 和 `expectReply`；上一轮声明 `expectAction` 或本轮切换 `expectViewId` 时，追问前须收到同一页面的新视图修订，纯问答停留在同一视图时允许沿用当前或更新修订。验证浮窗以保留换行与空白的格式展示回复并核对可见完整文本，宿主浮窗自身展示异常会拦住激活但不误归因为候选代码缺陷。答复核对指定片段及数字边界。可用 `expectState: {"key":"period","value":"month"}` 核实隔离业务状态。更新型发话须成对声明 `expectAction` 和 `expectPageChecks`。iframe 必须收到同一任务、交付和本轮快照修订的 `tasks.changed` 完成通知，目标显示也必须变化。`assert-changed` 的基线取自发话前。上轮回执和迟到通知不能充当本轮结果。
 
 运行层把结果交回 `runtimeCheck`，研发控制器同步到 `deliveries[].runtimeCheck`。其中 `deliveryId`、`packageId`、`deliveryVersion`、`architectureRef`、`planHash`、`codeHash` 标明对象，`evidenceId` 和 `reportPath` 指向智能体数据目录下的 `development/verification/browser_<UUID>.json`。报告记录浏览器名称、路径、探活来源及跳过项、耗时、分项结果、四类错误、截图位置和中文原因。页面可截图时，失败 PNG 与报告同目录。缺少浏览器时记录探活原因和无法截图的原因。
 
@@ -1084,7 +1084,7 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 | 4.2 规划分组修复 | 评审问题、本组授权路径、基底摘要 | 原位替换或数组末尾追加，合并后校验计划 | 研发记录的 `repairBatches` |
 | 4.3 implementing | 任务、文件授权、直接依赖的接口与验收证据、当前需求和最近完整评审的阻断，页面及整合任务加 `pageAcceptance` 与可用的 `pageImports` | `TaskProgress` + `DevelopmentWork`（可申请依赖变更） + 快照 | development/ 各目录 |
 | 4.3 自测转规划 | `caseRevision`、原报告、代码快照和可选异议 | 代码指引或单例订正，独立计划评审通过后重验 | `reports,caseArbitrations,planAttempts,reviews` |
-| 4.4 verifying | 固定快照、冻结用例。评审员从复审起收 `reviewRound`，v9 JEV 从首轮阻断评分起收轮次 | 正式测试、独立评审及适用的验收台账 | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
+| 4.4 verifying | 固定快照、冻结用例。评审员从复审起收 `reviewRound`（排除激活运行态环境阻断），v10 JEV 从首轮阻断评分起收轮次并精简无关文件与通过输出 | 正式测试、独立评审及适用的验收台账（同快照已通过且无缺陷交付时恢复单调复用） | 研发记录的 `reports,reviews,reviewProbes,reviewJudgments,acceptanceLedger` |
 | 4.5 packaging | 交付快照、适用的环境回执和产物、台账、清单与已确认的页面回归项 | `DevelopmentPackage`，适用时含 `release`、`pageAcceptanceVersion`、`pageRegressionHash` | 研发记录的 `package` 与 `deliveries[]` |
 | 5 激活 | package、activationChecks，含页面时加核心交互与按需助手对话的 host-browser 实证 | 通过后切换定义，失败返回 blocked 和 runtimeCheck，研发查询公开同版浏览器实证编号 | definition.json、development/verification/ |
 | 6 运行交付 | `ApplicationTaskInput` | `ApplicationTask`（result + artifacts） | 任务存储（`TaskRecord`） |

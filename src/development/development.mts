@@ -944,7 +944,7 @@ export class DevelopmentController {
     }
     const reviewBinding = caseRevisionHash ? { subjectVersion, caseRevisionHash } : subjectVersion === 2 ? { subjectVersion } : {};
     const owner = mode === "plan" ? "plan" : codeReviewOwner(mode, payload.task);
-    const reviewRound = owner ? developmentReviewRound(ctx.record, owner, snapshot) : undefined;
+    const reviewRound = owner ? developmentReviewRound(ctx.record, owner, snapshot, { reportMode: payload.report?.mode }) : undefined;
     const metadata = { mode, codeHash: snapshot?.hash ?? null, planHash: payload.planHash ?? null, ...(owner ? { owner } : {}) };
     if (shouldDistributeDevelopmentReview(ctx, payload, snapshot)) {
       const result = await reviewDevelopmentParts(this, ctx, mode, subjectHash, payload, snapshot, reviewRound);
@@ -1125,6 +1125,35 @@ export class DevelopmentController {
     }
     await explorePage(this, ctx, source);
     return true;
+  }
+
+  async verifiedIntegrationGate(ctx: DevelopmentContext, snapshot: DevelopmentSnapshot, source: DevelopmentSnapshot) {
+    const record = ctx.record;
+    if (!record.plan || !record.planHash || hashValue(record.plan) !== record.planHash) return null;
+    if (record.deliveries.some(row => row.status === "defective" && row.package.planHash === record.planHash && row.package.codeHash === snapshot.hash)) return null;
+    const candidates = record.reports.filter(row => row.mode === "integration" && row.status === "passed"
+      && row.planHash === record.planHash && row.codeHash === snapshot.hash);
+    if (!candidates.length) return null;
+    let matched: { report: DevelopmentEvidence; reviewIndex: number; review: DevelopmentReview } | null = null;
+    for (let i = record.reviews.length - 1; i >= 0; i--) {
+      const rev = record.reviews[i]!;
+      if (rev.mode !== "integration" || rev.verdict !== "pass" || rev.planHash !== record.planHash || rev.codeHash !== snapshot.hash) continue;
+      const report = candidates.findLast(row => hashValue({ mode: "integration", architectureRef: record.architectureRef,
+        plan: record.plan, planHash: record.planHash, task: null, report: row, codeHash: snapshot.hash }) === rev.subjectHash);
+      if (!report) continue;
+      const superseded = record.reviews.slice(i + 1).some(later => later.planHash === record.planHash && later.codeHash === snapshot.hash
+        && later.issues.some(issue => issue.blocking && issue.kind !== "environment"));
+      if (superseded) return null;
+      const { mode: _mode, planHash: _planHash, codeHash: _codeHash, owner: _owner, ...review } = rev;
+      matched = { report, reviewIndex: i, review };
+      break;
+    }
+    if (!matched) return null;
+    if (record.pageProbes) {
+      const regression = await replayRegressions(this, ctx, source);
+      if (regression) return null;
+    }
+    return { passed: true, report: matched.report, review: matched.review };
   }
 
   async verify(ctx: DevelopmentContext, task: TaskProgress | null, snapshot: DevelopmentSnapshot) {
@@ -1519,7 +1548,8 @@ export class DevelopmentController {
           throw new Stop("此计划与代码快照已按浏览器证据退回修复，代码仍未改变。" + (objectFields(previous.runtimeCheck).summary ?? ""),
             "blocked", { stage: "activation", phase: "packaging", reason: "activation_browser_failed" });
         }
-        const result = await this.verify(ctx, null, snapshot);
+        const passedGate = await this.verifiedIntegrationGate(ctx, snapshot, source);
+        const result = passedGate ?? await this.verify(ctx, null, snapshot);
         ctx.record.pendingReview = null;
         if (!result.passed) {
           ctx.record.feedback = result;

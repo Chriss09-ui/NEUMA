@@ -27,7 +27,7 @@ type PlanningFailures = ReturnType<typeof validatedDevelopmentPlanningToolFailur
 type CaseFacts = ReturnType<typeof developmentCaseFacts> & { source: string };
 interface UnavailableCaseFacts { status: string; reason: string; planHash: string | null }
 interface HistoricalReference { schemaVersion: number; trust: string; current: boolean; scope: string; status: string; reason?: string;
-  source?: DevelopmentSource; viaArchitectureRef?: { version: number; candidateHash: string | null }; planHash?: string; plan?: unknown;
+  source?: DevelopmentSource; viaArchitectureRef?: { version: number; candidateHash: string | null }; planHash?: string | null; plan?: unknown;
   feedback?: UnknownRecord | null; reviews?: unknown[]; reports?: unknown[]; reviewFeedback?: ReviewFeedback;
   omitted?: { reviews: number; reports: number } }
 export interface DevelopmentRevisionReference { schemaVersion: number; trust: string; source: DevelopmentSource; scope: string; maxBytes: number;
@@ -217,6 +217,20 @@ export async function readHistoricalPlanningReference({ architecture, developmen
     || source.confirmedContextHash !== designHash(originalArchitecture.confirmedRequirementContext ?? null)
     || source.deferredContextHash !== designHash(originalArchitecture.deferredVerifications ?? null)) return unavailable("historical_source_changed");
   const candidate = planningCandidate(originalRun), declared = objectFields(architecture.developmentRevision);
+  if (!candidate && (declared.plan === null || declared.plan === undefined) && (declared.planHash === null || declared.planHash === undefined)) {
+    const reviewFeedback = reviewFeedbackFromRecord(originalRun, source);
+    if (!reviewFeedback.total) return undefined;
+    const feedback = originalRun.feedback ? Object.fromEntries(["reason", "codeHash", "review", "report"]
+      .filter((key) => Object.hasOwn(originalRun.feedback!, key)).map((key) => [key, structuredClone(objectFields(originalRun.feedback)[key])])) : null;
+    const reference: HistoricalReference = { ...base, status: "available", source, viaArchitectureRef: {
+      version: architecture.version, candidateHash: architecture.candidateHash }, planHash: null, plan: null,
+      feedback, reviews: [], reports: [], reviewFeedback,
+      omitted: { reviews: (originalRun.reviews ?? []).length, reports: (originalRun.reports ?? []).length } };
+    if (Buffer.byteLength(JSON.stringify(reference)) > DEVELOPMENT_REVISION_MAX_BYTES)
+      return finish({ ...base, status: "unavailable", source, reason: "historical_reference_too_large",
+        reviewFeedback: incompleteReviewFeedback(reviewFeedback, "historical_reference_too_large") });
+    return finish(reference);
+  }
   if (!candidate?.plan || typeof candidate.planHash !== "string" || hashValue(candidate.plan) !== candidate.planHash
     || declared.planHash !== candidate.planHash || !declared.plan || hashValue(declared.plan) !== candidate.planHash)
     return unavailable("historical_plan_hash_mismatch");

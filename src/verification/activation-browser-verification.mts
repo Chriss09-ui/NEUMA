@@ -122,8 +122,7 @@ function candidateFailure(report: Observation, expected: BrowserCheckResult[]): 
     if (!expected.some(row => row.kind === failure.kind && row.selector === failure.selector && row.phase === failure.phase
       && row.actionId === failure.actionId && row.turn === failure.turn && row.sceneId === failure.sceneId)) return;
     // Host handshake and composer errors alone do not establish a candidate defect.
-    if (failure.kind === "页面桥握手" && !errors.length || failure.kind === "助手回复" && !replyMismatch
-      && failure.detail !== "浮窗没有显示当前候选助手的完整回复。") return;
+    if (failure.kind === "页面桥握手" && !errors.length || failure.kind === "助手回复" && !replyMismatch) return;
     if (failure.detail) errors.push(failure.detail);
   }
   const error = errors.map(message => safeDiagnosticText(message.split("\n")[0]).slice(0, 400)).filter(Boolean).sort((a, b) => a.length - b.length)[0];

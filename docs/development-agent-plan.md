@@ -428,6 +428,6 @@
 | [Anthropic 长程应用开发实验](https://www.anthropic.com/research/harness-design-long-running-apps) · [并行编译器开发实验](https://www.anthropic.com/research/building-c-compiler) | 用可验证的交付约定衔接规划、实现和评估。不同模型下阶段划分有变化，不据此删除 NEUMA 的任务评审或直接并行写入 |
 | [Handoff Debt](https://arxiv.org/html/2606.02875v2) · [Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988) | 接手已有代码与投递仓库说明是不同实验。前者提示关注整个接手成本，后者提醒避免重复的全局指令。两者都没有给出 NEUMA 的最优上下文长度 |
 | [AsynCodeBench](https://arxiv.org/html/2609.32662v1) · [Cohere Labs 编码团队实验](https://arxiv.org/html/2610.17471v1) | 分开测量模块通过和跨任务依赖是否满足。自由通信未在其所有团队上带来收益，先验证结构化交接 |
-| [JEV 独立评测](https://arxiv.org/html/2609.37647v2) · [TypeSafe 概率说明](https://docs.typesafe.ai/confidence) | 评测使用 jev-1.13.0，项目[请求代码](../src/requirements/providers.mts)默认 jev-1.14.0，实际模型以配置和回执为准。不同任务的分类、量表表现不能直接推出中文研发异议的门槛 |
+| [JEV 独立评测](https://arxiv.org/html/2609.37647v2) · [TypeSafe 概率说明](https://docs.typesafe.ai/confidence) | 评测使用 jev-1.13.0，项目[请求代码](../src/requirements/providers.mts)默认 jev-1.16.0（历史 v1–v9 研发判定回退按原默认 jev-1.14.0 核验），实际模型以配置和回执为准。不同任务的分类、量表表现不能直接推出中文研发异议的门槛 |
 
 **下一步**　验证 JEV 能否纠正误拦且不增加误放。待交接和判定效果稳定后，再讨论精简评审与并行执行。

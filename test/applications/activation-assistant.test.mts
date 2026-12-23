@@ -182,3 +182,52 @@ test("模型异常和未注册工具只保留安全状态，动作异常与候�
     });
   }
 });
+
+test("纯问答首轮停留在同一视图时，追问允许沿用当前修订；切换视图、回退或动作后未升版本仍拒绝", async () => {
+  const conversation = new CandidateConversation();
+  let context = { instanceId: "frame", deliveryVersion: "v1", revision: 3,
+    snapshot: { viewId: "year", title: "看板", summary: "全年" } };
+  let calls = 0;
+  const tasks: { id: string; actionId: string; status: string; source: { kind: string; applicationContext: typeof context } }[] = [];
+  const tool: NeumaTool = { name: action, label: "切换", description: "", parameters: {}, async execute() {
+    tasks.push({ id: "task-" + tasks.length, actionId: "switch", status: "completed", source: { kind: "conversation", applicationContext: context } });
+    return { content: [{ type: "text", text: '{"status":"completed"}' }], details: {} };
+  } };
+  const application = { conversationContext: async () => ({ context, prompt: "当前视图" }),
+    agents: { storage: { directory: async () => "workspace" } }, tools: async () => [tool],
+    store: { list: async () => tasks, getState: async () => ({ state: { period: "month" } }) } };
+  const open: CandidateSessionFactory = async ({ onModelCall, customTools }) => {
+    const messages: { role: string; stopReason: string }[] = [];
+    return { messages, async prompt(text: string) {
+      await onModelCall!(); calls++;
+      if (text.includes("切换到月度")) await customTools![0]!.execute(String(calls), {});
+      messages.push({ role: "assistant", stopReason: "stop" });
+    }, getLastAssistantText: () => calls === 1 ? "当前全年指标说明。\n\n- 收入 146.8 万元" : calls === 2 ? "已切换到月度。\n\n- 收入 12.84 万元" : "月度视图确认。",
+    abort() {}, dispose() {} };
+  };
+  const runTurn = (expected: { prompt: string; expectViewId: string; expectReply: string; expectAction?: string }) =>
+    callFixture(runCandidateAssistant, undefined,
+      [application, "demo", expected.prompt, context, "data", open, new AbortController().signal, () => false, [],
+        { conversation, stateVersion: 1, expected }]);
+  try {
+    // Turn 1: read-only Q&A (no expectAction)
+    const first = await runTurn({ prompt: "解释当前画面", expectViewId: "year", expectReply: "146.8 万元" });
+    assert.equal(first.taskId, undefined);
+    // Reject revision going backwards after read-only Q&A
+    context = { ...context, revision: 2 };
+    await assert.rejects(runTurn({ prompt: "切换到月度", expectViewId: "year", expectReply: "12.84 万元", expectAction: "switch" }), CandidateAssistantMismatch);
+    // Reject viewId change without a newer revision
+    context = { ...context, revision: 3, snapshot: { ...context.snapshot, viewId: "month" } };
+    await assert.rejects(runTurn({ prompt: "继续看月度", expectViewId: "month", expectReply: "月度" }), CandidateAssistantMismatch);
+    // Turn 2: same instance, same viewId, same revision after read-only Q&A -> allowed!
+    context = { ...context, revision: 3, snapshot: { ...context.snapshot, viewId: "year" } };
+    const second = await runTurn({ prompt: "切换到月度", expectViewId: "year", expectReply: "12.84 万元", expectAction: "switch" });
+    assert.equal(second.taskId, "task-0");
+    // Turn 3 after an action turn MUST still require a strictly newer revision
+    context = { ...context, revision: 3, snapshot: { ...context.snapshot, viewId: "month" } };
+    await assert.rejects(runTurn({ prompt: "确认月度结果", expectViewId: "month", expectReply: "月度视图" }), CandidateAssistantMismatch);
+    context = { ...context, revision: 4, snapshot: { ...context.snapshot, viewId: "month" } };
+    const third = await runTurn({ prompt: "确认月度结果", expectViewId: "month", expectReply: "月度视图" });
+    assert.equal(third.revision, 4);
+  } finally { await conversation.close(); }
+});

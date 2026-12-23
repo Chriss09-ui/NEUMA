@@ -53,7 +53,14 @@ export interface DevelopmentReviewRound {
   changedFiles: string[] | null;
 }
 
-export function developmentReviewRound(record: DevelopmentRunRecord, owner: string, snapshot?: DevelopmentSnapshot): DevelopmentReviewRound {
+export function isRuntimeActivationReview(record: DevelopmentRunRecord, review: SavedDevelopmentReview) {
+  if (review.mode !== "integration" || !record.plan || !review.planHash || !review.codeHash) return false;
+  return record.reports.some(report => report.mode === "runtime" && report.codeHash === review.codeHash
+    && (report.planHash === undefined || report.planHash === review.planHash)
+    && hashValue({ mode: "integration", architectureRef: record.architectureRef, plan: record.plan, planHash: review.planHash, report, codeHash: review.codeHash }) === review.subjectHash);
+}
+
+export function developmentReviewRound(record: DevelopmentRunRecord, owner: string, snapshot?: DevelopmentSnapshot, options?: { reportMode?: string | undefined }): DevelopmentReviewRound {
   const reviews = completedDevelopmentReviews(record, owner), previous = reviews.at(-1);
   let changedFiles: string[] | null = null;
   if (snapshot && previous?.codeHash) {
@@ -67,7 +74,11 @@ export function developmentReviewRound(record: DevelopmentRunRecord, owner: stri
       changedFiles = [...new Set([...before.keys(), ...after.keys()])].filter(path => before.get(path) !== after.get(path)).sort();
     }
   }
-  return { round: reviews.length + 1, isReReview: Boolean(previous), changedFiles,
-    priorBlockingIssues: previous ? blockingDevelopmentIssues(previous).map(({ id, kind, taskIds, files, description, remedy }) =>
-      ({ id, kind, taskIds: taskIds ?? [], files: files ?? [], description, remedy })) : [] };
+  // Stage A (verifying) cannot produce Stage B (runtime/host-browser) evidence. Never inject runtime environment blocks across stages.
+  const runtimePrevious = owner === "integration" && options?.reportMode !== "runtime" && previous ? isRuntimeActivationReview(record, previous) : false;
+  const priorBlockingIssues = previous ? blockingDevelopmentIssues(previous)
+    .filter(issue => !(runtimePrevious && issue.kind === "environment"))
+    .map(({ id, kind, taskIds, files, description, remedy }) =>
+      ({ id, kind, taskIds: taskIds ?? [], files: files ?? [], description, remedy })) : [];
+  return { round: reviews.length + 1, isReReview: Boolean(previous), changedFiles, priorBlockingIssues };
 }

@@ -231,10 +231,18 @@ export async function inspectCandidatePage(page: Page, host: BrowserHost, stateV
   }
   await capture();
   if (assistant) {
-    let offset = 3 + steps.length + Number(steps.length > 0), revision = -1;
+    let offset = 3 + steps.length + Number(steps.length > 0);
+    let previous: { revision: number; hadAction: boolean; viewId?: string } | undefined;
     for (const turn of assistantTurns(assistant)) {
-      await inspectAssistant(page, frame, host, turn, rows.slice(offset), revision);
-      revision = Number(rows[offset]!.observed!.revision);
+      const mustAdvance = Boolean(previous && (previous.hadAction
+        || ("expectViewId" in turn && previous.viewId !== undefined && turn.expectViewId !== previous.viewId)));
+      await inspectAssistant(page, frame, host, turn, rows.slice(offset), previous?.revision, mustAdvance);
+      const observed = rows[offset]!.observed!;
+      previous = {
+        revision: Number(observed.revision),
+        hadAction: Boolean(turn.expectAction),
+        ...(typeof observed.viewId === "string" ? { viewId: observed.viewId } : {}),
+      };
       offset += turnRows(turn).length;
     }
     await capture();
@@ -252,13 +260,15 @@ async function beforeAssertion(frame: Frame, step: BrowserAssertion, baselines: 
   return matched;
 }
 
-async function inspectAssistant(page: Page, frame: Frame, host: BrowserHost, check: AssistantTurn, rows: BrowserCheckResult[], previous: number) {
+async function inspectAssistant(page: Page, frame: Frame, host: BrowserHost, check: AssistantTurn, rows: BrowserCheckResult[], previous?: number, mustAdvance = false) {
   const panel = page.locator("#candidate-assistant"), output = panel.locator("output");
   await recordCheck(rows[0]!, async () => {
     try { await page.locator("body[data-assistant-context]").waitFor({ state: "attached", timeout }); }
     catch { throw new Error("候选页面没有用 assistant.setContext 发布当前视图快照。"); }
-    if (previous >= 0) await until(async () => Number(await page.locator("body").getAttribute("data-context-revision")) > previous,
-      "追问前没有收到同一页面的新视图修订。");
+    if (previous !== undefined) await until(async () => {
+      const current = Number(await page.locator("body").getAttribute("data-context-revision"));
+      return mustAdvance ? current > previous : current >= previous;
+    }, mustAdvance ? "追问前没有收到同一页面的新视图修订。" : "追问前页面视图修订异常回退。");
   });
   // Observe at the receiving end of the actual iframe bridge. Earlier page-action tasks cannot satisfy the turn.
   const events = await frame.evaluateHandle(() => {
@@ -282,9 +292,9 @@ async function inspectAssistant(page: Page, frame: Frame, host: BrowserHost, che
         panel.getByRole("button").click(),
       ]);
       await panel.locator("output[data-status]").waitFor({ state: "attached", timeout });
-      if (!response.ok()) throw new Error(await output.innerText() || "候选助手对话报错。");
+      if (!response.ok()) throw new Error((await renderedText(output)) || (await output.textContent()) || "候选助手对话报错。");
       receipt = await response.json();
-      if (!receipt.reply || await output.innerText() !== receipt.reply || receipt.instanceId !== host.instanceId)
+      if (!receipt.reply || await renderedText(output) !== receipt.reply || !await isRenderedVisible(output) || receipt.instanceId !== host.instanceId)
         throw new Error("浮窗没有显示当前候选助手的完整回复。");
       rows[0]!.observed = { instanceId: receipt.instanceId, deliveryVersion: receipt.deliveryVersion, revision: receipt.revision, viewId: receipt.viewId };
       rows[1]!.observed = { prompt: safeDiagnosticText(check.prompt), reply: safeDiagnosticText(receipt.reply), modelRequests: receipt.modelRequests };

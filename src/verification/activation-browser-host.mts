@@ -36,7 +36,7 @@ export interface PreviewBrowserRuntime extends Pick<CandidateBrowserRuntime, "si
 
 const modules = new Set(["activation-browser-host", "application-api", "application-bridge", "application-context",
   "application-tasks", "artifact-download", "ui-types"].map(name => "/" + name + ".js"));
-export const browserHostHtml = '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><style>body{margin:0}iframe{width:100vw;height:100vh;border:0;display:block}details{position:fixed;bottom:0;right:0;background:white;color:black;padding:6px;max-width:420px}details[hidden]{display:none}</style></head><body><details id="candidate-assistant" hidden><summary>候选页面助手</summary><form><label>给助手发消息 <textarea required></textarea></label><button>发送</button></form><output></output></details><script type="module" src="/activation-browser-host.js"></script></body></html>';
+export const browserHostHtml = '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><style>body{margin:0}iframe{width:100vw;height:100vh;border:0;display:block}details{position:fixed;bottom:0;right:0;background:white;color:black;padding:6px;max-width:420px;max-height:80vh;overflow:auto}details[hidden]{display:none}details output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto}</style></head><body><details id="candidate-assistant" hidden><summary>候选页面助手</summary><form><label>给助手发消息 <textarea required></textarea></label><button>发送</button></form><output></output></details><script type="module" src="/activation-browser-host.js"></script></body></html>';
 
 export async function browserHostModule(path: string) {
   return modules.has(path) ? readFile(new URL("../../public" + path, import.meta.url)) : null;

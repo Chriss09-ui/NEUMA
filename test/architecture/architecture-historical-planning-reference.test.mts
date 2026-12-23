@@ -16,6 +16,7 @@ import { compactDevelopmentContext } from "../../src/development/development-con
 import { readHistoricalPlanningReference, developmentRevisionReference, developmentRevisionContext,
   developmentRevisionReadTool, developmentPlanningFailureSummary, developmentReviewFeedback, savedDevelopmentRevisionSource,
   DEVELOPMENT_REVISION_MAX_BYTES } from "../../src/architecture/architecture-development-revision.mjs";
+import { createArchitectureFeedbackLedger, validateArchitectureFeedbackCoverage } from "../../src/architecture/architecture-feedback-ledger.mjs";
 import { validDraft, validDesign, passingReview } from "../helpers/architecture.mjs";
 import type { StoredArchitectureRecord } from "../../src/architecture/architecture-controller-port.mjs";
 
@@ -302,4 +303,68 @@ test("正常build在新失败无计划时保留已通过架构显式祖先，不
   assert.equal(objectFields(objectFields(reference).historicalPlanningReference).sessions, undefined); assert.equal(objectFields(objectFields(reference).historicalPlanningReference).budgets, undefined);
   assert.equal(hashValue(await agents.development.store.getRun(runs[0]!.id)), sourceHash);
   assert.equal(runs[2]!.plan, null); assert.equal(runs[2]!.pendingPlan, null);
+});
+
+test("连续两次研发均在产出完整计划前失败时，不误报历史计划摘要不匹配或阻断重查", async (t) => {
+  const f = fixture();
+  f.oldRun.pendingPlan = null;
+  refreshSource(f);
+  assert.equal(await f.load(), undefined);
+  const projected = developmentRevisionReference(f.latest, f.parent, { historicalPlanningReference: await f.load() });
+  assert.equal(projected.status, "available");
+  assert.equal(projected.historicalPlanningReference, undefined);
+  assert.equal(developmentReviewFeedback(projected).status, "available");
+  const ledger = createArchitectureFeedbackLedger({}, { agentId: f.parent.agentId, candidate: f.parent.design, developmentRevision: projected });
+  assert.doesNotThrow(() => validateArchitectureFeedbackCoverage(ledger));
+
+  const withOpinion = fixture();
+  withOpinion.oldRun.pendingPlan = null;
+  withOpinion.oldRun.feedback.review = { mode: "plan", verdict: "revise", summary: "无计划旧意见",
+    issues: [{ id: "no_plan_opinion", blocking: true, description: "旧架构边界不清", remedy: "补清边界" }] };
+  refreshSource(withOpinion);
+  const historyWithOpinion = await withOpinion.load();
+  assert.equal(historyWithOpinion!.status, "available");
+  assert.equal(historyWithOpinion!.plan, null);
+  assert.equal(historyWithOpinion!.planHash, null);
+  const projectedOpinion = developmentRevisionReference(withOpinion.latest, withOpinion.parent, { historicalPlanningReference: historyWithOpinion });
+  assert.equal(developmentReviewFeedback(projectedOpinion).status, "available");
+  assert.equal(developmentReviewFeedback(projectedOpinion).total, 1);
+
+  const tampered = fixture();
+  tampered.oldRun.pendingPlan = null;
+  refreshSource(tampered);
+  tampered.parent.developmentRevision.plan = plan();
+  tampered.parent.developmentRevision.planHash = hashValue(plan());
+  const mismatched = await tampered.load();
+  assert.equal(mismatched!.status, "unavailable");
+  assert.equal(mismatched!.reason, "historical_plan_hash_mismatch");
+
+  const root = await mkdtemp(join(tmpdir(), "neuma-consecutive-no-plan-"));
+  const agents = new PrototypeAgents({ config: { llmConfigured: true }, cwd: root, dataDir: join(root, "data"),
+    sessionFactory: async ({ customTools }) => {
+      const tools = fixtureTools(customTools!);
+      return { messages: [], subscribe: () => () => {}, abort() {}, dispose() {}, async prompt(text) {
+        const payload = JSON.parse(text);
+        if (tools.submit_architecture) {
+          const candidate = payload.previousDesign ? structuredClone(payload.previousDesign) : validDesign(payload.requirements, {
+            schemaVersion: 3, profile: "custom", connections: [], interaction: { defaultEntry: "conversation", page: false, operations: true,
+              inputs: "用户记录", results: "完整结果", persistentData: "无" }, execution: { language: "javascript", hosting: "builtin", reason: "专用规则" },
+            selectionBasis: { capacity: "全部边界", process: "逐条处理", quality: "保留已确认要求", requirementIds: payload.requirements.map((x: { id: string }) => x.id), assumptions: [] } });
+          candidate.instructions += " 复查。";
+          return tools.submit_architecture.execute("design", candidate);
+        }
+        return tools.submit_architecture_review!.execute("review", passingReview(payload.candidateHash, payload.design, payload.priorFindings));
+      } };
+    } });
+  t.after(async () => { await agents.close(); await rm(root, { recursive: true, force: true }); });
+  let runCount = 0;
+  Reflect.set(agents, "executeDevelopment", async (architecture: DevelopmentRevisionArchitecture) => {
+    runCount += 1;
+    return agents.development.store.create(run(architecture, `no_plan_run_${runCount}`, null));
+  });
+  const input = { id: "consecutive_no_plan_agent", name: "连续无计划失败助手", draft: validDraft() };
+  assert.equal((await agents.build(input)).architecture!.status, "passed");
+  assert.equal((await agents.build(input)).architecture!.status, "passed");
+  const third = await agents.build(input);
+  assert.equal(third.architecture!.status, "passed", third.architecture!.summary);
 });

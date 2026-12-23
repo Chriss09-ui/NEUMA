@@ -2,7 +2,7 @@ import type { DevelopmentPlan, DevelopmentReview } from "../contracts/developmen
 import type { DevelopmentContext, DevelopmentEvidence, TaskProgress } from "./development-controller-types.mjs";
 import type { inspectDevelopmentCode } from "./development-workspace.mjs";
 import { judgmentMaterials, judgmentRequirementContext, relatedJudgmentDesign, type JudgmentReference } from "../architecture/architecture-judgment-materials.mjs";
-import { containsPath, judgmentTerms, judgmentTextScore, recordRows, stringIds } from "../runtime/jev-material.mjs";
+import { containsPath, jevMaterialOverflow, judgmentTerms, judgmentTextScore, recordRows, stringIds } from "../runtime/jev-material.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
 import { FAILURE_ACCEPTANCE_GUIDE } from "../verification/acceptance-contract.mjs";
 import { historicalDevelopmentTestCapabilities as developmentTestCapabilities, developmentTestCapabilities as currentTestCapabilities } from "./development-test-capabilities.mjs";
@@ -508,4 +508,222 @@ export function developmentJudgmentStateV6(ctx: DevelopmentContext, groupId: str
   const base = developmentJudgmentStateV5(ctx, groupId, mode, issue, payload, code, scope);
   return { ...base, reviewerProbes: probes.map(row => ({ ...row, codeHash: code?.hash ?? null,
     outputExcerpt: row.outputExcerpt === null ? null : probeExcerpt(row.outputExcerpt, 768) })), reviewRound: judgmentReviewRound(round, issue) };
+}
+
+export interface DevelopmentJudgmentAnchors {
+  directFiles: ReadonlySet<string>;
+  directTaskIds: ReadonlySet<string>;
+  citedCaseIds: ReadonlySet<string>;
+  failedCaseIds: ReadonlySet<string>;
+  citedActionIds: ReadonlySet<string>;
+  directPaths: ReadonlySet<string>;
+  namedIds: ReadonlySet<string>;
+}
+
+function compactReportResult(row: DevelopmentEvidence["results"][number], directCited: boolean) {
+  const fields = objectFields(row);
+  const passed = row.status === "passed";
+  if (directCited && !passed) return row;
+  const limit = passed && !directCited ? 256 : 2048;
+  const next: Record<string, unknown> = { ...row };
+  let excerpted = false;
+  for (const field of ["input", "stdout", "stderr"] as const) {
+    const value = fields[field];
+    if (typeof value !== "string") continue;
+    const bytes = Buffer.byteLength(value);
+    if (bytes > limit) {
+      next[field] = probeExcerpt(value, limit);
+      next[`${field}Bytes`] = bytes;
+      excerpted = true;
+    }
+  }
+  if (excerpted) next.excerpted = true;
+  return next as DevelopmentEvidence["results"][number];
+}
+
+export function developmentJudgmentStateV7(ctx: DevelopmentContext, groupId: string, mode: string, issue: Issue, payload: JudgmentPayload,
+  code: JudgmentCode, scope: JudgmentScope | undefined, probes: ReviewProbeReceipt[], round?: DevelopmentReviewRound) {
+  const base = developmentJudgmentStateV6(ctx, groupId, mode, issue, payload, code, scope, probes, round);
+  const { plan, report } = payload, { design } = ctx.record.architecture;
+  const text = [issue.description, issue.remedy].join(" "), terms = judgmentTerms(text);
+  const names = new Set([...terms, ...(text.toLowerCase().match(/[a-z0-9_-]+/g) ?? []), issue.id.toLowerCase()]);
+  const named: Named = id => typeof id === "string" && names.has(id.toLowerCase());
+  const { direct } = developmentCitations(issue, plan, design);
+  const directPaths = new Set(direct.filter(ref => ref.source === "plan").map(ref => ref.path));
+  const cited = (path: string) => direct.some(ref => ref.source === "plan" && containsPath(path, ref.path));
+
+  const caseRows = (["cases", "activationCases"] as const).flatMap(section => (plan[section] ?? []).map((row, index) => ({
+    section, index, path: `/${section}/${index}`, id: row.id, taskId: row.taskId ?? null, actionId: row.actionId ?? null, entrypoint: row.entrypoint ?? null,
+  })));
+  const citedCaseIds = new Set<string>();
+  for (const row of caseRows) if (cited(row.path)) citedCaseIds.add(row.id);
+  for (const [i, check] of (plan.activationChecks ?? []).entries()) if (cited(`/activationChecks/${i}`)) check.caseIds.forEach(id => citedCaseIds.add(id));
+  const failedCaseIds = new Set((report?.results ?? []).filter(row => row.status !== "passed").map(row => row.caseId));
+  const passedCaseIds = new Set((report?.results ?? []).filter(row => row.status === "passed").map(row => row.caseId));
+
+  const directFiles = new Set(issue.files);
+  const owners = new Map<string, Set<string>>();
+  const directTaskIds = new Set(issue.taskIds);
+  for (const [i, task] of plan.tasks.entries()) {
+    if (named(task.id) || cited(`/tasks/${i}`)) directTaskIds.add(task.id);
+    for (const path of task.files) {
+      const ids = owners.get(path) ?? new Set<string>();
+      owners.set(path, ids.add(task.id));
+      if (text.includes(path)) directFiles.add(path);
+    }
+  }
+  for (const path of directFiles) {
+    const ids = owners.get(path);
+    if (path !== plan.entrypoint && ids?.size === 1) ids.forEach(id => directTaskIds.add(id));
+  }
+  for (const row of caseRows) {
+    if (!row.taskId) continue;
+    // Passed cases only mentioned in prose must not pull unrelated tasks or their source files into the review packet.
+    if (citedCaseIds.has(row.id) || failedCaseIds.has(row.id) || named(row.id) && !passedCaseIds.has(row.id)) directTaskIds.add(row.taskId);
+  }
+  if (!directTaskIds.size && payload.task && !payload.task.integration) directTaskIds.add(payload.task.id);
+
+  const actionRows = (plan.application?.actions ?? []).map((row, index) => ({ index, path: `/application/actions/${index}`, id: row.id }));
+  const citedActionIds = new Set(actionRows.filter(row => named(row.id) || cited(row.path)).map(row => row.id));
+  for (const row of caseRows) if (row.actionId && (citedCaseIds.has(row.id) || failedCaseIds.has(row.id))) citedActionIds.add(row.actionId);
+
+  const selectedFiles = new Set<string>();
+  if (issue.kind === "environment" && !directFiles.size) {
+    // Environment issues without explicit file references do not fan out task source files.
+  } else if (directFiles.size) {
+    directFiles.forEach(path => selectedFiles.add(path));
+    for (const row of caseRows) if (row.entrypoint && (citedCaseIds.has(row.id) || failedCaseIds.has(row.id))) selectedFiles.add(row.entrypoint);
+  } else {
+    for (const task of plan.tasks) if (directTaskIds.has(task.id)) task.files.forEach(path => selectedFiles.add(path));
+    for (const row of caseRows) if (row.entrypoint && (citedCaseIds.has(row.id) || failedCaseIds.has(row.id))) selectedFiles.add(row.entrypoint);
+    if (!selectedFiles.size && issue.kind === "code") selectedFiles.add(plan.entrypoint);
+  }
+
+  const trimmedMaterials = base.materials.filter(ref => {
+    if (ref.source !== "plan" || directPaths.has(ref.path)) return true;
+    const [, section, indexText] = ref.path.split("/"), index = Number(indexText);
+    if (section === "tasks" && directTaskIds.size && Number.isInteger(index)) {
+      const task = plan.tasks[index];
+      return !task || directTaskIds.has(task.id);
+    }
+    if (section === "application" && ref.path.startsWith("/application/actions/")) {
+      const actionIndex = Number(ref.path.split("/")[3]);
+      const action = plan.application?.actions[actionIndex];
+      return !action || citedActionIds.has(action.id);
+    }
+    return true;
+  });
+
+  const compactedReport = base.report ? {
+    ...base.report,
+    results: base.report.results.map(row => compactReportResult(row, citedCaseIds.has(row.caseId))),
+  } : null;
+
+  const state = {
+    ...base,
+    materials: trimmedMaterials,
+    code: code ? [...selectedFiles].map(path => codeEvidence(path, code, text)) : [],
+    report: compactedReport,
+    instruction: base.instruction + " 未指明源码的环境类阻断不附无关代码文件；已通过用例的输出仅保留短摘录，完整列表见索引。",
+  };
+  const anchors: DevelopmentJudgmentAnchors = { directFiles, directTaskIds, citedCaseIds, failedCaseIds, citedActionIds, directPaths, namedIds: names };
+  return { state, anchors };
+}
+
+export function fitDevelopmentJudgmentV7<T extends Record<string, unknown>>(input: T, questions: unknown, anchors: DevelopmentJudgmentAnchors): T {
+  if (!jevMaterialOverflow(input, questions)) return input;
+  const state = structuredClone(input) as Record<string, unknown>;
+  const omitted: string[] = [];
+  const fits = () => !jevMaterialOverflow(omitted.length ? { ...state, omittedIndirectEvidence: omitted } : state, questions);
+
+  // 1. Shed indirect code files not explicitly named in issue.files or description.
+  if (Array.isArray(state.code) && !fits()) {
+    const kept: unknown[] = [];
+    for (const item of state.code) {
+      const path = String(objectFields(item).path ?? "");
+      if (anchors.directFiles.has(path)) kept.push(item);
+      else omitted.push(`code:${path}`);
+    }
+    state.code = kept;
+  }
+
+  // 2. Strip stdout/input excerpts from passed report results not directly cited.
+  if (state.report && typeof state.report === "object" && !fits()) {
+    const rep = objectFields(state.report);
+    if (Array.isArray(rep.results)) {
+      rep.results = rep.results.map(item => {
+        const row = objectFields(item);
+        const caseId = String(row.caseId ?? "");
+        if (row.status !== "passed" || anchors.citedCaseIds.has(caseId)) return item;
+        omitted.push(`report:${caseId}`);
+        return { caseId, taskId: row.taskId ?? null, acceptanceId: row.acceptanceId ?? null,
+          status: row.status, exitCode: row.exitCode ?? null, reason: row.reason ?? "", outputOmittedForBudget: true };
+      });
+    }
+  }
+
+  // 3. Shed prose-only passed case definitions (keep directly cited & failed cases; all IDs remain in caseIndex).
+  if (Array.isArray(state.materials) && !fits()) {
+    const kept: unknown[] = [];
+    for (const item of state.materials) {
+      const ref = objectFields(item);
+      const path = String(ref.path ?? "");
+      const value = objectFields(ref.value);
+      const caseId = typeof value.id === "string" ? value.id : "";
+      if (ref.source === "plan" && /^\/(?:cases|activationCases)\/\d+$/u.test(path)
+        && !anchors.directPaths.has(path) && !anchors.citedCaseIds.has(caseId) && !anchors.failedCaseIds.has(caseId)) {
+        omitted.push(`plan${path}`);
+      } else kept.push(item);
+    }
+    state.materials = kept;
+  }
+
+  // 4. Shed non-directly-cited action schemas (actionIndex still lists all actions).
+  if (Array.isArray(state.materials) && !fits()) {
+    const kept: unknown[] = [];
+    for (const item of state.materials) {
+      const ref = objectFields(item);
+      const path = String(ref.path ?? "");
+      if (ref.source === "plan" && path.startsWith("/application/actions/") && !anchors.directPaths.has(path)) {
+        omitted.push(`plan${path}`);
+      } else kept.push(item);
+    }
+    state.materials = kept;
+  }
+
+  // 5. Shed indirect task definitions not explicitly named in issue.taskIds or candidatePaths.
+  if (Array.isArray(state.materials) && !fits()) {
+    const kept: unknown[] = [];
+    for (const item of state.materials) {
+      const ref = objectFields(item);
+      const path = String(ref.path ?? "");
+      const taskId = typeof objectFields(ref.value).id === "string" ? String(objectFields(ref.value).id) : "";
+      if (ref.source === "plan" && /^\/tasks\/\d+$/u.test(path) && !anchors.directPaths.has(path) && !anchors.directTaskIds.has(taskId)) {
+        omitted.push(`plan${path}`);
+      } else kept.push(item);
+    }
+    state.materials = kept;
+  }
+
+  // 6. Shed indirect design summaries and un-named deferred verifications.
+  if (!fits()) {
+    const design = objectFields(state.design);
+    if (Array.isArray(design.related) && design.related.length) {
+      design.related = [];
+      omitted.push("design:related");
+    }
+    if (Array.isArray(state.deferredVerifications) && state.deferredVerifications.length) {
+      const kept = state.deferredVerifications.filter(item => {
+        const id = String(objectFields(item).id ?? "").toLowerCase();
+        return id && anchors.namedIds.has(id);
+      });
+      if (kept.length !== state.deferredVerifications.length) {
+        state.deferredVerifications = kept;
+        omitted.push("deferredVerifications:indirect");
+      }
+    }
+  }
+
+  if (omitted.length) state.omittedIndirectEvidence = omitted;
+  return state as T;
 }

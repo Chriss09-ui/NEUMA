@@ -464,3 +464,61 @@ test("分组规划的应用字段错误保留原反馈，结构修好后内容�
   await submit.execute("corrected", { plan });
   assert.equal(handle.submitted, true); assert.equal(policy.content.plan!.count, 1);
 });
+
+test("验收覆盖契约冲突在研发诊断中透传缺失需求编号与处置方向，不吞成泛化的contract_invalid或泄露原文", () => {
+  const { plan, architecture, schema } = fixture();
+  architecture.requirements = [{ id: "task", text: "核心任务" }, { id: "deliverable", text: "交付物" }];
+  Object.assign(architecture.design, { interaction: { page: false, operations: true },
+    acceptance: [{ id: "acc_1", kind: "success", input: "x", expected: "y",
+      requirementIds: ["task", "deliverable"], verification: { stage: "runtime", owner: "conversation", adapterId: "conversation" } }] });
+  plan.tasks = [{ id: "t1", title: "任务", description: "执行", requirementIds: ["task", "deliverable"], acceptanceIds: ["acc_1"], dependsOn: [], files: ["main.mjs"] }];
+  plan.cases = [{ id: "c1", taskId: "t1", acceptanceId: "acc_1", kind: "action", actionId: "run", mocks: [], input: "{}", assertions: [{ path: "", expectedJson: "{}" }] }];
+  let coverageError: unknown;
+  try { validatePlan(plan, { architecture }); } catch (error) { coverageError = error; }
+  assert.ok(coverageError);
+  const coverageIssues = submissionIssues(plan, schema, { root: "plan", error: coverageError, architecture });
+  assert.equal(coverageIssues[0]!.path, "plan");
+  assert.equal(coverageIssues[0]!.reason, "architecture_acceptance_conflict");
+  assert.deepEqual(coverageIssues[0]!.missingReferences, ["task", "deliverable"]);
+  assert.match(coverageIssues[0]!.remedy, /task.*deliverable/);
+  assert.match(coverageIssues[0]!.remedy, /submit_development_blocker/);
+
+  const pageArch = structuredClone(architecture);
+  Object.assign(pageArch.design, { interaction: { page: true, operations: false },
+    acceptance: [{ id: "acc_page", kind: "success", input: "x", expected: "y",
+      requirementIds: ["task", "deliverable"], verification: { stage: "development", owner: "generated-code", adapterId: "page-resources" } }] });
+  const pagePlan = structuredClone(plan);
+  pagePlan.application!.page = { entrypoint: "ui/index.html", resources: [{ path: "ui/index.html", sha256: "" }],
+    browserChecks: [{ kind: "click", selector: "#go" }, { kind: "assert-visible", selector: "#out" }] };
+  pagePlan.tasks[0]!.acceptanceIds = ["acc_page"];
+  pagePlan.tasks[0]!.files = ["main.mjs", "ui/index.html", "checks/page.mjs"];
+  pagePlan.cases = [{ id: "c1", taskId: "t1", acceptanceId: "acc_page", kind: "node-check", entrypoint: "checks/page.mjs", input: "", assertions: [{ path: "", expectedJson: "true" }] }];
+  let pageActionError: unknown;
+  try { validatePlanningFragment({ ...pagePlan, cases: [] }, { architecture: pageArch }); } catch (error) { pageActionError = error; }
+  assert.ok(pageActionError);
+  const pageActionIssues = submissionIssues(pagePlan, schema, { root: "plan", error: pageActionError, architecture: pageArch });
+  assert.equal(pageActionIssues[0]!.path, "plan.application.actions");
+  assert.equal(pageActionIssues[0]!.reason, "acceptance_action_missing");
+  assert.match(pageActionIssues[0]!.remedy, /actions.*\[\]/);
+  assert.match(pageActionIssues[0]!.remedy, /submit_development_blocker/);
+
+  const pageDodgedArch = structuredClone(pageArch);
+  pageDodgedArch.design.acceptance[0]!.verification = { stage: "runtime", owner: "conversation", adapterId: "conversation" };
+  let pageDodgedError: unknown;
+  try { validatePlanningFragment({ ...pagePlan, cases: [] }, { architecture: pageDodgedArch }); } catch (error) { pageDodgedError = error; }
+  assert.ok(pageDodgedError);
+  const pageDodgedIssues = submissionIssues(pagePlan, schema, { root: "plan", error: pageDodgedError, architecture: pageDodgedArch });
+  assert.equal(pageDodgedIssues[0]!.path, "plan");
+  assert.equal(pageDodgedIssues[0]!.reason, "architecture_acceptance_conflict");
+  assert.deepEqual(pageDodgedIssues[0]!.missingReferences, ["task", "deliverable"]);
+  assert.match(pageDodgedIssues[0]!.remedy, /page-resources.*action/);
+  assert.match(pageDodgedIssues[0]!.remedy, /submit_development_blocker/);
+
+  const forged = Object.assign(new InputError("验收验证契约无效：实际操作及其任务、交付要求必须有研发动作验收，不能全部转成宿主或运行期待验"), {
+    validationIssue: { path: "PRIVATE_PATH", reason: "missing_coverage", missingReferences: ["task", "PRIVATE_FORGED_ID"] },
+  });
+  const sanitized = submissionIssues(plan, schema, { root: "plan", error: forged, architecture });
+  assert.equal(sanitized[0]!.reason, "architecture_acceptance_conflict");
+  assert.deepEqual(sanitized[0]!.missingReferences, ["task"]);
+  assert.doesNotMatch(JSON.stringify(sanitized), /PRIVATE_/);
+});

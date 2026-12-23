@@ -309,6 +309,7 @@ function isMimoEndpoint(url: string) {
   }
 }
 
+export const DEFAULT_JEV_MODEL = "jev-1.16.0";
 export function getProviderConfig(env: NodeJS.ProcessEnv = process.env): ProviderConfig {
   const chatUrl = configValue(env, "NEUMA_LLM_CHAT_URL");
   const model = configValue(env, "NEUMA_LLM_MODEL");
@@ -320,7 +321,7 @@ export function getProviderConfig(env: NodeJS.ProcessEnv = process.env): Provide
   const openaiApiKey = configValue(env, "OPENAI_API_KEY");
   const active = openai ? { chatUrl: OPENAI_TERRA.chatUrl, model: OPENAI_TERRA.model, apiKey: openaiApiKey, modelAuthType: "openai" } : compatible;
   const jevApiKey = configValue(env, "TYPESAFE_API_KEY");
-  const jevModel = configValue(env, "TYPESAFE_MODEL") || "jev-1.14.0";
+  const jevModel = configValue(env, "TYPESAFE_MODEL") || DEFAULT_JEV_MODEL;
   const configuredTimeout = Number(configValue(env, "NEUMA_LLM_TIMEOUT_MS"));
   // Keep the persisted field name; this is the continuous response-idle limit.
   const llmTimeoutMs = Number.isInteger(configuredTimeout)
@@ -651,7 +652,7 @@ export async function requestJevDecision(options: JevDecisionAttempts & { config
   throwIfRequestCancelled(options.signal);
   const key = typeof options.config.jevApiKey === "string" ? options.config.jevApiKey.trim() : "";
   if (!key) throw providerError("架构小组的 JEV 尚未连接，请配置 TypeSafe API Key 后继续原任务。", "Jev", "not_configured");
-  return postJson(JEV_DECISION_URL, { model: options.config.jevModel || "jev-1.14.0", state: options.state,
+  return postJson(JEV_DECISION_URL, { model: options.config.jevModel || DEFAULT_JEV_MODEL, state: options.state,
     questions: options.questions }, key, { idleTimeoutMs: 45_000 }, options.config.modelFetch ?? options.fetchImpl ?? globalThis.fetch, "Jev", true, options.signal, options);
 }
 

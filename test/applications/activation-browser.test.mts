@@ -396,6 +396,48 @@ test("连续两轮页面助手拒绝迟到的上轮通知，同一会话的正�
   assert.equal(delayed, true);
 });
 
+test("多行长回复与纯问答后追问动作在真浏览器验收通过，动作后仍核对新修订", { timeout: 120_000 }, async t => {
+  if (!await testBrowser(t)) return;
+  const longMultilineReply = [
+    "当前展示的是全年汇总视图，关键指标如下：",
+    "",
+    "1. 营业收入：146.8 万元",
+    "   - 口径说明：  包含全年四个季度汇总",
+    "2. 变化趋势：\r\n   - 整体保持平稳增长",
+    ...Array.from({ length: 28 }, (_, i) => `- 补充说明第 ${i + 1} 条：用于核对长回复下浮窗滚动与收起按钮仍可点击`),
+  ].join("\n");
+  const f = await startDashboardApplicationFixture({ page: {
+    script: DASHBOARD_APPLICATION_FILES["ui/app.js"].replace("viewId:'overview'", "viewId:shownPeriod"),
+    assistantCheck: { version: 2,
+      prompt: "请结合当前画面解释全年核心指标。", expectViewId: "year", expectReply: "146.8 万元",
+      followUps: [
+        { prompt: "请帮我切换到月度并说明数据。", expectViewId: "year", expectReply: "12.84 万元", expectAction: "setPeriod",
+          expectState: { key: "period", value: "month" }, expectPageChecks: [{ kind: "assert-text", selector: "#period-label", value: "月度" }] },
+        { prompt: "再说明一下当前月度视图结论。", expectViewId: "month", expectReply: "12.84 万元" },
+      ] },
+    async respond(body, names) {
+      if (!names.includes("run_application_action")) return undefined;
+      const last = body.messages.at(-1);
+      if (last?.role === "user" && fixtureText(last.content).includes("解释全年核心指标"))
+        return { reply: longMultilineReply };
+      if (last?.role === "user" && fixtureText(last.content).includes("说明一下当前月度视图结论"))
+        return { reply: "当前已停留在月度视图：\n\n- 营业收入  12.84 万元\n- 可继续核对明细" };
+      if (last?.role === "tool")
+        return { reply: "已切换到月度视图：\n\n1. 营业收入：12.84 万元\n   - 已同步刷新页面" };
+      return undefined;
+    } } });
+  t.after(f.close);
+  const active = await f.agents.requireAgent(id);
+  const record = (await f.agents.readDevelopmentRun(active.developmentRef!.id))!;
+  const report = JSON.parse(await readFile(String(objectFields(record.runtimeCheck).reportPath), "utf8"));
+  assert.equal(report.browserVerified, true, report.summary);
+  const snapshots = report.checks.filter((row: { kind: string }) => row.kind === "助手页面快照");
+  assert.equal(snapshots.length, 3);
+  assert.equal(snapshots[1].observed.revision, snapshots[0].observed.revision);
+  assert.ok(snapshots[2].observed.revision > snapshots[1].observed.revision);
+  assert.deepEqual(snapshots.map((row: { observed: { viewId: string } }) => row.observed.viewId), ["year", "year", "month"]);
+});
+
 test("必须用图核实的核心要求在模型无图片能力时保留候选和旧版", { timeout: 120_000 }, async t => {
   if (!await testBrowser(t)) return;
   const page: { html: string; requiredVisual?: string } = { html: dashboard };
