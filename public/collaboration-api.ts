@@ -33,6 +33,7 @@ export function createCollaborationApi(request: BrowserRequest = fetch): Collabo
     group: (id, options) => json(groupPath(id), undefined, options),
     createGroup: (body) => json("/api/groups", body),
     updateGroup: (id, body) => json(groupPath(id), body),
+    removeGroup: (id, body) => json(`${groupPath(id)}/remove`, body),
     send: (id, body) => json(`${groupPath(id)}/messages`, body),
     cancelTask: (id, taskId) => json(`${groupPath(id)}/tasks/${part(taskId)}/cancel`, {}),
     removeGroupConversation: (id, conversationId, body) => json(`${groupPath(id)}/conversations/${part(conversationId)}/remove`, body),

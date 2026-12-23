@@ -1,13 +1,14 @@
 import { pageElement } from "../../public/page-elements.js";
 import type { Confirmation } from "../../public/confirm-dialog.js";
 import { errorInfo } from "../../public/ui-types.js";
+import { createLibrarySelection } from "../../public/library-selection.js";
 import type { Message, AgentProfile } from "../../public/ui-types.js";
 interface LegacyRequirement {id:string;name:string;draft:{name?:{value:string;source?:string};goal:{value:string;source?:string}};profile?:Partial<AgentProfile>;updatedAt?:string;persisted?:boolean;dirty?:boolean;pendingSync?:boolean;localBackup?:boolean}
 interface RequirementBody {name:string;draft:LegacyRequirement["draft"];updatedAt:string;importOnly?:boolean;messages:Message[];userMessages:string[];mutationId:string}
 interface LegacyConversation {schemaVersion:number;messages:Message[]}
 interface HistoryRecord {id:string;agentId:string;schemaVersion?:number;messages?:Message[];title?:string;createdAt?:string;updatedAt?:string;saveVersion?:number;mutationId?:string;deletedAt?:string}
 interface HarnessOptions {confirm?: (options: Confirmation) => boolean | Promise<boolean>;stored?:Map<string,string>;requirements?:LegacyRequirement[];conversations?:Map<string,LegacyConversation>;historyConversations?:Map<string,HistoryRecord>;storageRequest?:(path:string,body:RequirementBody,options:RequestInit)=>Response|Promise<Response>|null|undefined}
-interface FixtureEvent {type:string;detail?:{id?:string;profile?:AgentProfile;profiles?:(AgentProfile&{id:string})[];action?:string;items?:LegacyRequirement[]};preventDefault?:()=>void}
+interface FixtureEvent {type:string;detail?:{id?:string;page?:string;profile?:AgentProfile;profiles?:(AgentProfile&{id:string})[];action?:string;items?:LegacyRequirement[]};preventDefault?:()=>void}
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -50,6 +51,7 @@ declare createElement:(tag:string)=>Element;
   const document = new Events();
   class Element extends Events {
     value = ""; textContent = ""; children:Element[] = []; hidden = false; classes = new Set<string>(); attributes = new Map<string,string>(); dataset:Record<string,string> = {};
+    checked = false; indeterminate = false; disabled = false;
 declare className:string;
 declare tagName:string;
 declare src:string;
@@ -72,6 +74,7 @@ declare src:string;
   class Event { declare type:string; constructor(type:string, fields = {}) { this.type = type; Object.assign(this, fields); } }
   const requests: {body:RequirementBody;path:string;headers?:HeadersInit;signal?:AbortSignal|null}[] = [], persistenceRequests: {body:RequirementBody;path:string;headers?:HeadersInit;signal?:AbortSignal|null}[] = [], serverRequirements = new Map(requirements.map((item) => [item.id, item]));
   const context = vm.createContext({
+    createLibrarySelection,
     renderRichText: (container: { textContent: string; }, content: unknown) => { container.textContent = String(content || ""); },
     ...state, pageElement, errorInfo, document, confirmAction: confirm, window: { localStorage: {
       getItem: (key:string) => stored.get(key) ?? null, setItem: (key:string,value:string) => stored.set(key, value), removeItem: (key:string) => stored.delete(key),
@@ -119,7 +122,11 @@ declare src:string;
         }
         return Response.json({ conversation: historyConversations.get(key) ?? null });
       }
-      if (path.endsWith("/remove")) { serverRequirements.delete(id); conversations.delete(id); return Response.json({ removed: true }); }
+      if (path.endsWith("/remove")) {
+        const removed = serverRequirements.delete(id);
+        conversations.delete(id);
+        return Response.json({ id, removed, filesKept: true });
+      }
       throw new Error(`未配置测试接口：${path}`);
     },
   });
@@ -431,6 +438,69 @@ test("管理页按展示名称和简介搜索，清除后恢复列表，侧栏�
   await clear.click();
   assert.equal(input.value, "");
   assert.deepEqual(managementTitles(ui).sort(), ["Paper 助手", "周报助手"]);
+});
+
+test("批量删除确认当前筛选内的智能体，成功项退出列表，失败项可以单独重试", async () => {
+  let accepted = false, rejectFirst: ((response: Response) => void) | undefined;
+  const confirmations: Confirmation[] = [], removed: (string | undefined)[] = [];
+  const ui = setup(async () => Response.json(result()), {
+    requirements: ([["one", "旧版周报甲"], ["two", "旧版周报乙"], ["keep", "论文工具"]] as const).map(([id, name]) =>
+      ({ id, name, draft: { goal: { value: name } } })),
+    confirm(options) { confirmations.push(options); return accepted; },
+    storageRequest(path) {
+      if (path === "/api/agents/one/remove" && !rejectFirst) return new Promise(resolve => { rejectFirst = resolve; });
+      return null;
+    },
+  });
+  ui.document.addEventListener("neuma:agent-removed", (event) => removed.push(event.detail?.id));
+  await ui.ready();
+  const toggle = ui.get("agents-batch-toggle"), all = ui.get("agents-batch-all"), remove = ui.get("agents-batch-delete");
+  const checkboxes = () => descendants(ui.get("agents-list")).filter((item) => item.tagName === "INPUT");
+  const requests = () => ui.persistenceRequests.filter(({ path }) => path.endsWith("/remove")).map(({ path }) => path);
+  await toggle.click();
+  assert.equal(remove.disabled, true);
+  const keep = checkboxes().find((item) => item.value === "keep")!;
+  keep.checked = true;
+  await keep.dispatchEvent({ type: "change" });
+  assert.equal(all.indeterminate, true);
+  const search = ui.get("agents-search");
+  search.value = "旧版周报";
+  await search.dispatchEvent({ type: "input" });
+  assert.equal(remove.disabled, true);
+  all.checked = true;
+  await all.dispatchEvent({ type: "change" });
+  assert.equal(checkboxes().filter((item) => item.checked).length, 2);
+  await remove.click();
+  assert.deepEqual(requests(), []);
+  assert.match(confirmations[0]!.title, /2 个智能体/);
+  assert.match(confirmations[0]!.message, /旧版周报甲[\s\S]*旧版周报乙/u);
+  assert.doesNotMatch(confirmations[0]!.message, /论文工具/u);
+
+  accepted = true;
+  const pending = remove.click();
+  await settle();
+  assert.equal(remove.disabled, true);
+  assert.equal(all.disabled, true);
+  await remove.click();
+  assert.deepEqual(requests(), ["/api/agents/one/remove"]);
+  rejectFirst!(Response.json({ error: "记录暂时被占用" }, { status: 409 }));
+  await pending;
+  assert.deepEqual(requests(), ["/api/agents/one/remove", "/api/agents/two/remove"]);
+  assert.deepEqual(removed, ["two"]);
+  assert.match(ui.get("agents-batch-feedback").textContent, /已删除 1 个[\s\S]*旧版周报甲[\s\S]*记录暂时被占用/u);
+  assert.deepEqual(checkboxes().filter((item) => item.checked).map((item) => item.value), ["one"]);
+  assert.deepEqual([...ui.serverRequirements.keys()], ["one", "keep"]);
+
+  await remove.click();
+  assert.deepEqual(removed, ["two", "one"]);
+  assert.deepEqual([...ui.serverRequirements.keys()], ["keep"]);
+  search.value = "";
+  await search.dispatchEvent({ type: "input" });
+  assert.equal(checkboxes()[0]!.checked, false);
+  await ui.document.dispatchEvent({ type: "neuma:route", detail: { page: "chat" } });
+  assert.equal(ui.get("agents-batch-bar").hidden, true);
+  assert.equal(checkboxes().length, 0);
+  assert.deepEqual(managementTitles(ui), ["论文工具"]);
 });
 
 test("首次接入迁移全部旧需求及手动保存对话，服务器现存版本优先", async () => {

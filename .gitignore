@@ -6,6 +6,8 @@ node_modules/
 coverage/
 .neuma/
 dist/
+# Local release video assets (430MB of mp4/wav); keep them out of the repository.
+NEUMA-发布片/
 
 # Keep Markdown outside the maintained project documentation local.
 *.[mM][dD]

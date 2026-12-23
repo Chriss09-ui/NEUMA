@@ -22,6 +22,7 @@ export function text(value: unknown, label = "内容", limit = 12000, optional =
   return value.trim();
 }
 export function conflict(message: string) { const error = new InputError(message); error.reason = "collaboration_conflict"; return error; }
+export function groupDeleted() { const error = new InputError("群组已删除"); error.reason = "group_deleted"; return error; }
 export function fingerprint(value: unknown) { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
 async function directory(path: string, create = false) {
   if (create) { try { await mkdir(path, { mode: 0o700 }); } catch (error) { if (objectFields(error).code !== "EEXIST") throw error; } }
@@ -34,6 +35,8 @@ async function directory(path: string, create = false) {
 // rooted in groups instead of any member's private directory.
 export class GroupStorage {
   root: string; ready: Promise<void>;
+  private readonly deleted = new Set<string>();
+  private readonly creatingDirectories = new Map<string, Set<Promise<string>>>();
   constructor({ dataDir }: { dataDir: string }) {
     this.root = resolve(dataDir, "groups");
     this.ready = this.initialize(dataDir); this.ready.catch(() => {});
@@ -43,6 +46,18 @@ export class GroupStorage {
     await directory(resolve(dataDir)); await directory(this.root, true);
   }
   async directory(groupId: string, subpath = "", { create = false } = {}) {
+    if (!create) return this.resolveDirectory(groupId, subpath, false);
+    if (this.deleted.has(groupId)) throw groupDeleted();
+    const pending = this.resolveDirectory(groupId, subpath, true);
+    const creating = this.creatingDirectories.get(groupId) ?? new Set<Promise<string>>();
+    creating.add(pending); this.creatingDirectories.set(groupId, creating);
+    try { return await pending; }
+    finally {
+      creating.delete(pending);
+      if (!creating.size) this.creatingDirectories.delete(groupId);
+    }
+  }
+  private async resolveDirectory(groupId: string, subpath: string, create: boolean) {
     id(groupId, "群"); await this.ready;
     const parts = subpath ? subpath.split("/") : [];
     if (parts.some((part) => !part || part === "." || part === ".." || part.includes("\\") || part.includes("\0"))) throw new InputError("群存储路径无效");
@@ -89,6 +104,17 @@ export class GroupStorage {
     try { await rm(await this.directory(groupId, subpath), { recursive: true }); }
     catch (error) { if (objectFields(error).code !== "ENOENT") throw error; }
   }
+  async removeGroupFiles(groupId: string) {
+    id(groupId, "群");
+    this.deleted.add(groupId);
+    await Promise.allSettled(this.creatingDirectories.get(groupId) ?? []);
+    const results = await Promise.allSettled([
+      this.path(groupId, "group.json").then((path) => rm(path, { force: true })),
+      this.removeDirectory(groupId, "attachments"),
+      this.removeDirectory(groupId, "workspace"),
+    ]);
+    return results.every((result) => result.status === "fulfilled");
+  }
   async ids() {
     await this.ready; const result = [];
     for (const entry of await readdir(this.root, { withFileTypes: true })) {
@@ -101,6 +127,15 @@ export class GroupStorage {
 
 interface GroupEventRecord { group: { id: string; lastSequence: number; updatedAt?: string }; events: GroupEvent[] }
 interface GroupMessageRecord extends GroupEventRecord { messages: GroupMessage[] }
+interface GroupRemovalRequest { expectedVersion: number; mutationId: string }
+interface DeletedGroup extends GroupRemovalRequest { schemaVersion: 1; id: string; creationId: string; deletedAt: string }
+function checkedDeletedGroup(value: unknown, groupId: string): DeletedGroup {
+  const { schemaVersion, id: storedId, creationId, deletedAt, expectedVersion, mutationId } = objectFields(value);
+  if (schemaVersion !== 1 || storedId !== groupId || typeof deletedAt !== "string" || !Number.isFinite(Date.parse(deletedAt))
+    || typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1)
+    throw new InputError("群组删除记录格式无效，请保留原文件");
+  return { schemaVersion, id: groupId, creationId: id(creationId, "创建请求"), deletedAt, expectedVersion, mutationId: id(mutationId, "删除请求") };
+}
 export function event(record: GroupEventRecord, type: string, details: Partial<GroupEvent> = {}): GroupEvent {
   const value = { ...details, type, groupId: record.group.id, seq: ++record.group.lastSequence, createdAt: now() };
   record.events.push(value); record.group.updatedAt = value.createdAt; return value;
@@ -118,12 +153,19 @@ export function message(record: GroupMessageRecord, sender: GroupSender, content
 export class GroupStore {
   storage: GroupStorage; records: Map<string, GroupRecord>; queues: Map<string, Promise<unknown>>;
   creation: Promise<unknown>; ready: Promise<void>;
+  private readonly deleted = new Map<string, DeletedGroup>();
   constructor({ dataDir, storage = new GroupStorage({ dataDir }) }: { dataDir: string; storage?: GroupStorage }) {
     this.storage = storage; this.records = new Map(); this.queues = new Map(); this.creation = Promise.resolve();
     this.ready = this.load(); this.ready.catch(() => {});
   }
   async load() {
     for (const groupId of await this.storage.ids()) {
+      const deletion = await this.storage.readJson(groupId, "deleted.json", { maxBytes: 4096 });
+      if (deletion !== null) {
+        this.deleted.set(groupId, checkedDeletedGroup(deletion, groupId));
+        await this.storage.removeGroupFiles(groupId);
+        continue;
+      }
       const raw = await this.storage.readJson(groupId, "group.json");
       if (!raw) continue;
       const record = checkedGroupRecord(raw);
@@ -162,23 +204,55 @@ export class GroupStore {
       this.records.set(groupId, record);
     }
   }
-  async get(groupId: string) { id(groupId, "群"); await this.ready; const value = this.records.get(groupId); if (!value) throw new InputError("没有找到这个群"); return structuredClone(value); }
+  isDeleted(groupId: string) { return this.deleted.has(groupId); }
+  async get(groupId: string) {
+    id(groupId, "群"); await this.ready;
+    if (this.isDeleted(groupId)) throw groupDeleted();
+    const value = this.records.get(groupId);
+    if (!value) throw new InputError("没有找到这个群");
+    return structuredClone(value);
+  }
   async list() { await this.ready; return [...this.records.values()].map((value) => structuredClone(value.group)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)); }
-  change<T>(groupId: string, action: (record: GroupRecord) => T | Promise<T>): Promise<T> {
+  private enqueue<T>(groupId: string, action: () => Promise<T>): Promise<T> {
     id(groupId, "群");
     const previous = this.queues.get(groupId) ?? Promise.resolve();
-    const pending = previous.catch(() => {}).then(async () => {
-      const next = await this.get(groupId), result = await action(next);
-      await this.storage.writeJson(groupId, "group.json", next); this.records.set(groupId, next);
-      return structuredClone(result);
-    });
+    const pending = previous.catch(() => {}).then(action);
     this.queues.set(groupId, pending);
     void pending.finally(() => { if (this.queues.get(groupId) === pending) this.queues.delete(groupId); }).catch(() => {});
     return pending;
   }
+  change<T>(groupId: string, action: (record: GroupRecord) => T | Promise<T>): Promise<T> {
+    return this.enqueue(groupId, async () => {
+      const next = await this.get(groupId), result = await action(next);
+      await this.storage.writeJson(groupId, "group.json", next); this.records.set(groupId, next);
+      return structuredClone(result);
+    });
+  }
+  remove(groupId: string, request: GroupRemovalRequest, onDeleted: () => void) {
+    return this.enqueue(groupId, async () => {
+      await this.ready;
+      const prior = this.deleted.get(groupId);
+      if (prior) {
+        if (prior.mutationId !== request.mutationId) throw groupDeleted();
+        if (prior.expectedVersion !== request.expectedVersion) throw conflict("删除请求与已确认的群组版本不一致");
+      } else {
+        const current = this.records.get(groupId);
+        if (!current) throw new InputError("没有找到这个群");
+        if (current.group.version !== request.expectedVersion) throw conflict("群已被修改，请刷新并核对后再删除");
+        const deletion: DeletedGroup = { schemaVersion: 1, id: groupId, creationId: current.group.creationId, deletedAt: now(), ...request };
+        await this.storage.writeJson(groupId, "deleted.json", deletion);
+        this.deleted.set(groupId, deletion);
+        this.records.delete(groupId);
+        onDeleted();
+      }
+      const cleanupPending = !await this.storage.removeGroupFiles(groupId);
+      return { removed: true as const, groupId, cleanupPending };
+    });
+  }
   create(input: { name: string; purpose: string; memberIds: string[]; mutationId: string }) {
     const pending = this.creation.catch(() => {}).then(async () => {
       await this.ready;
+      if ([...this.deleted.values()].some((value) => value.creationId === input.mutationId)) throw groupDeleted();
       const hash = fingerprint(input);
       const prior = [...this.records.values()].find((value) => value.group.creationId === input.mutationId);
       if (prior) { if (prior.group.creationHash !== hash) throw conflict("创建请求已被用于其他群内容"); return structuredClone(prior.group); }

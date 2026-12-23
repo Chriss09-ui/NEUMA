@@ -70,6 +70,7 @@ const PUBLIC = new Map<string, [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/page-elements.js", ["page-elements.js", "text/javascript; charset=utf-8"]],
+  ["/library-selection.js", ["library-selection.js", "text/javascript; charset=utf-8"]],
   ["/confirm-dialog.js", ["confirm-dialog.js", "text/javascript; charset=utf-8"]],
   ["/ui-types.js", ["ui-types.js", "text/javascript; charset=utf-8"]],
   ["/agents.js", ["agents.js", "text/javascript; charset=utf-8"]],
@@ -122,15 +123,15 @@ function safeFailure(error: unknown, config: Partial<ProviderConfig>) {
       reason: error.reason, diagnostic: { stage: output ? "application" : "input", reason: error.reason, providerModel: config.model || null },
     } };
   }
-  const conversationReason = error instanceof InputError && ["conversation_conflict", "conversation_deleted", "conversation_schema_upgrade_required", "requirement_conflict", "requirement_version_conflict", "memory_conflict"].includes(error.reason ?? "") ? error.reason : null;
+  const stateReason = error instanceof InputError && ["conversation_conflict", "conversation_deleted", "group_deleted", "conversation_schema_upgrade_required", "requirement_conflict", "requirement_version_conflict", "memory_conflict"].includes(error.reason ?? "") ? error.reason : null;
   const inputReason = error instanceof InputError && ["requirement_not_ready", "requirement_confirmation_context", "input_rejected"].includes(error.reason ?? "") ? error.reason : null;
-  const conflict = error instanceof InputError && (error.code === "SKILL_CONFLICT" || conversationReason || ["collaboration_conflict", "main_conflict", "application_conflict", "connection_conflict"].includes(error.reason ?? ""));
+  const conflict = error instanceof InputError && (error.code === "SKILL_CONFLICT" || stateReason || ["collaboration_conflict", "main_conflict", "application_conflict", "connection_conflict"].includes(error.reason ?? ""));
   const status = conflict ? 409 : error instanceof InputError ? 400 : error instanceof ProviderError ? 502 : 500;
   const message = error instanceof InputError || error instanceof ProviderError ? error.message : "服务暂时无法处理，请重试";
   const diagnostic = error instanceof ProviderError || (error instanceof InputError && error.code === "PROJECT_ADD_FAILED" && error.diagnostic) ? error.diagnostic : error instanceof InputError
     ? { stage: "input", reason: inputReason ?? "invalid_request" } : { stage: "server", reason: "internal_error" };
   return { status, payload: { error: message, diagnostic: { ...objectFields(diagnostic), providerModel: config.model || null },
-    ...(inputReason || conversationReason ? { reason: inputReason ?? conversationReason } : {}),
+    ...(inputReason || stateReason ? { reason: inputReason ?? stateReason } : {}),
     ...(error instanceof InputError && ["PROJECT_REMOVE_STOP_FAILED", "SKILL_CONFLICT"].includes(String(error.code)) ? { code: error.code } : {}) } };
 }
 

@@ -123,10 +123,19 @@
                 <input id="groups-search" type="search" placeholder="搜索群名或用途" aria-controls="groups-list">
               </label>
               <label class="groups-archive-filter"><input id="groups-show-archived" type="checkbox" aria-controls="groups-list">显示归档</label>
+              <button id="groups-batch-toggle" class="secondary library-batch-toggle" type="button" aria-expanded="false" aria-controls="groups-batch-bar">批量管理</button>
               <button id="groups-create" class="primary" type="button">＋ 创建群组</button>
             </div>
           </header>
           <div id="groups-error" class="error" role="alert" hidden></div>
+          <div id="groups-batch-bar" class="library-batch-bar" hidden>
+            <label class="library-batch-all"><input id="groups-batch-all" type="checkbox" aria-controls="groups-list">全选当前列表</label>
+            <span id="groups-batch-count" class="library-batch-count" role="status"></span>
+            <div class="library-batch-actions">
+              <button id="groups-batch-delete" class="secondary danger" type="button" disabled>批量删除</button>
+            </div>
+          </div>
+          <p id="groups-batch-feedback" class="library-batch-feedback" role="status" hidden></p>
           <p id="groups-search-status" class="sr-only" role="status"></p>
           <div id="groups-list" class="groups-library"><p class="muted-note">正在读取群组…</p></div>
         </section>
@@ -607,6 +616,7 @@
                 <span class="sr-only">搜索智能体名称或简介</span>
                 <input id="agents-search" type="search" placeholder="搜索名称或简介" aria-controls="agents-list">
               </label>
+              <button id="agents-batch-toggle" class="secondary library-batch-toggle" type="button" aria-expanded="false" aria-controls="agents-batch-bar">批量管理</button>
               <button id="agents-create" class="primary" type="button">＋ 创建智能体</button>
             </div>
           </header>
@@ -616,6 +626,14 @@
               <summary><span id="agents-notice-title"></span></summary>
               <p id="agents-notice-body"></p>
             </details>
+            <div id="agents-batch-bar" class="library-batch-bar" hidden>
+              <label class="library-batch-all"><input id="agents-batch-all" type="checkbox" aria-controls="agents-list">全选当前列表</label>
+              <span id="agents-batch-count" class="library-batch-count" role="status"></span>
+              <div class="library-batch-actions">
+                <button id="agents-batch-delete" class="secondary danger" type="button" disabled>批量删除</button>
+              </div>
+            </div>
+            <p id="agents-batch-feedback" class="library-batch-feedback" role="status" hidden></p>
             <p id="agents-search-status" class="sr-only" role="status"></p>
             <div id="agents-list" class="agent-grid"></div>
           </div>
@@ -803,7 +821,7 @@
               </div>
               <label class="field">
                 <span class="field-name">Jev 模型</span>
-                <input id="settings-jev-model" type="text" spellcheck="false" placeholder="jev-1.13.0">
+                <input id="settings-jev-model" type="text" spellcheck="false" placeholder="jev-1.16.0">
               </label>
               <div class="settings-model-test">
                 <div class="settings-model-test-actions">

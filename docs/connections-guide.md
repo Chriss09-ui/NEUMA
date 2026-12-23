@@ -116,6 +116,12 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 工作台调用 `POST /api/agents/turn` 时，将引用与本轮问题一并组装到 `message`。外部服务网关和 MCP 的参数保持不变。详见[私聊引用字段](node-flow-and-fields.md#工作助手私聊引用说明)。
 
+## 工作台群组删除
+
+工作台在用户确认后，逐个向 `POST /api/groups/<群编号>/remove` 提交 `confirm: true`、所见群资料的 `expectedVersion` 和本次删除的 `mutationId`。普通群和归档群使用同一入口。版本冲突后重新读取并核对，相同版本请求的结果未知时沿用原操作编号重试。
+
+删除先持久化回执，再停止本群执行并清理群记录及材料文件。返回 `removed`、`groupId` 和 `cleanupPending`。若部分文件暂时无法清理，重复原请求或重启服务会再次清理。已删除群组从列表移除，旧链接及迟到请求返回 `group_deleted`。见[本机路由](../src/collaboration/collaboration-api.mts)、[存储与复查](../src/collaboration/group-store.mts)和[接口用例](../test/collaboration/collaboration-api.test.mts)。
+
 ## 工作台群决定
 
 工作台用 `GET /api/groups/<群编号>` 读取 `group.version`、公开消息及 `decisions`。在群设置里单独向同一路径提交 `POST`，请求体包含刚读到的 `expectedVersion`、本次操作的 `mutationId` 和一项 `decision`。相同请求重试沿用操作编号，版本冲突后重新读取。主助理和群成员没有设置决定的工具。

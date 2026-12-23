@@ -164,6 +164,57 @@ test("群会话删除 API 持久移除全部续轮，保护同群其他会话并
   assert.equal(reused.status, 409);
 });
 
+test("整群删除要求用户确认和当前版本，持久删除内容并在重启时补完文件清理", async (t) => {
+  const { invoke, collaboration, root } = await fixture(t);
+  const creation = { name: "待删除小组", memberIds: ["analyst"], mutationId: "create-remove" };
+  const { group } = (await invoke("POST", "/api/groups", creation)).json();
+  const { group: other } = (await invoke("POST", "/api/groups", { ...creation, name: "独立小组", mutationId: "create-keep" })).json();
+  const base = `/api/groups/${group.id}`, path = `${base}/remove`;
+  const document = await collaboration.uploadMaterial(group.id, { name: "群材料.txt", source: Buffer.from("群内材料原文") });
+  const raw = await collaboration.materials.raw!(group.id, document.attachment.id);
+  const kept = await collaboration.uploadMaterial(other.id, { name: "另一群材料.txt", source: Buffer.from("另一群的原文") });
+  const independentMaterial = await collaboration.materials.raw!(other.id, kept.attachment.id);
+  const { task } = (await invoke("POST", `${base}/messages`, { content: "要删除的群聊原文", mutationId: "post" })).json();
+  await collaboration.idle(group.id);
+  const artifact = await collaboration.store.change(group.id, record => collaboration.addArtifact(record, "analyst", task.id, "成果.txt", "要删除的成果原文"));
+  const archived = await collaboration.updateGroup(group.id, { archived: true, expectedVersion: group.version, mutationId: "archive" });
+  const input = { confirm: true, expectedVersion: archived.group.version, mutationId: "delete-group" } as const;
+  assert.equal((await invoke("GET", path)).status, 404);
+  assert.equal((await invoke("POST", path, { ...input, confirm: false })).status, 400);
+  assert.equal((await invoke("POST", path, input, { host: "127.0.0.1:3000", origin: "https://outside.invalid" })).status, 403);
+  assert.equal((await invoke("POST", path, { ...input, expectedVersion: group.version })).status, 409);
+  assert.equal((await invoke("GET", base)).json().tasks[0].id, task.id);
+
+  const storage = collaboration.store.storage, removeDirectory = storage.removeDirectory.bind(storage);
+  storage.removeDirectory = async (id, subpath) => {
+    if (id === group.id && subpath === "attachments") throw new Error("文件暂时无法清理");
+    await removeDirectory(id, subpath);
+  };
+  const response = await invoke("POST", path, input);
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.json(), { removed: true, groupId: group.id, cleanupPending: true });
+  assert.deepEqual((await invoke("GET", "/api/groups")).json().groups.map((group: { id: string }) => group.id), [other.id]);
+  assert.equal((await invoke("GET", "/api/activity")).json().tasks.some((item: { groupId: string }) => item.groupId === group.id), false);
+  for (const target of [base, `${base}/events`, `${base}/artifacts/${artifact.id}`, `${base}/materials/${document.attachment.id}/raw`]) {
+    const gone = await invoke("GET", target);
+    assert.equal(gone.status, 409);
+    assert.equal(gone.json().reason, "group_deleted");
+  }
+  const late = await invoke("POST", `${base}/messages`, { content: "迟到消息", mutationId: "late" });
+  assert.equal(late.json().reason, "group_deleted");
+  await assert.rejects(readFile(join(root, "groups", group.id, "group.json")), { code: "ENOENT" });
+  assert.equal(await readFile(raw.path, "utf8"), "群内材料原文");
+
+  const restored = new GroupStore({ dataDir: root });
+  await restored.ready;
+  await assert.rejects(restored.get(group.id), { reason: "group_deleted" });
+  await assert.rejects(restored.create({ ...creation, purpose: "" }), { reason: "group_deleted" });
+  await assert.rejects(readFile(raw.path), { code: "ENOENT" });
+  assert.equal(await readFile(independentMaterial.path, "utf8"), "另一群的原文");
+  assert.deepEqual(await restored.remove(group.id, input, () => assert.fail("重试不重复提交删除")),
+    { removed: true, groupId: group.id, cleanupPending: false });
+});
+
 test("群与主对话上传均在读取内容前拒绝超过 20 MiB 的请求", async (t) => {
   const { invoke, collaboration } = await fixture(t);
   const group = (await invoke("POST", "/api/groups", { name: "材料限制", purpose: "检查材料", memberIds: ["analyst"], mutationId: "material-limit" })).json().group;

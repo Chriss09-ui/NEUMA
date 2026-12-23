@@ -1735,6 +1735,27 @@ test("停止后拒绝迟到工具结果，原任务不变成完成", { timeout: 
   assert.equal(task!.children!.every((value) => value.result === "实际子任务成果"), true);
 });
 
+test("删除运行中的群会中止本群执行并拒绝迟到结果", { timeout: 5000 }, async (t) => {
+  let held: ReturnType<typeof deferred>, running: AbortSignal | undefined;
+  const { service, create, post } = await fixture(t, { run: async ({ payload, call, hold, signal }) => {
+    if (payload.kind === "integration" && payload.goal === "待删除群任务") {
+      running = signal; held = hold(); await held.promise;
+      await assert.rejects(call("submit_group_turn", { status: "complete", result: "迟到成果" }));
+      return;
+    }
+    await call("submit_group_turn", { status: "complete", result: "实际任务成果" });
+  } });
+  const { group } = await create(), { group: other } = await create("other");
+  await post(group.id, "待删除群任务"); await until(() => Boolean(running));
+  await post(other.id, "独立群任务");
+  const result = await service.removeGroup(group.id, { confirm: true, expectedVersion: group.version, mutationId: "remove" });
+  assert.deepEqual(result, { removed: true, groupId: group.id, cleanupPending: false });
+  assert.equal(running!.aborted, true);
+  held!.resolve(); await service.idle(group.id); await service.idle(other.id);
+  await assert.rejects(service.getGroup(group.id), { reason: "group_deleted" });
+  assert.equal((await service.getGroup(other.id)).tasks[0]!.status, "completed");
+});
+
 test("服务重启将未完成任务标为中断，不自动重放任务", { timeout: 5000 }, async (t) => {
   const { root, service, calls, agents, create, post } = await fixture(t);
   service.start = () => {};

@@ -109,6 +109,7 @@ export interface CollaborationApi {
  group(id: string, options?: RequestOptions): Promise<GroupView>;
  createGroup(body: unknown): Promise<{ group: Group }>;
  updateGroup(id: string, body: unknown): Promise<{ group: Group }>;
+ removeGroup(id: string, body: { confirm: true; expectedVersion: number; mutationId: string }): Promise<{ removed: true; groupId: string; cleanupPending: boolean }>;
  send(id: string, body: unknown): Promise<{ task: GroupTask; taskId?: string | undefined; message?: { id: string } | undefined }>;
  cancelTask(id: string, taskId: string): Promise<unknown>;
  removeGroupConversation(id: string, conversationId: string, body: unknown): Promise<{ removed: boolean; conversationId: string; taskIds?: string[] | undefined }>;

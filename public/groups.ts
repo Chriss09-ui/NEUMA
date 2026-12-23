@@ -19,6 +19,7 @@ import { createGroupMentionComposer } from "./group-mention-composer.js";
 import { createSidebarHistory } from "./sidebar-history.js";
 import { createGroupCapabilities } from "./group-capabilities.js";
 import { button, groupConversations, node, notice, renderMessages, renderTasks } from "./group-view.js";
+import { createLibrarySelection } from "./library-selection.js";
 
 const api = createCollaborationApi(), byId = <K extends keyof PageElements>(id: K) => pageElement(document, id);
 const groupPanel = byId("group-panel"), groupShell = byId("group-page-shell"), groupMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -31,6 +32,11 @@ const expandedPurposes = new Set<string>();
 let settingsGroupId: string | null = null, settingsSequence = 0, settingsTimer: number | null = null, removeSettingsListener: (() => void) | null = null;
 const drafts = new Map<string, ReturnType<ReturnType<typeof createGroupMentionComposer>["snapshot"]>>();
 const archivingGroups = new Set<string>();
+const groupRemovalRequests = new Map<string, Parameters<typeof api.removeGroup>[1]>();
+const groupsBatchDelete = byId("groups-batch-delete");
+const groupSelection = createLibrarySelection(document, "groups", renderGroupCards, (selected, disabled) => {
+  groupsBatchDelete.disabled = disabled || !selected.size;
+});
 const newTaskDrafts = new Map<string, boolean>();
 const selectedConversations = new Map<string, string>();
 const knownMembers = new Map<string, { id: string; name: string; profile: { name: string; icon: string } }>();
@@ -297,6 +303,7 @@ async function loadTaskHistory(id: string) {
     if (result.group?.id !== id || !Array.isArray(result.tasks)) throw new Error("群历史尚未确认，请重试。");
     rememberTaskHistory(result); rememberMembers(result.members); renderLibrary();
   } catch (caught) { const error = errorInfo(caught);
+    if (error.reason === "group_deleted") { removeGroupsFromView(new Set([id])); return; }
     if (taskHistorySequences.get(id) !== sequence || !sidebarGroups.has(id)) return;
     taskHistories.set(id, { loading: false, error: `${error.message} 收起后展开可重试。` }); renderSidebarGroups();
   }
@@ -399,12 +406,15 @@ function renderSidebarGroups() {
 }
 function groupLibraryCard(group: Group) {
   const card = node("article", "group-library-card");
-  const title = node("a", "group-library-title", group.name);
-  title.href = `#group/${encodeURIComponent(group.id)}`;
+  const href = `#group/${encodeURIComponent(group.id)}`;
   const heading = node("div", "group-library-heading"), identity = node("div", "group-library-identity");
-  const name = node("h2");
+  const name = node("h2", "", groupSelection.active ? group.name : "");
   name.id = `group-library-title-${group.id}`;
-  name.append(title);
+  if (!groupSelection.active) {
+    const title = node("a", "group-library-title", group.name);
+    title.href = href;
+    name.append(title);
+  }
   card.setAttribute("aria-labelledby", name.id);
   identity.append(name);
   const updated = new Date(group.updatedAt);
@@ -415,6 +425,7 @@ function groupLibraryCard(group: Group) {
   }
   heading.append(groupAvatar(group, "group-library-avatar"), identity);
   if (group.archived) heading.append(node("span", "group-library-archived", "已归档"));
+  if (groupSelection.active) heading.append(groupSelection.checkbox(group.id, group.name));
   card.append(heading);
 
   const purpose = group.purpose?.trim() || "";
@@ -448,9 +459,12 @@ function groupLibraryCard(group: Group) {
   members.append(node("span", "group-library-count", `${ids.length} 位成员`));
   const names = ids.map((id) => knownMembers.get(id)).map((member) => member?.profile.name || member?.name).filter(Boolean);
   if (names.length) members.append(node("span", "group-library-names", names.slice(0, 3).join("、") + (names.length > 3 ? " 等" : "")));
-  const open = node("a", "group-library-open", group.archived ? "查看群聊" : "进入群聊");
-  open.href = title.href;
-  footer.append(members, open);
+  footer.append(members);
+  if (!groupSelection.active) {
+    const open = node("a", "group-library-open", group.archived ? "查看群聊" : "进入群聊");
+    open.href = href;
+    footer.append(open);
+  }
   card.append(footer);
   return card;
 }
@@ -460,12 +474,14 @@ function renderGroupCards() {
   const status = byId("groups-search-status");
   target.replaceChildren();
   if (libraryState !== "ready") {
+    groupSelection.sync([], true);
     if (libraryState === "loading") target.append(node("p", "muted-note", "正在读取群组…"));
     return;
   }
   const scope = groups.filter((group) => archive.checked || !group.archived);
   const query = search.value.trim().toLocaleLowerCase();
   const matches = query ? scope.filter((group) => [group.name, group.purpose || ""].some((value) => value.toLocaleLowerCase().includes(query))) : scope;
+  groupSelection.sync(matches.map((group) => group.id));
   byId("groups-count").textContent = String(scope.length);
   status.textContent = query ? `找到 ${matches.length} 个群组` : "";
   if (matches.length) {
@@ -567,6 +583,7 @@ async function load(id: string | null = route.groupId, { quiet = false } = {}) {
     if (rememberMembers(result.members)) renderLibrary();
     notice(byId("group-error"), ""); render();
   } catch (caught) { const error = errorInfo(caught);
+    if (error.reason === "group_deleted") { removeGroupsFromView(new Set([id])); return; }
     if (taskHistorySequences.get(id) === historySequence && sidebarGroups.has(id)) {
       taskHistories.set(id, { ...history, loading: false, error: `${error.message} 点击群设置中的刷新重试。` }); renderSidebarGroups();
     }
@@ -694,15 +711,81 @@ async function archive() {
   const current = () => route.page === "group" && route.groupId === group.id;
   archivingGroups.add(group.id);
   byId("group-archive").disabled = true;
-  try { await api.updateGroup(group.id, { archived: !group.archived, expectedVersion: group.version, mutationId: crypto.randomUUID() }); if (current()) await load(group.id); await list(); }
+  try {
+    const archived = !group.archived;
+    const result = await api.updateGroup(group.id, { archived, expectedVersion: group.version, mutationId: crypto.randomUUID() });
+    if (result.group?.id !== group.id || result.group.archived !== archived) throw new Error("群组归档状态尚未确认，请刷新后重试。");
+    if (current()) await load(group.id);
+    await list();
+  }
   catch (caught) { const error = errorInfo(caught); if (current()) notice(byId("group-error"), error.message, true); }
   finally { archivingGroups.delete(group.id); if (current()) byId("group-archive").disabled = false; }
+}
+function removeGroupsFromView(ids: ReadonlySet<string>) {
+  ++listSequence;
+  groups = groups.filter((group) => !ids.has(group.id));
+  if (route.page === "group" && route.groupId && ids.has(route.groupId)) {
+    if (byId("group-editor").open) closeEditor();
+    data = null; loading = false; materials.reset();
+    navigate({ page: "groups", groupId: null });
+  }
+  for (const id of ids) {
+    groupRemovalRequests.delete(id);
+    drafts.delete(id); newTaskDrafts.delete(id); selectedConversations.delete(id);
+    taskHistories.delete(id); taskHistorySequence(id); expandedPurposes.delete(id);
+    try { localStorage.removeItem(`neuma.group.selected-conversation.${id}`); } catch { /* Storage can be unavailable. */ }
+  }
+  renderLibrary();
+}
+async function removeSelectedGroups() {
+  if (!groupSelection.active || groupSelection.pending) return;
+  const targets = groups.filter((group) => groupSelection.selected.has(group.id));
+  if (!targets.length) return;
+  if (!await confirmAction({ tone: "danger", title: `删除 ${targets.length} 个群组？`, action: "批量删除",
+    message: ["将停止所选群组的任务，并永久删除群组、聊天记录、任务记录、群内材料和成果副本。", "",
+      ...targets.map((group) => `• ${group.name}${group.archived ? "（已归档）" : ""}`)].join("\n"),
+  }) || !groupSelection.active || groupSelection.pending) return;
+  if (targets.some(({ id }) => !groupSelection.selected.has(id))) {
+    groupSelection.report("选中的群组已变化，请核对后重试。", true);
+    return;
+  }
+  groupSelection.setPending(true);
+  groupSelection.report(`正在删除 ${targets.length} 个群组…`);
+  const removed = new Set<string>(), failures: string[] = [], warnings: string[] = [];
+  try {
+    for (const group of targets) {
+      const previous = groupRemovalRequests.get(group.id);
+      const body = previous?.expectedVersion === group.version ? previous
+        : { confirm: true as const, expectedVersion: group.version, mutationId: crypto.randomUUID() };
+      groupRemovalRequests.set(group.id, body);
+      try {
+        const result = await api.removeGroup(group.id, body);
+        if (result?.groupId !== group.id || result.removed !== true) throw new Error("群组删除尚未确认，请重试。");
+        removed.add(group.id);
+        if (result.cleanupPending) warnings.push(`${group.name} · 部分本机文件将在服务重启时重新清理。`);
+      } catch (caught) {
+        const error = errorInfo(caught);
+        if (error.reason === "group_deleted") removed.add(group.id);
+        else failures.push(`${group.name} · ${error.message}`);
+      }
+    }
+    if (removed.size) removeGroupsFromView(removed);
+    await list();
+  } finally {
+    groupSelection.setPending(false);
+  }
+  groupSelection.report([
+    `已删除 ${removed.size} 个群组${failures.length ? `，${failures.length} 个未确认删除` : ""}。`, ...failures, ...warnings,
+  ].join("\n"), Boolean(failures.length || warnings.length));
 }
 async function poll() {
   if (polling || route.page !== "group" || !data || document.hidden) return;
   const id = data.group.id, after = data.lastSequence ?? data.group.lastSequence ?? 0; polling = true;
   try { const result = await api.events(id, after); if (route.page === "group" && route.groupId === id && (result.events?.length || result.lastSequence > after)) await load(id, { quiet: true }); }
-  catch (caught) { const error = errorInfo(caught); if (route.groupId === id) notice(byId("group-error"), `进度同步暂时中断：${error.message} 将自动重试。`, true); }
+  catch (caught) { const error = errorInfo(caught);
+    if (error.reason === "group_deleted") removeGroupsFromView(new Set([id]));
+    else if (route.groupId === id) notice(byId("group-error"), `进度同步暂时中断：${error.message} 将自动重试。`, true);
+  }
   finally { polling = false; }
 }
 byId("group-history-delete").addEventListener("click", () => {
@@ -746,6 +829,7 @@ document.addEventListener("keydown", (event) => {
 });
 byId("groups-show-archived").addEventListener("change", renderGroupCards);
 byId("groups-search").addEventListener("input", renderGroupCards);
+groupsBatchDelete.addEventListener("click", removeSelectedGroups);
 byId("groups-create").addEventListener("click", () => void editor(null, byId("groups-create")));
 document.addEventListener("neuma:groups-changed", () => void list());
 document.addEventListener("neuma:agents-changed", (event) => syncMembers(event.detail?.items || []));

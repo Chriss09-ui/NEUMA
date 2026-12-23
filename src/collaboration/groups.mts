@@ -53,6 +53,7 @@ const publicArtifact = ({ content, ...artifact }: GroupArtifact) => artifact;
 const system = { type: "system", id: "platform", name: "NEUMA" };
 const unfinished = (task: Pick<GroupTask, "status">) => !TERMINAL_TASKS.has(task.status);
 const deletedConversation = () => Object.assign(conflict("这段群对话已删除，请新建对话"), { reason: "conversation_deleted" });
+function ignoreDeletedGroup(error: unknown) { if (objectFields(error).reason !== "group_deleted") throw error; }
 const matchesParticipant = (member: GroupMember, card: MemberCard | undefined) => card?.ready && card.revision === member.revision
   && (!member.capabilityVersion || card.capabilityVersion === member.capabilityVersion);
 const memberCards = (record: GroupRecord, cards: MemberCard[]): MemberCard[] => record.group.memberIds.map((memberId) => cards.find((card) => card.id === memberId)
@@ -130,6 +131,15 @@ export class CollaborationService {
     const group = await this.store.create({ name: text(input.name, "群名称", 120), purpose: text(input.purpose, "群用途", 2000, true),
       memberIds: await this.members(input.memberIds), mutationId: id(input.mutationId, "操作") });
     return this.getGroup(group.id);
+  }
+  async removeGroup(groupId: string, input: Record<string, unknown> = {}) {
+    if (this.closed) throw new InputError("协作服务正在关闭");
+    if (input.confirm !== true) throw new InputError("请确认删除该群组");
+    const { expectedVersion } = input;
+    if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1)
+      throw new InputError("删除群组需要当前版本，请刷新后重试");
+    const mutationId = id(input.mutationId, "删除请求");
+    return this.store.remove(groupId, { expectedVersion, mutationId }, () => this.workers.get(groupId)?.controller.abort());
   }
   async removeConversation(groupId: string, conversationId: string, input: Record<string, unknown> = {}) {
     id(conversationId, "群对话");
@@ -384,24 +394,26 @@ export class CollaborationService {
         const tasks = record.tasks.filter((task) => unfinished(task) && task.participants.some((value) => value.id === agentId));
         for (const task of tasks) this.interrupt(record, task, `成员已变更（${reason}），请检查已有成果后重新分配`);
         return tasks.map((task) => task.id);
-      });
-      for (const taskId of affected) this.abort(group.id, taskId);
+      }).catch(ignoreDeletedGroup);
+      for (const taskId of affected ?? []) this.abort(group.id, taskId);
     }
   }
   start(groupId: string) {
-    if (this.closed || this.workers.has(groupId)) return;
+    if (this.closed || this.workers.has(groupId) || this.store.isDeleted(groupId)) return;
     const worker: GroupWorker = { controller: new AbortController(), taskId: null };
     this.workers.set(groupId, worker);
     worker.promise = Promise.resolve().then(() => runGroup(this, groupId, worker)).catch(async () => {
-      if (worker.controller.signal.aborted) return;
+      if (worker.controller.signal.aborted || this.store.isDeleted(groupId)) return;
       worker.persistenceFailed = true;
       await this.store.change(groupId, (record) => {
         const task = record.tasks.find((value) => value.id === worker.taskId);
         if (task && isLive(task)) this.interrupt(record, task, "协作未能继续，已有结果已保留，请检查后重试", "failed");
-      });
+      }).catch(ignoreDeletedGroup);
     }).finally(async () => {
       if (this.workers.get(groupId) === worker) this.workers.delete(groupId);
-      if (!this.closed && !worker.persistenceFailed && (await this.store.get(groupId)).tasks.some((task) => task.status === "queued")) this.start(groupId);
+      if (this.closed || worker.persistenceFailed || this.store.isDeleted(groupId)) return;
+      const record = await this.store.get(groupId).catch(ignoreDeletedGroup);
+      if (record && record.tasks.some((task) => task.status === "queued")) this.start(groupId);
     });
     worker.promise.catch(() => {});
   }
@@ -512,21 +524,23 @@ export class CollaborationService {
     return { artifact: { ...publicArtifact(artifact), sha256: fileSha256(artifact.content) }, content: artifact.content };
   }
   async activity() {
-    const groups = (await this.listGroups()).groups, tasks = [];
+    const groups = (await this.listGroups()).groups, visible = [], tasks = [];
     for (const group of groups) {
-      const record = await this.store.get(group.id);
+      const record = await this.store.get(group.id).catch(ignoreDeletedGroup);
+      if (!record) continue;
+      visible.push(group);
       tasks.push(...record.tasks.map((task) => ({ id: task.id, groupId: group.id, groupName: group.name, goal: task.goal, status: task.status,
         phase: task.phase, ownerId: task.ownerId, reason: task.reason, result: task.result.slice(0, 1200), requests: task.requests,
         updatedAt: task.updatedAt, children: task.children.map(({ id, title, assigneeId, status }) => ({ id, title, assigneeId, status })) })));
     }
-    return { agents: await this.cards(), groups, tasks, ...(await this.agents.activitySnapshot!()) };
+    return { agents: await this.cards(), groups: visible, tasks, ...(await this.agents.activitySnapshot!()) };
   }
   async close({ permanent = true } = {}) {
     this.closed = true;
     for (const [groupId, worker] of this.workers) {
       await this.store.change(groupId, (record) => {
         for (const task of record.tasks.filter(isLive)) this.interrupt(record, task, "协作服务已停止，已有成果保留");
-      }); worker.controller.abort();
+      }).catch(ignoreDeletedGroup); worker.controller.abort();
     }
     await Promise.allSettled([...this.workers.values()].map((value) => value.promise));
     await this.materials.close(); await this.store.close();

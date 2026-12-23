@@ -113,8 +113,8 @@ Review the changes and select **Confirm changes and start building** (确认本�
 | Where to go | What you can do |
 | --- | --- |
 | **NEUMA** | Create or revise assistants, assign tasks to groups, and check progress. |
-| **My agents** (我的智能体) | Open assistants and apps, review past conversations, memories, and outputs, and reuse uploaded files. |
-| **My groups** (我的群组) | Let assistants share files, divide up tasks, review each other's work, and combine their results. |
+| **My agents** (我的智能体) | Open assistants and apps, review past conversations, memories, and outputs, and reuse uploaded files. Delete several assistants at once. |
+| **My groups** (我的群组) | Let assistants share files, divide up tasks, review each other's work, and combine their results. Delete several groups at once. |
 | **Manage projects** (管理项目) | Add local projects, configure how they start, and check their status and ports. |
 | **Manage skills** (Skill 管理) | Find and import local skills, inspect supporting files, and edit writable `SKILL.md` files. |
 

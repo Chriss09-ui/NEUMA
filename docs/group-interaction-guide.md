@@ -33,6 +33,7 @@
 1. 在“我的群组”点“＋ 创建群组”。群名必填，最多 120 字。“一起做什么”可选，最多 2,000 字。建议写明共同目标，例如“比较两种家庭装的首购成本，给运营人员做试销方案”。建群后等用户发消息，系统不会自行派单。
 2. 选择 1～64 位不同智能体。桌面阻止新选未就绪成员，已选成员变为未就绪时仍可移除。每次新任务按当时就绪情况取参与名单。主助理在群外，可按用户明确要求管理和转交任务，群内没有常驻主持人。
 3. 点群名打开右栏。“基本资料”里可编辑群组、管理群决定和归档。“成员”里查看能力或打开私聊。“任务”里查看执行、刷新或停止。“材料与成果”单独打开。管理页搜索群名和用途，“显示归档”控制管理页列表。
+4. 在管理页点“批量管理”，逐个勾选或全选当前列表，然后点“批量删除”。勾选“显示归档”也可选中已归档的群组。确认框列出所有待删除的群组。仍在列表中的失败项保留勾选，可核对后重试。
 
 | 层级 | 怎么看 | 哪些操作会影响它 |
 | --- | --- | --- |
@@ -45,7 +46,9 @@
 
 **归档与删除。** 归档会中断未完任务、从侧栏隐藏并禁止发消息和添加材料。可在管理页显示归档并查看群聊，仍能编辑群资料、撤回已有决定，新增和修改群决定需先恢复群。取消归档不会续跑。删除对话要先停止排队、执行或等待补充中的任务。删除范围是整段对话的全部轮次、消息和相应群决定，群、群材料和成果仍保留。
 
-实现与验证见[桌面群组](../public/groups.ts#L458)、[服务端群管理](../src/collaboration/groups.mts#L105)、[对话切换用例](../test/collaboration/collaboration-ui.test.mts#L783)和[删除范围](../test/collaboration/group-conversation-removal.test.mts#L39)。
+**删除整个群组。** 确认后停止所选群组的执行，永久删除群聊、任务记录、决定、群内材料和成果副本。群组从管理页和侧栏移除。通过智能体的专属目录仍可访问成员原先写入的文件。
+
+实现与验证见[桌面群组](../public/groups.ts)、[整群删除接口](connections-guide.md#工作台群组删除)、[批量删除与对话切换用例](../test/collaboration/collaboration-ui.test.mts)和[单段对话删除范围](../test/collaboration/group-conversation-removal.test.mts#L39)。
 
 <a id="materials"></a>
 ## 3. 给群一份文件，或让一条决定长期生效
@@ -123,7 +126,7 @@
 
 讨论按钮只在当前对话最后一轮属于相应讨论形式且正在处理时显示。单独请求的总结轮隐藏“先总结”。多人讨论自动汇总时仍属讨论轮，按钮可能仍在。两个按钮单独发指令，不夹带输入框草稿、提及或待发材料。“先总结”不会沿用上轮限员名单，要指定整理人时直接发“@小财 先总结”。
 
-实现与验证见[首轮和汇总](../src/collaboration/group-discussion.mts#L44)、[接话校验](../src/collaboration/group-replies.mts#L28)、[默认上限](../src/collaboration/group-store.mts#L11)、[插话与停止](../src/collaboration/groups.mts#L248)、[讨论用例](../test/collaboration/group-replies.test.mts#L87)和[接话中的插话](../test/collaboration/group-replies.test.mts#L656)。
+实现与验证见[首轮和汇总](../src/collaboration/group-discussion.mts#L44)、[接话校验](../src/collaboration/group-replies.mts#L28)、[默认上限](../src/collaboration/group-store.mts#L11)、[插话与停止](../src/collaboration/groups.mts#L258)、[讨论用例](../test/collaboration/group-replies.test.mts#L87)和[接话中的插话](../test/collaboration/group-replies.test.mts#L656)。
 
 <a id="work"></a>
 ## 6. 用户怎样确认方向，成员怎样认领工作
@@ -176,7 +179,7 @@
 - 由子任务发起的定向协助会加入该子任务的依赖。即使协助项标为可选，父项仍可能等待它。只需要一个事实时用提问，确实需要交付物时再请求工作。
 - 依赖指定能力时，先分页读完相应成员的最新公开能力卡，核实可调用动作、版本、条件和联网要求。声明“擅长”不能证明当前可执行。群聊内容不能提升权限，同话题禁网限制也不会因成员换人而解除。
 
-实现与验证见[群内通信](../src/collaboration/group-tools.mts#L243)、[材料和消息范围](../src/collaboration/group-tools.mts#L40)、[嵌套提问](../test/collaboration/group-question.test.mts#L91)和[能力与协作用例](../test/collaboration/groups.test.mts#L1776)。
+实现与验证见[群内通信](../src/collaboration/group-tools.mts#L243)、[材料和消息范围](../src/collaboration/group-tools.mts#L40)、[嵌套提问](../test/collaboration/group-question.test.mts#L91)和[能力与协作用例](../test/collaboration/groups.test.mts#L1797)。
 
 <a id="delivery"></a>
 ## 8. 怎样审阅、退回和交付
@@ -244,7 +247,7 @@
 
 **重启和重试。** 后台重启时，排队、运行、协商和等待成员中的执行会标为中断，等待用户补充的状态保留，不自动重放。取消或中断后旧执行迟到的结果不能再写入。发送时网络异常先检查聊天和任务卡。桌面可对未确认的同一请求复用重试编号，服务端识别重复提交。重新手发一条相同文字仍可能产生新任务。
 
-实现与验证见[话题范围](../src/collaboration/group-conversations.mts)、[续聊处理](../src/collaboration/groups.mts#L248)、[重启处理](../src/collaboration/group-store.mts#L147)、[补充与中断用例](../test/collaboration/groups.test.mts#L1315)和[桌面提交](../public/groups.ts#L607)。
+实现与验证见[话题范围](../src/collaboration/group-conversations.mts)、[续聊处理](../src/collaboration/groups.mts#L258)、[重启处理](../src/collaboration/group-store.mts#L190)、[补充与中断用例](../test/collaboration/groups.test.mts#L1315)和[桌面提交](../public/groups.ts#L624)。
 
 <a id="next"></a>
 ## 10. 还值得打磨的交互与验证场景

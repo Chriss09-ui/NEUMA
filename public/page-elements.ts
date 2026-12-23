@@ -129,6 +129,12 @@ export interface PageElements {
   "agent-view-chat": HTMLElementTagNameMap["button"];
   "agent-view-switch": HTMLElementTagNameMap["div"];
   "agent-workspace": HTMLElementTagNameMap["div"];
+  "agents-batch-all": HTMLElementTagNameMap["input"];
+  "agents-batch-bar": HTMLElementTagNameMap["div"];
+  "agents-batch-count": HTMLElementTagNameMap["span"];
+  "agents-batch-delete": HTMLElementTagNameMap["button"];
+  "agents-batch-feedback": HTMLElementTagNameMap["p"];
+  "agents-batch-toggle": HTMLElementTagNameMap["button"];
   "agents-create": HTMLElementTagNameMap["button"];
   "agents-error": HTMLElementTagNameMap["div"];
   "agents-list": HTMLElementTagNameMap["div"];
@@ -266,6 +272,12 @@ export interface PageElements {
   "group-title": HTMLElementTagNameMap["span"];
   "group-upload": HTMLElementTagNameMap["button"];
   "group-workspace": HTMLElementTagNameMap["div"];
+  "groups-batch-all": HTMLElementTagNameMap["input"];
+  "groups-batch-bar": HTMLElementTagNameMap["div"];
+  "groups-batch-count": HTMLElementTagNameMap["span"];
+  "groups-batch-delete": HTMLElementTagNameMap["button"];
+  "groups-batch-feedback": HTMLElementTagNameMap["p"];
+  "groups-batch-toggle": HTMLElementTagNameMap["button"];
   "groups-count": HTMLElementTagNameMap["span"];
   "groups-create": HTMLElementTagNameMap["button"];
   "groups-error": HTMLElementTagNameMap["div"];

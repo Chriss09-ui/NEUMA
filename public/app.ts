@@ -12,6 +12,7 @@ import { agentDisplayDescription, agentDisplayName, blankSession, clearSession, 
 import { addUserMessage, createReplyView, mountWelcome, readReply, renderUserMessage } from "./chat-ui.js";
 import { agentSourceKey, createAgentRuntime } from "./agent-runtime.js";
 import { renderAgentAvatar } from "./agent-avatar.js";
+import { createLibrarySelection } from "./library-selection.js";
 
 let browserStorage: Storage | null;
 try { browserStorage = window.localStorage; } catch { browserStorage = null; }
@@ -49,6 +50,10 @@ const storageNoteEl = pageElement(document, "storage-note");
 const agentsEl = pageElement(document, "agents-list");
 const agentCountEl = pageElement(document, "agent-count");
 const agentsSearch = pageElement(document, "agents-search");
+const agentsBatchDelete = pageElement(document, "agents-batch-delete");
+const agentSelection = createLibrarySelection(document, "agents", renderAgentCards, (selected, disabled) => {
+  agentsBatchDelete.disabled = disabled || !selected.size;
+});
 const migrationIssues: string[] = [];
 const resetEl = pageElement(document, "reset");
 const modifyEl = pageElement(document, "modify");
@@ -234,6 +239,7 @@ function renderAgentCards() {
   const query = agentsSearch.value.trim().toLocaleLowerCase();
   const matches = query ? agents.filter((agent) =>
     [agentDisplayName(agent), agentDisplayDescription(agent)].some((value) => value.toLocaleLowerCase().includes(query))) : agents;
+  agentSelection.sync(matches.map((agent) => agent.id), busy);
   agentsEl.replaceChildren();
   pageElement(document, "agents-search-status").textContent = query ? `找到 ${matches.length} 个智能体` : "";
   if (agents.length && !matches.length) {
@@ -264,39 +270,45 @@ function renderAgentCards() {
     title.id = `agent-card-title-${agent.id}`;
     card.setAttribute("aria-labelledby", title.id);
     identity.append(element("span", "agent-type", AGENT_TYPE_LABEL[agent.draft.agentType?.value] || "智能体"), title);
-    const more = element("button", "agent-card-more", "···");
-    more.type = "button";
-    more.disabled = busy;
-    more.title = "更多操作";
-    more.setAttribute("aria-label", `${name}的更多操作`);
-    const menu = element("div", "agent-card-menu");
-    menu.popover = "auto";
-    more.popoverTargetElement = menu;
-    const exportButton = button("ghost-button", "导出", () => downloadJson(`${name}.json`,
-      { name: agent.name, draft: agent.draft, updatedAt: agent.updatedAt, exportedAt: new Date().toISOString() }));
-    const deleteButton = button("ghost-button danger", "删除", () => removeAgent(agent.id, more), `删除 ${name} 的需求`);
-    for (const item of [exportButton, deleteButton]) {
-      item.popoverTargetElement = menu;
-      item.popoverTargetAction = "hide";
-      menu.append(item);
+    top.append(avatar, identity);
+    if (agentSelection.active) top.append(agentSelection.checkbox(agent.id, name));
+    else {
+      const more = element("button", "agent-card-more", "···");
+      more.type = "button";
+      more.disabled = busy;
+      more.title = "更多操作";
+      more.setAttribute("aria-label", `${name}的更多操作`);
+      const menu = element("div", "agent-card-menu");
+      menu.popover = "auto";
+      more.popoverTargetElement = menu;
+      const exportButton = button("ghost-button", "导出", () => downloadJson(`${name}.json`,
+        { name: agent.name, draft: agent.draft, updatedAt: agent.updatedAt, exportedAt: new Date().toISOString() }));
+      const deleteButton = button("ghost-button danger", "删除", () => removeAgent(agent.id, more), `删除 ${name} 的需求`);
+      for (const item of [exportButton, deleteButton]) {
+        item.popoverTargetElement = menu;
+        item.popoverTargetAction = "hide";
+        menu.append(item);
+      }
+      top.append(more, menu);
     }
-    top.append(avatar, identity, more, menu);
     card.append(top, element("p", "agent-description", agentDisplayDescription(agent)));
     const meta = element("div", "agent-meta");
     const saved = agent.persisted && !agent.dirty;
     const status = saved ? "需求已保存" : agent.persisted ? "修改未保存" : agent.localBackup ? "仅浏览器备份" : "仅当前页";
     meta.append(element("span", `agent-save-state${saved ? "" : " attention"}`, status));
-    if (!saved) meta.append(button("inline-button", agent.persisted ? "保存修改" : "保存", () => saveAgent(agent.id),
+    if (!saved && !agentSelection.active) meta.append(button("inline-button", agent.persisted ? "保存修改" : "保存", () => saveAgent(agent.id),
       `保存 ${name} 的需求`));
     const time = formatTime(agent.updatedAt);
     if (agent.id === activeAgentId) meta.append(element("span", "agent-updated", "正在编辑需求"));
     else if (time) meta.append(element("span", "agent-updated", `更新于 ${time}`));
     card.append(meta);
-    const actions = element("div", "agent-actions");
-    actions.append(button("secondary", "进入对话", () => navigate({ page: "agent", agentId: agent.id }),
-      `进入 ${name} 的对话`));
-    actions.append(button("ghost-button", "让 NEUMA 迭代", () => openAgent(agent.id), `让 NEUMA 迭代 ${name}`));
-    card.append(actions);
+    if (!agentSelection.active) {
+      const actions = element("div", "agent-actions");
+      actions.append(button("secondary", "进入对话", () => navigate({ page: "agent", agentId: agent.id }),
+        `进入 ${name} 的对话`));
+      actions.append(button("ghost-button", "让 NEUMA 迭代", () => openAgent(agent.id), `让 NEUMA 迭代 ${name}`));
+      card.append(actions);
+    }
     agentsEl.append(card);
   }
 }
@@ -316,6 +328,7 @@ function renderAgents() {
 }
 
 agentsSearch.addEventListener("input", renderAgentCards);
+agentsBatchDelete.addEventListener("click", removeSelectedAgents);
 
 function openAgent(id: string) {
   if (busy) return;
@@ -502,18 +515,67 @@ async function removeAgent(id: string, trigger: HTMLButtonElement) {
     tone: "danger", title: "删除智能体？", subject: agentDisplayName(agent), action: "删除智能体",
     message: `将停止它的任务，删除相关需求和已保存的对话。${activeAgentId === id ? "当前打开的对话也会清空。" : ""}\n专属目录中的文件会保留。`,
   }) || busy || removingAgentIds.has(id) || removedAgentIds.has(id)) return;
-  removingAgentIds.add(id);
-  try {
-    await requirementSaves.get(id)?.promise;
-    const response = await fetch(`/api/agents/${encodeURIComponent(id)}/remove`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "智能体未能删除，请重试");
-  } catch (caught) { const error = errorInfo(caught);
-    showAgentsError(error.message || "智能体未能删除，请重试");
+  const { failures, backupWarnings } = await removeAgentRecords([agent]);
+  showAgentsError(failures[0]?.message ?? (backupWarnings.length ? "Agent 已删除，但浏览器未能清理旧需求备份。" : ""));
+  if (!failures.length) render();
+}
+
+async function removeSelectedAgents() {
+  await libraryReady;
+  if (busy || !agentSelection.active || agentSelection.pending) return;
+  const targets = agents.filter((agent) => agentSelection.selected.has(agent.id));
+  if (!targets.length) return;
+  const names = targets.map((agent) => {
+    const time = formatTime(agent.updatedAt);
+    return `• ${agentDisplayName(agent)}${time ? `（更新于 ${time}）` : ""}`;
+  });
+  if (!await confirmAction({
+    tone: "danger", title: `删除 ${targets.length} 个智能体？`, action: "批量删除",
+    message: ["将停止这些智能体的任务，删除相关需求和已保存的对话。",
+      ...(targets.some((agent) => agent.id === activeAgentId) ? ["当前编辑的需求对话也会清空。"] : []), "", ...names].join("\n"),
+  }) || !agentSelection.active || agentSelection.pending) return;
+  if (busy || targets.some(({ id }) => !agentSelection.selected.has(id) || removingAgentIds.has(id) || removedAgentIds.has(id))) {
+    agentSelection.report("选中的智能体已变化，请核对后重试。", true);
     return;
-  } finally { removingAgentIds.delete(id); }
+  }
+  agentSelection.setPending(true);
+  agentSelection.report(`正在删除 ${targets.length} 个智能体…`);
+  const { failures, backupWarnings } = await removeAgentRecords(targets);
+  agentSelection.setPending(false);
+  render();
+  const removed = targets.length - failures.length;
+  agentSelection.report([
+    `已删除 ${removed} 个智能体${failures.length ? `，${failures.length} 个未删除` : ""}。`,
+    ...failures.map(({ name, message }) => `${name} · ${message}`),
+    ...backupWarnings.map((name) => `${name} · 浏览器未能清理旧需求备份。`),
+  ].join("\n"), Boolean(failures.length || backupWarnings.length));
+}
+
+async function removeAgentRecords(targets: LocalAgent[]) {
+  const failures: { name: string; message: string }[] = [], backupWarnings: string[] = [];
+  for (const { id } of targets) removingAgentIds.add(id);
+  try {
+    for (const agent of targets) {
+      try {
+        if (!await removeAgentRecord(agent.id)) backupWarnings.push(agentDisplayName(agent));
+      } catch (caught) {
+        failures.push({ name: agentDisplayName(agent), message: errorInfo(caught).message || "智能体未能删除，请重试" });
+      }
+    }
+  } finally {
+    for (const { id } of targets) removingAgentIds.delete(id);
+  }
+  return { failures, backupWarnings };
+}
+
+async function removeAgentRecord(id: string) {
+  await requirementSaves.get(id)?.promise;
+  const response = await fetch(`/api/agents/${encodeURIComponent(id)}/remove`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result?.error || "智能体未能删除，请重试");
+  if (result?.id !== id || result.filesKept !== true) throw new Error("智能体删除尚未确认，请重试");
   const requirementRemoved = deleteRequirement(browserStorage, id), legacyRemoved = deleteAgentPreview(browserStorage, id), historyRemoved = deleteAgentConversationBackups(browserStorage, id);
   const backupRemoved = requirementRemoved && legacyRemoved && historyRemoved;
   removedAgentIds.add(id);
@@ -526,8 +588,7 @@ async function removeAgent(id: string, trigger: HTMLButtonElement) {
     activeAgentId = null;
     inputEl.value = "";
   }
-  showAgentsError(backupRemoved ? "" : "Agent 已删除，但浏览器未能清理旧需求备份。");
-  render();
+  return backupRemoved;
 }
 
 function render(scrollToEnd = true) {

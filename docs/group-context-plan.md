@@ -220,7 +220,7 @@ D = 这轮确实还需要的下一次补读余量，无补读时取 0
 2. **生成候选。** 优先去重、提取原句。遵守[上下文投影校验](../src/runtime/execution-runtime.mts#L33)，模型答复和工具回执原样保留或按完整调用组移出。精简结果以带来源的派生资料另行提供，禁止改写或伪造历史、放宽通用校验。确需模型时，仅提交已获授权的原始片段，限制输出为阶段结果、证据、异议、未决项、下一步和出处。保留原有角色和顺序，把摘要标作派生资料，不能伪装成用户指令或成功回执。检查编号、数字、单位、否定条件和版本，无法核实就保留原文。
 3. **原子生效。** 再查取消信号、权限、代次、来源版本和清单版本。任一变化都丢弃候选并重新预览。重叠区间先拆分去重，跨旧摘要时回到原始片段重建。失败保留上次有效清单。与[通用压缩](../src/runtime/history-compaction.mts)在同次请求中只选一个处理入口，防止再压一次或破坏协议。
 4. **单独恢复。** 按来源编号和原版本取回，按原序放回当前成员的清单，受影响的摘要从剩余原件重建。恢复只读，不重新执行工具，不退还已用轮次，不恢复已失效权限。未保存原件的临时片段在会话释放前明确标注“仅本次可恢复”。需要长期恢复且无来源的片段禁止做不可逆替换。
-5. **重启与旧数据。** 只持久化必要的版本索引、清单变更和可验证片段。[群记录有 32 MiB 上限](../src/collaboration/group-store.mts#L77)，避免把每位成员的完整请求或长回执重复写入群记录。重启时按现有验证器校验后重建，无法定位则显示“原件不可用”。老群无索引时从现有授权来源读取，保留原版本、额度和状态。重启不重放业务。删除来源或撤权后连同对应缓存、预览和派生摘要一并失效，不能用撤销操作绕过。
+5. **重启与旧数据。** 只持久化必要的版本索引、清单变更和可验证片段。[群记录有 32 MiB 上限](../src/collaboration/group-store.mts#L91)，避免把每位成员的完整请求或长回执重复写入群记录。重启时按现有验证器校验后重建，无法定位则显示“原件不可用”。老群无索引时从现有授权来源读取，保留原版本、额度和状态。重启不重放业务。删除来源或撤权后连同对应缓存、预览和派生摘要一并失效，不能用撤销操作绕过。
 
 <a id="acceptance"></a>
 ## 5. 实施验收
@@ -269,7 +269,7 @@ D = 这轮确实还需要的下一次补读余量，无补读时取 0
 
 ### 验证入口
 
-- **T0–T2**　从[群任务用例](../test/collaboration/groups.test.mts#L2066)、[讨论隔离](../test/collaboration/group-replies.test.mts)和[成员执行](../test/collaboration/agent-collaboration-runtime.test.mts)起步。将[大群成员列表](../test/collaboration/groups.test.mts#L2166)和[长目标恢复](../test/collaboration/group-question.test.mts#L222)两处固定 14,000 断言限定在旧路径或明确的小预算夹具，继续验证全员编号、就绪状态、截断提示与完整恢复。
+- **T0–T2**　从[群任务用例](../test/collaboration/groups.test.mts#L2087)、[讨论隔离](../test/collaboration/group-replies.test.mts)和[成员执行](../test/collaboration/agent-collaboration-runtime.test.mts)起步。将[大群成员列表](../test/collaboration/groups.test.mts#L2187)和[长目标恢复](../test/collaboration/group-question.test.mts#L222)两处固定 14,000 断言限定在旧路径或明确的小预算夹具，继续验证全员编号、就绪状态、截断提示与完整恢复。
 - **T1、T3–T4**　扩展[模型能力](../test/runtime/model-profile.test.mts)、[模型输入](../test/runtime/model-context.test.mts)、[历史](../test/runtime/execution-history.test.mts)及[状态恢复](../test/runtime/session-state.test.mts)。在回调外检查实际请求、持久化计数、取消和工具调用次数。
 - **T2–T5**　扩展[删除对话](../test/collaboration/group-conversation-removal.test.mts)和[桌面协作](../test/collaboration/collaboration-ui.test.mts)。核对旧数据与桌面任务进度、审阅、完成和错误回执。
 

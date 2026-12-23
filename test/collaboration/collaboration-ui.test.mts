@@ -18,6 +18,7 @@ import { conversationDate, groupConversations } from "../../public/group-view.js
 import { createSelectMenu } from "../../public/select-menu.js";
 import { createGroupMentionComposer } from "../../public/group-mention-composer.js";
 import { createSidebarHistory } from "../../public/sidebar-history.js";
+import { createLibrarySelection } from "../../public/library-selection.js";
 import type { DisplayAgent } from "../../public/ui-types.js";
 
 const read = async (file: unknown) => (await readFile(new URL(`../../public/${file}`, import.meta.url), "utf8"))
@@ -193,7 +194,7 @@ function setup(source: string, request: (path: string, options?: RequestInit) =>
     renderAgentAvatar: (target: Element|null|undefined, agent: DisplayAgent|null|undefined, options:RequestInit = {}) => renderAvatar(target, agent, { ...options, document }),
     resolveAgentAvatar,
     renderGroupAvatar: (target: Element|null|undefined, group: { memberIds?: string[]|undefined; }|null|undefined, members: DisplayAgent[]|undefined) => renderGroup(target, group, members, { document }),
-    createSelectMenu, createSidebarHistory, createGroupMentionComposer,
+    createSelectMenu, createSidebarHistory, createGroupMentionComposer, createLibrarySelection,
     observeOperation, fetch: source.includes(mainSource) && !nativeOperations ? mainOperationFixture(async (path, options) => { const response = await request(path, options); assert.ok(response instanceof Response); return response; }) : request, Response, ReadableStream, TextDecoder, TextEncoder, AbortController, structuredClone, URL, Blob,
     setTimeout: panelMotion ? (callback: () => unknown) => timeouts.push(callback) : setTimeout,
     clearTimeout: panelMotion ? (id: number) => clearedTimeouts.add(id) : clearTimeout,
@@ -715,6 +716,85 @@ test("群组管理搜索完整用途，收起或展开只影响卡片说明，�
   assert.ok(listedLinks().some((link) => link.textContent === archived.name));
   assert.ok(sidebarGroup(ui, active.id));
   assert.equal(sidebarGroup(ui, archived.id), undefined);
+});
+
+test("群组批量删除覆盖符合筛选的正常群和归档群，未确认的删除保留选择并复用请求", async () => {
+  const records = new Map([group("first", "课题甲"), group("second", "课题乙"),
+    { ...group("past", "课题往期"), archived: true }, group("keep", "保留小组")].map((item) => [item.id, item]));
+  const changes: { id: string; confirm: boolean; expectedVersion: number; mutationId: string }[] = [];
+  let accepted = false, firstAttempts = 0, release: ((response: Response) => void) | undefined;
+  const ui = setup(groupsSource, async (path, options = {}) => {
+    if (path === "/api/groups") return Response.json({ groups: [...records.values()] });
+    const id = path.split("/").at(-2)!, group = records.get(id)!;
+    assert.equal(path, `/api/groups/${id}/remove`);
+    assert.equal(options.method, "POST");
+    const body = JSON.parse(String(options.body));
+    changes.push({ id, ...body });
+    assert.equal(body.confirm, true);
+    assert.equal(body.expectedVersion, group.version);
+    if (id === "first" && ++firstAttempts === 1) return new Promise(resolve => { release = resolve; });
+    if (id === "first" && firstAttempts === 2) {
+      records.set(id, { ...group, version: 2 });
+      return Response.json({ error: "群已被修改，请刷新并核对后再删除" }, { status: 409 });
+    }
+    records.delete(id);
+    return Response.json({ removed: true, groupId: id, cleanupPending: false });
+  }, [], { confirm: () => accepted });
+  await ui.route({ page: "groups" }); await settle();
+  const visible = ui.get("groups-show-archived"), all = ui.get("groups-batch-all");
+  const remove = ui.get("groups-batch-delete"), search = ui.get("groups-search");
+  const checkboxes = () => ui.get("groups-list").querySelectorAll("input");
+  await ui.get("groups-batch-toggle").click();
+  assert.equal(remove.disabled, true);
+  visible.checked = true;
+  await visible.dispatchEvent({ type: "change" });
+  search.value = "课题";
+  await search.dispatchEvent({ type: "input" });
+  all.checked = true;
+  await all.dispatchEvent({ type: "change" });
+  assert.deepEqual(checkboxes().filter((item) => item.checked).map((item) => item.value), ["first", "second", "past"]);
+  await remove.click();
+  assert.equal(changes.length, 0);
+  assert.equal(ui.confirmations[0]!.tone, "danger");
+  assert.match(ui.confirmations[0]!.title, /删除 3 个群组/);
+  assert.match(ui.confirmations[0]!.message, /课题往期/);
+  assert.doesNotMatch(ui.confirmations[0]!.message, /保留小组/);
+
+  accepted = true;
+  const pending = remove.click(); await settle();
+  assert.equal(remove.disabled, true);
+  await remove.click();
+  assert.deepEqual(changes.map(({ id }) => id), ["first"]);
+  release!(Response.json({ error: "暂时无法确认结果" }, { status: 503 }));
+  await pending;
+  assert.deepEqual(changes.map(({ id }) => id), ["first", "second", "past"]);
+  assert.match(ui.text("groups-batch-feedback"), /已删除 2 个[\s\S]*课题甲[\s\S]*暂时无法确认结果/u);
+  assert.deepEqual(checkboxes().filter((item) => item.checked).map((item) => item.value), ["first"]);
+  assert.ok(sidebarGroup(ui, "first"));
+  assert.equal(sidebarGroup(ui, "second"), undefined);
+
+  await remove.click();
+  assert.deepEqual(changes[3], changes[0]);
+  assert.match(ui.text("groups-batch-feedback"), /群已被修改/u);
+  await remove.click();
+  assert.equal(changes[4]!.expectedVersion, 2);
+  assert.notEqual(changes[4]!.mutationId, changes[0]!.mutationId);
+  assert.deepEqual([...records.keys()], ["keep"]);
+  assert.ok(sidebarGroup(ui, "keep"));
+  assert.equal(sidebarGroup(ui, "first"), undefined);
+  assert.match(ui.text("groups-batch-feedback"), /已删除 1 个群组/u);
+});
+
+test("从旧链接打开已删除的群组会返回群组列表", async () => {
+  const paths: (string | undefined)[] = [];
+  const ui = setup(groupsSource, async (path) => path === "/api/groups"
+    ? Response.json({ groups: [group("keep", "保留小组")] })
+    : Response.json({ error: "群组已删除", reason: "group_deleted" }, { status: 409 }));
+  ui.document.addEventListener("neuma:navigate", (event) => paths.push(event.detail?.page));
+  await settle(); await ui.route({ page: "group", groupId: "gone" }); await settle();
+  assert.deepEqual(paths, ["groups"]);
+  assert.ok(sidebarGroup(ui, "keep"));
+  assert.equal(sidebarGroup(ui, "gone"), undefined);
 });
 
 test("群头像在侧栏、列表和群标题使用同一静态组合，资料更新不增加读取请求", async () => {

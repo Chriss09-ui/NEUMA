@@ -24,11 +24,12 @@ export async function routeCollaboration({ request, response, address, getCollab
   const groupConversation = path.match(/^\/api\/groups\/([\w-]+)\/conversations\/([\w-]+)\/remove$/);
   if (method === "POST" && groupConversation)
     return send(await groups.removeConversation!(groupConversation[1]!, groupConversation[2]!, await readBody()));
-  const group = path.match(/^\/api\/groups\/([\w-]+)(?:\/(messages|events|share|materials))?$/);
+  const group = path.match(/^\/api\/groups\/([\w-]+)(?:\/(messages|events|share|materials|remove))?$/);
   if (group) {
     const [, groupId, action] = group as [string, string, string?];
     if (method === "GET" && !action) return send(await groups.getGroup!(groupId, { userSettings: true }));
     if (method === "POST" && !action) return send(await groups.updateGroup!(groupId, await readBody(), { userSettings: true }));
+    if (method === "POST" && action === "remove") return send(await groups.removeGroup!(groupId, await readBody()));
     if (method === "POST" && action === "messages") return send(await groups.postMessage!(groupId, await readBody()));
     if (method === "POST" && action === "share") return send(await groups.share!(groupId, await readBody(), { signal }));
     if (method === "GET" && action === "events") {
