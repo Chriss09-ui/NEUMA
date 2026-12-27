@@ -949,4 +949,15 @@ test("规划骨架在冻结前核对 page-resources 独立检查脚本与动作�
   const actionIssues = submissionIssues(emptyActions, outlineSchema(PLAN_V3_SCHEMA), { root: "plan", error: actionErr, architecture });
   assert.equal(actionIssues[0]!.path, "plan.application.actions");
   assert.equal(actionIssues[0]!.reason, "action_missing");
+
+  const missingActionEntry = structuredClone(valid);
+  missingActionEntry.plan.tasks[0]!.files.push("src/index.js");
+  missingActionEntry.plan.tasks[2]!.files = ["src/bridge.js"];
+  let entryErr: unknown;
+  try { validatePlanningOutline(missingActionEntry, architecture); } catch (error) { entryErr = error; }
+  assert.ok(entryErr, "后续任务承担 actionOwners 动作但未授权运行入口时必须在骨架阶段拒绝");
+  const entryIssues = submissionIssues(missingActionEntry, outlineSchema(PLAN_V3_SCHEMA), { root: "plan", error: entryErr, architecture });
+  assert.equal(entryIssues[0]!.path, "plan.tasks[2].files");
+  assert.equal(entryIssues[0]!.reason, "action_entrypoint_unauthorized");
+  assert.match(entryIssues[0]!.remedy, /selectTopic.*src\/index\.js/);
 });

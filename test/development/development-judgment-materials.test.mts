@@ -352,3 +352,84 @@ test("v10 默认使用 jev-1.16.0 并精简无关文件与已通过测试大输�
   const sentResults = objectFields(codeSent.report).results as { status: string; stdout?: string; stdoutExcerpted?: boolean }[];
   assert.ok(sentResults.every(row => !row.stdout || Buffer.byteLength(row.stdout) <= 400), "已通过用例的 stdout 应精简为短摘录");
 });
+
+test("v10 批量大用例失败超出普通预算时分级收缩未引用及重复失败细节，保留结果摘要且无悬挂引用", async t => {
+  const { architecture, plan } = materialsFixture();
+  const sharedPayload = JSON.stringify({ records: Array.from({ length: 24 }, (_, k) => ({ id: `R${k}`, text: "跨访谈主题编码原话摘录内容".repeat(4) })) });
+  plan.cases = Array.from({ length: 14 }, (_, i) => ({
+    id: `batch_fail_${i}`,
+    taskId: "core",
+    acceptanceId: architecture.design.acceptance[0]!.id,
+    kind: "action" as const,
+    actionId: i % 2 === 0 ? "parse_value" : "measure_value",
+    mocks: [
+      { capability: "state.get", argsJson: "{}", resultJson: i < 4 ? sharedPayload : JSON.stringify({ state: { key: i, detail: "独立大夹具文本".repeat(60) } }) },
+      { capability: "files.read", argsJson: JSON.stringify({ file: `interviews/R${i}.json` }), resultJson: JSON.stringify({ text: "访谈正文材料".repeat(70) + i }) },
+    ],
+    input: JSON.stringify(`input_${i}`),
+    assertions: [{ path: "", expectedJson: JSON.stringify(`out_${i}`) }],
+  }));
+  const report = {
+    id: "rep_batch_fail",
+    status: "failed",
+    mode: "task",
+    codeHash: "b".repeat(64),
+    results: plan.cases.map(row => ({
+      caseId: row.id, taskId: row.taskId, acceptanceId: row.acceptanceId, status: "failed", exitCode: 1,
+      reason: "", input: row.input, stdout: '{"type":"result","ok":false,"error":"action_failed"}', stderr: "", mockCalls: [],
+    })),
+  };
+  const planHash = hashValue(plan);
+  const record = { id: "batch-fail-fit", architecture, architectureRef: { version: 1, candidateHash: architecture.candidateHash }, tasks: [],
+    phase: "verifying", reviewJudgments: {} as Record<string, DevelopmentJudgmentCheckpoint> };
+  const sentStates: Record<string, unknown>[] = [];
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const { state, questions } = JSON.parse(String(init.body));
+    assert.equal(jevMaterialOverflow(state, questions), null, "兜底收缩后必须满足 64 KiB / 28,000 token 预算");
+    sentStates.push(state);
+    return Response.json(developmentJevResponse(4, 0));
+  });
+  const controller = { config: { jevApiKey: "fixture-only" }, guard() {}, async save() {} };
+
+  // 场景 A：跨组 requirements 评审未逐条点名 14 个失败用例，触发步骤 7 收缩未直接引用的失败用例定义与详情。
+  const crossGroupIssue: Issue = {
+    ...developmentIssue("plan"),
+    id: "missing_entry_auth",
+    taskIds: ["core"],
+    files: [plan.entrypoint],
+    candidatePaths: [],
+    description: "任务未授权入口文件导致全部 14 条 action 用例返回 action_failed。",
+    remedy: "将入口文件加入任务 files 授权后重测。",
+  };
+  await callFixture(judgeDevelopmentReview, undefined, [controller, { record, signal: new AbortController().signal },
+    "review_0", "task", developmentReview(planHash, { verdict: "revise", issues: [crossGroupIssue] }),
+    { plan, planHash, report }, undefined, { kind: "requirements", ids: architecture.requirements.map(r => r.id) }]);
+  assert.equal(fetch.mock.callCount(), 1);
+  const stateA = sentStates[0]!;
+  assert.equal((stateA.materials as { path: string }[]).filter(row => row.path.startsWith("/cases/")).length, 0);
+  const resultsA = objectFields(stateA.report).results as Record<string, unknown>[];
+  assert.equal(resultsA.length, 14);
+  assert.ok(resultsA.every(row => row.detailsOmittedForBudget === true && row.mockCallCount === 0 && !Object.hasOwn(row, "input")));
+  assert.equal(stateA.repeatedValues, undefined, "移除全部失败用例后不应残留悬挂的 repeatedValues");
+  assert.match(String(stateA.instruction), /跨组未引用的失败保留结果及报告指纹/);
+
+  // 场景 B：cases 组内全量点名 14 个大失败用例（但未使用 candidatePaths 指向），触发步骤 8 压缩为骨架摘要。
+  const namedAllIssue: Issue = {
+    ...developmentIssue("code"),
+    id: "named_all_batch_fail",
+    taskIds: ["core"],
+    files: [plan.entrypoint],
+    candidatePaths: [],
+    description: `本组 14 条用例（${plan.cases.map(c => c.id).join("、")}）全部返回 action_failed。`,
+    remedy: "导出缺失动作后重测。",
+  };
+  await callFixture(judgeDevelopmentReview, undefined, [controller, { record, signal: new AbortController().signal },
+    "review_3", "task", developmentReview(planHash, { verdict: "revise", issues: [namedAllIssue] }),
+    { plan, planHash, report }, undefined, { kind: "cases", ids: plan.cases.map(c => c.id) }]);
+  assert.equal(fetch.mock.callCount(), 2);
+  const stateB = sentStates[1]!;
+  const summarized = (stateB.materials as { path: string; value: Record<string, unknown> }[]).filter(row => row.path.startsWith("/cases/"));
+  assert.equal(summarized.length, 14);
+  assert.ok(summarized.every(row => row.value.detailsOmittedForBudget === true && row.value.mocksCount === 2 && !Object.hasOwn(row.value, "mocks")));
+  assert.match(String(stateB.instruction), /批量失败用例已按预算保留索引/);
+});

@@ -34,7 +34,7 @@ export function pageReviewGuide(mode?: string) {
 }
 
 const TASK_ACCEPTANCE_GUIDE = "任务的 acceptanceIds 只分配原 verification.stage=development 且 adapterId 不是 delivery-review 的验收。delivery-review 由平台独立检查交付，其他阶段也由原负责方验证，不能塞进研发任务用代码测试代替。相关业务仍须实现，原需求和验收义务保留，不删项、不改负责方或阶段。";
-const OUTLINE_OWNERSHIP_GUIDE = "分组骨架 actionOwners 为每个公开动作及迁移/验证动作各指定一个负责的任务/验收组合，同一动作只列一次，不逐测试场景列出。activationScopes 只覆盖原 adapterId=host-business 的验收，每项一次；没有这类验收就填 []，不能把平台独立审核移到这里。其他任务仍可在后续用例中测试同一动作。";
+const OUTLINE_OWNERSHIP_GUIDE = "分组骨架 actionOwners 为每个公开动作及迁移/验证动作各指定一个负责的任务/验收组合，同一动作只列一次，不逐测试场景列出；承担这些动作导出接入的每个任务（包括后续任务）都必须在自身 files 中包含运行入口（多个任务可共享同一入口文件）。activationScopes 只覆盖原 adapterId=host-business 的验收，每项一次；没有这类验收就填 []，不能把平台独立审核移到这里。其他任务仍可在后续用例中测试同一动作。";
 
 export const DEVELOPMENT_REJECTION_EXAMPLE = {
   inputSchema: { type: "object", properties: { items: { type: "array", items: { type: "integer" } } }, required: ["items"], additionalProperties: false },

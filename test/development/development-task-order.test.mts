@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nextReadyDevelopmentTask, taskEntrypointIssues, validatePlan } from "../../src/development/development-contract.mjs";
 import { diagnosePlanningPlan } from "../../src/development/development-plan-diagnostics.mjs";
+import { submissionIssues } from "../../src/development/development-diagnostics.mjs";
 import { PLAN_V3_SCHEMA } from "../../src/development/development-contract.mjs";
 import { hashValue } from "../../src/development/development-contract.mjs";
 import { DevelopmentController } from "../../src/development/development.mjs";
@@ -103,6 +104,37 @@ test("纯输入契约拒绝无需动作代码入口，页面node-check也不被�
   const page = { tasks: [{ id: "page", files: ["checks/page.mjs", "ui/index.html"], dependsOn: [] }],
     entrypoint: "actions.mjs", cases: [{ taskId: "page", kind: "node-check", entrypoint: "checks/page.mjs" }] };
   assert.deepEqual(taskEntrypointIssues(page), []);
+});
+
+test("后续任务首次引入新动作却未授权全局入口时在前检拦截，补齐入口授权后通过，复用旧动作不被误伤", () => {
+  const { architecture, plan, task } = fixture();
+  const value: ValueSchema = { type: "object", properties: { n: { type: "integer" } }, required: ["n"], additionalProperties: false };
+  architecture.design.acceptance.push({ id: "export", requirementIds: ["task"], verification: { stage: "development", owner: "generated-code", adapterId: "action" } });
+  plan.application!.actions.push({ id: "exportRecord", title: "导出", inputSchema: value, outputSchema: value, connectionIds: [] });
+  plan.tasks = [
+    { ...task("storage", ["actions.mjs", "lib/storage.mjs"]), acceptanceIds: ["business"] },
+    { ...task("export_task", ["lib/export.mjs"], ["storage"]), acceptanceIds: ["export"] },
+  ];
+  plan.cases = [
+    { id: "case_storage", taskId: "storage", acceptanceId: "business", kind: "action", actionId: "process", mocks: [], input: '{"n":1}', assertions: [{ path: "n", expectedJson: "1" }] },
+    { id: "case_export", taskId: "export_task", acceptanceId: "export", kind: "action", actionId: "exportRecord", mocks: [], input: '{"n":2}', assertions: [{ path: "n", expectedJson: "2" }] },
+  ];
+  assert.deepEqual(taskEntrypointIssues(plan), [{
+    path: "plan.tasks[1].files", reason: "action_entrypoint_unauthorized", taskId: "export_task", requiredEntrypoint: "actions.mjs", actionIds: ["exportRecord"],
+  }]);
+  let caught: unknown;
+  try { validatePlan(plan, { architecture, freshWorkspace: true }); } catch (error) { caught = error; }
+  assert.equal(failureFields(caught).developmentIssue?.reason, "action_entrypoint_unauthorized");
+  const diag = diagnosePlanningPlan(plan, PLAN_V3_SCHEMA, { architecture, freshWorkspace: true });
+  assert.ok(diag.issues.some(item => item.path === "plan.tasks[1].files" && item.reason === "action_entrypoint_unauthorized"));
+  const sub = submissionIssues(plan, PLAN_V3_SCHEMA, { root: "plan", error: caught, architecture });
+  assert.equal(sub[0]!.path, "plan.tasks[1].files");
+  assert.equal(sub[0]!.reason, "action_entrypoint_unauthorized");
+  assert.deepEqual(validatePlan(plan, { architecture }), plan, "旧冻结计划和非空工作区不受 freshWorkspace 前检破坏");
+
+  plan.tasks[1]!.files.push("actions.mjs");
+  assert.deepEqual(taskEntrypointIssues(plan), []);
+  assert.deepEqual(validatePlan(plan, { architecture, freshWorkspace: true }), plan);
 });
 
 test("共享selector保持verified跳过、前向依赖、失败依赖等待及replan状态语义", () => {

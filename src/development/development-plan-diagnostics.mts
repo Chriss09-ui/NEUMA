@@ -59,6 +59,7 @@ const remedies: Readonly<Record<string, string>> = Object.freeze({
   action_input_invalid: "输入展开后不符合公开动作契约。核对整个动作入参；若验证入口拒绝，使用input-rejection并断言入口拒绝，不能声称业务动作收到了该输入。",
   input_encoding_mismatch: "input当前是JSON文本，解析一次后仍是fixture配方外壳，且不符合本动作输入契约。若本意为声明式夹具，主动将input保存为原生{fixture:{...}}对象；若本意为普通业务输入，按动作schema修正。宿主不会递归解码、替换输入或改断言。",
   task_entrypoint_unavailable: "按实际任务顺序，此任务需要执行代码，但全局入口不在已完成任务与当前任务的文件授权中。主动重整为含入口及必要helper的可执行增量，或让先前任务产出入口；不能只补验收ID或增加无页面node-check。",
+  action_entrypoint_unauthorized: "该任务新增了需经运行入口导出的动作，但任务 files 未包含全局运行入口。多个任务可共享同一入口文件，请将该运行入口加入本任务 files。",
   input_rejection_not_rejected: "该输入通过公开动作契约。业务拒绝应使用实际动作执行与业务断言。",
   assertion_path_invalid: ASSERTION_PATH_GUIDE,
   action_missing: "此处引用的动作未声明，或声明的操作没有实际执行用例。核对application.actions、service.operations及用例actionId的精确编号；每个公开操作须有对应的真实动作执行用例。不能用输入拒绝代替实际执行。",

@@ -179,7 +179,7 @@ export async function judgeDevelopmentReview(controller: DevelopmentController, 
         for (const field of Object.keys(checks)) if (checks[field] === undefined) delete checks[field];
       }
       const assembled = payload.caseRevision ? { ...material, caseRevision: payload.caseRevision } : material;
-      return fitDevelopmentJudgmentV7(assembled, rubrics[10].questions, anchors);
+      return fitDevelopmentJudgmentV7(assembled, rubrics[10].questions, anchors, payload.plan, scope);
     }
     const state = developmentJudgmentStateV6(ctx, groupId, mode, issue, payload, code, scope, probes, evidenceRound(version));
     const material = version === 7 || version >= 8 && payload.plan.application?.page ? pageJudgmentMaterials(state, mode, payload) : state;

@@ -43,6 +43,8 @@ const remedies: Readonly<Record<string, string>> = Object.freeze({
   action_case_invalid: "业务动作验收必须填写 actionId 和 mocks 数组，不得指定其他 entrypoint。",
   node_check_invalid: "node-check 只用于页面验收，使用独立检查入口，不填 actionId 或 mocks。",
   page_check_file_missing: "承担 page-resources 验收的任务必须在 files 中预留至少一个独立的 .mjs/.js 检查脚本（如 checks/page.mjs），不能只列页面资源或公开入口。",
+  task_entrypoint_unavailable: "按实际任务顺序，此任务需要执行代码，但全局入口不在已完成任务与当前任务的文件授权中。请重整为含入口及必要 helper 的可执行增量，或让先前任务产出入口。",
+  action_entrypoint_unauthorized: "该任务承担新增公开动作或迁移/验证动作的实现与导出，但 files 未包含运行入口。多个任务可共享同一入口文件，请将运行入口（如 src/index.js）加入该任务的 files。",
   action_missing: "用例 actionId 必须匹配实际动作，并为每个公开动作安排验收。",
   mock_capability_invalid: "只使用平台已列出的能力替身，参数与结果填写合法 JSON。",
   task_acceptance_mismatch: "用例 acceptanceId 必须已分配给其 taskId 对应任务。",
@@ -315,6 +317,9 @@ function diagnoseSubmission(input: unknown, schema: ToolSchema, { root, error: e
       && /^plan\.(?:cases|activationCases)\[(?:0|[1-9][0-9]{0,2})\]\.assertions\[(?:0|[1-9][0-9]?)\]\.path$/.test(suppliedPath))
       return [issue(suppliedPath, "assertion_path_invalid")];
     if (["plan.runtime", "plan.application"].includes(suppliedPath)) return [issue(suppliedPath, String(objectFields(error.developmentIssue).reason))];
+    if (["task_entrypoint_unavailable", "action_entrypoint_unauthorized"].includes(String(objectFields(error.developmentIssue).reason))
+      && /^plan\.tasks\[(?:0|[1-9][0-9]?)\]\.files$/.test(suppliedPath))
+      return [issue(suppliedPath, String(objectFields(error.developmentIssue).reason))];
     if (/^plan\.activationChecks(?:\[(?:0|[1-9][0-9]?)\](?:\.(?:acceptanceId|caseIds)(?:\[(?:0|[1-9][0-9]{0,2})\])?)?)?$/.test(suppliedPath)) {
       const referenceId = objectFields(error.developmentIssue).referenceId;
       const trusted = [...architecture?.requirements ?? [], ...architecture?.design?.acceptance ?? []].some((entry) => entry.id === referenceId);

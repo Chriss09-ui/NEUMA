@@ -157,6 +157,14 @@ export function validatePlanningOutline(input: unknown, architecture: Developmen
   const pageResources = new Set((plan.application?.page?.resources ?? []).map(resource => resource.path));
   const outlineConflicts: SubmissionIssue[] = [];
   for (const [taskIndex, task] of plan.tasks.entries()) {
+    const ownedActions = outline.actionOwners.filter(owner => owner.taskId === task.id).map(owner => owner.actionId);
+    if (ownedActions.length && !task.files.includes(plan.entrypoint)) {
+      outlineConflicts.push({
+        path: `plan.tasks[${taskIndex}].files`,
+        reason: "action_entrypoint_unauthorized",
+        remedy: `该任务承担动作 ${ownedActions.join("、")} 的实现与导出，但 files 未包含运行入口 ${plan.entrypoint}；多个任务可共享同一入口文件，请将 ${plan.entrypoint} 加入该任务的 files。`,
+      });
+    }
     const hasPageResources = task.acceptanceIds.some(id => architecture.design.acceptance.find(row => row.id === id)?.verification?.adapterId === "page-resources");
     if (hasPageResources && !task.files.some(file => /\.(?:mjs|js)$/.test(file) && file !== plan.entrypoint && !pageResources.has(file))) {
       outlineConflicts.push({

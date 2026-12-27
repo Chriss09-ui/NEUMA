@@ -630,7 +630,135 @@ export function developmentJudgmentStateV7(ctx: DevelopmentContext, groupId: str
   return { state, anchors };
 }
 
-export function fitDevelopmentJudgmentV7<T extends Record<string, unknown>>(input: T, questions: unknown, anchors: DevelopmentJudgmentAnchors): T {
+function resolveRepeatedValues(state: Record<string, unknown>) {
+  const repeated = objectFields(state.repeatedValues);
+  const entries = Object.entries(repeated).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  if (!entries.length) return;
+  const materials = recordRows(state.materials);
+  const caseMap = new Map<string, unknown>();
+  for (const ref of materials) {
+    if (ref.source === "plan" && typeof ref.path === "string" && /^\/(?:cases|activationCases)\/\d+(?:\/|$)/u.test(ref.path)) {
+      caseMap.set("plan" + ref.path, ref.value);
+    }
+  }
+  const caseFactsCases = objectFields(objectFields(state.programFacts).caseFacts).cases;
+  const readPointer = (fullPath: string): unknown => {
+    const parts = fullPath.split("/").map(part => part.replace(/~1/g, "/").replace(/~0/g, "~"));
+    if (parts[0] === "caseFacts" && parts[1] === "cases" && Array.isArray(caseFactsCases)) {
+      let cur: unknown = caseFactsCases;
+      for (const key of parts.slice(2)) {
+        if (cur === null || typeof cur !== "object") return undefined;
+        cur = Array.isArray(cur) ? cur[Number(key)] : objectFields(cur)[key];
+      }
+      return cur;
+    }
+    for (const [rootPath, rootValue] of caseMap.entries()) {
+      if (fullPath === rootPath) return rootValue;
+      if (fullPath.startsWith(rootPath + "/")) {
+        let cur: unknown = rootValue;
+        for (const key of fullPath.slice(rootPath.length + 1).split("/").map(part => part.replace(/~1/g, "/").replace(/~0/g, "~"))) {
+          if (cur === null || typeof cur !== "object") return undefined;
+          cur = Array.isArray(cur) ? cur[Number(key)] : objectFields(cur)[key];
+        }
+        return cur;
+      }
+    }
+    return undefined;
+  };
+  const writePointer = (fullPath: string, value: unknown) => {
+    const rawParts = fullPath.split("/");
+    const lastKey = rawParts.pop()!.replace(/~1/g, "/").replace(/~0/g, "~");
+    const parent = readPointer(rawParts.join("/"));
+    if (parent && typeof parent === "object") {
+      if (Array.isArray(parent)) parent[Number(lastKey)] = structuredClone(value);
+      else (parent as Record<string, unknown>)[lastKey] = structuredClone(value);
+    }
+  };
+  for (const [targetPath, sourcePath] of entries) {
+    const sourceValue = readPointer(sourcePath);
+    if (sourceValue !== undefined) writePointer(targetPath, sourceValue);
+  }
+  delete state.repeatedValues;
+}
+
+function summarizeCaseForBudget(value: unknown) {
+  const row = objectFields(value);
+  return {
+    id: row.id ?? null,
+    ...(row.taskId !== undefined ? { taskId: row.taskId } : {}),
+    acceptanceId: row.acceptanceId ?? null,
+    ...(row.kind !== undefined ? { kind: row.kind } : {}),
+    ...(row.actionId !== undefined ? { actionId: row.actionId } : {}),
+    ...(row.entrypoint !== undefined ? { entrypoint: row.entrypoint } : {}),
+    ...(Array.isArray(row.mocks) ? { mocksCount: row.mocks.length } : {}),
+    ...(Array.isArray(row.assertions) ? { assertionCount: row.assertions.length } : {}),
+    detailsOmittedForBudget: true,
+  };
+}
+
+function rebuildBudgetedCaseMaterials(state: Record<string, unknown>, dropCaseIds: ReadonlySet<string>,
+  summarizeCaseIds: ReadonlySet<string>, directPaths: ReadonlySet<string>, omitted: string[], plan?: DevelopmentPlan) {
+  resolveRepeatedValues(state);
+  const { project, repeatedValues } = caseValueProjection();
+  if (Array.isArray(state.materials)) {
+    const nextMaterials: unknown[] = [];
+    for (const item of state.materials) {
+      const ref = objectFields(item);
+      const path = String(ref.path ?? "");
+      const match = ref.source === "plan" ? /^\/(cases|activationCases)\/(\d+)(?:\/|$)/u.exec(path) : null;
+      if (!match) { nextMaterials.push(item); continue; }
+      const section = match[1] as "cases" | "activationCases", index = Number(match[2]);
+      const planRow = plan?.[section]?.[index];
+      const caseId = typeof planRow?.id === "string" ? planRow.id : typeof objectFields(ref.value).id === "string" ? String(objectFields(ref.value).id) : "";
+      const exactRow = path === `/${section}/${index}`;
+      if (caseId && dropCaseIds.has(caseId) && !directPaths.has(path)) {
+        omitted.push(`plan${path}`);
+        continue;
+      }
+      if (caseId && summarizeCaseIds.has(caseId) && exactRow && !directPaths.has(path)) {
+        omitted.push(`plan${path}:details`);
+        nextMaterials.push({ ...ref, value: summarizeCaseForBudget(ref.value) });
+        continue;
+      }
+      nextMaterials.push({ ...ref, value: project(ref.value, "plan" + path) });
+    }
+    state.materials = nextMaterials;
+  }
+  const programFacts = objectFields(state.programFacts);
+  const caseFacts = objectFields(programFacts.caseFacts);
+  if (Array.isArray(caseFacts.cases)) {
+    const kept = caseFacts.cases.filter(row => {
+      const id = String(objectFields(row).caseId ?? "");
+      return !(dropCaseIds.has(id) || summarizeCaseIds.has(id));
+    });
+    caseFacts.cases = kept.map((row, index) => project(row, "caseFacts/cases/" + index));
+  }
+  if (Object.keys(repeatedValues).length) state.repeatedValues = repeatedValues;
+  else delete state.repeatedValues;
+}
+
+function stripReportResultDetails(row: Record<string, unknown>, stdoutLimit?: number) {
+  const { input: _input, expected: _expected, fixtures: _fixtures, mockCalls, ...rest } = row;
+  const next: Record<string, unknown> = {
+    ...rest,
+    ...(Array.isArray(mockCalls) ? { mockCallCount: mockCalls.length } : {}),
+    detailsOmittedForBudget: true,
+  };
+  if (stdoutLimit !== undefined) {
+    for (const field of ["stdout", "stderr"] as const) {
+      const val = next[field];
+      if (typeof val === "string" && Buffer.byteLength(val) > stdoutLimit) {
+        next[field] = probeExcerpt(val, stdoutLimit);
+        next[`${field}Bytes`] ??= Buffer.byteLength(val);
+        next.excerpted = true;
+      }
+    }
+  }
+  return next;
+}
+
+export function fitDevelopmentJudgmentV7<T extends Record<string, unknown>>(input: T, questions: unknown, anchors: DevelopmentJudgmentAnchors,
+  plan?: DevelopmentPlan, scope?: JudgmentScope): T {
   if (!jevMaterialOverflow(input, questions)) return input;
   const state = structuredClone(input) as Record<string, unknown>;
   const omitted: string[] = [];
@@ -721,6 +849,67 @@ export function fitDevelopmentJudgmentV7<T extends Record<string, unknown>>(inpu
         state.deferredVerifications = kept;
         omitted.push("deferredVerifications:indirect");
       }
+    }
+  }
+
+  // 7. Only packets previously rejected before the first request reach this fallback, keeping issued v10 receipts reproducible.
+  if (anchors.failedCaseIds.size && !fits()) {
+    const indirectFailed = new Set([...anchors.failedCaseIds].filter(id => !anchors.citedCaseIds.has(id)
+      && !anchors.namedIds.has(id.toLowerCase()) && !(scope?.kind === "cases" && scope.ids.includes(id))));
+    if (indirectFailed.size) {
+      rebuildBudgetedCaseMaterials(state, indirectFailed, new Set(), anchors.directPaths, omitted, plan);
+      const rep = objectFields(state.report);
+      if (Array.isArray(rep.results)) {
+        rep.results = rep.results.map(item => {
+          const row = objectFields(item);
+          return indirectFailed.has(String(row.caseId ?? "")) ? stripReportResultDetails(row) : item;
+        });
+      }
+      if (typeof state.instruction === "string") {
+        state.instruction += " 跨组未引用的失败保留结果及报告指纹，未附输入、断言和替身细节。相同报错不能证明同一原因。";
+      }
+    }
+  }
+
+  // 8. Secondary fallback when batch failures within the current group or prose still exceed budget (never truncates candidatePaths).
+  if (!fits()) {
+    const summarizeCases = new Set<string>();
+    if (Array.isArray(state.materials)) {
+      for (const item of state.materials) {
+        const ref = objectFields(item);
+        const path = String(ref.path ?? "");
+        const match = ref.source === "plan" ? /^\/(cases|activationCases)\/(\d+)$/u.exec(path) : null;
+        if (!match || anchors.directPaths.has(path)) continue;
+        const section = match[1] as "cases" | "activationCases", index = Number(match[2]);
+        const planRow = plan?.[section]?.[index];
+        const caseId = typeof planRow?.id === "string" ? planRow.id : typeof objectFields(ref.value).id === "string" ? String(objectFields(ref.value).id) : "";
+        if (caseId) summarizeCases.add(caseId);
+      }
+    }
+    if (summarizeCases.size) {
+      rebuildBudgetedCaseMaterials(state, new Set(), summarizeCases, anchors.directPaths, omitted, plan);
+      const rep = objectFields(state.report);
+      if (Array.isArray(rep.results)) {
+        rep.results = rep.results.map(item => {
+          const row = objectFields(item);
+          return summarizeCases.has(String(row.caseId ?? "")) ? stripReportResultDetails(row, 256) : item;
+        });
+      }
+      if (typeof state.instruction === "string") {
+        state.instruction += " 批量失败用例已按预算保留索引、动作与失败摘要，省略重复输入与替身夹具；未附细节不作为通过或缺失证据。";
+      }
+    }
+  }
+
+  if (!fits() && state.confirmedRequirementContext && typeof state.confirmedRequirementContext === "object") {
+    const confirmed = objectFields(state.confirmedRequirementContext);
+    const total = (Array.isArray(confirmed.taskSources) ? confirmed.taskSources.length : 0)
+      + (Array.isArray(confirmed.resolvedChoices) ? confirmed.resolvedChoices.length : 0)
+      + (Array.isArray(confirmed.sourceQuotes) ? confirmed.sourceQuotes.length : 0);
+    if (total > 0) {
+      state.confirmedRequirementContext = { taskSources: [], resolvedChoices: [], sourceQuotes: [],
+        omittedRows: Number(confirmed.omittedRows ?? 0) + total };
+      omitted.push("confirmedRequirementContext:budget");
     }
   }
 

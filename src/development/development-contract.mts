@@ -263,12 +263,19 @@ export function taskEntrypointIssues(input: unknown) {
     if (!task) return [];
     ordered.push(task.index); task.status = "verified";
   }
-  const availableFiles = new Set(), issues = [];
+  const availableFiles = new Set(), availableActions = new Set<string>(), issues = [];
   for (const index of ordered) {
     const task = tasks[index]!; task.files.forEach((file) => availableFiles.add(file));
-    const executesCode = cases.some((test) => test?.taskId === task.id && !["input-rejection", "node-check"].includes(typeof test.kind === "string" ? test.kind : ""));
+    const taskActionCases = cases.filter((test) => test?.taskId === task.id && !["input-rejection", "node-check"].includes(typeof test.kind === "string" ? test.kind : ""));
+    const executesCode = taskActionCases.length > 0;
     if (executesCode && !availableFiles.has(plan.entrypoint)) issues.push({ path: `plan.tasks[${index}].files`, reason: "task_entrypoint_unavailable",
       taskId: task.id, requiredEntrypoint: plan.entrypoint });
+    else if (executesCode && !task.files.includes(plan.entrypoint)) {
+      const newActions = [...new Set(taskActionCases.map((test) => test.actionId).filter((id): id is string => typeof id === "string" && !availableActions.has(id)))];
+      if (newActions.length) issues.push({ path: `plan.tasks[${index}].files`, reason: "action_entrypoint_unauthorized",
+        taskId: task.id, requiredEntrypoint: plan.entrypoint, actionIds: newActions });
+    }
+    for (const test of taskActionCases) if (typeof test.actionId === "string") availableActions.add(test.actionId);
   }
   return issues;
 }
@@ -476,7 +483,9 @@ function validatePlanValue(input: unknown, { architecture, previousPlan, freshWo
   }
   taskIds.forEach(visit);
   const unavailableEntrypoint = freshWorkspace === true ? taskEntrypointIssues(value)[0] : null;
-  if (unavailableEntrypoint) fail("任务实际执行时入口尚未包含在此前已完成任务或当前任务的文件授权中；请重整为可执行增量", unavailableEntrypoint);
+  if (unavailableEntrypoint) fail(unavailableEntrypoint.reason === "action_entrypoint_unauthorized"
+    ? "任务新增了需经运行入口导出的动作，但其文件授权未包含运行入口；多个任务可共享同一入口文件，请将其加入本任务 files"
+    : "任务实际执行时入口尚未包含在此前已完成任务或当前任务的文件授权中；请重整为可执行增量", unavailableEntrypoint);
   const testedTasks = new Set(), testedAcceptance = new Set(), testedPairs = new Set();
   for (const [caseIndex, test] of value.cases.entries()) {
     referenced(test.taskId, taskIds, "case.taskId");
