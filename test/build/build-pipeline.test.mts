@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -111,6 +114,51 @@ test("缺少worker使新构建失败且不能继续使用旧代次，历史归�
   assert.equal(await readFile(join(root, "dist/retained.tgz"), "utf8"), "keep");
 });
 
+test("中断构建留下的锁和工作目录自动回收，存活构建持有的锁仍拒绝并发构建", async (t) => {
+  const root = await fixture(t), parent = join(root, "dist/ts-build"), lock = join(parent, ".lock");
+  const holdLock = async (owner: { pid: number; startedAt: number }) => {
+    await mkdir(lock);
+    await writeFile(join(lock, "owner.json"), JSON.stringify(owner));
+  };
+  const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  const deadPid = exited.pid!;
+  await once(exited, "close");
+  await mkdir(join(parent, ".lock"), { recursive: true });
+  await mkdir(join(parent, ".work-interrupted"));
+  await buildProject({ root });
+  assert.deepEqual((await readdir(parent)).sort(), ["package"], "旧版空锁与遗留工作目录均已回收");
+  await holdLock({ pid: deadPid, startedAt: Date.now() });
+  await buildProject({ root });
+  await holdLock({ pid: process.pid, startedAt: 0 });
+  await buildProject({ root });
+  await assert.rejects(lstat(lock), { code: "ENOENT" }, "持有者已退出或锁早于本次开机时回收");
+  const live = { pid: process.pid, startedAt: Date.now() };
+  await holdLock(live);
+  await assert.rejects(buildProject({ root }), new RegExp(`已有构建运行（进程 ${process.pid}`));
+  assert.deepEqual(JSON.parse(await readFile(join(lock, "owner.json"), "utf8")), live);
+});
+
+test("构建被信号中断时结束编译并释放锁，下次构建清理残留", { skip: process.platform === "win32" }, async (t) => {
+  const root = await fixture(t), parent = join(root, "dist/ts-build"), lock = join(parent, ".lock");
+  const child = spawn(process.execPath, ["--input-type=module", "-e",
+    "const { buildProject } = await import(process.argv[1]); await buildProject({ root: process.argv[2] });",
+    new URL("../../scripts/build.mjs", import.meta.url).href, root], { stdio: "ignore" });
+  const closed = once(child, "close");
+  let compiling = false;
+  for (let attempt = 0; attempt < 1500 && !compiling && child.exitCode === null; attempt++) {
+    const entries = await readdir(parent).catch(() => [] as string[]);
+    const owner = await readFile(join(lock, "owner.json"), "utf8").then(text => JSON.parse(text).pid, () => undefined);
+    compiling = owner === child.pid && entries.some(entry => entry.startsWith(".work-"));
+    if (!compiling) await delay(20);
+  }
+  assert.ok(compiling, "子进程持锁并进入编译阶段");
+  child.kill("SIGINT");
+  const [code, signal] = await closed;
+  assert.deepEqual([code, signal], [null, "SIGINT"], "清理后按原信号退出");
+  await assert.rejects(lstat(lock), { code: "ENOENT" });
+  await buildProject({ root });
+  assert.deepEqual((await readdir(parent)).sort(), ["package"]);
+});
 
 test("自有共享声明严格检查并拒绝未知类型", async (t) => {
   const root = await fixture(t);

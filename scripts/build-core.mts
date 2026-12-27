@@ -1,8 +1,10 @@
-import type { SpawnOptions } from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, renameSync, rmSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { uptime } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -13,6 +15,9 @@ const require = createRequire(join(SOURCE_ROOT, "package.json"));
 interface Inputs { hashes: Record<string, { hash: string; mode: number }>; hash: string }
 interface BuildReceipt { sourceRoot: string; sourceHash: string; outputs: Record<string, string> }
 interface PackageManifest { name: string; version: string; [key: string]: unknown }
+interface BuildLockOwner { pid: number; startedAt: number }
+const activeChildren = new Set<ChildProcess>();
+const BUILD_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const errorCode = (error: unknown) => error !== null && typeof error === "object" && "code" in error ? error.code : undefined;
 export const BUILD_PATH = "dist/ts-build/package";
 const PROJECTS = ["node", "browser", "frame", "test", "contracts"];
@@ -77,6 +82,10 @@ export function execute(command: string, args: readonly string[], options: Spawn
     }
     const child = spawn(command, args, { stdio: options.capture ? ["ignore", "pipe", "pipe"] : "inherit",
       windowsHide: true, ...options });
+    activeChildren.add(child);
+    const forget = () => activeChildren.delete(child);
+    child.once("error", forget);
+    child.once("close", forget);
     let output = "", errors = "";
     if (options.capture) {
       child.stdout!.on("data", (chunk) => { output += chunk; });
@@ -204,13 +213,96 @@ async function moveStage(from: string, to: string) {
   }
 }
 
+function processAlive(pid: number) {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return errorCode(error) === "EPERM"; }
+}
+
+function parseLockOwner(text: string): BuildLockOwner | undefined {
+  try {
+    const value = JSON.parse(text) as { pid?: unknown; startedAt?: unknown } | null;
+    if (typeof value?.pid === "number" && Number.isSafeInteger(value.pid) && value.pid > 0
+      && typeof value.startedAt === "number" && Number.isFinite(value.startedAt)) return { pid: value.pid, startedAt: value.startedAt };
+  } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+  return undefined;
+}
+
+async function readLockOwner(lockPath: string) {
+  try { return parseLockOwner(await readFile(join(lockPath, "owner.json"), "utf8")); }
+  catch (error) { if (["ENOENT", "ENOTDIR"].includes(String(errorCode(error)))) return undefined; throw error; }
+}
+
+const sameOwner = (left?: BuildLockOwner, right?: BuildLockOwner) => left?.pid === right?.pid && left?.startedAt === right?.startedAt;
+const runningMessage = (owner: BuildLockOwner) => `已有构建运行（进程 ${owner.pid}，${new Date(owner.startedAt).toLocaleString()} 开始），`
+  + "请等待其完成；确认该进程已不是 NEUMA 构建后再删除 dist/ts-build/.lock";
+
+// 锁目录带持有者进程号。持有者已退出或锁早于本次开机时视为中断遗留，自动回收；无持有者记录的旧版空锁同样回收。
+async function acquireBuildLock(parent: string, lockPath: string): Promise<BuildLockOwner> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const owner: BuildLockOwner = { pid: process.pid, startedAt: Date.now() };
+    const staged = await mkdtemp(join(parent, ".lock-acquire-"));
+    try {
+      await writeFile(join(staged, "owner.json"), JSON.stringify(owner) + "\n");
+      await rename(staged, lockPath);
+      return owner;
+    } catch (error) {
+      await rm(staged, { recursive: true, force: true });
+      if (!["EEXIST", "ENOTEMPTY", "ENOTDIR", "EISDIR", "EPERM", "EACCES"].includes(String(errorCode(error)))) throw error;
+    }
+    const existing = await readLockOwner(lockPath);
+    if (existing && processAlive(existing.pid) && existing.startedAt > Date.now() - uptime() * 1000 - 60_000)
+      throw new Error(runningMessage(existing));
+    const tombstone = join(parent, `.lock-stale-${randomUUID()}`);
+    try { await rename(lockPath, tombstone); }
+    catch (error) { if (errorCode(error) === "ENOENT") continue; throw error; }
+    const moved = await readLockOwner(tombstone);
+    if (!sameOwner(moved, existing)) {
+      // 判断与移走之间锁已被其他构建接手，原样放回。
+      await rename(tombstone, lockPath).catch(() => undefined);
+      throw new Error(moved ? runningMessage(moved) : "构建锁刚被其他构建接手，请稍后重试");
+    }
+    await rm(tombstone, { recursive: true, force: true });
+    process.stderr.write(existing ? `已清理上次中断构建留下的锁（原进程 ${existing.pid}）\n` : "已清理上次中断构建留下的旧锁\n");
+  }
+  throw new Error("构建锁反复被其他构建占用，请稍后重试");
+}
+
+// 只释放自己持有的锁；先整体改名再删除，避免删除过程中被新构建接手的同名目录。
+function releaseBuildLock(parent: string, lockPath: string, owner: BuildLockOwner) {
+  let current: BuildLockOwner | undefined;
+  try { current = parseLockOwner(readFileSync(join(lockPath, "owner.json"), "utf8")); }
+  catch (error) { if (["ENOENT", "ENOTDIR"].includes(String(errorCode(error)))) return; throw error; }
+  if (!sameOwner(current, owner)) return;
+  const tombstone = join(parent, `.lock-stale-${randomUUID()}`);
+  renameSync(lockPath, tombstone);
+  rmSync(tombstone, { recursive: true, force: true });
+}
+
+// 持锁后才会生成工作目录，因此此前遗留的工作目录和锁残骸都属于已中断的构建。
+async function removeInterruptedLeftovers(parent: string) {
+  for (const entry of await readdir(parent))
+    if (entry.startsWith(".work-") || entry.startsWith(".lock-stale-")) await rm(join(parent, entry), { recursive: true, force: true });
+}
+
 export async function buildProject({ root = SOURCE_ROOT } = {}) {
   root = resolve(root);
   const parent = join(root, "dist/ts-build"), destination = join(root, BUILD_PATH), lockPath = join(parent, ".lock");
   await mkdir(parent, { recursive: true });
-  await mkdir(lockPath).catch(() => { throw new Error("已有构建运行，请等待；中断后确认无构建进程再清理 dist/ts-build/.lock"); });
-  let work;
+  const owner = await acquireBuildLock(parent, lockPath);
+  let work: string | undefined;
+  // Ctrl+C、关闭终端或 kill 时先结束编译子进程并释放锁，再按原信号退出。
+  const interrupt = (signal: NodeJS.Signals) => {
+    detach();
+    for (const child of activeChildren) child.kill();
+    try {
+      if (work) rmSync(work, { recursive: true, force: true });
+      releaseBuildLock(parent, lockPath, owner);
+    } finally { process.kill(process.pid, signal); }
+  };
+  const detach = () => { for (const signal of BUILD_SIGNALS) process.off(signal, interrupt); };
+  for (const signal of BUILD_SIGNALS) process.on(signal, interrupt);
   try {
+    await removeInterruptedLeftovers(parent);
     await rm(join(destination, ".neuma-build.json"), { force: true });
     const manifest = await checkSourceLocks(root);
     const inputs = await sourceInputs(root);
@@ -258,8 +350,9 @@ export async function buildProject({ root = SOURCE_ROOT } = {}) {
     process.stdout.write(`构建完成：${destination}（${typedFiles.length} 个 TypeScript 实现）\n`);
     return destination;
   } finally {
+    detach();
     if (work) await rm(work, { recursive: true, force: true });
-    await rm(lockPath, { recursive: true, force: true });
+    releaseBuildLock(parent, lockPath, owner);
   }
 }
 
