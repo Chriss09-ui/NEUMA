@@ -272,7 +272,7 @@ test("工作助手私聊可查看流程、切换讲解、保存图和继续追�
   assert.ok(report.ok, JSON.stringify(report));
 });
 
-test("真实驱动回收 PATH 中握手失败的候选并继续运行页面", { timeout: 30_000 }, async t => {
+test("真实驱动回收握手失败的候选，后台选择按平台处理 PATH 并继续运行页面", { timeout: 30_000 }, async t => {
   if (process.env.NEUMA_REQUIRE_BROWSER_TESTS !== "1" || process.env.NEUMA_TEST_BROWSER) {
     t.skip("只验证显式开启的自动探测"); return;
   }
@@ -284,13 +284,17 @@ test("真实驱动回收 PATH 中握手失败的候选并继续运行页面", { 
   const original = process.env.PATH;
   process.env.PATH = [root, original].filter(Boolean).join(delimiter);
   t.after(() => { if (original === undefined) delete process.env.PATH; else process.env.PATH = original; });
+  if (process.platform !== "linux") {
+    await assert.rejects(runBrowserPage("about:blank", { browserPath: path, probeTimeoutMs: 1500 }),
+      process.platform === "win32" ? /指定浏览器不可用/ : /超时/);
+  }
   const report = await runBrowserPage("about:blank", {}, page => page.evaluate(() => [innerWidth, innerHeight]));
   assert.ok(report.ok, report.runError); assert.deepEqual(report.result, [1440, 900]);
-  assert.ok(report.browser.skippedCandidates.some(c => c.executablePath === path && c.status === "skipped" && c.reason));
+  assert.equal(report.browser.skippedCandidates.some(c => c.executablePath === path && c.status === "skipped" && c.reason), process.platform === "linux");
   if (process.platform !== "win32") {
     const pid = Number(await readFile(path + ".pid", "utf8"));
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-    assert.match(report.browser.skippedCandidates.find(c => c.executablePath === path)!.reason, /超时/);
+    if (process.platform === "linux") assert.match(report.browser.skippedCandidates.find(c => c.executablePath === path)!.reason, /超时/);
   }
   t.diagnostic(JSON.stringify(report.browser));
 });

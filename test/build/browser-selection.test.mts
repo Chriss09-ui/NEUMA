@@ -19,13 +19,15 @@ test("默认测试在探活前跳过外部浏览器", async () => {
   assert.ok(skipped);
 });
 
-test("PATH 候选探活失败后继续，同条件并发与后续调用共享成功探活", async t => {
+test("后台候选探活失败后继续，同条件并发与后续调用共享成功探活", async t => {
   const dir = await mkdtemp(join(tmpdir(), "neuma-browser-choice-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   setEnv(t, "PATH", dir);
   setEnv(t, "NEUMA_TEST_BROWSER");
-  const paths = ["google-chrome", "google-chrome-stable"].map(name => join(dir, process.platform === "win32" ? name + ".exe" : name));
-  for (const path of paths) await writeFile(path, "", { mode: 0o700 });
+  setEnv(t, "PLAYWRIGHT_BROWSERS_PATH", dir);
+  const paths = process.platform === "linux" ? ["google-chrome", "google-chrome-stable"].map(name => join(dir, name))
+    : [2, 1].map(version => join(dir, `chromium_headless_shell-${version}`, "shell", process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell"));
+  for (const path of paths) { await mkdir(dirname(path), { recursive: true }); await writeFile(path, "", { mode: 0o700 }); }
   const calls: string[] = [];
   const select = createBrowserSelector(async candidate => {
     calls.push(candidate.executablePath);
@@ -35,7 +37,7 @@ test("PATH 候选探活失败后继续，同条件并发与后续调用共享成
   const [first, concurrent] = await Promise.all([select(options), select(options)]);
   assert.deepEqual(first, concurrent);
   assert.deepEqual(await select(options), first);
-  assert.equal(first.executablePath, paths[1]); assert.equal(first.channel, "path");
+  assert.equal(first.executablePath, paths[1]); assert.equal(first.channel, process.platform === "linux" ? "path" : "playwright-cache");
   assert.deepEqual(first.skippedCandidates.map(c => [c.executablePath, c.status]), paths.slice(0, 1).map(path => [path, "skipped"]));
   assert.match(first.skippedCandidates[0]!.reason, /协议握手失败/);
   assert.deepEqual(calls, paths);
@@ -60,23 +62,32 @@ test("显式环境路径失败时给出原路径与原因，修复后可重试�
   assert.deepEqual(calls, [chosen, process.execPath]);
 });
 
-test("桌面候选不可用时先用缓存 Chromium，移除后重新发现缓存 Firefox", async t => {
+test("后台选择遵守平台边界，Mac 和 Windows 缺少无头程序时也不启动桌面应用", async t => {
   const root = await mkdtemp(join(tmpdir(), "neuma-pw-cache-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   setEnv(t, "NEUMA_TEST_BROWSER");
   setEnv(t, "PLAYWRIGHT_BROWSERS_PATH", root);
+  setEnv(t, "PATH", root);
   const shell = join(root, "chromium_headless_shell-1", "chrome-headless-shell",
     process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell");
   const firefoxLayout = firefox.executablePath().split(/[/\\]firefox-\d+[/\\]/)[1]!;
   const cachedFirefox = join(root, "firefox-1", firefoxLayout);
-  for (const path of [shell, cachedFirefox]) {
+  const desktop = join(root, process.platform === "win32" ? "google-chrome.exe" : "google-chrome");
+  for (const path of [shell, cachedFirefox, desktop]) {
     await mkdir(dirname(path), { recursive: true }); await writeFile(path, "", { mode: 0o700 });
   }
+  const calls: string[] = [];
   const select = createBrowserSelector(async candidate => {
+    calls.push(candidate.executablePath);
     if (candidate.channel !== "playwright-cache") throw new Error("桌面候选不可用");
   });
   assert.equal((await select()).executablePath, shell);
   await rm(shell);
+  if (process.platform !== "linux") {
+    await assert.rejects(select(), /--only-shell/);
+    assert.deepEqual(calls, [shell]);
+    return;
+  }
   const fallback = await select();
   assert.equal(fallback.executablePath, cachedFirefox); assert.equal(fallback.engine, "firefox");
 });

@@ -1,6 +1,5 @@
 import { constants } from "node:fs";
 import { access, lstat, readdir, realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import { basename, delimiter, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox } from "playwright-core";
@@ -29,17 +28,14 @@ export class BrowserSelectionError extends Error {
 
 export interface BrowserChoice { browserPath?: string; probeTimeoutMs?: number; signal?: AbortSignal }
 
-const desktopBrowsers = [
-  { name: "Google Chrome", commands: ["google-chrome", "google-chrome-stable", "chrome"], windows: "Google/Chrome/Application/chrome.exe" },
-  { name: "Microsoft Edge", commands: ["microsoft-edge", "microsoft-edge-stable", "msedge"], windows: "Microsoft/Edge/Application/msedge.exe" },
+const linuxBrowsers = [
+  { name: "Google Chrome", commands: ["google-chrome", "google-chrome-stable", "chrome"] },
+  { name: "Microsoft Edge", commands: ["microsoft-edge", "microsoft-edge-stable", "msedge"] },
   { name: "Dia", commands: ["dia"] },
-  { name: "Brave Browser", commands: ["brave-browser", "brave-browser-stable", "brave"], windows: "BraveSoftware/Brave-Browser/Application/brave.exe" },
+  { name: "Brave Browser", commands: ["brave-browser", "brave-browser-stable", "brave"] },
   { name: "Arc", commands: ["arc"] },
-  { name: "Chromium", commands: ["chromium", "chromium-browser"], windows: "Chromium/Application/chrome.exe" },
+  { name: "Chromium", commands: ["chromium", "chromium-browser"] },
 ];
-const legacyChromiumPaths: Partial<Record<NodeJS.Platform, string>> = {
-  darwin: "chrome-mac/Chromium.app/Contents/MacOS/Chromium", win32: "chrome-win/chrome.exe", linux: "chrome-linux/chrome",
-};
 const bundledDirectory = fileURLToPath(new URL("../../browser/", import.meta.url));
 
 async function hasBundledBrowser() {
@@ -50,24 +46,15 @@ async function hasBundledBrowser() {
   }
 }
 
-function* desktopCandidates(): Generator<BrowserCandidate> {
-  const { platform, env } = process;
-  const home = homedir();
-  const pathDirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
-  for (const { name: browserName, commands, windows } of desktopBrowsers) {
-    for (const command of commands) {
-      const file = platform === "win32" ? command + ".exe" : command;
+function* linuxCandidates(): Generator<BrowserCandidate> {
+  const pathDirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  for (const { name: browserName, commands } of linuxBrowsers) {
+    for (const command of commands)
       for (const dir of pathDirs)
-        yield { browserName, executablePath: resolve(dir, file), engine: "chromium", channel: "path" };
-    }
-    let paths: string[] = [];
-    if (platform === "darwin")
-      paths = ["/Applications", join(home, "Applications")].map(dir => join(dir, browserName + ".app", "Contents/MacOS", browserName));
-    else if (platform === "win32" && windows)
-      paths = [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA].flatMap(dir => dir ? [join(dir, windows)] : []);
-    else if (platform === "linux")
-      paths = ["/usr/bin", "/usr/local/bin", "/snap/bin"].flatMap(dir => commands.map(name => join(dir, name)));
-    for (const executablePath of paths) yield { browserName, executablePath, engine: "chromium", channel: "desktop" };
+        yield { browserName, executablePath: resolve(dir, command), engine: "chromium", channel: "path" };
+    for (const dir of ["/usr/bin", "/usr/local/bin", "/snap/bin"])
+      for (const command of commands)
+        yield { browserName, executablePath: join(dir, command), engine: "chromium", channel: "desktop" };
   }
 }
 
@@ -80,32 +67,33 @@ async function cacheEntries(directory: string) {
 }
 
 async function* cachedCandidates(): AsyncGenerator<BrowserCandidate> {
+  // 完整桌面应用即使以 headless 启动，启动失败时系统也可能弹出崩溃对话框。
+  const shellOnly = process.platform !== "linux";
   for (const engine of ["chromium", "firefox"] as const) {
+    if (shellOnly && engine !== "chromium") continue;
     const executable = ({ chromium, firefox })[engine].executablePath();
     const browserName = `Playwright ${engine === "chromium" ? "Chromium" : "Firefox"}`;
     const cached = (executablePath: string): BrowserCandidate => ({ browserName, executablePath, engine, channel: "playwright-cache" });
-    // 优先驱动配套版本，再探活同一缓存根内已有的其他版本与 headless shell。
     const parts = executable.split(sep);
     const versionDirectory = new RegExp(`^${engine}-\\d+$`);
     const revision = parts.findLastIndex(part => versionDirectory.test(part));
-    if (revision < 0) { yield cached(executable); continue; }
+    if (revision < 0) { if (!shellOnly) yield cached(executable); continue; }
     const override = process.env.PLAYWRIGHT_BROWSERS_PATH;
     const root = override && override !== "0" ? resolve(override) : parts.slice(0, revision).join(sep);
-    yield cached(join(root, ...parts.slice(revision)));
+    if (!shellOnly) yield cached(join(root, ...parts.slice(revision)));
     const revisions = (await cacheEntries(root)).filter(entry => entry.isDirectory() || entry.isSymbolicLink())
       .map(entry => entry.name).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
     for (const entry of revisions) {
       const directory = join(root, entry);
-      if (versionDirectory.test(entry)) {
+      if (!shellOnly && versionDirectory.test(entry)) {
         yield cached(join(directory, ...parts.slice(revision + 1)));
-        const legacy = legacyChromiumPaths[process.platform];
-        if (engine === "chromium" && legacy) yield cached(join(directory, legacy));
+        if (engine === "chromium") yield cached(join(directory, "chrome-linux/chrome"));
       }
       if (engine !== "chromium" || !/^chromium_headless_shell-\d+$/.test(entry)) continue;
       for (const build of await cacheEntries(directory)) {
         if (!build.isDirectory()) continue;
         for (const bin of ["chrome-headless-shell", "headless_shell"])
-          yield cached(join(directory, build.name, process.platform === "win32" ? bin + ".exe" : bin));
+          yield { ...cached(join(directory, build.name, process.platform === "win32" ? bin + ".exe" : bin)), browserName: "Chrome Headless Shell" };
       }
     }
   }
@@ -123,7 +111,7 @@ async function* candidates(explicit: string | undefined, bundled: boolean) {
       engine: "chromium", channel: "bundled" } as const;
     return;
   }
-  yield* desktopCandidates();
+  if (process.platform === "linux") yield* linuxCandidates();
   yield* cachedCandidates();
 }
 
@@ -143,8 +131,8 @@ export function createBrowserSelector(probe = probeBlank) {
     if (!Number.isFinite(probeTimeoutMs) || probeTimeoutMs <= 0) throw new Error("探活超时必须是正毫秒数");
     const explicit = browserPath ?? process.env.NEUMA_TEST_BROWSER;
     const bundled = explicit === undefined && await hasBundledBrowser();
-    const key = JSON.stringify([explicit === undefined ? null : resolve(explicit), bundled, probeTimeoutMs, process.env.PATH,
-      process.env.PLAYWRIGHT_BROWSERS_PATH, homedir(), process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]);
+    const key = JSON.stringify([explicit === undefined ? null : resolve(explicit), bundled, probeTimeoutMs,
+      process.platform === "linux" ? process.env.PATH : null, process.env.PLAYWRIGHT_BROWSERS_PATH]);
     async function find(): Promise<BrowserSelection> {
       const seen = new Set<string>();
       const skippedCandidates: SkippedBrowser[] = [];

@@ -5,7 +5,7 @@ import { objectFields } from "../../src/runtime/type-boundary.mjs";
 
 const nodes = {
   setup: ["程序/环境", "启动隔离服务", "核对本机配置和临时目录后再运行。"],
-  browser: ["程序/环境", "探活桌面浏览器", "安装本机桌面浏览器，或运行 npx playwright-core install chromium 后重试。"],
+  browser: ["程序/环境", "探活桌面浏览器", process.platform === "linux" ? "核对系统版 Chrome 或 Chromium 的沙箱和本机回环权限。" : "核对本机回环权限。源码版缺少专用无头浏览器时，运行 npx playwright-core install chromium --only-shell。"],
   desktop: ["交付/页面", "打开桌面工作台", "按截图核对工作台加载和主聊入口。"],
   requirements: ["需求", "主聊澄清", "按当前草稿的追问补齐用户话术。"],
   preflight: ["需求", "需求预审", "打开原对话，核对预审指出的待确认事项。"],

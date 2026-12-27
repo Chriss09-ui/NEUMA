@@ -92,7 +92,8 @@ npm run e2e:journey -- --scenario "$e2e_dir/replay.json" --out "$e2e_dir/scenari
 npm run test:browser
 ```
 
-源码测试默认探测 PATH、桌面安装位置，再查 Playwright 的 Chromium 和 Firefox 缓存。每个候选默认限时 7 秒，须无头打开 `about:blank`、执行脚本并退出。探活失败会记录原因并试下一项。
+驱动启动浏览器前先检查本机回环监听权限。遇到 `listen EPERM` 或 `EACCES` 时先核对执行环境的监听限制。每个候选默认限时 7 秒，须无头打开 `about:blank`、执行脚本并退出。
+Mac 与 Windows 源码版默认只查 Playwright 缓存内的 Chrome Headless Shell（`playwright-cache`）。缺失或探活失败时不要改用日常桌面浏览器，以免系统弹出崩溃提示。Linux 源码版优先探测 PATH 和系统安装位置，再查 Playwright 的 Chromium、无头程序和 Firefox 缓存。
 从当前源码构建的 Windows x64 和 Apple 芯片 Mac 安装包默认使用自带的 Chrome Headless Shell，报告的 `browser.channel` 为 `bundled`。随包浏览器探活失败时，可查看跳过原因并重新安装同一发行包。
 
 Linux x64 的试用包优先使用系统版 Google Chrome 或 Chromium。检查 `browser.channel` 和 `skippedCandidates`，独立试装只接受 `path` 或 `desktop`。若 Ubuntu 报 `No usable sandbox`，核对系统浏览器及其 AppArmor 支持，保持浏览器沙箱开启。核对原生隔离用 `neuma doctor`。手动 CI 的回环旅程只记录有限的原次失败状态和错误号，另一次探测的结果不能代替原次结果。

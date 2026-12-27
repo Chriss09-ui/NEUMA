@@ -165,6 +165,8 @@ npm start
 
 `npm start` compiles TypeScript and starts the workspace. Use `npm start -- --open` to open the browser automatically. Server code lives in `src/`, the desktop interface in `public/`, and tests in `test/`.
 
+On macOS and Windows, background page previews and acceptance checks use only Chrome Headless Shell by default. The installation package includes it. When running from source, install it with `npx playwright-core install chromium --only-shell` if needed.
+
 | Command | Purpose |
 | --- | --- |
 | `npm run check:hygiene` | Check module dependencies, test registration, and documentation links. |

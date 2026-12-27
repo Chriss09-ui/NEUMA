@@ -165,6 +165,8 @@ npm start
 
 `npm start` 会先编译 TypeScript，再启动工作台。改用 `npm start -- --open` 可自动打开浏览器。服务端在 `src/`，桌面界面在 `public/`，测试在 `test/`。
 
+Mac 和 Windows 的后台页面试用与验收默认只用专用的 Chrome Headless Shell。安装包自带此程序。源码开发时如本机尚未安装，可运行 `npx playwright-core install chromium --only-shell`。
+
 | 命令 | 用途 |
 | --- | --- |
 | `npm run check:hygiene` | 检查模块依赖、测试登记和文档链接 |

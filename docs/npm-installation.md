@@ -170,7 +170,11 @@ node --expose-gc --test --test-concurrency=1 dist/ts-build/package/test/services
 
 单元和集成测试会清除外部浏览器开关。`npm run test:browser` 显式启用浏览器测试。改动选测和全量回归沿用当前环境，设置 `NEUMA_REQUIRE_BROWSER_TESTS=1` 或指定 `NEUMA_TEST_BROWSER` 可启用外部浏览器。托管页面上线前的浏览器验收独立执行，通过后才能切换版本。
 
-浏览器驱动使用生产依赖 `playwright-core`。Windows 和 Mac 安装包默认启动随包浏览器，使用独立会话，报告中的候选来源为 `bundled`。启动失败会拦住激活并给出原因。源码版可运行 `npm run test:browser`。Linux 安装版与源码版默认先探测 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。每个候选限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。同一进程在相同选择条件下复用成功结果。显式指定 `NEUMA_TEST_BROWSER` 时只尝试该可执行文件。源码版候选全部不可用时，可运行 `npx playwright-core install chromium --only-shell` 安装缓存浏览器。
+浏览器驱动使用生产依赖 `playwright-core`。研发试用、激活验收和桌面旅程共享浏览器选择逻辑。驱动在启动浏览器前先检查能否监听本机回环端口。监听受限时直接报告错误。每个候选默认限时 7 秒，须无头启动、打开 `about:blank`、执行脚本并正常退出。没有可用候选时拦住激活。
+
+- Mac 和 Windows 默认只启动 Chrome Headless Shell。安装包使用随包程序（`bundled`），源码版查 Playwright 缓存（`playwright-cache`）。缺失或失败时不会自动尝试桌面应用。源码版可运行 `npx playwright-core install chromium --only-shell` 准备专用浏览器。
+- Linux 安装版与源码版优先探测 PATH 与桌面安装位置中的 Chromium 系浏览器，再查本机 Playwright Chromium（含 headless shell）和 Firefox 缓存。
+- 源码版可运行 `npm run test:browser`。显式指定 `NEUMA_TEST_BROWSER` 时只尝试该可执行文件。指定完整桌面应用后，启动异常可能触发系统提示。
 
 默认视口为 1440 × 900。报告包含实际路径、来源、探活耗时和逐项跳过原因。桌面夹具遇到宿主或子帧的未捕获异常、控制台错误、请求失败或 HTTP 4xx/5xx 即失败。控制台警告单独记录，截图只写入调用方指定的位置。
 

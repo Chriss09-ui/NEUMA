@@ -1,4 +1,5 @@
 import { fork } from "node:child_process";
+import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, type Browser } from "playwright-core";
 
@@ -12,7 +13,7 @@ export async function runBrowserSession<T>(candidate: Executable, timeoutMs: num
   for (const key of ["PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SystemRoot", "WINDIR", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "XDG_RUNTIME_DIR"])
     if (process.env[key] !== undefined) env[key] = process.env[key];
   const child = fork(fileURLToPath(import.meta.url), [candidate.engine, candidate.executablePath, String(timeoutMs)], {
-    execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"], env,
+    execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, env,
   });
   const exited = new Promise<number | null>(done => {
     child.once("exit", done);
@@ -54,8 +55,15 @@ async function serve() {
   if (!process.connected) process.exit(1);
   const [engine, executablePath, ms] = process.argv.slice(2);
   if ((engine !== "chromium" && engine !== "firefox") || !executablePath) throw new Error("无效的浏览器驱动参数");
+  // launchServer 会先启动浏览器再监听。受限环境中先验证驱动所需的回环端口，避免无效启动。
+  const host = "127.0.0.1";
+  await new Promise<void>((resolve, reject) => {
+    const check = createServer(socket => socket.destroy());
+    check.once("error", reject);
+    check.listen(0, host, () => check.close(error => error ? reject(error) : resolve()));
+  });
   const server = await ({ chromium, firefox })[engine].launchServer({ executablePath, headless: true, chromiumSandbox: true,
-    host: "127.0.0.1", timeout: Number(ms) });
+    host, timeout: Number(ms) });
   process.once("message", async command => {
     if (command !== "close") process.exit(1);
     await server.close();
