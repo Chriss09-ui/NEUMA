@@ -663,7 +663,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_blocker",
-        "sha256": "8283cb64c2ba5c3d3303511b15272d480a0347f274839d49c4f3faa9fa7735bf"
+        "sha256": "416304856601ebf2ade4f0c3cc2db854645b65b23c6dd260dcca9f10d76d65d5"
       },
       "response": {
         "status": 200,
@@ -734,7 +734,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "a877abcb8ffd6c717c8788894c9168a66ed4a76d8a91c1b4324a286893d27344"
+        "sha256": "f9dfb45464fdd9c9868f5fe7d1a787fb3ec80aca39341615712f6d54e2eb2a88"
       },
       "response": {
         "status": 200,
@@ -805,7 +805,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user,assistant,tool,assistant,tool",
         "stage": "submit_development_blocker",
-        "sha256": "87d469c6e56045fcb9165c945862eebd714dfcd186d199c85701f78f1fecab7d"
+        "sha256": "d10c3ffbc633995e18f9a9f0b7839fd5f863a2f7383f5e3155336ed385fff5c4"
       },
       "response": {
         "status": 200,
@@ -876,7 +876,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "016108354713b26d59b2843b50be3b61c256930563b1b35815bd0d3502948225"
+        "sha256": "60c7cf9a5642c80dcffe013966905770d7a41227ddc3b48df41187edf0a9b01c"
       },
       "response": {
         "status": 200,
@@ -1302,7 +1302,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "7fa023b5cf4430ddb21c6730cfec7cbf28486a7c011625e05f30560451617aae"
+        "sha256": "cd651a0d7ece39f9104b07cc1d02f86ac7f282157b178d66c7e7cb99298ceebb"
       },
       "response": {
         "status": 200,
@@ -1434,7 +1434,7 @@
         "path": "/v1/chat/completions",
         "roles": "system,user",
         "stage": "submit_development_review",
-        "sha256": "9c26cfc2c89efe0bb1482c8ddb5a1b4c35e663d3cb1b00503b4656fe976ec0b5"
+        "sha256": "1d86daa1aad249b02180b32f84c0a0a08931f89fb80637f19c2fd78eabcedc20"
       },
       "response": {
         "status": 200,

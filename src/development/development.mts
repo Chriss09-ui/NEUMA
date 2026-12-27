@@ -8,6 +8,7 @@ import { createFormatRecovery, readFormatRecovery, noteFormatRejection, resolveF
 import { needsDevelopmentRepairDispatch, repairDevelopmentPlan, repairDevelopmentCode } from "./development-repair.mjs";
 import { canResumeCaseWork, selfTestFailure, taskCaseGuidance, taskSelfTests } from "./development-self-test.mjs";
 import { arbitrateSelfTest } from "./development-case-arbitration.mjs";
+import { assistantCheckRepair, canResumeAssistantCheck, failedAssistantAction, reviseAssistantCheck } from "./development-assistant-check-revision.mjs";
 import { repairableDevelopmentResult, repairableDevelopmentReport } from "./development-failures.mjs";
 import { planDevelopmentParts, shouldDistributeDevelopmentPlanning, planningResolverTools } from "./development-planning-dispatch.mjs";
 import { checkDependencyRequest, checkDependencyRevision, createPageDependencies, dependencyScope, pageImportGuide,
@@ -201,7 +202,7 @@ export function developmentSummary(record: DevelopmentRunRecord | DevelopmentSum
   const cannotResume = !freshPlanningRound && (exhaustedWork || exhaustedRepairs || formatLocked
     || terminalSelfTestReasons.has(String(record.diagnostic?.reason))
     || Object.entries(record.retryPolicy?.content ?? {}).some(([owner, row]) => row.count >= developmentContentLimit(record, owner)
-      && !(owner === "plan" && canResumeCaseWork(record)))
+      && !(owner === "plan" && (canResumeCaseWork(record) || canResumeAssistantCheck(record))))
     || ["review_judgment_format", ...(!record.retryPolicy ? ["content_rejection_limit", "turn_limit", "correction_limit"] : [])].includes(String(record.diagnostic?.reason)));
   return clone({ id: record.id, agentId: record.agentId, name: record.name, version: record.version,
     architectureRef: record.architectureRef, status: record.status, phase: record.phase, summary: record.summary,
@@ -944,7 +945,8 @@ export class DevelopmentController {
     }
     const reviewBinding = caseRevisionHash ? { subjectVersion, caseRevisionHash } : subjectVersion === 2 ? { subjectVersion } : {};
     const owner = mode === "plan" ? "plan" : codeReviewOwner(mode, payload.task);
-    const reviewRound = owner ? developmentReviewRound(ctx.record, owner, snapshot, { reportMode: payload.report?.mode }) : undefined;
+    const reviewRound = owner && payload.caseRevision?.target !== "assistant-check-prompt"
+      ? developmentReviewRound(ctx.record, owner, snapshot, { reportMode: payload.report?.mode }) : undefined;
     const metadata = { mode, codeHash: snapshot?.hash ?? null, planHash: payload.planHash ?? null, ...(owner ? { owner } : {}) };
     if (shouldDistributeDevelopmentReview(ctx, payload, snapshot)) {
       const result = await reviewDevelopmentParts(this, ctx, mode, subjectHash, payload, snapshot, reviewRound);
@@ -999,6 +1001,15 @@ export class DevelopmentController {
       });
     }
     Object.assign(record, { plan, planHash, feedback: null, needsReplan: false, pendingPlan: null });
+    delete record.pendingPlanRepair;
+  }
+
+  acceptAssistantCheckPlan(ctx: DevelopmentContext, plan: DevelopmentPlan, planHash: string) {
+    // Only a browser test input changed. Existing implementation checkpoints remain usable.
+    const record = ctx.record;
+    closeDevelopmentFindings(record, "assistant-check");
+    closeDevelopmentFindings(record, "plan");
+    Object.assign(record, { plan, planHash, feedback: null, needsReplan: false, pendingPlan: null, package: null, currentTaskId: null });
     delete record.pendingPlanRepair;
   }
 
@@ -1425,7 +1436,8 @@ export class DevelopmentController {
       ensureDevelopmentPolicy(ctx.record);
       await this.save(ctx);
       for (const [owner, row] of Object.entries(ctx.record.retryPolicy!.content)) {
-        if (row.count >= developmentContentLimit(ctx.record, owner) && !(owner === "plan" && resume && canResumeCaseWork(ctx.record))) checkContent(ctx, owner);
+        if (row.count >= developmentContentLimit(ctx.record, owner) && !(owner === "plan" && resume
+          && (canResumeCaseWork(ctx.record) || canResumeAssistantCheck(ctx.record)))) checkContent(ctx, owner);
       }
       checkDevelopmentSource(ctx.record.architecture, architecture);
       if (ctx.record.pageProposal) throw new Stop("请先在研发进度中决定是否使用新组件，再继续制作。","blocked",
@@ -1501,6 +1513,13 @@ export class DevelopmentController {
         await this.save(ctx);
       }
       for (;;) {
+        const assistantRepair = assistantCheckRepair(ctx.record);
+        if (assistantRepair) {
+          const stopped = await reviseAssistantCheck(this, ctx, assistantRepair);
+          if (stopped) throw new Stop(stopped.summary, stopped.status, { stage: "development", phase: "planning",
+            reason: "assistant_check_revision_stopped", reportId: assistantRepair.report.id });
+          continue;
+        }
         const activeTask = ctx.record.tasks.find(task => task.id === ctx.record.currentTaskId && task.status !== "verified");
         if (activeTask && await this.resolveSelfTest(ctx, activeTask)) continue;
         if (activeTask && ctx.record.needsReplan && taskCaseGuidance(ctx.record, activeTask.id)) {
@@ -1591,17 +1610,41 @@ export class DevelopmentController {
         const delivery = activate ? await activate(clone(ctx.record), ctx.signal) : { delivery: "needs_development", summary: "研发验收已完成，等待运行层接入" };
         await this.current(ctx);
         const exhausted = delivery.reason === "activation_browser_failed" && delivery.repair && ctx.record.budgets.integrationRepairs <= 0;
-        if (delivery.repair && !exhausted) {
+        if (delivery.repair && (!exhausted || failedAssistantAction(delivery.repair))) {
           if (delivery.runtimeCheck) ctx.record.deliveries.at(-1)!.runtimeCheck = delivery.runtimeCheck;
           const report = { ...delivery.repair, id: randomUUID(), mode: "runtime", codeHash: snapshot.hash,
             planHash: ctx.record.planHash!, architectureRef: ctx.record.architectureRef };
           ctx.record.reports.push(report);
+          const delivered = ctx.record.deliveries.at(-1)!;
+          if (delivery.reason === "activation_browser_failed") delivered.failureReportId = report.id;
           await this.save(ctx);
           const review = await this.review(ctx, "integration", { plan: ctx.record.plan!, planHash: ctx.record.planHash!,
             report, codeHash: snapshot.hash }, snapshot);
           if (review.issues.some((issue) => issue.blocking && ["architecture", "environment"].includes(issue.kind))) throw new Stop(review.summary);
-          await this.integrationRepair(ctx, { report, review }, delivery.reason === "activation_browser_failed" ? "修复上线前浏览器验收问题" : "修复交付启动问题");
-          continue;
+          if (assistantCheckRepair(ctx.record)) {
+            delivered.status = "defective";
+            ctx.record.package = null;
+            await this.save(ctx);
+            continue;
+          }
+          if (review.issues.some(issue => issue.blocking && issue.kind === "plan")) {
+            delivered.status = "defective";
+            ctx.record.package = null;
+            if (review.issues.some(issue => issue.blocking && issue.kind === "plan" &&
+              issue.candidatePaths?.some(path => /^\/application\/page\/(assistantCheck|browserChecks|requiredVisual)(\/|$)/u.test(path)))) {
+              await this.save(ctx);
+              throw new Stop("评审要求订正冻结的页面验收，但本次证据未能唯一定位可订正的助手提问。已保存原报告和评语。",
+                "blocked", { stage: "development", phase: "planning", reason: "page_acceptance_revision_unavailable", reportId: report.id });
+            }
+            ctx.record.needsReplan = true;
+            ctx.record.feedback = { report, review, rejectedPlan: ctx.record.plan! };
+            await this.correction(ctx, "plan", null, () => { ctx.record.pendingPlanRepair = true; });
+            continue;
+          }
+          if (!exhausted) {
+            await this.integrationRepair(ctx, { report, review }, delivery.reason === "activation_browser_failed" ? "修复上线前浏览器验收问题" : "修复交付启动问题");
+            continue;
+          }
         }
         if (delivery.delivery === "blocked") {
           ctx.record.runtimeCheck = delivery.runtimeCheck ?? null;

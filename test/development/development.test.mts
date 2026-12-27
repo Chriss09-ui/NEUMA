@@ -2043,3 +2043,73 @@ test("整体验收已通过但激活阶段因环境阻断时，恢复直接复�
   assert.equal(reviewerCalls, reviewersBeforeResume, "同快照已通过整体验收时恢复不应重跑整体评审");
   assert.equal(f.executor.calls.verify.length, verifyBeforeResume, "同快照已通过整体验收时恢复不应重跑整体验证");
 });
+
+test("助手验收提问订正从原批次恢复，独立复评后带着原动作和断言再验收", async t => {
+  const architecture = developmentArchitecture();
+  Object.assign(architecture.design, { schemaVersion: 2, profile: "light", connections: [],
+    interaction: { defaultEntry: "application", page: true, operations: false, inputs: "查询条件", results: "页面汇总",
+      persistentData: "工作记录", assistant: { enabled: true, purpose: "查询最新汇总" } } });
+  architecture.contractVersion = 2;
+  architecture.candidateHash = hashValue(architecture.design);
+  architecture.review.candidateHash = architecture.candidateHash;
+  bindPlatform(architecture, createPlatformSnapshot());
+  const base = developmentPlan(architecture);
+  const assistantCheck = { prompt: "解释当前页面", expectAction: "getOverview",
+    expectPageChecks: [{ kind: "assert-text" as const, selector: "#result", value: "最新汇总" }] };
+  const schema = { type: "object" as const, properties: {}, required: [], additionalProperties: false as const };
+  const plan: DevelopmentPlan = { ...base, schemaVersion: 2, runtime: "node-action",
+    tasks: base.tasks.map((task, index) => index === 0 ? { ...task, files: [...task.files, "ui/index.html"] } : task),
+    cases: base.cases.map(item => ({ ...item, kind: "action", actionId: "getOverview", input: "{}", mocks: [] })),
+    application: { protocolVersion: 2, runtime: "node-action", entrypoint: base.entrypoint, stateVersion: 1, evidenceIds: [],
+      actions: [{ id: "getOverview", title: "查询最新汇总", inputSchema: schema, outputSchema: schema, connectionIds: [] }],
+      page: { entrypoint: "ui/index.html", resources: [{ path: "ui/index.html", sha256: "" }],
+        browserChecks: disclosureChecks(), assistantCheck } } };
+  const path = "/application/page/assistantCheck/prompt", prompt = "请查询最新的汇总，并说明统计结果。";
+  const interrupt = new AbortController();
+  let arbitration = 0, independentReview = 0, activations = 0, integrationRepair = false;
+  const f = await fixture(t, { architecture,
+    onPrompt: async ({ record, payload, respond, submit }) => {
+      if (record.tools.submit_case_arbitration) {
+        arbitration++;
+        const decision = { kind: "case", reason: "问句需要表达查询意图", guidance: "" };
+        await assert.rejects(submit({ ...decision, updates: [{ path: path.replace("prompt", "expectAction"), value: "bypass" }] }), /只允许订正/);
+        return submit({ ...decision, updates: [{ path, value: prompt }] });
+      }
+      if (record.role === "planner") return submit(plan);
+      if (record.role === "reviewer" && objectFields(payload.report).mode === "runtime")
+        return submit(developmentReview(payload.subjectHash!, { verdict: "revise",
+          issues: [{ ...developmentIssue("plan"), candidatePaths: [path] }, developmentIssue("code", "same_evidence")] }));
+      if (record.role === "reviewer" && payload.caseRevision) {
+        independentReview++;
+        assert.deepEqual(objectFields(payload.caseRevision).originalTurn, assistantCheck);
+      }
+      if (record.role === "developer" && payload.task?.integration) integrationRepair = true;
+      return respond();
+    } });
+  const activate = async (current: DevelopmentRunRecord) => {
+    activations++;
+    if (activations === 1) return { delivery: "blocked", reason: "activation_browser_failed", repair: { status: "failed",
+      results: [{ caseId: "host_browser", status: "failed", step: "助手动作", actionId: "getOverview", evidenceId: "browser_first" }] } };
+    assert.equal(independentReview, 1);
+    assert.deepEqual(current.package!.application!.page!.assistantCheck, { ...assistantCheck, prompt });
+    return { delivery: "ready", summary: "重新验收通过" };
+  };
+  const stopped = await f.controller.run(architecture, { activate, signal: interrupt.signal, onProgress(event) {
+    if (event.label === "正在订正上线验收的助手提问…") interrupt.abort();
+  } });
+  assert.equal(stopped.status, "cancelled", stopped.summary);
+  assert.equal(stopped.deliveries[0]?.status, "defective");
+  assert.deepEqual(stopped.retryPolicy!.content, {});
+  assert.equal(arbitration, 0);
+  for (let index = 0; index < 5; index++) noteDevelopmentRejection(stopped, "plan", { historical: index });
+  await f.controller.store.save(stopped);
+  const resumed = await f.controller.run(architecture, { resume: true, activate });
+  assert.equal(resumed.status, "completed", resumed.summary);
+  assert.equal(resumed.id, stopped.id);
+  assert.equal(resumed.verifiedSnapshot?.hash, stopped.verifiedSnapshot?.hash);
+  assert.equal(arbitration, 1);
+  assert.equal(integrationRepair, false);
+  assert.deepEqual(resumed.retryPolicy!.content.plan, stopped.retryPolicy!.content.plan);
+  assert.equal(resumed.retryPolicy!.content.integration, undefined);
+  assert.equal(resumed.assistantCheckRevisions?.at(-1)?.outcome, "revised");
+});

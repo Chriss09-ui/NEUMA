@@ -90,7 +90,7 @@ async function verifyPath(runtime: Parameters<BrowserVerifier>[0], finding?: Pag
   return report;
 }
 
-interface CandidateFailure { step: string; selector?: string; actionId?: string; phase?: string; error: string; visualDefects?: VisualDefect[] }
+interface CandidateFailure { step: string; selector?: string; actionId?: string; phase?: string; turn?: number; error: string; visualDefects?: VisualDefect[] }
 function candidateFailure(report: Observation, expected: BrowserCheckResult[]): CandidateFailure | undefined {
   if (!report.browser || report.reason || report.runError) return;
   const bridge = report.checks.find(row => row.kind === "页面桥握手");
@@ -127,7 +127,8 @@ function candidateFailure(report: Observation, expected: BrowserCheckResult[]): 
   }
   const error = errors.map(message => safeDiagnosticText(message.split("\n")[0]).slice(0, 400)).filter(Boolean).sort((a, b) => a.length - b.length)[0];
   if (error) return { step: failure?.kind ?? "页面运行错误", ...(failure?.selector && { selector: failure.selector }),
-    ...(failure?.actionId && { actionId: failure.actionId }), ...(failure?.phase && { phase: failure.phase }), error };
+    ...(failure?.actionId && { actionId: failure.actionId }), ...(failure?.phase && { phase: failure.phase }),
+    ...(failure?.turn !== undefined && { turn: failure.turn }), error };
 }
 
 export async function recordActivationBrowser(runtime: CandidateBrowserRuntime, storage: AgentStorage, verifier: BrowserVerifier, model: VisualReviewModel) {

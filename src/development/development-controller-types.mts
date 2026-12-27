@@ -54,6 +54,7 @@ export interface PlanningDraft { bindingHash: string; snapshot: PlanningDraftSna
 export interface DevelopmentRunRecord extends SubmissionRecord {
   pageProbes?: import("./page-probe-record.mjs").PageProbeLog;
   caseArbitrations?: import("./development-self-test.mjs").CaseArbitration[];
+  assistantCheckRevisions?: import("./development-assistant-check-revision.mjs").AssistantCheckRevision[];
   retryPolicy?: import("./development-policy.mjs").DevelopmentRetryPolicy;
   reviewProbes?: Record<string, import("./development-review-probe.mjs").ReviewProbeCheckpoint>;
   reviewJudgments?: Record<string, import("./development-review-judgment.mjs").DevelopmentJudgmentCheckpoint>;

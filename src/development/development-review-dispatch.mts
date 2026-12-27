@@ -29,7 +29,8 @@ export async function reviewDevelopmentParts(controller: DevelopmentController, 
   const allCases = taskScope ? payload.plan.cases.filter(row => taskIds.has(row.taskId)) : [...payload.plan.cases, ...payload.plan.activationCases ?? []];
   const requirementIds = new Set(payload.plan.tasks.filter(task => taskIds.has(task.id)).flatMap(task => task.requirementIds));
   const reviewRequirements = taskScope ? architecture.requirements.filter(row => requirementIds.has(row.id)) : architecture.requirements;
-  const scopes: ReviewScope[] = [
+  const assistantRevision = payload.caseRevision?.target === "assistant-check-prompt";
+  const scopes: ReviewScope[] = assistantRevision ? [{ kind: "interfaces", ids: [] }] : [
     ...chunks(reviewRequirements.map(row => row.id), 24).map(ids => ({ kind: "requirements" as const, ids })),
     ...chunks(allCases.map(row => row.id), 6).map(ids => ({ kind: "cases" as const, ids })),
     ...chunks(snapshot?.files.map(file => file.path) ?? [], 8).map(ids => ({ kind: "files" as const, ids })),
@@ -61,7 +62,8 @@ export async function reviewDevelopmentParts(controller: DevelopmentController, 
         : scope.kind === "files" ? ownsPageResources({ files: scope.ids }, page)
         : scope.kind === "requirements" ? pageTasks.some(task => task.requirementIds.some(id => scope.ids.includes(id)))
         : cases.some(row => row.kind === "node-check" || pageTasks.some(task => task.id === row.taskId)),
-      liveInstruction: `只在 reviewScope 的 ${scope.kind} 范围${responsibilities[scope.kind]}。按需查 fullPlan、fullDesign、fullRequirements${payload.report ? " 和 fullReport" : ""}。最多 ${issueLimit} 条意见，仅合并同一责任、同一缺陷的重复证据。程序负责跨组汇总。`,
+      liveInstruction: assistantRevision ? "只独立核对 caseRevision 指定的助手验收提问订正。按需读 fullPlan、fullDesign 和 fullRequirements。"
+        : `只在 reviewScope 的 ${scope.kind} 范围${responsibilities[scope.kind]}。按需查 fullPlan、fullDesign、fullRequirements${payload.report ? " 和 fullReport" : ""}。最多 ${issueLimit} 条意见，仅合并同一责任、同一缺陷的重复证据。程序负责跨组汇总。`,
       instruction: `这是独立评审分组，mode=${mode}。只负责reviewScope列出的${scope.kind}。requirements组逐条核对需求承接；cases组核对真实输入、断言与报告；files组实际读取指定快照代码；interfaces组核对任务依赖、接口、执行选择和跨组一致性。task模式仅要求当前及已完成任务的实现，未来任务尚未开发不算缺陷。全量原文按需读取fullPlan/fullDesign/fullRequirements/fullReport。最多${issueLimit}条意见，同责任同因问题可合并但必须保留具体依据和全部未解决项。本组通过只表示本组完成，所有分组通过后程序才汇总通过。`,
       payload: { ...controller.base(ctx), mode, subjectHash: partHash, reviewScope: scope, planHash: payload.planHash,
         ...(reviewRound?.isReReview ? { reviewRound } : {}),
@@ -70,7 +72,7 @@ export async function reviewDevelopmentParts(controller: DevelopmentController, 
           state: architecture.design.state, interaction: architecture.design.interaction,
           acceptance: architecture.design.acceptance.filter(row => acceptanceIds.has(row.id)
             || scope.kind === "requirements" && row.requirementIds.some(id => scope.ids.includes(id))) },
-        ...(payload.caseRevision ? scope.kind === "cases" && scope.ids.includes(payload.caseRevision.caseId)
+        ...(payload.caseRevision ? assistantRevision || scope.kind === "cases" && scope.ids.includes(payload.caseRevision.caseId)
           ? { caseRevision: payload.caseRevision } : { caseRevision: { caseId: payload.caseRevision.caseId,
             instruction: payload.caseRevision.instruction, fullSection: "fullCaseRevision" }, fullCaseRevision: payload.caseRevision } : {}),
         ...(selectedReport ? { report: selectedReport } : {}),
