@@ -3,12 +3,13 @@ import type { Material } from "./ui-types.js";
 import { pageElement, type PageElements } from "./page-elements.js";
 import { errorInfo } from "./ui-types.js";
 import { button, node, notice } from "./group-view.js";
-import { createMaterialChip } from "./chat-ui.js";
+import { createMaterialChip, fillMaterialChip } from "./chat-ui.js";
 
 export function createMainMaterials({ api, current, create, changed, onError }: { api: CollaborationApi; current: () => { id: string } | null; create: () => Promise<unknown>; changed: () => unknown; onError: (message?: string) => unknown }) {
   const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id), selections = new Map<string, Set<string>>(), descriptions = new Map<string, Material>();
   const menuToggle = byId("main-attachment-menu-toggle"), menu = byId("main-attachment-menu");
   const uploadButton = byId("main-upload"), picker = byId("main-materials-open");
+  const previews = new Map<string, string>();
   let uploading = false, disabled = false, sequence = 0;
   const unavailable = () => disabled || uploading;
   function closeMenu({ restoreFocus = false } = {}) {
@@ -35,9 +36,33 @@ export function createMainMaterials({ api, current, create, changed, onError }: 
     return selections.get(id)!;
   };
   const description = (id: string) => descriptions.get(`${current()?.id}:${id}`);
+  function addPreview(chip: HTMLElement, id: string) {
+    const src = previews.get(id), icon = chip.querySelector(".material-chip-icon");
+    if (!src || !icon) return;
+    const image = node("img");
+    image.alt = ""; image.decoding = "async";
+    image.addEventListener("error", () => image.remove());
+    image.src = src; icon.append(image);
+  }
+  function attachmentLink(id: string, name: string) {
+    const link = node("a", "material-chip");
+    link.href = api.mainMaterialUrl(current()!.id, id); link.download = name;
+    link.title = `下载 ${name}`; link.setAttribute("aria-label", link.title);
+    fillMaterialChip(document, link, { ...description(id), name });
+    addPreview(link, id);
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    icon.setAttribute("viewBox", "0 0 24 24"); icon.setAttribute("aria-hidden", "true");
+    path.setAttribute("d", "M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4");
+    icon.append(path); link.append(icon);
+    return link;
+  }
   function render() {
     const refs = selection(), target = byId("main-pending-materials"); target.replaceChildren(); target.hidden = !refs.size;
-    for (const id of refs) target.append(createMaterialChip(document, description(id) || { name: "已选材料" }, () => { refs.delete(id); render(); changed(); }));
+    for (const id of refs) {
+      const chip = createMaterialChip(document, description(id) || { name: "已选材料" }, () => { refs.delete(id); render(); changed(); });
+      addPreview(chip, id); target.append(chip);
+    }
     syncControls();
     byId("main-material-status").textContent = uploading ? "正在上传材料…" : refs.size ? `本轮使用 ${refs.size} 份材料` : "单个文件不超过 20 MiB，每次最多 10 个";
   }
@@ -58,6 +83,8 @@ export function createMainMaterials({ api, current, create, changed, onError }: 
         const result = await api.uploadMainMaterial(id, file);
         if (current()?.id !== id) return;
         if (!result.attachment?.id) throw new Error("上传结果尚未确认，请重试。");
+        if (/^image\/(png|jpeg|webp|gif|bmp)$/i.test(result.attachment.mimeType || file.type) && !previews.has(result.attachment.id))
+          previews.set(result.attachment.id, URL.createObjectURL(file));
         add(result.attachment);
       }
     } catch (caught) { const error = errorInfo(caught); if (current()?.id === id) onError(error.message); }
@@ -117,7 +144,13 @@ export function createMainMaterials({ api, current, create, changed, onError }: 
   picker.addEventListener("click", () => void open());
   byId("main-material-close").addEventListener("click", () => close());
   byId("main-material-dialog").addEventListener("cancel", (event) => { event.preventDefault(); close(); });
-  return { render, setDisabled(value: boolean) { disabled = value; syncControls(); },
+  return { render, attachmentLink, setDisabled(value: boolean) { disabled = value; syncControls(); },
     refs: () => [...selection()], attachments: () => [...selection()].map((id) => description(id) || { id, name: "已选材料" }), busy: () => uploading,
-    consume() { selection().clear(); render(); }, reset() { sequence++; closeMenu(); if (byId("main-material-dialog").open) close(false); render(); } };
+    consume() { selection().clear(); render(); },
+    restore(ids: string[]) { for (const id of ids) selection().add(id); render(); },
+    reset() {
+      for (const url of previews.values()) URL.revokeObjectURL(url);
+      previews.clear();
+      sequence++; closeMenu(); if (byId("main-material-dialog").open) close(false); render();
+    } };
 }

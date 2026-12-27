@@ -145,6 +145,7 @@ Open **Manage projects** and select **Add project** (＋ 添加项目). Choose t
 ## Data and limits
 
 - You can upload documents, spreadsheets, presentations, PDFs, images, and code. Each message can include up to **10 files**, with a limit of **20 MiB per file**. Images and scanned documents require a model that accepts images.
+- In the main chat, sending moves your text and attachments into the conversation and clears the composer immediately. Select a file card to download the original. Common image formats show a local thumbnail until you reopen the conversation, then a file type icon.
 - **Storage** depends on how you installed NEUMA. The npm package keeps settings, conversations, and assistant workspaces in `~/.neuma/` by default. When you run from source, working data lives in `.neuma/` and model settings in `.env` at the repository root.
 - **Model requests** go to your chosen provider. Assistants can search and read public web pages by default. You can ask them to skip web searches for a task.
 - As long as the local service is running, **tasks can continue after you close the browser**. Reopen the conversation to check progress. Scheduled tasks, external event triggers, and public cloud deployment are currently unsupported.

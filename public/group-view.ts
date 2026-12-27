@@ -111,7 +111,7 @@ function renderUserMentions(body: HTMLElement, content: string, mentions: GroupM
   if (cursor) body.append(document.createTextNode(content.slice(cursor)));
   else body.textContent = content;
 }
-export function messageRow(message: GroupMessageView, { attachmentUrl, bubble = false, senderAgent, recipientAgent, recipientNames = [], members = [] }: { attachmentUrl?: ((id: string) => string) | undefined; bubble?: boolean | undefined; senderAgent?: MemberIdentity | null | undefined; recipientAgent?: MemberIdentity | null | undefined; recipientNames?: (string | undefined)[] | undefined; members?: MemberIdentity[] | undefined } = {}) {
+export function messageRow(message: GroupMessageView, { attachmentLink, bubble = false, senderAgent, recipientAgent, recipientNames = [], members = [] }: { attachmentLink?: (id: string, name: string) => HTMLAnchorElement; bubble?: boolean | undefined; senderAgent?: MemberIdentity | null | undefined; recipientAgent?: MemberIdentity | null | undefined; recipientNames?: (string | undefined)[] | undefined; members?: MemberIdentity[] | undefined } = {}) {
   const isUser = message.sender?.type === "user" || message.role === "user";
   const showAgent = bubble && !isUser && senderAgent && message.sender?.type === "agent";
   const row = node("article", bubble ? `message ${isUser ? "user" : "assistant"}` : `collaboration-message ${isUser ? "is-user" : ""}`);
@@ -142,11 +142,11 @@ export function messageRow(message: GroupMessageView, { attachmentUrl, bubble = 
     }
   }
   if (message.attachments?.length) {
-    const attachments = node("div", "collaboration-links");
+    const attachments = node("div", attachmentLink ? "message-materials" : "collaboration-links");
+    attachments.setAttribute("role", "group"); attachments.setAttribute("aria-label", "消息附件");
     for (const attachment of message.attachments) {
-      const label = attachment.name || "已保存材料", link = node(attachmentUrl ? "a" : "span", "text-link small", `▧ ${label}`);
-      if (attachmentUrl) { (link as HTMLAnchorElement).href = attachmentUrl(attachment.id); (link as HTMLAnchorElement).download = label; }
-      attachments.append(link);
+      const label = attachment.name || "已保存材料";
+      attachments.append(attachmentLink ? attachmentLink(attachment.id, label) : node("span", "text-link small", `▧ ${label}`));
     }
     row.append(attachments);
   }

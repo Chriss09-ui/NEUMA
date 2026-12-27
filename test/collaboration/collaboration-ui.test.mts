@@ -3664,6 +3664,51 @@ test("主对话加号菜单支持键盘选择、电脑上传和材料弹窗，�
   assert.equal(ui.get("main-message").value, "保留的材料任务"); assert.deepEqual(writes, []);
 });
 
+test("主对话发送时文字和多份附件一起移出输入框，回复完成保留新草稿和下载卡片", async () => {
+  const conversation = { id: "main-one", title: "访谈整理", messages: [] };
+  const files = [{ id: "doc", name: "访谈执行手册与追问框架.docx", size: 2048 },
+    { id: "shot", name: "访谈截图.png", size: 4096 }];
+  const writes: WireBody[] = [];
+  let uploaded = 0, finish!: (result: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const ui = setup(mainSource, async (path, options = {}) => {
+    if (path.endsWith("/materials")) return Response.json({ attachment: files[uploaded++] });
+    if (path.endsWith("/operations")) { writes.push(JSON.parse(String(options.body))); return pending; }
+    return Response.json(path === "/api/main/conversations" ? { conversations: [conversation] } : { conversation });
+  });
+  await ui.route({ page: "chat" }); await settle();
+  const input = ui.get("main-message"), tray = ui.get("main-pending-materials"), log = ui.get("main-messages");
+  const uploads = files.map(({ name }, index) => Object.assign(new Blob(["sample"], { type: index ? "image/png" : "application/octet-stream" }), { name }));
+  await ui.get("main-file-input").dispatchEvent({ type: "change", target: { files: uploads } }); await settle();
+  assert.equal(tray.children.length, 2);
+  const preview = tray.querySelector("img")?.src;
+  input.value = "按手册整理截图内容";
+  await ui.submit("main-chat-form");
+  assert.deepEqual(writes[0]!.attachmentIds, ["doc", "shot"]);
+  assert.equal(input.value, "");
+  assert.equal(tray.children.length, 0, "无需等待助手回复就应清空本轮附件");
+  assert.equal(tray.hidden, true);
+  assert.match(textOf(log), /按手册整理截图内容.*正在处理/s);
+  const checkFiles = () => {
+    const links = log.querySelectorAll("a");
+    assert.deepEqual(links.map(link => link.download), files.map(file => file.name));
+    assert.match(textOf(links[0]!), /Word 文档.*2 KB/);
+    assert.match(preview || "", /^blob:/);
+    assert.equal(links[1]!.querySelector("img")?.src, preview);
+    assert.equal(log.querySelectorAll("button").length, 0);
+  };
+  checkFiles();
+  input.value = "还想补充的问题";
+  finish(Response.json({ reply: "整理好了", conversation: { ...conversation, messages: [
+    { id: "user", role: "user", content: writes[0]!.message, attachments: files.map(({ id, name }) => ({ id, name })) },
+    { role: "assistant", content: "整理好了", status: "complete" }] } }));
+  await settle();
+  assert.match(textOf(log), /整理好了/);
+  assert.equal(input.value, "还想补充的问题");
+  assert.equal(tray.hidden, true);
+  checkFiles();
+});
+
 test("主助理先建对话再上传，发送给群的材料在断线重试中保留，成功后显示下载链接", async () => {
   const writes: WireBody[] = [], uploads: ({ "path": (string); "headers": (HeadersInit | undefined); "body": (BodyInit | null | undefined); })[] = []; let failed = true, created = false;
   const attachment = { id: "main-material", name: "研究资料.txt", mimeType: "text/plain", size: 6 };
@@ -3692,9 +3737,9 @@ test("主助理先建对话再上传，发送给群的材料在断线重试中�
   await ui.submit("main-chat-form"); await settle(); assert.deepEqual(writes[1], writes[0]); assert.deepEqual(writes[0]!.attachmentIds, ["main-material"]);
   assert.equal(ui.get("main-pending-materials").hidden, true);
   const row = ui.get("main-messages").children[0];
-  const attachments = row!.children.find((item) => item.className === "collaboration-links" && item.children.some((link) => link.download));
-  assert.equal(attachments!.children[0]!.href, "/api/main/conversations/main-created/materials/main-material/raw");
-  assert.equal(attachments!.children[0]!.download, "研究资料.txt");
+  const download = row!.querySelectorAll("a").find(link => link.download);
+  assert.equal(download!.href, "/api/main/conversations/main-created/materials/main-material/raw");
+  assert.equal(download!.download, "研究资料.txt");
   assert.equal(row!.className, "message user");
   assert.equal(row!.children.some((item) => item.className === "collaboration-message-heading"), false);
 });

@@ -18,6 +18,51 @@ async function serve(t: test.TestContext, handler: RequestListener) {
 }
 const head = '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">';
 
+test("主对话发送过渡将文字与附件移到消息区，减少动态效果时直接就位", { timeout: 40_000 }, async t => {
+  const browser = await testBrowser(t);
+  if (!browser) return;
+  const fixture = await startUnifiedWorkspaceFixture({ port: 0 });
+  t.after(() => fixture.close());
+  const report = await runBrowserPage(fixture.url + "/#chat", { browser, timeoutMs: 25_000 }, async page => {
+    page.setDefaultTimeout(6000);
+    const input = page.locator("#main-message"), log = page.locator("#main-messages");
+    await page.getByRole("button", { name: "添加材料", exact: true }).click();
+    await page.keyboard.press("Escape");
+    const name = "研究生企业访谈执行手册_逐题话术回答框架与追访_20261106_v7.txt";
+    await page.locator("#main-file-input").setInputFiles([
+      { name, mimeType: "text/plain", buffer: Buffer.from("访谈提纲") },
+      { name: "界面截图.png", mimeType: "image/png", buffer: await readFile(new URL("../../public/assets/brand/neuma-mark.png", import.meta.url)) },
+    ]);
+    await page.locator("#main-pending-materials img").waitFor();
+    await input.fill("请整理访谈内容。\n保留原话和截图。");
+    const motion = await input.evaluate((field: HTMLTextAreaElement) => {
+      field.form!.requestSubmit();
+      const user = document.querySelector("#main-messages .user")!;
+      return [...user.querySelectorAll("a[download], .bubble")].map(element => {
+        const start = element.getBoundingClientRect().bottom;
+        for (const animation of element.getAnimations()) animation.finish();
+        return start > element.getBoundingClientRect().bottom;
+      });
+    });
+    assert.deepEqual(motion, [true, true, true]);
+    await page.locator("#main-send:enabled").waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await page.locator("#main-pending-materials").isVisible(), false);
+    assert.ok(await log.getByRole("link", { name: `下载 ${name}` }).isVisible());
+    await log.locator("img").evaluate((image: HTMLImageElement) => image.decode());
+    assert.ok(await log.evaluate(element => element.scrollWidth <= element.clientWidth));
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await input.fill("再整理成表格");
+    assert.equal(await input.evaluate((field: HTMLTextAreaElement) => {
+      field.form!.requestSubmit();
+      return [...document.querySelectorAll("#main-messages .user")].at(-1)!.getAnimations({ subtree: true }).length;
+    }), 0);
+    await page.locator("#main-send:enabled").waitFor();
+    assert.equal(await log.locator("a[download]").count(), 2);
+  });
+  assert.ok(report.ok, JSON.stringify(report));
+});
+
 test("工作台删除确认默认取消，完整显示标题，仅在明确选择删除时提交一次", { timeout: 40_000 }, async t => {
   const browser = await testBrowser(t);
   if (!browser) return;

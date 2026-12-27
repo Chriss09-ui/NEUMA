@@ -90,8 +90,8 @@ function controls() {
   materials.setDisabled(busy());
   if (!operation) setComposerProgress("");
 }
-function render() {
-  const target = byId("main-messages"), wasBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 100;
+function render({ sending = false } = {}) {
+  const target = byId("main-messages"), wasBottom = sending || target.scrollHeight - target.scrollTop - target.clientHeight < 100;
   byId("main-agent-title").textContent = selected?.iterationAgentId ? selected.title : "主对话";
   target.replaceChildren();
   if (!selected?.messages?.length) {
@@ -112,7 +112,7 @@ function render() {
   }
   const pending = selected?.context?.pendingPreference;
   for (const message of selected?.messages || []) {
-    const options = { bubble: true, attachmentUrl: (id: string) => api.mainMaterialUrl(selected!.id, id) };
+    const options = { bubble: true, attachmentLink: materials.attachmentLink };
     const row = messageRow(message, options);
     if (pending && pending.messageId === message.id && message.role === "assistant") {
       const suggestion = messageRow({ ...message, content: `这次只需更新助手偏好：${pending.text}` }, options);
@@ -285,6 +285,27 @@ function restoreObservation() {
     if (operation === running && !running.controller.signal.aborted) showRecovery(`${errorInfo(caught).message} 后台任务继续保留，可重新加载查看。`);
   }).finally(() => { if (operation === running) { operation = null; render(); void list(); } });
 }
+function prepareSendMotion(includeText: boolean) {
+  if (typeof messageInput.animate !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const text = includeText ? messageInput.getBoundingClientRect() : null;
+  const files = [...byId("main-pending-materials").children].map(chip => chip.getBoundingClientRect());
+  return (row: Element) => {
+    const move = (element: Element, from: DOMRect) => {
+      const to = element.getBoundingClientRect();
+      if (!to.width || !from.width) return;
+      const x = from.left - to.left, y = from.bottom - to.bottom;
+      element.animate([
+        { transform: `translate(${x}px, ${y}px) scale(.96)`, opacity: .4 },
+        { transform: "none", opacity: 1 },
+      ], { duration: 320, easing: "cubic-bezier(.22,.8,.25,1)" });
+    };
+    row.querySelectorAll(".material-chip").forEach((chip, index) => {
+      if (files[index]) move(chip, files[index]);
+    });
+    const bubble = row.querySelector(".bubble");
+    if (bubble && text) move(bubble, text);
+  };
+}
 async function send({ message: shortcutMessage, expectedReplyId }: { message?: string | undefined; expectedReplyId?: string } = {}) {
   const shortcut = shortcutMessage !== undefined;
   const original = messageInput.value;
@@ -302,23 +323,33 @@ async function send({ message: shortcutMessage, expectedReplyId }: { message?: s
     ? retryRequest.body : { ...input, mutationId: crypto.randomUUID() };
   retryRequest = { id, fingerprint, body: request };
   const running: MainObservation & { reply: GroupMessageView } = { id, controller: new AbortController(), reply: { role: "assistant", content: "", status: "running" } };
+  const animateSend = shortcut ? undefined : prepareSendMotion(Boolean(supplied));
   operation = running;
   setComposerProgress("正在处理…");
   selected.messages ||= [];
   const previous = selected.messages.length;
   const user: GroupMessageView = { role: "user", content: message, ...(attachmentIds.length ? { attachments: materials.attachments() } : {}) };
   selected.messages.push(user);
-  if (!shortcut) byId("main-message").value = "";
-  needsConversationReload = false; notice(byId("main-error"), ""); render();
+  if (!shortcut) messageInput.value = "";
+  if (attachmentIds.length) materials.consume();
+  needsConversationReload = false; notice(byId("main-error"), ""); render({ sending: true });
+  const log = byId("main-messages");
+  animateSend?.(log.children[previous]!);
   try {
     const result = await api.mainTurnBackground(id, request, { signal: running.controller.signal, onProgress(event) {
       if (operation !== running || running.controller.signal.aborted) return;
       if (event.type === "operation") { running.reference = event.operation as OperationReference; if (running.cancelRequested) void api.stopMainOperation(running.reference).catch(caught => showRecovery(`停止尚未确认：${errorInfo(caught).message}`)); return; }
       if (event.type === "text-start") running.reply.content = "";
-      if (event.type === "text-delta") running.reply.content += event.delta || "";
+      if (event.type === "text-delta") {
+        running.reply.content += event.delta || "";
+        // 保持刚发出的气泡和图片原位，只更新最后一条回复。
+        const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 100;
+        log.children[previous + 1]?.remove();
+        log.append(messageRow(running.reply, { bubble: true }));
+        if (atBottom) log.scrollTop = log.scrollHeight;
+      }
       if (event.type === "status") setComposerProgress(event.label ?? "正在联系智能体、整理工作…");
       if (event.type === "context") applyContext(event.context as MainPanelContext | null | undefined, { reveal: true });
-      render();
     } });
     running.controller.signal.throwIfAborted();
     if (result.conversation?.id !== id) throw new Error("主助理回复身份尚未确认。");
@@ -334,12 +365,13 @@ async function send({ message: shortcutMessage, expectedReplyId }: { message?: s
       || (source.type === "group" && ["created", "updated", "archived"].includes(source.operation!))))) {
       document.dispatchEvent(new CustomEvent("neuma:groups-changed"));
     }
-    retryRequest = null; if (!expectedReplyId) materials.consume();
+    retryRequest = null;
   } catch (caught) { if (operation !== running) return; const error = errorInfo(caught);
     const stopped = running.controller.signal.aborted || error.reason === "cancelled";
     if (stopped || error.reason) retryRequest = null;
     selected.context = previousContext; contextPanel.restore(previousPanel);
     selected!.messages!.splice(previous);
+    if (attachmentIds.length) materials.restore(attachmentIds);
     if (!stopped && error.status === 409) {
       if (!shortcut && original && messageInput.value !== original)
         messageInput.value = messageInput.value ? `${original}\n${messageInput.value}` : original;
