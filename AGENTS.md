@@ -21,6 +21,11 @@
 
 先从原会话、实际工具结果和控制器回执核对停点，进度通知只作日志。退回、读取纠正和恢复条件查对应实现与测试。需要查已有任务时，按 [neuma-e2e 自测技能](.agents/skills/neuma-e2e/SKILL.md) 只读观察，未经用户批准不取消或续跑真实业务任务。
 
+- **本机记录速查**（无统一 `server.log`，运行记录全量落盘在数据根：源码运行用工作区 `.neuma/`，安装版默认 `~/.neuma/`；只读排查，禁止读取 `.env` 与 `private/credentials/`）：
+  1. **只知助手名时找 `agentId`**：按名称或最新修改时间查 `.neuma/agents/*/requirements.json`、`definition.json` 或 `.neuma/main/conversations/*.json`。
+  2. **先看回执与总账**：读 `.neuma/agents/<id>/operations/current.json` → `operations/<opId>.json`，再查 `architecture.json`（架构）或 `development/records/<devId>.json`（研发）。
+  3. **追原会话与验收证据**：按总账记录的文件名或 `bindingHash` 打开架构 `architecture-*/sessions/*.jsonl`、`architecture/fidelity/*.jsonl` 或研发 `development/sessions/<devId>/<hash>/*.jsonl`、`development/repair-sessions/`；页面试用与浏览器验收见 `development/probes/`、`development/verification/`。完整路径表见[本机数据与原会话定位](.agents/skills/neuma-e2e/SKILL.md#本机数据与原会话定位)。
+
 用白话按以下顺序回答，最后只附继续工作需要的编号和证据。开头不堆进程号、哈希、工具名、英文状态或调用堆栈。
 
 1. 先说问题在**哪一层**，根据证据从需求、架构、研发、程序自身和运行环境中选一层。

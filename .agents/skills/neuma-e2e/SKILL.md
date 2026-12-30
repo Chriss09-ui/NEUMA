@@ -37,7 +37,7 @@ npm run e2e:journey -- --out "$e2e_dir/default"
 
 ## ② 严格只读观察已有试跑
 
-将 `agent_id` 设为实际助手编号，服务地址换成正在运行的本机 HTTP 根地址。默认端口为 3000。
+将 `agent_id` 设为实际助手编号（只知道助手名称时，先按下方[本机数据与原会话定位](#本机数据与原会话定位)反查编号），服务地址换成正在运行的本机 HTTP 根地址。默认端口为 3000。
 
 ```sh
 npm run e2e:journey -- --live --observe --url http://127.0.0.1:3000 \
@@ -55,6 +55,26 @@ npm run e2e:journey -- --live --observe --agent "$agent_id" \
 
 观察器对原服务只发 GET。旧服务缺少查询接口时，按实例锁匹配本机数据目录，只读核对留存记录或活动快照。
 旧版页面可以正常显示，同时所选新批次已失败。这时保留报告中的两个事实，观察命令按失败批次返回 1。
+
+### 本机数据与原会话定位
+
+NEUMA 无统一 `server.log`，创建与运行记录按 `.json` / `.jsonl` 持久化在数据根（源码运行为工作区 `.neuma/`，安装版默认为 `~/.neuma/` 或 `--data-dir` 指定目录）。全过程只读，禁止读取 `.env` 与 `private/credentials/`。
+
+- **从助手名称找 `agentId`**：按名称或最新修改时间查 `.neuma/agents/*/requirements.json`、`definition.json`，或查 `.neuma/main/conversations/*.json` 中的草稿记录。
+- **推荐排查顺序**：先看 `operations/current.json` → `operations/<opId>.json` 拿当前阶段、顶层错误、`architectureVersion` 和 `developmentId`；再看 `architecture.json` 或 `development/records/<devId>.json`；需要核对模型原始输入、工具入参和返回时，按总账中的会话文件名 / `bindingHash` 打开对应 `.jsonl`。
+
+| 阶段 | 路径（相对数据根 `.neuma/`） | 说明 |
+| --- | --- | --- |
+| 需求与主对话 | `main/conversations/<main_id>.json`、`requirement-sessions/<req_id>/session.json`、`agents/<id>/requirements.json` | 主对话全记录、独立需求会话、已确认正式需求快照 |
+| 后台制作回执 | `agents/<id>/operations/current.json`、`agents/<id>/operations/<opId>.json` | 当前任务指针、各次制作/研发的 `phase`、`label`、`error` 及关联版本号 |
+| 架构总账与材料 | `agents/<id>/architecture.json`、`agents/<id>/architecture-materials/<sha256>/<section>.json` | 架构版本、检查点、退回计数、评审结论、JEV 判定与投递给模型的只读材料 |
+| 架构原会话 | `agents/<id>/architecture-design/sessions/*.jsonl`、`architecture-review-dispatch/sessions/*.jsonl`、`architecture-review-revision/sessions/*.jsonl`、`architecture/fidelity/*.jsonl`、`architecture-read-recovery/<hash>.json` 与 `architecture-read-recovery/sessions/*.jsonl` | 设计、分组评审、评审修订、需求范围复核与读取参数纠错的完整模型交互 |
+| 研发总账 | `agents/<id>/development/records/<devId>.json` | 批次状态、阶段、预算、失败诊断、`sessions` 索引、`pageProbes` 摘要与 `acceptanceLedger` |
+| 研发原会话 | `agents/<id>/development/sessions/<devId>/<bindingHash>/*.jsonl`、`development/repair-sessions/<devId>/<key>/*.jsonl` | 规划、开发、代码评审与修复派单的完整模型交互 |
+| 工作区与快照 | `agents/<id>/development/workspaces/<devId>/{planning,code}/`、`planning-snapshots/<hash>/`、`planning-draft-snapshots/<hash>/`、`repair-planning/<devId>/<hash>/`、`snapshots/<codeHash>/` | 当前可写规划/源码，以及只读规划与代码快照 |
+| 页面隔离试用 | `agents/<id>/development/probes/<devId>/<sha256>.json`、`<sha256>.png` | 开发与独立探索试用每步轨迹、回执及截图 |
+| 验收报告与截图 | `agents/<id>/development/verification/browser_<uuid>.json` 及对应 `.png`（失败为 `browser_<uuid>.png`，通过为 `browser_<uuid>/{page,assistant}.png`）；`evidence_<uuid>.json`、`conversation_<uuid>.json` | 真浏览器候选验收（含错误数组与 `visualReview`）及宿主文件/运行/业务/对话验收证据 |
+| 交付、活动与服务 | `agents/<id>/definition.json`、`application/{activation,deliveries,tasks}.json`、`activities.json`；`services/logs/<serviceKey>.json` | 当前激活定义、激活事务、历史交付、任务与活动摘要；专属后台服务退出日志（运行中可调 `GET /api/agents/<id>/service/logs`） |
 
 ## ③ 脱敏录制与零费用离线回放
 
