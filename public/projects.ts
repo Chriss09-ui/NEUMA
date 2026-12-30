@@ -11,6 +11,7 @@ import { pageElement, type PageElements } from "./page-elements.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { errorInfo } from "./ui-types.js";
 import { node, nuemaText, renderProjectDetails, renderProjectList, STATUS_LABELS, updateProjectStatus } from "./project-view.js";
+import { createQueuePanel, mergeQueue } from "./conversation-queue.js";
 import { addUserMessage, createReplyView, mountWelcome, readReply, renderUserMessage } from "./chat-ui.js";
 
 const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id);
@@ -26,6 +27,38 @@ let adding = false, addFailed = false, renderedConfiguration: string | undefined
 let addTask: AddingTask | null = null;
 let listVersion = 0;
 let inspectingId: string | null = null;
+let restoredGeneration = "";
+const projectQueue = createQueuePanel("project", input, {
+  read: () => ({ message: input.value.trim(), attachmentIds: [] }),
+  consume() { input.value = ""; input.dispatchEvent(new Event("input")); },
+  restore(entry) { input.value = entry.message; input.dispatchEvent(new Event("input")); },
+  update(view) {
+    if (view.scope.conversationId !== sessionId) return;
+    if (activeController && pendingReply) {
+      const first = view.runs[0]!;
+      if (first.status === "running") {
+        const container = byId("project-messages");
+        const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
+        pendingReply.content = first.reply; pendingReply.label = first.label || "";
+        pendingReply.status = first.phase === "tool" ? "tool" : first.reply ? "writing" : "thinking";
+        replyView?.update(displayedReply(pendingReply));
+        if (atBottom) container.scrollTop = container.scrollHeight;
+      }
+      return;
+    }
+    const running = view.runs.at(-1)?.status === "running";
+    if (running || chatting) busy = chatting = running;
+    if (!messages.length) restoredGeneration = view.generation;
+    if (mergeQueue(view.generation === restoredGeneration ? { ...view, offset: 0 } : view, messages)) {
+      renderMessages();
+      if (!running) void refresh();
+    }
+    render();
+  },
+});
+if (projectQueue.enabled) {
+  try { sessionId = sessionStorage.getItem("neuma.project.conversation") || sessionId; } catch {}
+}
 
 function showError(target: keyof PageElements, message = "") { const el = byId(target); el.textContent = nuemaText(message); el.hidden = !message; }
 function clearErrors() { for (const id of ["project-error", "add-error", "manage-error"] as const) showError(id); }
@@ -127,6 +160,7 @@ function renderMessages(scrollToEnd = true) {
 }
 
 function render() {
+  projectQueue.select(sessionId);
   const query = byId("project-search").value.trim().toLowerCase();
   const hasAddition = addTask && addTask.status !== "complete" && !projects.some((item) => item.path === addTask!.path);
   const addition = hasAddition && `${addTask!.name} ${addTask!.path} ${addTask!.description}`.toLowerCase().includes(query)
@@ -188,7 +222,7 @@ function render() {
   byId("project-operation-cancel").hidden = !chatting;
   byId("project-operation-cancel").disabled = cancelling;
   byId("project-operation-cancel").textContent = cancelling ? "停止中…" : "停止回复";
-  byId("project-compose-hint").textContent = chatting ? "可以先写下一条消息" : "Enter 发送 · Shift + Enter 换行";
+  byId("project-compose-hint").textContent = chatting ? (projectQueue.enabled ? "Enter 排队 · ⌘ / Ctrl + Enter 引导" : "可以先写下一条消息") : "Enter 发送 · Shift + Enter 换行";
 }
 
 function cancelAdd() {
@@ -395,7 +429,8 @@ byId("project-chat-form").addEventListener("submit", async (event) => {
   const message = input.value.trim();
   const context = projects.find((item) => item.id === contextId);
   const requestMessage = context ? `当前项目：${context.name}\n项目路径：${context.path}\n\n${message}` : message;
-  const requestSession = sessionId;
+  const requestSession = sessionId, runId = crypto.randomUUID();
+  if (projectQueue.enabled) { try { sessionStorage.setItem("neuma.project.conversation", sessionId); } catch {} }
   const user = addUserMessage(messages, context ? `关于「${context.name}」\n${message}` : message);
   const reply: ProjectReply = { role: "assistant", content: "", status: "thinking" };
   const controller = new AbortController(); activeController = controller;
@@ -404,8 +439,8 @@ byId("project-chat-form").addEventListener("submit", async (event) => {
   busy = chatting = true; showError("project-error"); feedback(); render(); renderMessages();
   input.focus({ preventScroll: true });
   try {
-    const response = await fetch("/api/projects/turn", { method: "POST", headers: { "content-type": "application/json", accept: "application/x-ndjson" },
-      body: JSON.stringify({ message: requestMessage, sessionId: requestSession }), signal: controller.signal });
+    const response = await fetch("/api/projects/turn", { method: "POST", headers: { "content-type": "application/json", accept: projectQueue.enabled ? "application/json" : "application/x-ndjson" },
+      body: JSON.stringify({ message: requestMessage, sessionId: requestSession, ...projectQueue.start(runId, { offset: messages.length - 2 }) }), signal: controller.signal });
     const result = await readReply<ProjectsTurnResult>(response, (progress) => {
       if (requestSession !== sessionId || reply.cancelRequested) return;
       const container = byId("project-messages");
@@ -419,7 +454,7 @@ byId("project-chat-form").addEventListener("submit", async (event) => {
     if (requestSession !== sessionId) return;
     user.delivery = "sent";
     Object.assign(reply, { content: result.reply, status: "complete" });
-    messages = messages.slice(-80); projects = result.projects; listVersion++;
+    if (!projectQueue.enabled) messages = messages.slice(-80); projects = result.projects; listVersion++;
     for (const action of result.actions) if (action.tool === "remove_project" && action.project.removed) removeFromView(action.project.id);
     const added = result.actions.findLast((item) => item.tool === "add_project");
     if (added) reply.projectId = added.project.id;
@@ -432,6 +467,7 @@ byId("project-chat-form").addEventListener("submit", async (event) => {
     if (!stopped && !input.value.trim()) { input.value = message; input.dispatchEvent(new Event("input")); }
     void refresh();
   } finally {
+    projectQueue.settled(runId);
     if (requestSession === sessionId) {
       busy = chatting = cancelling = false; pendingReply = replyView = activeController = null;
       render(); renderMessages(false);
@@ -440,6 +476,7 @@ byId("project-chat-form").addEventListener("submit", async (event) => {
   }
 });
 async function cancelReply() {
+  if (projectQueue.running()) { await projectQueue.stop(); return; }
   if (!chatting || cancelling) return;
   const requestSession = sessionId, reply = pendingReply!, previous = reply.status, controller = activeController;
   cancelling = true; reply.cancelRequested = true; reply.status = "stopping"; replyView?.update(displayedReply(reply)); render();
@@ -456,6 +493,7 @@ byId("project-operation-cancel").addEventListener("click", cancelReply);
 byId("project-operation-assistant").addEventListener("click", () => navigate({ page: "projects", projectView: "assistant" }));
 byId("project-new-chat").addEventListener("click", () => {
   if (busy) return;
+  try { sessionStorage.removeItem("neuma.project.conversation"); } catch {}
   sessionId = crypto.randomUUID(); messages = []; contextId = null; input.value = ""; showError("project-error"); feedback(); render(); renderMessages(); input.focus();
 });
 byId("project-ask").addEventListener("click", () => {

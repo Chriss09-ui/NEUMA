@@ -75,16 +75,18 @@ async function prepare(call: Call, tool: NeumaTool, options: ExecutionOptions): 
 }
 
 export async function dispatchTools(message: AssistantSessionMessage, tools: NeumaTool[], options: ExecutionOptions,
-  signal: AbortSignal, emit: (event: SessionEvent) => void, save: (message: SessionMessage) => void) {
+  signal: AbortSignal, emit: (event: SessionEvent) => void, save: (message: SessionMessage) => void, interrupted?: () => boolean | Promise<boolean>) {
   const calls = message.content?.filter((part): part is Call => part.type === "toolCall") ?? [];
   if (!calls.length) return false;
   const allowed = new Map(tools.map(tool => [tool.name, tool]));
+  const skipped = () => failure("用户已补充要求，当前工具尚未执行。请根据补充重新判断。");
   const counts = new Map<string, number>();
   for (const call of calls) counts.set(call.id, (counts.get(call.id) ?? 0) + 1);
   const start = async (call: Call): Promise<Receipt | (() => Promise<Receipt>)> => {
     signal.throwIfAborted();
     const info = { toolName: call.name, toolCallId: call.id, args: call.arguments };
     emit({ type: "tool_execution_start", ...info });
+    if (interrupted && await interrupted()) return skipped();
     const tool = allowed.get(call.name);
     if (message.stopReason === "length") return failure("模型输出被截断，本批工具均未执行。");
     if (!tool) return failure("当前轮未开放该工具，本次未执行。请使用本轮声明的工具。");
@@ -93,6 +95,8 @@ export async function dispatchTools(message: AssistantSessionMessage, tools: Neu
     const prepared = await prepare(call, tool, options);
     if ("result" in prepared) return prepared;
     return async () => {
+      signal.throwIfAborted();
+      if (interrupted && await interrupted()) return skipped();
       signal.throwIfAborted();
       try {
         const result = await tool.execute(call.id, prepared.args, signal, (update: unknown) => {

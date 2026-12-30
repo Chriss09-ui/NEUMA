@@ -354,9 +354,23 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
       const user = { role: "user" as const, content: [{ type: "text" as const, text }, ...images], timestamp: Date.now() };
       history.appendMessage(user);
       emit({ type: "message_end", message: user });
+      const steering = promptOptions?.steering;
+      const collect = async (final: boolean) => {
+        const entries = await steering!.take(final);
+        signal.throwIfAborted();
+        for (const entry of entries) {
+          if (entry.images?.length && !profile.input.includes("image")) throw new InputError("当前模型不支持引导图片");
+          const input = { role: "user" as const, content: [{ type: "text" as const, text: entry.text }, ...entry.images ?? []], timestamp: Date.now() };
+          history.appendMessage(input);
+          emit({ type: "message_end", message: input });
+        }
+        return entries.length > 0;
+      };
       let recoveredOverflow = false;
       let overflow: { message: AssistantSessionMessage; messages: Messages } | undefined;
       while (!signal.aborted) {
+        // Retries, overflow recovery and summaries must reuse their original input.
+        if (!overflow && steering && await steering.pending()) await collect(false);
         const { message, tools, messages } = await request(signal, undefined, overflow);
         overflow = undefined;
         if (message.stopReason === "error") {
@@ -372,9 +386,10 @@ export async function createExecutionSession(options: ExecutionOptions, retry = 
           recoveredOverflow = true;
           continue;
         }
-        const more = await dispatchTools(message, tools, options, signal, emit, history.appendMessage);
+        const more = await dispatchTools(message, tools, options, signal, emit, history.appendMessage, steering?.pending);
         emit({ type: "turn_end", message });
-        if (signal.aborted || options.stopAfterTurn?.() || message.stopReason === "length" || !more) break;
+        if (signal.aborted || options.stopAfterTurn?.() || message.stopReason === "length") break;
+        if (!more && (!steering || !await collect(true))) break;
         if (!requestProjection && !options.workRound && autoCompact && history.shouldCompact({ contextWindow, ...compaction })) await compact(signal);
       }
     } catch (error) {

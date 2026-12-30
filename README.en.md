@@ -118,6 +118,10 @@ Review the changes and select **Confirm changes and start building** (确认本�
 | **Manage projects** (管理项目) | Add local projects, configure how they start, and check their status and ports. |
 | **Manage skills** (Skill 管理) | Find and import local skills, inspect supporting files, and edit writable `SKILL.md` files. |
 
+While the main assistant, a work assistant in a private chat, or the project assistant is replying, press Enter to queue a **Follow-up** (排队发送). Press ⌘ / Ctrl + Enter to **Steer** (立即引导) the current task at its next decision point. Actions already underway can finish. Shift + Enter inserts a line break.
+
+You can edit, withdraw, or promote a queued message to a steering instruction. If work stops, fails, or requires confirmation, the queue pauses. Review the result and use **Retrieve** (取回) to return a message to the composer before sending it again. Group chats keep their existing turn-taking rules.
+
 In a chat, select text to quote it in a follow-up question. Ask the assistant to draw a flowchart, then explore it step by step or download it as an SVG or PNG. Find unsent messages and attachments in **Drafts** (草稿).
 
 ### Work with several assistants

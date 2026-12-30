@@ -42,6 +42,7 @@ interface FixtureEvent {
   detail?: Record<string,unknown>; dataTransfer?: {files:File[]}; ctrlKey?:boolean; key?:string; repeat?:boolean;
 }
 import test from "node:test";
+import { createQueuePanel, mergeQueue } from "../../public/conversation-queue.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
@@ -472,7 +473,7 @@ declare type: string; constructor(type: string, fields = {}) { this.type = type;
   }, (kind, id) => kind === "build" ? cancelBuild?.(`/api/agents/${id}/build/cancel`) ?? cancelDevelopment?.(`/api/agents/${id}/development/cancel`) ?? Response.json({ cancelled: true,
     agent: definition(id), architecture: architecture({ status: "cancelled", delivery: "blocked" }), development: null })
     : cancelDevelopment?.(`/api/agents/${id}/development/cancel`) ?? Response.json({ cancelled: true }));
-  const context = vm.createContext({ ...state, document, Date: Clock, AbortController, TextDecoder, TextEncoder, structuredClone, Event, CustomEvent: Event,
+  const context = vm.createContext({ ...state, createQueuePanel, mergeQueue, document, Date: Clock, AbortController, TextDecoder, TextEncoder, structuredClone, Event, CustomEvent: Event,
     formatQuotedMessage, normalizeChatQuotes,
     observeOperation, pageElement, errorInfo, objectFields, conversationDate, createSidebarHistory, getApplicationContext, splitFlowchartReply, createFlowchart,
     renderRichText: (container: { textContent: string; }, content: unknown) => { container.textContent = String(content || ""); },

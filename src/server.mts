@@ -1,3 +1,5 @@
+import { ConversationController } from "./runtime/conversation-controller.mjs";
+import { queueScope } from "./runtime/conversation-queue.mjs";
 import { latestAgentDraft } from "./main/main-store.mjs";
 import { readJson, sendJson } from "./runtime/http-json.mjs";
 import type { ServerAgents, ServerProjects, ServerPromptPort, ServerMainPort, ServerCollaborationPort } from "./server-port.mjs";
@@ -68,6 +70,7 @@ function vendorAsset(path: string): [string, string] | null {
 
 const PUBLIC = new Map<string, [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/conversation-queue.js", ["conversation-queue.js", "text/javascript; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/page-elements.js", ["page-elements.js", "text/javascript; charset=utf-8"]],
   ["/library-selection.js", ["library-selection.js", "text/javascript; charset=utf-8"]],
@@ -157,20 +160,22 @@ async function sendMaterialFile(response: HttpResponse, file: RawMaterial, downl
   } finally { await handle.close(); }
 }
 
-async function streamProjectReply(response: HttpResponse, agent: PromptPort, body: Record<string, unknown>, config: Partial<ProviderConfig>, signal?: AbortSignal) {
+async function streamProjectReply(queues: ConversationController, domain: "agent" | "project", response: HttpResponse, agent: PromptPort, body: Record<string, unknown>, config: Partial<ProviderConfig>, signal?: AbortSignal) {
   response.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   response.flushHeaders?.();
   const write = (event: unknown) => {
     if (!signal?.aborted && !response.destroyed && !response.writableEnded) response.write!(`${JSON.stringify(event)}\n`);
   };
   const disconnected = () => {
-    if (!response.writableEnded) void agent.cancel!(body.sessionId as string).catch(() => {});
+    if (!body.queue && !response.writableEnded) void agent.cancel!(body.sessionId as string).catch(() => {});
   };
   response.on!("close", disconnected);
   try {
     if (response.destroyed) return;
     signal?.throwIfAborted();
-    const result = await agent.prompt!(body, write, { signal });
+    const result = body.queue
+      ? await queues.execute(domain, body, (input, progress, options) => agent.prompt!(input, progress, options), write)
+      : await agent.prompt!(body, write, { signal });
     write({ type: "done", result });
   } catch (error) {
     write({ type: "error", ...safeFailure(error, config).payload });
@@ -302,6 +307,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   const getCollaboration = () => collaboration ??= new CollaborationService({ dataDir, agents: prototypeAgents });
   const getMainAgent = () => mainAgent ??= new MainAgent({ config, dataDir, agents: prototypeAgents,
     collaboration: getCollaboration(), getRequirementProviders: () => providers });
+  const queues = new ConversationController(dataDir);
   let settingsQueue: Promise<unknown> = Promise.resolve();
   let state = "starting";
   const activeRequests = new Map<AbortController, Promise<void>>();
@@ -317,6 +323,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       const nextConfig = getProviderConfig({ ...configEnv(config), ...updates });
       try { await writeEnvFile(envPath, updates); }
       catch { throw new InputError("无法写入本机 .env 文件，请检查文件权限"); }
+      await queues.stop();
       await mainAgent?.close!({ permanent: false });
       await collaboration?.close!({ permanent: false });
       Object.assign(config, nextConfig);
@@ -366,7 +373,9 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       // A model change closes several runtimes in sequence. New API work waits
       // until every runtime has released the old connection.
       if (path.startsWith("/api/")) { await settingsQueue; requestController.signal.throwIfAborted(); }
-      if (await routeCollaboration({ request, response, address, getCollaboration, getMainAgent,
+      if (path === "/api/conversation-queue" && request.method === "POST")
+        return sendJson(response, 200, { queue: await queues.request(await readJson(request)) });
+      if (await routeCollaboration({ queues, request, response, address, getCollaboration, getMainAgent,
         readBody: (maxBytes?: number) => readJson(request, maxBytes), sendJson, sendMaterialFile, safeFailure, config, signal: requestController.signal })) return;
       if (await routeServices({ request, response, address, agents: prototypeAgents,
         readBody: (maxBytes?: number) => readJson(request, maxBytes), sendJson, signal: requestController.signal })) return;
@@ -426,7 +435,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
         if (!action && request.method === "GET") return sendJson(response, 200, await prototypeAgents.getConversationRecord!(id, cid));
         if (request.method === "POST") {
           const body = await readJson(request, 20_000_000);
-          return sendJson(response, 200, action === "remove" ? await prototypeAgents.removeConversation!(id, cid)
+          return sendJson(response, 200, action === "remove" ? await queues.remove(queueScope("agent", cid, id), () => prototypeAgents.removeConversation!(id, cid))
             : await prototypeAgents.saveConversationRecord!(id, cid, body));
         }
       }
@@ -454,8 +463,10 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       }
       if (request.method === "POST" && path === "/api/agents/turn") {
         const body = await readJson(request);
-        if (request.headers.accept?.includes("application/x-ndjson")) return await streamProjectReply(response, prototypeAgents, body, config, requestController.signal);
-        const result = await prototypeAgents.prompt!(body, undefined, { signal: requestController.signal });
+        if (request.headers.accept?.includes("application/x-ndjson")) return await streamProjectReply(queues, "agent", response, prototypeAgents, body, config, requestController.signal);
+        const result = body.queue
+          ? await queues.execute("agent", body, (input, progress, options) => prototypeAgents.prompt!(input, progress, options))
+          : await prototypeAgents.prompt!(body, undefined, { signal: requestController.signal });
         if (!requestController.signal.aborted) return sendJson(response, 200, result);
         return;
       }
@@ -558,7 +569,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       const agentRemoval = path.match(/^\/api\/agents\/([\w-]+)\/remove$/);
       if (request.method === "POST" && agentRemoval) {
         await readJson(request);
-        return sendJson(response, 200, await prototypeAgents.remove!(agentRemoval[1]!));
+        return sendJson(response, 200, await queues.removeAgent(agentRemoval[1]!, () => prototypeAgents.remove!(agentRemoval[1]!)));
       }
       if (request.method === "GET" && path === "/api/projects") {
         return sendJson(response, 200, { projects: await projects.list!(), pendingAdditions: projects.pendingAdds?.size ?? 0 });
@@ -598,8 +609,10 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       }
       if (request.method === "POST" && path === "/api/projects/turn") {
         const body = await readJson(request);
-        if (request.headers.accept?.includes("application/x-ndjson")) return await streamProjectReply(response, projectAgent, body, config, requestController.signal);
-        const result = await projectAgent.prompt!({ ...body, message: body.message, sessionId: body.sessionId }, undefined, { signal: requestController.signal });
+        if (request.headers.accept?.includes("application/x-ndjson")) return await streamProjectReply(queues, "project", response, projectAgent, body, config, requestController.signal);
+        const result = body.queue
+          ? await queues.execute("project", body, (input, progress, options) => projectAgent.prompt!(input, progress, options))
+          : await projectAgent.prompt!({ ...body, message: body.message, sessionId: body.sessionId }, undefined, { signal: requestController.signal });
         if (!requestController.signal.aborted) return sendJson(response, 200, result);
         return;
       }
@@ -685,7 +698,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       for (const controller of activeRequests.keys()) controller.abort();
       await handler.ready.catch(() => {});
       const failures = [];
-      const cancelled = [() => mainAgent?.close!(), () => collaboration?.close!(), () => prototypeAgents.close?.(), () => projectAgent.dispose?.(), () => projects.dispose?.(), () => skillManager.dispose?.()]
+      const cancelled = [() => queues.stop(), () => mainAgent?.close!(), () => collaboration?.close!(), () => prototypeAgents.close?.(), () => projectAgent.dispose?.(), () => projects.dispose?.(), () => skillManager.dispose?.()]
         .map((close) => { try { return close(); } catch (error) { return Promise.reject(error); } });
       for (const result of await Promise.allSettled(cancelled)) if (result.status === "rejected") failures.push(result.reason);
       for (const close of [() => settingsQueue, () => requirementSessions?.close(), () => prototypeAgents.persistence,

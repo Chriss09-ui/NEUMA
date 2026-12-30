@@ -65,6 +65,16 @@ export function createProjectTools(manager: ProjectManagerPort, turn: ProjectTur
     execute: async (_id, raw, signal) => {
       if (signal?.aborted) throw new InputError("任务已取消");
       if (turn.failedOperation) throw new InputError("上一次操作未完成，请等待用户再次发起");
+      if (turn.steeringText !== undefined) {
+        const actions: Record<string, RegExp> = {
+          add_project: /添加|登记|加入|\badd\b/i, inspect_project: /检查|配置|识别|\binspect\b/i,
+          start_project: /启动|打开|运行|\b(?:start|launch)\b/i, stop_project: /停止|关闭|\bstop\b/i,
+          remove_project: /删除|移除|\b(?:remove|delete)\b/i,
+        };
+        const required = actions[name];
+        if (required && (!required.test(turn.steeringText) || /不要|不再|暂不|别|取消|禁止|仅查询|不用|勿|\b(?:not|never|don't)\b/i.test(turn.steeringText)))
+          throw new InputError("中途要求已变化，请重新确认项目操作");
+      }
       const result = await action(objectFields(raw), signal);
       const resultFields = objectFields(result);
       if (objectFields(resultFields.setup).reason === "api_error" || resultFields.added === false) turn.failedOperation = resultFields;
@@ -255,7 +265,7 @@ export class ProjectAgent {
     this.config = config; this.manager = manager; this.cwd = cwd; this.dataDir = dataDir; this.sessionFactory = sessionFactory;
   }
 
-  async prompt({ message, sessionId }: { message: unknown; sessionId: unknown }, onProgress: Progress = () => {}, { signal }: { signal?: AbortSignal } = {}) {
+  async prompt({ message, sessionId }: { message: unknown; sessionId: unknown }, onProgress: Progress = () => {}, { signal, conversation }: { signal?: AbortSignal; conversation?: import("../runtime/conversation-queue.mjs").ConversationRun } = {}) {
     const cancellationError = () => new ProviderError("项目回复已停止，已执行的操作会保留", { stage: "project", reason: "cancelled" });
     if (signal?.aborted) throw cancellationError();
     if (typeof message !== "string" || !message.trim() || message.length > 12_000) throw new InputError("请输入不超过 12000 字的项目操作要求");
@@ -276,7 +286,7 @@ export class ProjectAgent {
       this.sessions.set(sessionId, item);
     }
     item.busy = true; item.cancelled = false;
-    Object.assign(item.turn, { message: message.trim(), actions: [], failedOperation: null, removalNeedsConfirmation: new Set(), onProgress });
+    Object.assign(item.turn, { message: message.trim(), steeringText: undefined, actions: [], failedOperation: null, removalNeedsConfirmation: new Set(), onProgress });
     let unsubscribe = () => {}, failed = false;
     const retry: RetryState = { attempt: 0, failed: false };
     let abortingSession: ExecutionSession | null | undefined, abortion: Promise<void> | undefined;
@@ -316,7 +326,13 @@ export class ProjectAgent {
         if (event.type === "tool_execution_end") onProgress({ type: "status", phase: "thinking" });
       });
       checkCancellation();
-      await item.session.prompt(message.trim());
+      const steering = conversation?.steering(async entries => entries.map(entry => {
+        item.turn.message = item.turn.steeringText = entry.message;
+        return { text: "用户中途引导，请根据最新要求调整计划，保留已完成的操作，不得代替下一轮确认。\n" + entry.message };
+      }));
+      await item.session.prompt(message.trim(), steering ? { steering } : undefined);
+      if (item.turn.failedOperation || item.turn.removalNeedsConfirmation?.size ||
+        item.turn.actions.some(action => ["needs_input", "failed"].includes(String(objectFields(objectFields(action.project).setup).status)))) conversation?.pause();
       checkCancellation();
       if (item.turn.failedOperation) {
         failed = true;

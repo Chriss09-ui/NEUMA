@@ -1,3 +1,4 @@
+import { createQueuePanel } from "./conversation-queue.js";
 import { observeOperation, type OperationReference } from "./operation-view.js";
 import type { AgentRequirement } from "./ui-types.js";
 import type { GroupMessageView, MainConversation, MainPanelContext } from "./ui-api-types.js";
@@ -24,6 +25,24 @@ const drafts = new Map<string, string>();
 const ACTIVE_KEY = "neuma.main.active-conversation.v1";
 const materials = createMainMaterials({ api, current: () => selected, create, changed: controls,
   onError: (message) => notice(byId("main-error"), message, true) });
+const mainQueue = createQueuePanel("main", messageInput, {
+  read: () => materials.busy() ? null : { message: messageInput.value.trim(), attachmentIds: materials.refs() },
+  consume() { messageInput.value = ""; messageInput.dispatchEvent(new Event("input")); materials.consume(); },
+  restore(item) { messageInput.value = item.message; materials.restore(item.attachmentIds); },
+  update(view) {
+    const id = view.scope.conversationId;
+    if (selected?.id !== id || operation || loading || page !== "chat") return;
+    controls();
+    const run = view.runs.at(-1)!;
+    if (view.runs.length === 1 && !run.steering.length && !view.waiting.length) return;
+    if (selected.requests?.at(-1)?.mutationId === run.id && run.status === "complete" && selected.requests.at(-1)?.status === "complete") return;
+    void api.conversation(id).then(({ conversation }) => {
+      if (selected?.id !== id || operation || !conversation || conversation.version < selected.version) return;
+      selected = conversation; applyContext(selected.context, { syncRequirement: true }); render();
+      if (run.status !== "running") void list();
+    }).catch(() => showRecovery("未能同步排队回复，请重新加载。"));
+  },
+});
 const contextPanel = createMainContext({ api, current: () => selected,
   submit(message) { if (operation || loading || removing) return; void send({ message }); },
   edit(message) { if (!byId("main-message").value.trim()) byId("main-message").value = message; byId("main-message").focus(); },
@@ -78,16 +97,17 @@ function setComposerProgress(text: string) {
   messageInput.placeholder = text || idlePlaceholder;
 }
 function controls() {
-  byId("main-send").disabled = busy();
+  if (selected) mainQueue.select(selected.id);
+  byId("main-send").disabled = busy() || mainQueue.running();
   byId("sidebar-main-new-chat").disabled = busy();
   byId("main-refresh").disabled = busy();
   byId("main-refresh").hidden = !(needsConversationReload || needsHistoryReload);
   byId("main-recovery").hidden = byId("main-refresh").hidden;
   for (const item of byId("main-history-list").querySelectorAll("button")) item.disabled = busy();
-  byId("main-send").hidden = Boolean(operation);
-  byId("main-cancel").hidden = !operation;
+  byId("main-send").hidden = Boolean(operation || mainQueue.running());
+  byId("main-cancel").hidden = !operation && !mainQueue.running();
   byId("main-message").disabled = Boolean(loading || openingIteration || removing);
-  materials.setDisabled(busy());
+  materials.setDisabled(busy() && !(operation && mainQueue.enabled));
   if (!operation) setComposerProgress("");
 }
 function render({ sending = false } = {}) {
@@ -283,7 +303,7 @@ function restoreObservation() {
   setComposerProgress("正在处理，进度已保存…");
   void followMain(reference, running).catch(caught => {
     if (operation === running && !running.controller.signal.aborted) showRecovery(`${errorInfo(caught).message} 后台任务继续保留，可重新加载查看。`);
-  }).finally(() => { if (operation === running) { operation = null; render(); void list(); } });
+  }).finally(() => { if (operation === running) { operation = null; render(); void list(); void mainQueue.refresh(); } });
 }
 function prepareSendMotion(includeText: boolean) {
   if (typeof messageInput.animate !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -336,7 +356,7 @@ async function send({ message: shortcutMessage, expectedReplyId }: { message?: s
   const log = byId("main-messages");
   animateSend?.(log.children[previous]!);
   try {
-    const result = await api.mainTurnBackground(id, request, { signal: running.controller.signal, onProgress(event) {
+    const result = await api.mainTurnBackground(id, { ...request, ...mainQueue.start(request.mutationId) }, { signal: running.controller.signal, onProgress(event) {
       if (operation !== running || running.controller.signal.aborted) return;
       if (event.type === "operation") { running.reference = event.operation as OperationReference; if (running.cancelRequested) void api.stopMainOperation(running.reference).catch(caught => showRecovery(`停止尚未确认：${errorInfo(caught).message}`)); return; }
       if (event.type === "text-start") running.reply.content = "";
@@ -389,6 +409,7 @@ async function send({ message: shortcutMessage, expectedReplyId }: { message?: s
     if (!shortcut && !byId("main-message").value.trim()) byId("main-message").value = message;
     showRecovery(stopped ? "本轮已停止，已保存的内容可重新加载查看。" : `${error.message} 当前输入已保留，可重试或重新加载。`, !stopped);
   } finally {
+    mainQueue.settled(request.mutationId);
     if (operation !== running) return;
     operation = null;
     render(); await list();
@@ -470,6 +491,7 @@ byId("sidebar-main-heading").addEventListener("click", (event) => {
 });
 byId("main-refresh").addEventListener("click", async () => { if (selected) await select(selected.id); await list(); });
 byId("main-cancel").addEventListener("click", async () => {
+  if (mainQueue.running()) { await mainQueue.stop(); return; }
   const current = operation; if (!current) return;
   byId("main-cancel").disabled = true;
   try { if (current.reference) await api.stopMainOperation(current.reference); else { current.cancelRequested = true; setComposerProgress("请求正在保存，接受后将停止。"); } }

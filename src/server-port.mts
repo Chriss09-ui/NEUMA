@@ -19,7 +19,7 @@ type Forwarded = "currentOperation" | "submitOperation" | "operation" | "cancelO
   "deliveryHistory" | "rollbackDelivery" | "changeService" | "previewTaskArtifact";
 type ForwardedMethods = { [K in Forwarded]?: (...args: Parameters<PrototypeAgents[K]>) => unknown | Promise<unknown> };
 export interface ServerPromptPort<Result = unknown> {
-  prompt?(body: Record<string, unknown>, progress?: Progress, options?: { signal?: AbortSignal | undefined }): Promise<Result>;
+  prompt?(body: Record<string, unknown>, progress?: Progress, options?: { signal?: AbortSignal | undefined; conversation?: import("./runtime/conversation-queue.mjs").ConversationRun }): Promise<Result>;
   cancel?(sessionId: string): Promise<unknown>;
   dispose?(): unknown | Promise<unknown>;
 }
@@ -57,7 +57,7 @@ export interface ServerAgents extends ForwardedMethods, Omit<MainAgentAgents, "s
 }
 export type ServerProjects = ProjectManagerPort & Partial<Pick<ProjectManager, "load" | "configure" | "dispose">> & { pendingAdds?: { size: number } };
 
-type MainForwarded = "submit" | "operation" | "activateRequirements" | "cancel" | "createConversation" | "getConversation" | "listConversations" | "prompt" | "removeConversation";
+type MainForwarded = "hasRequest" | "submit" | "operation" | "activateRequirements" | "cancel" | "createConversation" | "getConversation" | "listConversations" | "prompt" | "removeConversation";
 export type ServerMainPort = { [K in MainForwarded]?: (...args: Parameters<MainAgent[K]>) => unknown | Promise<unknown> } & {
   ready?: Promise<unknown>; close?: MainAgent["close"]; materials?: MainAgentMaterials;
 };

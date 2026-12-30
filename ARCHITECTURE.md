@@ -17,6 +17,7 @@ NEUMA 在本机把反复要做的工作变成可复用的助手。[桌面工作�
 
 | 要改的功能 | 先看实现 | 对应测试 |
 | --- | --- | --- |
+| 主聊、工作助手私聊和项目助手如何中途引导、排队和恢复 | [输入面板](public/conversation-queue.ts) · [消息契约](src/contracts/conversation-queue.d.mts) · [会话队列](src/runtime/conversation-queue.mts) · [逐轮调度](src/runtime/conversation-controller.mts) · [执行循环](src/runtime/execution-runtime.mts) | [引导、排队与隔离](test/runtime/conversation-queue.test.mts) · [桌面三个聊天入口](test/ui/browser-page.test.mts) |
 | 工作台确认框、删除提示与键盘焦点 | [确认逻辑](public/confirm-dialog.ts) · [页面结构](public/index.html) · [共享样式](public/style.css) · [技能回收预览](public/skills.ts) | [键盘与实际提交](test/ui/browser-page.test.mts) · [对话删除](test/collaboration/collaboration-ui.test.mts) · [项目移除](test/projects/projects-ui.test.mts) |
 | 主对话历史、请求拦截、消息显示与后台提交制作 | [主助理控制器](src/main/main-agent.mts) · [后台请求与回执](public/collaboration-api.ts) · [主对话页面](public/main-agent.ts) | [主对话与制作交接](test/collaboration/main-agent.test.mts) · [消息渲染](test/collaboration/collaboration-ui.test.mts) |
 | 主对话发送过渡、附件卡片与失败恢复 | [发送与回复](public/main-agent.ts) · [本轮材料与缩略图](public/main-materials.ts) · [文件信息](public/chat-ui.ts) · [消息行](public/group-view.ts) | [发送与重试](test/collaboration/collaboration-ui.test.mts) · [桌面动效](test/ui/browser-page.test.mts) |

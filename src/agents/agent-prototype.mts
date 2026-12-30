@@ -1595,7 +1595,7 @@ export class PrototypeAgents {
     }
   }
 
-  async prompt(input: unknown = {}, onProgress: Progress = () => {}, { signal, activityScope, taskAllowNetwork, gateway }: PromptOptions = {}) {
+  async prompt(input: unknown = {}, onProgress: Progress = () => {}, { signal, activityScope, taskAllowNetwork, gateway, conversation }: PromptOptions = {}) {
     const { agentId: rawAgentId, sessionId: rawSessionId, message = "", history, attachments: suppliedAttachments, applicationContext } = objectFields(input);
     const runtimeEpoch = this.runtimeEpoch;
     const checkExternalCancellation = () => { if (signal?.aborted) throw modelError("cancelled"); };
@@ -1624,12 +1624,14 @@ export class PrototypeAgents {
       || architecture?.delivery !== "ready") throw new InputError("当前方案尚未生成可运行定义，请先完成设计与检查");
     const application = await this.applications.conversationContext(agentId, applicationContext);
     checkExternalCancellation();
+    if (conversation && (gateway || activityScope)) throw new InputError("仅私聊可接收队列消息");
     const restored = safeHistory(history, agent.revision);
     const connectionSnapshot = await this.connections.snapshot(agentId);
     const runtimeConfig = await this.connections.modelConfig(connectionSnapshot, this.config);
     checkExternalCancellation();
     if (runtimeEpoch !== this.runtimeEpoch) throw modelError("cancelled");
     if (!runtimeConfig.llmConfigured) throw modelError("not_configured");
+    conversation?.bind(JSON.stringify([agent.revision, connectionSnapshot.version, application.context?.instanceId]));
     let existingItem = this.sessions.get(sessionId);
     let item = existingItem;
     if (item && item.agentId !== agentId) throw new InputError("对话属于其他 Agent，请开启新对话");
@@ -1754,7 +1756,30 @@ export class PrototypeAgents {
       item.hasImages = images.length > 0;
       checkCancellation();
       if (gateway) await gateway.check();
-      await item.session!.prompt(request, images.length ? { images } : undefined);
+      let effectiveMessage = message;
+      const steering = conversation?.steering(async entries => {
+        const updates = [];
+        for (const entry of entries) {
+          const added = await materials.resolve(agentId, normalizeAttachmentRefs(entry.attachmentIds.map(id => ({ id }))));
+          checkCancellation();
+          effectiveMessage += "\n【中途引导】\n" + entry.message;
+          item.allowNetwork &&= networkAllowed(entry.message);
+          const supplemental: PromptImages = [];
+          for (const descriptor of added) {
+            if (!materialDescriptors.some(current => current.id === descriptor.id)) materialDescriptors.push(descriptor);
+            if (descriptor.kind !== "image") continue;
+            const image = await materials.image(agentId, descriptor.id, { signal: taskSignal });
+            checkCancellation();
+            supplemental.push({ type: "image", data: image.data, mimeType: image.mimeType });
+          }
+          item.hasImages ||= supplemental.length > 0;
+          updates.push({ text: "用户中途引导，请按最新要求调整后续步骤，保留有效成果，避免重复操作。\n"
+            + JSON.stringify({ message: entry.message, materials: added.map(({ id, name, kind }) => ({ id, name, kind })) })
+            + "\n" + networkPolicy(item.allowNetwork), images: supplemental });
+        }
+        return updates;
+      });
+      await item.session!.prompt(request, steering || images.length ? { ...(images.length ? { images } : {}), steering } : undefined);
       checkCancellation();
       requireSuccess(item.session!, item);
       const text = item.session!.getLastAssistantText!();
@@ -1764,9 +1789,9 @@ export class PrototypeAgents {
       checkCancellation();
       await this.activities.update(agentId, activity.id, { status: "complete", turns: Math.max(1, item.turns), summary: text });
       checkCancellation();
-      if (!gateway) await this.verifyWorkingConversation({ agent, activityId: activity.id, sessionId, message, reply,
+      if (!gateway) await this.verifyWorkingConversation({ agent, activityId: activity.id, sessionId, message: effectiveMessage, reply,
         toolEvidence: [{ kind: "host-input-context", attachments: materialDescriptors.map(({ id, name, kind, mimeType, pageCount }) => ({ id, name, kind, mimeType, ...(pageCount === undefined ? {} : { pageCount }) })),
-          imageCount: images.length }, ...item.runtimeEvidence], config: runtimeConfig, signal: taskSignal }).catch(async () => {
+          imageCount: materialDescriptors.filter(entry => entry.kind === "image").length }, ...item.runtimeEvidence], config: runtimeConfig, signal: taskSignal }).catch(async () => {
         taskSignal.throwIfAborted();
         // A missing verifier result remains pending; it must not discard a successful working reply.
         await this.activities.update(agentId, activity!.id, { runtimeVerification: { status: "not_run", reason: "verification_unavailable" } }).catch(() => {});

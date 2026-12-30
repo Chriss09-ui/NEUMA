@@ -1,3 +1,5 @@
+import { queueScope } from "../runtime/conversation-queue.mjs";
+import { receipt, type ConversationController } from "../runtime/conversation-controller.mjs";
 import { operationView } from "../runtime/operation-view.mjs";
 import type { ServerMainPort, ServerCollaborationPort } from "../server-port.mjs";
 import type { HttpRouteContext, SendMaterial, PublicFailure } from "../runtime/http-port.mjs";
@@ -7,7 +9,7 @@ import type { ProviderConfig } from "../requirements/requirement-provider-port.m
 import { InputError } from "../requirements/core.mjs";
 import { MAX_MATERIAL_BYTES } from "../materials/material-formats.mjs";
 
-export async function routeCollaboration({ request, response, address, getCollaboration, getMainAgent, readBody, sendJson, sendMaterialFile, safeFailure, config, signal }: HttpRouteContext & { getCollaboration(): ServerCollaborationPort; getMainAgent(): ServerMainPort; sendMaterialFile: SendMaterial; safeFailure: PublicFailure; config: Partial<ProviderConfig> }) {
+export async function routeCollaboration({ queues, request, response, address, getCollaboration, getMainAgent, readBody, sendJson, sendMaterialFile, safeFailure, config, signal }: HttpRouteContext & { queues?: ConversationController; getCollaboration(): ServerCollaborationPort; getMainAgent(): ServerMainPort; sendMaterialFile: SendMaterial; safeFailure: PublicFailure; config: Partial<ProviderConfig> }) {
   const path = address.pathname, method = request.method;
   if (!(path === "/api/activity" || path.startsWith("/api/groups") || path.startsWith("/api/main/") || path === "/api/collaboration/agents")) return false;
   const groups = getCollaboration(); await groups.ready;
@@ -100,7 +102,18 @@ export async function routeCollaboration({ request, response, address, getCollab
     const operation = path.match(/^\/api\/main\/conversations\/([\w-]+)\/operations(?:\/([\w-]+)(?:\/(cancel))?)?$/);
     if (operation) {
       const [, conversationId, operationId, action] = operation;
-      if (method === "POST" && !operationId) return send(await main.submit!({ ...await readBody(), conversationId }, { signal }));
+      if (method === "POST" && !operationId) {
+        const body = { ...await readBody(), conversationId } as Record<string, unknown>;
+        // An accepted retry must read the original receipt without replacing a later queue.
+        if (!queues || !body.queue || await main.hasRequest?.(conversationId!, String(body.mutationId)))
+          return send(await main.submit!(body, { signal }));
+        const accepted = receipt<void>();
+        const run = queues.execute("main", body, async (input, progress, options) => main.prompt!(input, progress,
+          { ...options, background: true, onAccepted: () => accepted.resolve() }));
+        void run.then(() => accepted.resolve(), accepted.reject);
+        await accepted.promise;
+        return send(await main.operation!(conversationId!, String(body.mutationId)));
+      }
       if (method === "GET" && operationId && !action) return send(await main.operation!(conversationId!, operationId, address.searchParams.get("after")));
       if (method === "POST" && operationId && action === "cancel") {
         const body = await readBody();
@@ -112,7 +125,10 @@ export async function routeCollaboration({ request, response, address, getCollab
     if (conversation) {
       const [, conversationId, action] = conversation as [string, string, string?];
       if (method === "GET" && !action) return send(await main.getConversation!(conversationId));
-      if (method === "POST" && action === "remove") return send(await main.removeConversation!(conversationId, await readBody()));
+      if (method === "POST" && action === "remove") {
+        const body = await readBody(), remove = () => main.removeConversation!(conversationId, body);
+        return send(await (queues ? queues.remove(queueScope("main", conversationId), remove) : remove()));
+      }
       if (method === "POST" && action === "cancel") { await readBody(); return send(await main.cancel!(conversationId)); }
       if (method === "POST" && action === "requirements") {
         return send(await main.activateRequirements!({ ...await readBody(), conversationId }));

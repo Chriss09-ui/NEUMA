@@ -44,7 +44,7 @@ export const TEST_LAYERS = Object.freeze({
     "architecture/architecture-review-judgment.test.mjs", "architecture/architecture-review-choice.test.mjs",
     "services/workflow-crash-recovery.test.mjs",
     "agents/agent-operations.test.mjs",
-    "runtime/execution-runtime.test.mjs",
+    "runtime/execution-runtime.test.mjs", "runtime/conversation-queue.test.mjs",
     "development/development-crash-recovery.test.mjs",
     "agents/agent-active-runtime.test.mjs", "agents/agent-attachments-api.test.mjs", "agents/agent-build-view.test.mjs", "agents/agent-capabilities.test.mjs",
     "agents/agent-material-runtime.test.mjs", "agents/agent-prototype.test.mjs", "agents/agent-storage.test.mjs", "agents/agent-web-runtime.test.mjs",

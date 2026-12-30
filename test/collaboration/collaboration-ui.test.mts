@@ -5,6 +5,7 @@ import type { Confirmation } from "../../public/confirm-dialog.js";
 import {errorInfo,objectFields} from "../../public/ui-types.js";
 import type { Group, GroupTask, GroupMessage, MemberCard, GroupArtifact } from "../../src/contracts/collaboration.mjs";
 import test from "node:test";
+import { createQueuePanel, mergeQueue } from "../../public/conversation-queue.js";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -184,7 +185,7 @@ function setup(source: string, request: (path: string, options?: RequestInit) =>
   class Event implements FixtureEvent { [key: string]: unknown; declare type: string; declare defaultPrevented?: boolean; constructor(type: string, init = {}) { this.type = type; Object.assign(this, init); } }
   document.defaultView = { Event };
   let serial = 0;
-  const context = vm.createContext({ document, pageElement,errorInfo,objectFields, Event, CustomEvent: Event, crypto: { randomUUID: () => `mutation-${++serial}` },
+  const context = vm.createContext({ document, pageElement, createQueuePanel, mergeQueue,errorInfo,objectFields, Event, CustomEvent: Event, crypto: { randomUUID: () => `mutation-${++serial}` },
     window: { innerWidth: 1440, innerHeight: 900, addEventListener() {}, matchMedia: () => motion,
       ...(panelMotion ? { getComputedStyle: () => ({ transitionDuration: motion.matches ? "0s" : "0.42s" }) } : {}) },
     async confirmAction(options: Confirmation) { confirmations.push(options); return confirm(options); },

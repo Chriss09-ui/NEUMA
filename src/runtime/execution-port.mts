@@ -54,8 +54,12 @@ export type SessionEvent = SessionEventFields & (
 export interface ContextEvent { messages: (SessionMessage & { timestamp?: number; summary?: string })[] }
 export interface ExecutionCapabilities { version: 1; accounting: true; rawInputValidation: true; boundSessions: true }
 /** Injection uses the methods consumed by NEUMA, without transport or storage internals. */
+export interface SteeringPort {
+  pending(): boolean | Promise<boolean>;
+  take(final: boolean): Promise<{ text: string; images?: { type: "image"; data: string; mimeType: string }[] }[]>;
+}
 export interface ExecutionSession {
-  prompt(text: string, options?: { images?: { type: "image"; data: string; mimeType: string }[] }): Promise<unknown>;
+  prompt(text: string, options?: { steering?: SteeringPort | undefined; images?: { type: "image"; data: string; mimeType: string }[] }): Promise<unknown>;
   abort(): void | Promise<void>; dispose(): void | Promise<void>;
   subscribe?(listener: (event: SessionEvent) => void): () => void;
   setAutoCompactionEnabled?(enabled: boolean): void;
@@ -119,6 +123,7 @@ export interface ProjectManagerPort {
   remove?(id: unknown, options: { removeOnly: unknown }): Promise<UnknownRecord>;
 }
 export interface ProjectTurn {
+  steeringText?: string | undefined;
   message?: string; onProgress?: Progress | null;
   actions: { tool: string; project: unknown }[];
   failedOperation?: UnknownRecord | null;

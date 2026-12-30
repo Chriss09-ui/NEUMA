@@ -217,7 +217,7 @@ export function createAgentRuntime(request: BrowserRequest = fetch): AgentRuntim
   }
   async function stream(path: string, body: unknown, { signal, onProgress = () => {} }: StreamOptions = {}, options: ReplyOptions) {
     const response = await request(path, {
-      method: "POST", headers: { "content-type": "application/json", accept: "application/x-ndjson" },
+      method: "POST", headers: { "content-type": "application/json", accept: body && typeof body === "object" && "queue" in body ? "application/json" : "application/x-ndjson" },
       body: JSON.stringify(body), ...(signal ? { signal } : {}),
     });
     const result = await readReply(response, onProgress, options);

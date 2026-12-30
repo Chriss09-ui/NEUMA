@@ -81,7 +81,7 @@
             <section class="conversation" aria-label="与 NEUMA 的持续对话">
               <div id="main-messages" class="messages collaboration-messages" aria-live="polite"></div><div id="main-error" class="error" role="alert" hidden></div>
               <div id="main-recovery" class="collaboration-links" hidden><button id="main-refresh" class="ghost-button" type="button" hidden>重新加载</button></div>
-              <form id="main-chat-form" class="composer" autocomplete="off">
+              <form id="main-chat-form" class="composer" data-queue="enabled" autocomplete="off">
                 <div id="main-pending-materials" class="group-pending-materials" aria-label="主助理本轮材料" hidden></div>
                 <label class="sr-only" for="main-message">给 NEUMA 的消息</label>
                 <div class="agent-compose-row">
@@ -370,7 +370,7 @@
               <div id="agent-messages" class="messages" aria-live="polite"></div>
               <div id="agent-error" class="error" role="alert" hidden></div>
               <div id="agent-save-actions" class="agent-save-actions" role="group" aria-label="对话保存" hidden><span id="agent-chat-save-status" class="agent-chat-save-status" role="status" aria-live="polite" hidden></span><button id="agent-chat-retry" class="ghost-button" type="button" hidden>重试保存</button><button id="agent-chat-fork" class="ghost-button" type="button" hidden>另存为新对话</button></div>
-              <form id="agent-chat-form" class="composer" autocomplete="off">
+              <form id="agent-chat-form" class="composer" data-queue="enabled" autocomplete="off">
                 <div id="agent-attachment-list" class="agent-attachment-list" aria-label="待发送材料" hidden></div>
                 <p id="agent-attachment-error" class="error small" role="alert" hidden></p>
                 <label id="agent-message-label" class="sr-only" for="agent-message">给当前智能体的任务</label>
@@ -518,7 +518,7 @@
               </div>
               <div id="project-messages" class="messages" aria-live="polite"></div>
               <div id="project-error" class="error" role="alert" hidden></div>
-              <form id="project-chat-form" class="composer" autocomplete="off">
+              <form id="project-chat-form" class="composer" data-queue="enabled" autocomplete="off">
                 <div id="project-context" class="project-context" hidden>
                   <span>正在讨论</span><button id="project-context-open" type="button" class="context-project"></button>
                   <button id="project-context-clear" class="ghost-button" type="button" aria-label="取消项目关联">×</button>

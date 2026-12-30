@@ -18,6 +18,51 @@ async function serve(t: test.TestContext, handler: RequestListener) {
 }
 const head = '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">';
 
+test("桌面三个聊天入口共用引导和排队，刷新后可以继续观察，旧轮结束后再执行", { timeout: 70000 }, async t => {
+  const browser = await testBrowser(t);
+  if (!browser) return;
+  for (const [domain, route] of [["main", "chat"], ["agent", "agent/researcher"], ["project", "projects/assistant"]] as const) {
+    const seen: string[] = [];
+    let ready!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { ready = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const fixture = await startUnifiedWorkspaceFixture({ port: 0, async beforeReply(message) {
+      if (!message.includes("排队样本")) return;
+      seen.push(message);
+      if (seen.length === 1) { ready(); await gate; }
+    } });
+    t.after(() => { release(); return fixture.close(); });
+    const report = await runBrowserPage(fixture.url + "/#" + route, { browser, timeoutMs: 19000 }, async page => {
+      page.setDefaultTimeout(6000);
+      const form = page.locator("#" + domain + "-chat-form"), input = page.locator("#" + domain + "-message");
+      await input.fill("排队样本首轮");
+      await page.locator("#" + domain + "-send").click();
+      await form.locator(".queue-actions button:enabled").first().waitFor();
+      await started;
+      await input.fill("排队样本追加"); await input.press("Enter");
+      await form.getByText("排队中 · 排队样本追加").waitFor();
+      await form.getByRole("button", { name: "编辑", exact: true }).click();
+      await form.getByLabel("编辑排队消息").fill("排队样本修改");
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      await form.getByText("排队中 · 排队样本修改").waitFor();
+      await input.fill("排队样本引导"); await input.press("Control+Enter");
+      await form.getByText("等待引导 · 排队样本引导").waitFor();
+      if (domain === "main") {
+        await page.reload();
+        await form.getByText("排队中 · 排队样本修改").waitFor();
+      }
+      assert.equal(seen.length, 1); release();
+      const log = page.locator("#" + domain + "-messages");
+      await log.getByText("排队样本修改", { exact: false }).first().waitFor();
+      await form.locator(".conversation-queue").waitFor({ state: "hidden" });
+      assert.match(await log.innerText(), /排队样本引导/);
+      assert.match(seen[1]!, /排队样本引导/); assert.match(seen[2]!, /排队样本修改/);
+    });
+    release(); await fixture.close();
+    assert.ok(report.ok, domain + JSON.stringify(report));
+  }
+});
+
 test("主对话发送过渡将文字与附件移到消息区，减少动态效果时直接就位", { timeout: 40_000 }, async t => {
   const browser = await testBrowser(t);
   if (!browser) return;

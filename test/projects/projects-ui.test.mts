@@ -20,6 +20,7 @@ interface ProjectOptions {
 interface FixtureEvent {type:string;detail?:{page:string;projectView?:string;agentId?:string};preventDefault?:()=>void}
 interface ProjectListFixture {projects:HarnessProject[];onSelect(id:string):unknown;onRemove(id:string):unknown;busy:boolean;removeDisabled:boolean;selectedId?:string;addition?:import("../../public/ui-project-types.js").ProjectAddition|null;onAction?(action:string):Promise<unknown>;onInspect(id:string):Promise<unknown>;onDismissAddition():unknown;onViewAddition():unknown;onCancelAddition():unknown}
 import test from "node:test";
+import { createQueuePanel, mergeQueue } from "../../public/conversation-queue.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
@@ -72,7 +73,7 @@ declare versions:number; hidden = false; attributes = new Map();
   };
   document.addEventListener("neuma:navigate", ({ detail }) => { navigations.push(detail!); route(detail!); });
   class Event { declare type:string; constructor(type:string, fields = {}) { this.type = type; Object.assign(this, fields); } }
-  vm.runInNewContext(source, {
+  vm.runInNewContext(source, { createQueuePanel, mergeQueue,
     document, pageElement, errorInfo, confirmAction: confirm, crypto: { randomUUID: () => `test-session-${++nextId}` }, AbortController, Event, CustomEvent: Event,
     setInterval: (callback:()=>unknown) => { interval = callback; },
     node: (_tag:string, className:string, textContent:string) => Object.assign(new Element(), { className, textContent }),

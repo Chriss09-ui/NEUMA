@@ -1307,6 +1307,14 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px;
   min-width: 0; font-size: 13px; line-height: 20px; color: var(--text-2);
 }
+.conversation-queue { display: grid; gap: 6px; min-width: 0; padding: 1px 4px 7px; font-size: 13px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.conversation-queue[hidden], .conversation-queue [hidden] { display: none; }
+.queue-list { display: grid; gap: 4px; max-height: 155px; overflow: auto; color: var(--muted); }
+.queue-list > div, .queue-actions { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.queue-list span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.queue-actions { justify-content: flex-end; }
+.conversation-queue .ghost-button { padding: 4px 8px; min-height: 26px; font-size: 13px; border-radius: 10px; }
+.queue-actions .ghost-button:last-child { color: var(--accent); background: var(--surface-2); }
 #agent-chat-form .chat-quotes { background: var(--surface-2); margin: 0 0 8px; padding: 6px 8px 6px 12px; border-radius: 15px; }
 .chat-quote-count { display: inline-flex; align-items: center; gap: 6px; padding: 3px 0; color: var(--accent-hover); font-size: 12px; font-weight: 500; }
 .chat-quote-list { min-width: 0; overflow-y: auto; max-height: min(180px, 23dvh); overscroll-behavior: contain; }

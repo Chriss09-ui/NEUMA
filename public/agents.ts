@@ -1,3 +1,4 @@
+import { createQueuePanel, mergeQueue } from "./conversation-queue.js";
 import type { OperationReference } from "./operation-view.js";
 import type { AgentProfile, AgentRequirement, Message, RuntimeOperation, RuntimeResult, RuntimeState } from "./ui-types.js";
 import type { HistoryItem } from "./agent-conversations.js";
@@ -57,6 +58,7 @@ const history = new AgentConversationHistory({ api, storage, exists: (id) => age
     if (messagesChanged) renderMessages(current()!);
     renderControls(current()!);
     const item = conversation(id);
+    if (messagesChanged && item.loaded && !item.turn) void privateQueue.refresh();
     renderConversationDate(item);
     byId("agent-conversation-title").textContent = item.messages.length || item.saveVersion ? item.title : agentDisplayName(current());
     renderStorageNote(current()!);
@@ -65,6 +67,49 @@ const conversations = history.active;
 const switchRequests = new Map<string, number>();
 const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id);
 const input = byId("agent-message");
+const privateQueue = createQueuePanel("agent", input, {
+  read() {
+    const agent = current(); if (!agent) return null;
+    const item = conversation(agent.id);
+    if (attachments.blocked(agent.id, item.id)) return null;
+    return { message: formatQuotedMessage(input.value.trim(), item.quoteDraft || []),
+      attachmentIds: attachments.refs(agent.id, item.id).map(entry => entry.id) };
+  },
+  consume() {
+    const agent = current()!, item = conversation(agent.id);
+    attachments.consume(agent.id, item.id); item.quoteDraft = [];
+    input.value = ""; input.dispatchEvent(new Event("input")); renderControls(agent);
+  },
+  restore(entry) {
+    const agent = current()!, item = conversation(agent.id);
+    input.value = entry.message; input.dispatchEvent(new Event("input"));
+    attachments.restore(agent.id, item.id, entry.attachmentIds.map(id => ({ id })));
+  },
+  update(view) {
+    const agent = current();
+    if (!agent || agent.id !== view.scope.agentId) return;
+    const item = conversation(agent.id);
+    if (item.id !== view.scope.conversationId || item.loading || !item.loaded || item.deleting) return;
+    if (item.turn) {
+      const first = view.runs[0]!;
+      if (first.status === "running" && view.sessionId === item.sessionId && !item.turn.controller.signal.aborted) {
+        const { reply } = item.turn;
+        reply.content = first.reply; reply.label = first.label || "";
+        reply.status = first.reply ? "writing" : "thinking";
+        item.turn.avatarActivity = first.phase === "queued" ? "queued" : first.phase === "tool" || first.reply ? "working" : "thinking";
+        updateReply(agent.id, item);
+      }
+      return;
+    }
+    const running = view.runs.at(-1)?.status === "running";
+    if (view.sessionId && running) item.sessionId = view.sessionId;
+    if (mergeQueue(view, item.messages)) {
+      renderMessages(agent);
+      if (!running) void history.changed(agent.id, item, { immediate: true });
+    }
+    renderControls(agent);
+  },
+});
 const iterationButtons = [byId("agent-iterate"), byId("agent-iterate-shortcut")];
 const current = () => agents.find((item) => item.id === route.agentId);
 const visible = (id: string | null, conversation?: HistoryItem) => route.page === "agent" && route.agentId === id
@@ -232,7 +277,7 @@ async function selectConversation(id: string, cid: string) {
   switchRequests.set(id, sequence);
   const previous = conversation(id);
   rememberInput(id, previous, input.value);
-  await stopConversation(id, previous);
+  if (!privateQueue.enabled) await stopConversation(id, previous);
   if (!visible(id) || switchRequests.get(id) !== sequence) return;
   await history.select(id, cid);
   if (!visible(id) || switchRequests.get(id) !== sequence || conversation(id).id !== cid) return;
@@ -499,7 +544,8 @@ function renderControls(agent: AgentRequirement) {
   const state = runtime(agent), item = conversation(agent.id), operation = state.operation || item.turn;
   const development = agentDevelopmentState(agent, state);
   const library = history.state(agent.id);
-  const busy = conversationBusy(agent, state, item);
+  if (visible(agent.id, item)) privateQueue.select(item.id, agent.id);
+  const busy = conversationBusy(agent, state, item) || privateQueue.running();
   byId("agent-runtime-status").textContent = state.status === "building" ? state.label || "正在设计与检查…"
     : state.status === "ready" && item.turn ? "正在处理任务…"
       : state.status === "stale" ? "需求已更新，请重新生成后继续任务。"
@@ -509,11 +555,11 @@ function renderControls(agent: AgentRequirement) {
   byId("agent-build").disabled = busy || state.status === "checking" || state.architecture?.designRecovery?.status === "blocked";
   byId("agent-build").textContent = state.status === "building" ? "正在生成…" : state.architecture?.designRecovery
     ? agentMakingState(agent, state).actionLabel : state.definition ? "重新生成智能体" : "生成智能体";
-  byId("agent-send").hidden = Boolean(operation);
+  byId("agent-send").hidden = Boolean(operation || privateQueue.running());
   byId("agent-send").disabled = state.status !== "ready" || busy || attachments.blocked(agent.id, item.id);
   renderQuoteDraft(agent, item);
-  attachmentView.setContext({ agentId: agent.id, conversationId: item.id, disabled: state.status !== "ready" || busy });
-  byId("agent-cancel-reply").hidden = !operation || Boolean(operation.kind?.startsWith("development") || operation.development);
+  attachmentView.setContext({ agentId: agent.id, conversationId: item.id, disabled: state.status !== "ready" || busy && !privateQueue.running() });
+  byId("agent-cancel-reply").hidden = !operation && !privateQueue.running() || Boolean(operation?.kind?.startsWith("development") || operation?.development);
   byId("agent-cancel-reply").disabled = Boolean(operation?.controller.signal.aborted);
   byId("agent-chat-form").setAttribute("aria-busy", String(busy));
   byId("agent-chat-save-status").textContent = item.messages.length
@@ -1060,6 +1106,7 @@ async function stopAgent(id: string) {
   if (!agent) return;
   const state = runtime(agent), item = conversation(id), operation = state.operation || item.turn;
   if (operation?.kind?.startsWith("development")) return stopDevelopment(id);
+  if (privateQueue.running()) { await privateQueue.stop(); return; }
   if (item.turn) return stopConversation(id, item);
   return stopMaking(id);
 }
@@ -1120,6 +1167,7 @@ async function sendMessage() {
   user.revision = String(state.definition!.revision);
   const reply: Message = { role: "assistant", content: "", status: "thinking", label: "正在处理任务…", revision: user.revision };
   const operation = { controller: new AbortController(), reply, avatarActivity: "thinking" };
+  const runId = crypto.randomUUID();
   item.turn = operation;
   document.dispatchEvent(new CustomEvent("neuma:agent-message-started", { detail: { agentId: agent.id, sessionId: item.sessionId } }));
   item.loaded = true;
@@ -1134,7 +1182,8 @@ async function sendMessage() {
   renderWorkspace();
   void history.changed(agent.id, item, { immediate: true });
   try {
-    const result = await api.turn({ ...task, history: turnHistory }, {
+    const result = await api.turn({ ...task, history: turnHistory,
+      ...privateQueue.start(runId, { offset: item.messages.length - 2, definition: String(user.revision) }) }, {
       signal: operation.controller.signal, onProgress(progress) {
         if (operation.controller.signal.aborted) return;
         if (progress.type === "text-start") { reply.content = ""; reply.status = "thinking"; operation.avatarActivity = "thinking"; }
@@ -1178,6 +1227,7 @@ async function sendMessage() {
       item.turn = null;
       if (messageView.item === item) { messageView.reply = null; messageView.userRow = null; }
     }
+    privateQueue.settled(runId);
     document.dispatchEvent(new CustomEvent("neuma:agent-turn-finished", { detail: { agentId: agent.id } }));
     syncAvatarActivity(agent);
     await history.changed(agent.id, item, { immediate: true });
@@ -1350,7 +1400,7 @@ async function newConversation(id = route.agentId) {
   switchRequests.set(agent.id, sequence);
   const previous = conversation(agent.id);
   rememberInput(agent.id, previous, input.value);
-  await stopConversation(agent.id, previous);
+  if (!privateQueue.enabled) await stopConversation(agent.id, previous);
   if (!visible(agent.id) || switchRequests.get(agent.id) !== sequence) return;
   history.blank(agent.id);
   input.value = "";

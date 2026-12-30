@@ -93,7 +93,7 @@ function requirementResult(input: { latestUserMessage?: string; currentDraft?: {
   return { draft, proposedGap: "none", question: "" };
 }
 
-export async function startUnifiedWorkspaceFixture({ port = 4372 } = {}) {
+export async function startUnifiedWorkspaceFixture({ port = 4372, beforeReply }: { port?: number; beforeReply?: (message: string) => Promise<void> } = {}) {
   const root = await mkdtemp(join(tmpdir(), "neuma-unified-workspace-")), dataDir = join(root, "data");
   const materialPath = join(root, "research-material.txt");
   await writeFile(materialPath, "研究资料\n已知事实：本周完成原型开发和任务测试。\n风险：尚未验证长文档解析与外部模型稳定性。\n待办：核对主聊天、需求确认、群成员认领和材料结果持久化。\n");
@@ -115,6 +115,7 @@ export async function startUnifiedWorkspaceFixture({ port = 4372 } = {}) {
     try {
       const chunks = []; for await (const chunk of request) chunks.push(chunk);
       const body = fixtureChatRequest(Buffer.concat(chunks).toString("utf8")), payload = userPayload(body);
+      if (beforeReply) await beforeReply(payload.currentUserMessage ?? payload.raw ?? "");
       const names = (body.tools ?? []).map((value) => value.function.name);
       const calls = callsOf(body), called = calls.map((call) => call.function.name);
       let name, args, reply, slow = false, role = "private";

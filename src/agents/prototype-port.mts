@@ -41,7 +41,7 @@ export interface GatewayPromptScope {
   conversationId: string; scope: string; root: string; materials: MaterialStore;
   check(): Promise<void>; publish(file: unknown, written?: Buffer): Promise<{ name: string | undefined; size: number; sha256: string }>;
 }
-export interface PromptOptions { signal?: AbortSignal | undefined; activityScope?: { kind: string; conversationId: string }; taskAllowNetwork?: boolean; gateway?: GatewayPromptScope }
+export interface PromptOptions { conversation?: import("../runtime/conversation-queue.mjs").ConversationRun; signal?: AbortSignal | undefined; activityScope?: { kind: string; conversationId: string }; taskAllowNetwork?: boolean; gateway?: GatewayPromptScope }
 export interface CollaborationOptions { agentId: string; revision: number; capabilityVersion?: string | undefined; taskAllowNetwork?: boolean; sessionId: string; message: string;
   context?: { projection: RequestProjection; account: NonNullable<ExecutionOptions["onModelCall"]>; verify(): Promise<void> };
   systemContext?: string; customTools?: MaterialTool[]; allowBusinessTools?: boolean; role?: string; maxTurns?: number; scope: { groupId: string; taskId: string } }

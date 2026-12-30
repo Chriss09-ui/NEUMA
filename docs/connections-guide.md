@@ -110,6 +110,21 @@ REST 和 MCP 均可通过可选字段 `files: [{"name":"材料.md","data":"<base
 
 网关对话使用托管动作时，NEUMA 按会话启动进程。每个 NEUMA 后台最多保留四个空闲进程，空闲两分钟后回收。后续追问按需启动进程，跨轮业务数据通过原会话范围的 `ctx.state` 或工作文件读取。
 
+## 工作台对话队列
+
+桌面端随首轮请求带上 `queue`。主聊使用 `POST /api/main/conversations/{id}/operations` 的 `mutationId` 作为首轮编号。工作助手使用 `POST /api/agents/turn`，同时传入 `agentId`、`sessionId`、`queue.id` 和 `queue.conversationId`。项目助手使用 `POST /api/projects/turn`，以 `sessionId` 区分会话，首轮编号为 `queue.id`。普通调用可以省略 `queue`，原流式接口继续可用。
+
+通过 `POST /api/conversation-queue` 读取进度、回复和待处理消息。示例查询主聊队列。
+
+```json
+{ "domain": "main", "conversationId": "main_example", "action": "view" }
+```
+
+- `domain` 支持 `main`、`agent`、`project`。工作助手还需要 `agentId`。返回的 `queue` 为当前记录或 `null`。
+- 修改时携带查询所得的 `generation`、最后一个 `runs` 条目的 `id` 作为 `target`，以及本次操作独立的 `mutationId`。相同修改重试复用原编号。过期操作不能修改下一轮。
+- `enqueue` 传 `mode`（`steer` 或 `follow_up`）、`message` 和可选的 `attachmentIds`。项目助手不接收附件。仅在 `canSteer` 允许时可以引导。排队项按 `id` 执行 `edit`、`withdraw` 或 `promote`。未应用的引导可用 `defer` 改回排队。`stop` 仅停止目标轮次并暂停队列。
+- 本机数据根下的 `conversation-queues/` 保存当前队列、消息正文、附件编号和执行结果。运行中的增量文本仅用于实时展示。刷新后读取原队列，后台重启后不会重新执行未完成的操作。删除主聊、工作助手对话或工作助手时清除对应记录。
+
 ## 工作台私聊引用
 
 工作台通过 `GET /api/agents/<智能体编号>/conversations/<对话编号>` 读取私聊，通过同一路径的 `POST` 保存。第四版记录的用户消息可带 `quotes`，续写时保留原消息的引用。旧客户端若丢弃已有引用，服务端会返回 `conversation_schema_upgrade_required`。刷新工作台并重新读取对话后再保存。引用草稿只保存在本机浏览器中。
