@@ -4,7 +4,9 @@ import type { VmAgent, VmRemoteAgent, VmView } from "../src/contracts/vm-hosting
 
 const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id);
 const panel = byId("vm-panel"), form = byId("vm-form"), message = byId("vm-message");
-const remoteWorkspace = new URLSearchParams(location.search).get("vm") === "1";
+const params = new URLSearchParams(location.search);
+const remoteWorkspace = params.get("vm") === "1";
+const localPort = Number(params.get("from"));
 const subtitle = byId("settings-subtitle");
 const modelSubtitle = remoteWorkspace ? "正在使用远端工作台，模型配置保存在虚拟机上。" : subtitle.textContent;
 const labels: Record<string, string> = { idle: "暂无对话", running: "正在处理", queued: "排队中",
@@ -61,10 +63,14 @@ function render(view: VmView) {
     : view.receiving ? "当前工作区已开启接收部署。也可以在这里绑定另一台虚拟机。"
     : "通过本机 SSH 连接。请使用你信任的专用虚拟机。";
   byId("vm-connect").hidden = !!online;
+  byId("vm-preference").hidden = !binding;
+  byId("vm-default").textContent = binding?.primary ? "主工作空间 · 虚拟机" : "主工作空间 · 本机";
+  byId("vm-primary").textContent = binding?.primary ? "恢复本机优先" : "设虚拟机为主工作空间";
+  byId("vm-primary").hidden = !binding?.primary && !online;
   const open = byId("vm-open");
   open.hidden = byId("vm-agents").hidden = !online;
   if (!online) { open.removeAttribute("href"); return; }
-  const base = "http://127.0.0.1:" + online.port + "/?vm=1";
+  const base = "http://127.0.0.1:" + online.port + "/?vm=1&from=" + location.port;
   open.href = base + (online.configured ? "#agents" : "#settings");
   byId("vm-updated").textContent = new Date().toLocaleTimeString("zh-CN") + " 更新";
   const remote = byId("vm-remote"), local = byId("vm-local");
@@ -84,7 +90,7 @@ function schedule() {
   if (visible() && state?.online && !confirming) timer = window.setTimeout(() => { void update("status"); }, 5000);
 }
 
-async function update(action: "status" | "connect" | "bind" | "deploy" | "unbind", agent?: VmAgent) {
+async function update(action: "status" | "connect" | "bind" | "deploy" | "unbind" | "primary", agent?: VmAgent) {
   if (busy || confirming) return;
   busy = true;
   window.clearTimeout(timer);
@@ -96,6 +102,7 @@ async function update(action: "status" | "connect" | "bind" | "deploy" | "unbind
   try {
     const response = await fetch("/api/vm", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ action: action === "connect" ? "reconnect" : action, bindingId: state?.binding?.bindingId,
+        ...(action === "primary" ? { primary: !state?.binding?.primary } : {}),
         ...(action === "bind" ? { host: byId("vm-host").value.trim(), port: byId("vm-port").valueAsNumber } : {}),
         ...(agent ? { id: agent.id, revision: agent.revision } : {}) }) });
     const result = await response.json();
@@ -104,6 +111,7 @@ async function update(action: "status" | "connect" | "bind" | "deploy" | "unbind
     render(view);
     state = view;
     if (view.problem) note(view.problem, true);
+    else if (action === "primary") note(view.binding?.primary ? "下次启动将自动连接虚拟机。现在可打开远端工作台。" : "下次启动将打开本机工作台。");
     else if (action === "unbind") { form.reset(); note("已解除绑定。远端助手和数据已保留。"); }
     else if (agent && view.online) note(agent.name + " 已部署，可从上方打开远端助手。");
     else if (writing) note();
@@ -147,6 +155,7 @@ byId("settings-vm-tab").addEventListener("click", () => selectVm(true));
 form.addEventListener("submit", event => { event.preventDefault(); void update("bind"); });
 byId("vm-connect").addEventListener("click", () => { void update("connect"); });
 byId("vm-unbind").addEventListener("click", () => { void confirmOperation(); });
+byId("vm-primary").addEventListener("click", () => { void update("primary"); });
 document.addEventListener("neuma:route", event => { if (event.detail.page !== "settings") selectVm(false); });
 document.addEventListener("visibilitychange", () => { if (visible()) void update("status"); else window.clearTimeout(timer); });
 if (remoteWorkspace) {
@@ -155,4 +164,13 @@ if (remoteWorkspace) {
   const marker = document.createElement("small");
   marker.textContent = "虚拟机";
   document.querySelector(".brand-text")?.append(marker);
+  if (Number.isInteger(localPort) && localPort > 0 && localPort <= 65535) {
+    const back = byId("vm-return");
+    back.href = "http://127.0.0.1:" + localPort + "/?local=1#settings";
+    back.hidden = false;
+  }
+} else if (params.get("offline") === "1") {
+  selectVm(true);
+  note("未能进入虚拟机，当前为本机工作台。请重新连接，或继续使用本机。", true);
+  history.replaceState(null, "", "/?local=1#settings");
 }

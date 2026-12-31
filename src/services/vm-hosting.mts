@@ -92,10 +92,26 @@ export class VmHosting {
   private async binding(): Promise<VmBinding | null> {
     const raw = await readJSON(this.bindingFile);
     if (raw === null) return null;
-    const { version, workspaceId, bindingId, localPort } = objectFields(raw);
+    const { version, workspaceId, bindingId, localPort, primary } = objectFields(raw);
     if (version !== 1 || !identifier(workspaceId) || !identifier(bindingId)
+      || (primary !== undefined && typeof primary !== "boolean")
       || !isInteger(localPort) || localPort < 1024 || localPort > 65535) throw changed();
-    return { ...vmTarget(raw), workspaceId, bindingId, localPort };
+    return { ...vmTarget(raw), workspaceId, bindingId, localPort, primary: primary === true };
+  }
+
+  async landing(signal: AbortSignal, localPort: string) {
+    const fallback = "/?local=1&offline=1#settings";
+    try {
+      const binding = await this.binding();
+      if (!binding?.primary) return null;
+      if (this.busy) return fallback;
+      this.busy = true;
+      try {
+        const view = await this.control({ action: "reconnect", bindingId: binding.bindingId }, signal);
+        if (!view.online || !view.binding?.primary) return fallback;
+        return "http://127.0.0.1:" + view.online.port + "/?vm=1&from=" + localPort;
+      } finally { this.busy = false; }
+    } catch { return fallback; }
   }
 
   private async peer(request: HttpRequest, response: HttpResponse, signal: AbortSignal) {
@@ -145,7 +161,7 @@ export class VmHosting {
         if (workspaceId === await (this.identity ??= this.workspaceId())) throw new InputError("不能将当前工作区绑定给自己。");
         signal.throwIfAborted();
         if (!binding) {
-          view.binding = { ...target, workspaceId, localPort: tunnel.port, bindingId: randomUUID() };
+          view.binding = { ...target, workspaceId, localPort: tunnel.port, bindingId: randomUUID(), primary: false };
           await atomicJSON(this.bindingFile, { version: 1, ...view.binding });
         }
         this.close();
@@ -154,6 +170,11 @@ export class VmHosting {
       } catch (error) { tunnel.close(); throw error; }
     }
     if (!binding || action !== "status" && body.bindingId !== binding.bindingId) throw changed();
+    if (action === "primary" && body.primary === false) {
+      view.binding = { ...binding, primary: false };
+      await atomicJSON(this.bindingFile, { version: 1, ...view.binding });
+      return this.control({ action: "status" }, signal);
+    }
     if (action === "unbind") {
       await atomicJSON(this.bindingFile, null);
       this.close();
@@ -169,6 +190,11 @@ export class VmHosting {
       return { ...view, problem: "已失去连接，请重新连接并核对远端工作区。" };
     }
     if (action === "status") return view;
+    if (action === "primary" && body.primary === true) {
+      view.binding = { ...binding, primary: true };
+      await atomicJSON(this.bindingFile, { version: 1, ...view.binding });
+      return view;
+    }
     if (action !== "deploy") throw new InputError("未知的托管操作。");
     const id = agentId(body.id);
     if (view.online.agents.some(agent => agent.id === id)) throw new InputError("远端已有相同编号的助手，未覆盖。");

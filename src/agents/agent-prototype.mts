@@ -1602,7 +1602,7 @@ export class PrototypeAgents {
     }
   }
 
-  async prompt(input: unknown = {}, onProgress: Progress = () => {}, { signal, activityScope, taskAllowNetwork, gateway, conversation }: PromptOptions = {}) {
+  async prompt(input: unknown = {}, onProgress: Progress = () => {}, { signal, activityScope, taskAllowNetwork, gateway, conversation, expectedAgent }: PromptOptions = {}) {
     const { agentId: rawAgentId, sessionId: rawSessionId, message = "", history, attachments: suppliedAttachments, applicationContext } = objectFields(input);
     const runtimeEpoch = this.runtimeEpoch;
     const checkExternalCancellation = () => { if (signal?.aborted) throw modelError("cancelled"); };
@@ -1627,6 +1627,7 @@ export class PrototypeAgents {
     if (runtimeEpoch !== this.runtimeEpoch) throw modelError("cancelled");
     const agent = this.agents.get(agentId);
     if (!agent) throw new InputError("请先创建这个 Agent");
+    if (expectedAgent && agent !== expectedAgent) throw new InputError("助手已变化，请核对定时任务。");
     if (this.removing.has(agentId) || this.builds.has(agentId) || !this.approvedDefinition(agent, architecture)
       || architecture?.delivery !== "ready") throw new InputError("当前方案尚未生成可运行定义，请先完成设计与检查");
     const application = await this.applications.conversationContext(agentId, applicationContext);

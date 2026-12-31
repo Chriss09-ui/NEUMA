@@ -2,7 +2,7 @@ import type { UiRoute } from "./browser-events.js";
 import { pageElement, type PageElements } from "./page-elements.js";
 import { createSidebarAvatarMotion } from "./sidebar-motion.js";
 
-const PAGES = ["chat", "groups", "group", "projects", "agents", "agent", "skills", "settings"] as const;
+const PAGES = ["chat", "groups", "group", "projects", "agents", "agent", "skills", "schedules", "settings"] as const;
 const route: UiRoute = { page: "chat", projectView: "assistant", agentId: null, groupId: null };
 const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id);
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");

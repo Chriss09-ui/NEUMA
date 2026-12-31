@@ -155,3 +155,55 @@ test("应用部署复验代码快照，篡改不留半份助手，通过后从�
   assert.equal(opened.status, 200);
   assert.equal((await opened.json()).deliveryVersion, descriptor.deliveryVersion);
 });
+
+test("默认本机，虚拟机优先启动时核实工作区，支持临时进入本机和离线恢复本机优先", async t => {
+  const remote = await instance(t);
+  let port = remote.port, opens = 0;
+  const open: OpenTunnel = async () => { opens++; return { port, alive: () => true, close() {} }; };
+  const local = await instance(t, { open });
+  const { binding } = await local.control("bind", { host: "my-linux", port: 3000 });
+  const root = (origin: string) => fetch(origin + "/", { redirect: "manual" });
+  assert.equal((await root(local.base)).status, 200);
+  await assert.rejects(local.control("primary", { bindingId: "stale", primary: true }), /绑定已变化/);
+  await local.control("primary", { bindingId: binding.bindingId, primary: true });
+  await local.close();
+  const next = await instance(t, { dataDir: local.dataDir, open });
+  assert.equal((await fetch(next.base + "/?local=1", { redirect: "manual" })).status, 200);
+  assert.equal(opens, 1);
+  const landing = await root(next.base);
+  assert.equal(landing.status, 302);
+  assert.equal(landing.headers.get("location"), remote.base + "/?vm=1&from=" + next.port);
+  assert.equal(opens, 2);
+  await next.close();
+  port = (await instance(t)).port;
+  const changed = await instance(t, { dataDir: local.dataDir, open });
+  assert.equal((await root(changed.base)).headers.get("location"), "/?local=1&offline=1#settings");
+  await changed.control("primary", { bindingId: binding.bindingId, primary: false });
+  assert.equal((await root(changed.base)).status, 200);
+});
+
+test("虚拟机接收定时任务后独立执行，通知仅保存在远端工作区", async t => {
+  let calls = 0;
+  const local = await instance(t);
+  const remote = await instance(t);
+  await remote.agents.build({ id: "daily", name: "简报助手", draft: validDraft() });
+  const api = "/api/schedules";
+  const state = await (await fetch(remote.base + api)).json();
+  const future = new Date(Date.now() + 3600000).toISOString();
+  const response = await remote.post(api, { action: "create", ...state.agents[0], title: "简报", message: "生成简报",
+    frequency: "once", zone: "UTC", date: future.slice(0, 10), time: future.slice(11, 16) });
+  assert.equal(response.status, 200);
+  const { schedules } = await response.json();
+  await remote.close();
+  const past = new Date(Date.now() - 60000).toISOString();
+  Object.assign(schedules[0], { date: past.slice(0, 10), time: past.slice(11, 16), nextAt: Date.parse(past.slice(0, 16) + ":00Z") });
+  await writeFile(join(remote.dataDir, "schedules.json"), JSON.stringify({ version: 1, schedules, runs: [] }));
+  const next = await instance(t, { dataDir: remote.dataDir, work: async () => { calls++; } });
+  for (let i = 0; i < 100 && !(await (await fetch(next.base + api + "?summary=1")).json()).unread; i++) await delay(20);
+  const { runs, unread } = await (await fetch(next.base + api)).json();
+  assert.equal(calls, 1);
+  assert.equal(runs[0].result, "已在虚拟机完成");
+  assert.equal(unread, 1);
+  assert.equal((await (await fetch(local.base + api)).json()).runs.length, 0);
+  assert.equal((await (await next.post(api, { action: "read", ids: [runs[0].id] })).json()).unread, 0);
+});

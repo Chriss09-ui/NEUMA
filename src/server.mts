@@ -6,6 +6,7 @@ import type { ServerAgents, ServerProjects, ServerPromptPort, ServerMainPort, Se
 import type { SkillRoutePort } from "./skills/skill-api.mjs";
 import type { OpenTunnel } from "./services/vm-tunnel.mjs";
 import { VmHosting } from "./services/vm-hosting.mjs";
+import { Schedules, scheduleHost } from "./services/schedules.mjs";
 import type { HttpRequest, HttpResponse } from "./runtime/http-port.mjs";
 import { Writable } from "node:stream";
 import { ServerResponse as NodeServerResponse } from "node:http";
@@ -103,6 +104,7 @@ const PUBLIC = new Map<string, [string, string]>([
   ["/sidebar-motion.js", ["sidebar-motion.js", "text/javascript; charset=utf-8"]],
   ["/settings.js", ["settings.js", "text/javascript; charset=utf-8"]],
   ["/vm-hosting.js", ["vm-hosting.js", "text/javascript; charset=utf-8"]],
+  ["/schedules.js", ["schedules.js", "text/javascript; charset=utf-8"]],
   ["/skills.js", ["skills.js", "text/javascript; charset=utf-8"]],
   ["/skills-view.js", ["skills-view.js", "text/javascript; charset=utf-8"]],
   ["/projects.js", ["projects.js", "text/javascript; charset=utf-8"]],
@@ -315,6 +317,8 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   const queues = new ConversationController(dataDir);
   const hosting = prototypeAgents instanceof PrototypeAgents ? new VmHosting(prototypeAgents, vmReceive, openVmTunnel) : null;
   let settingsQueue: Promise<unknown> = Promise.resolve();
+  const schedules = prototypeAgents instanceof PrototypeAgents
+    ? new Schedules(dataDir, scheduleHost(prototypeAgents, async () => { await settingsQueue; })) : null;
   let state = "starting";
   const activeRequests = new Map<AbortController, Promise<void>>();
   const beginRequest = () => {
@@ -376,11 +380,26 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
         });
       }
       await handler.ready;
+      if (hosting && request.method === "GET" && path === "/" && !address.search &&
+        request.headers.host && /^(?:localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(request.headers.host)
+        && !["cross-site", "same-site"].includes(request.headers["sec-fetch-site"] ?? "")) {
+        const location = await hosting.landing(requestController.signal, request.headers.host.split(":").at(-1)!);
+        if (location) {
+          response.writeHead(302, { location, "cache-control": "no-store" });
+          return response.end();
+        }
+      }
       // A model change closes several runtimes in sequence. New API work waits
       // until every runtime has released the old connection.
       if (path.startsWith("/api/")) { await settingsQueue; requestController.signal.throwIfAborted(); }
       if (hosting && (path === "/api/vm" || path === "/api/vm/peer"))
         return await hosting.route(path, request, response, requestController.signal);
+      if (schedules && path === "/api/schedules") {
+        if (request.method === "GET") return sendJson(response, 200,
+          address.searchParams.has("summary") ? schedules.summary() : schedules.view());
+        if (request.method === "POST") return sendJson(response, 200, await schedules.change(await readJson(request, 32768)));
+        return sendJson(response, 405, { error: "请求方式无效。" });
+      }
       if (path === "/api/conversation-queue" && request.method === "POST")
         return sendJson(response, 200, { queue: await queues.request(await readJson(request)) });
       if (await routeCollaboration({ queues, request, response, address, getCollaboration, getMainAgent,
@@ -697,7 +716,10 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
     prototypeAgents.applications?.workflowReady, collaboration?.ready, mainAgent?.ready];
   // Project operations load their own catalog; an oversized legacy file must not block the workbench.
   if (initialization.every((item) => item === undefined)) state = "ready";
-  handler.ready = Promise.all(initialization).then(() => { if (state === "starting") state = "ready"; });
+  handler.ready = Promise.all(initialization).then(async () => {
+    if (state === "starting") await schedules?.start();
+    if (state === "starting") state = "ready";
+  });
   handler.ready.catch(() => { if (state === "starting") state = "failed"; });
   let disposal: Promise<void> | undefined;
   handler.dispose = () => {
@@ -707,7 +729,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       for (const controller of activeRequests.keys()) controller.abort();
       await handler.ready.catch(() => {});
       const failures = [];
-      const cancelled = [() => queues.stop(), () => mainAgent?.close!(), () => collaboration?.close!(), () => prototypeAgents.close?.(), () => projectAgent.dispose?.(), () => projects.dispose?.(), () => skillManager.dispose?.()]
+      const cancelled = [() => schedules?.close(), () => queues.stop(), () => mainAgent?.close!(), () => collaboration?.close!(), () => prototypeAgents.close?.(), () => projectAgent.dispose?.(), () => projects.dispose?.(), () => skillManager.dispose?.()]
         .map((close) => { try { return close(); } catch (error) { return Promise.reject(error); } });
       for (const result of await Promise.allSettled(cancelled)) if (result.status === "rejected") failures.push(result.reason);
       for (const close of [() => settingsQueue, () => requirementSessions?.close(), () => prototypeAgents.persistence,

@@ -39,6 +39,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4M9 3h6v6H9zM7 14h6M7 17h9M18 3v6M15 6h6"/></svg>
             <span>Skill 管理</span>
           </a>
+          <a id="schedule-nav" class="nav-item" href="#schedules" data-page="schedules" title="定时任务">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8.5"/><path d="M12 8v5l3 1.5M3 6l3-3M18 3l3 3"/></svg>
+            <span>定时任务</span><b id="schedule-badge" hidden></b>
+          </a>
           <div id="sidebar-agent-rail" class="sidebar-agent-rail" role="navigation" aria-label="我的智能体" inert></div>
           <div id="sidebar-group-rail" class="sidebar-agent-rail sidebar-group-rail" role="navigation" aria-label="我的群组" inert></div>
         </nav>
@@ -61,6 +65,10 @@
         </section>
         </div>
         </div>
+        <a id="vm-return" class="nav-item sidebar-settings" title="返回本机工作台" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/></svg>
+          <span>返回本机工作台</span>
+        </a>
         <a class="nav-item sidebar-settings" href="#settings" data-page="settings" aria-label="设置" title="设置">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/></svg>
           <span>设置</span>
@@ -744,6 +752,59 @@
           </dialog>
         </section>
 
+        <aside id="schedule-alert" class="card" role="status" hidden>
+          <a id="schedule-open" href="#schedules"></a>
+          <button id="schedule-dismiss" type="button" aria-label="收起提醒">×</button>
+        </aside>
+        <section id="page-schedules" class="page page-narrow" data-page="schedules" aria-labelledby="schedule-title" hidden>
+          <header class="page-header">
+            <div>
+              <h1 id="schedule-title">定时任务</h1>
+              <p class="page-subtitle" id="schedule-scope"></p>
+            </div>
+            <button type="button" id="schedule-new" class="primary" disabled>＋ 新建计划</button>
+          </header>
+          <div class="schedule-toolbar">
+            <div class="segmented settings-switch" role="group" aria-label="定时任务视图">
+              <button id="schedule-plans" type="button" aria-pressed="true">我的计划</button>
+              <button id="schedule-inbox" type="button" aria-pressed="false">通知与记录</button>
+            </div>
+            <button type="button" class="inline-button" id="schedule-read" hidden>全部标为已读</button>
+          </div>
+          <p id="schedule-error" class="error" role="alert" hidden></p>
+          <div id="schedule-list" class="card"></div>
+          <p id="schedule-foot" class="muted-note"></p>
+          <dialog id="schedule-dialog" aria-labelledby="schedule-heading">
+            <form id="schedule-form" class="form-card" autocomplete="off">
+              <h2 id="schedule-heading">新建计划</h2>
+              <div class="field-grid">
+                <label class="field"><span class="field-name">任务名称</span><input id="schedule-name" required maxlength="80" placeholder="例如 每日简报" autofocus></label>
+                <label class="field"><span class="field-name">执行助手</span><select id="schedule-agent" required></select></label>
+              </div>
+              <label class="field"><span class="field-name">任务指令</span>
+                <textarea id="schedule-message" rows="4" maxlength="4000" required placeholder="例如 根据工作目录里的项目记录，整理今天需要跟进的事项。"></textarea>
+              </label>
+              <div class="field-grid">
+                <label class="field"><span class="field-name">重复</span>
+                  <select id="schedule-frequency">
+                    <option value="once">仅一次</option><option value="daily">每天</option>
+                    <option value="weekdays">周一至周五</option><option value="weekly">每周（同一星期几）</option>
+                  </select>
+                </label>
+                <label class="field"><span class="field-name">开始日期</span><input required type="date" id="schedule-date"></label>
+                <label class="field"><span class="field-name">执行时间</span><input required type="time" id="schedule-time"></label>
+                <label class="field"><span class="field-name">时区</span><select id="schedule-zone"></select></label>
+              </div>
+              <p class="muted-note" id="schedule-policy"></p>
+              <p class="error" role="alert" id="schedule-form-error" hidden></p>
+              <div class="form-actions">
+                <button id="schedule-close" type="button" class="secondary">取消</button>
+                <button id="schedule-save" type="submit" class="primary">保存并启用</button>
+              </div>
+            </form>
+          </dialog>
+        </section>
+
         <!-- 设置 -->
         <section id="page-settings" class="page page-narrow" data-page="settings" aria-labelledby="settings-title" hidden>
           <header class="page-header">
@@ -787,6 +848,10 @@
                 <button id="vm-unbind" class="inline-button danger" type="button">解除绑定</button>
                 <button id="vm-connect" class="secondary" type="button">重新连接</button>
                 <a id="vm-open" class="primary" target="_blank" rel="noopener noreferrer" hidden>打开远端工作台 ↗</a>
+              </div>
+              <div id="vm-preference" class="vm-agent" hidden>
+                <div><strong id="vm-default"></strong><p class="muted-note">选择启动时优先打开的工作空间。两边的助手、文件、计划和通知各自保存。</p></div>
+                <button type="button" id="vm-primary" class="secondary"></button>
               </div>
               <p id="vm-message" role="status" class="muted-note" hidden></p>
             </section>
@@ -926,5 +991,6 @@
     <script type="module" src="/skills.js"></script>
     <script type="module" src="/settings.js"></script>
     <script type="module" src="/vm-hosting.js"></script>
+    <script type="module" src="/schedules.js"></script>
   </body>
 </html>

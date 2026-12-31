@@ -144,6 +144,8 @@ Open **Manage projects** and select **Add project** (＋ 添加项目). Choose t
 ### External services and local access
 
 - In **Settings → VM hosting** (设置 → 虚拟机托管), connect your own Linux VM over SSH, deploy selected assistants, and check their status. Background tasks submitted in the remote workspace can continue after you turn off your computer while NEUMA stays running on the VM. [VM setup and binding](docs/connections-guide.md#vm-hosting)
+- The local workspace opens by default. Set the bound VM as your primary workspace to reconnect at startup and create, use, or update assistants there. You can return to the local workspace at any time.
+- **Scheduled tasks** (定时任务) can run a delivered assistant once, daily, Monday through Friday, or weekly. Open that workspace to see unread alerts and review results in 通知与记录. [Schedules and in-app notifications](docs/connections-guide.md#schedules)
 - In **Connections and models** (连接与模型), choose a model and search service for an assistant or connect it to an HTTP or MCP service. [Connection setup](docs/connections-guide.md#配置流程)
 - To use an assistant from Codex or another local program, enable its local API in **Runtime and interfaces** (运行与接口). Grant access to chat, specific actions, or both. [Codex and REST guide](docs/connections-guide.md#从-codex-调用智能体)
 
@@ -153,7 +155,7 @@ Open **Manage projects** and select **Add project** (＋ 添加项目). Choose t
 - In the main chat, sending moves your text and attachments into the conversation and clears the composer immediately. Select a file card to download the original. Common image formats show a local thumbnail until you reopen the conversation, then a file type icon.
 - **Storage** depends on how you installed NEUMA. The npm package keeps settings, conversations, and assistant workspaces in `~/.neuma/` by default. When you run from source, working data lives in `.neuma/` and model settings in `.env` at the repository root.
 - **Model requests** go to your chosen provider. Assistants can search and read public web pages by default. You can ask them to skip web searches for a task.
-- As long as the workspace service is running, **background tasks can continue after you close the browser**. Reopen the conversation to check progress. Local and VM workspaces keep separate tasks and files. Scheduled tasks and external event triggers are currently unsupported.
+- As long as the workspace service is running, **background tasks can continue after you close the browser**. Reopen the conversation to check progress. Local and VM workspaces keep separate tasks and files. Each workspace runs its own schedules. External event triggers are currently unsupported.
 - **Generated programs** run in isolation. Existing local projects run with your user account's permissions. Managed JavaScript and Python services currently require a Mac with Apple silicon. Containers require a local Docker engine. [Runtime and data migration](docs/npm-installation.md#3-数据与运行环境)
 
 ## Development

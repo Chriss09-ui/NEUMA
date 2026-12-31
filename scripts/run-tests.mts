@@ -42,7 +42,7 @@ export const TEST_LAYERS = Object.freeze({
   integration: Object.freeze([
     "journey/contract.test.mjs", "journey/cassette.test.mjs",
     "architecture/architecture-review-judgment.test.mjs", "architecture/architecture-review-choice.test.mjs",
-    "services/workflow-crash-recovery.test.mjs", "services/vm-hosting.test.mjs",
+    "services/workflow-crash-recovery.test.mjs", "services/vm-hosting.test.mjs", "services/schedules.test.mjs",
     "agents/agent-operations.test.mjs",
     "runtime/execution-runtime.test.mjs", "runtime/conversation-queue.test.mjs",
     "development/development-crash-recovery.test.mjs",
