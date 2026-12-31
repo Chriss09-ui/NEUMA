@@ -318,6 +318,10 @@ export function getProviderConfig(env: NodeJS.ProcessEnv = process.env): Provide
   const openai = configValue(env, "NEUMA_LLM_PROVIDER") === "openai";
   if (!openai && vertex && !vertexProjectAt(chatUrl)) throw new InputError("Vertex 认证需要所选 Google Cloud 项目的官方接口地址");
   const compatible = { chatUrl, model, apiKey, modelAuthType: vertex ? "vertex-adc" : undefined };
+  const preservedChatUrl = configValue(env, "NEUMA_LLM_COMPATIBLE_CHAT_URL");
+  const preservedModel = configValue(env, "NEUMA_LLM_COMPATIBLE_MODEL");
+  const preservedCompatible = preservedChatUrl && preservedModel
+    ? { chatUrl: preservedChatUrl, model: preservedModel, apiKey } : undefined;
   const openaiApiKey = configValue(env, "OPENAI_API_KEY");
   const active = openai ? { chatUrl: OPENAI_TERRA.chatUrl, model: OPENAI_TERRA.model, apiKey: openaiApiKey, modelAuthType: "openai" } : compatible;
   const jevApiKey = configValue(env, "TYPESAFE_API_KEY");
@@ -328,7 +332,8 @@ export function getProviderConfig(env: NodeJS.ProcessEnv = process.env): Provide
     && configuredTimeout >= 10_000 && configuredTimeout <= 300_000
     ? configuredTimeout : DEFAULT_MODEL_IDLE_TIMEOUT_MS;
   return {
-    ...active, jevApiKey, jevModel, llmTimeoutMs, openaiApiKey, compatibleConnection: openai ? compatible : undefined,
+    ...active, jevApiKey, jevModel, llmTimeoutMs, openaiApiKey,
+    compatibleConnection: openai ? compatible : vertex ? preservedCompatible : undefined,
     modelProfile: readModelProfile(configValue(env, "NEUMA_LLM_MODEL_PROFILE")),
     llmConfigured: Boolean(active.chatUrl && active.model && (active.modelAuthType === "vertex-adc" || active.apiKey)),
     jevConfigured: Boolean(jevApiKey),

@@ -28,7 +28,7 @@
 
 在「设置 → 模型服务」点击「测试连接」会通过 `POST /api/settings/test-model` 检查基础响应。排查能对话却无法执行工具的问题时，`POST /api/settings/test-agent-model` 会创建独立的 NEUMA 会话，只开放无副作用的 `check_agent_connection`。成功需要收到流式增量、恰好一次工具调用和携带对应回执的最终答复。两种测试均会请求所选模型，费用按服务商规则计算。[连接检查](../src/model-connection.mts) · [接口测试](../test/runtime/model-connection-api.test.mts)
 
-NEUMA 按接口地址和模型名在本机匹配能力。内置 OpenAI Terra 会话使用 Responses，兼容接口及 Vertex 使用 Chat Completions。Vertex 沿用本机应用默认凭据，工具调用签名按原项目核对。模型能力目录随源码提供，启动时不联网更新。[模型画像](../src/runtime/model-profile.mts) · [协议适配](../src/runtime/model-adapter.mts) · [流式响应与签名测试](../test/runtime/model-adapter.test.mts)
+NEUMA 按接口地址和模型名在本机匹配能力。内置 OpenAI Terra 会话使用 Responses，兼容接口及 Vertex 使用 Chat Completions。Vertex 沿用本机应用默认凭据，工具调用签名按原项目核对。在设置页切换接入方式时，兼容接口的地址和模型会单独保留，切回时自动填回；已保存的 API Key 只显示是否设置及末尾 4 位，不会回显到页面。模型能力目录随源码提供，启动时不联网更新。[模型画像](../src/runtime/model-profile.mts) · [协议适配](../src/runtime/model-adapter.mts) · [流式响应与签名测试](../test/runtime/model-adapter.test.mts)
 
 遇到流式工具调用格式不兼容时，检查网关返回的事件流是否为有效 UTF-8。Chat Completions 的工具分片按 `index` 和 `id` 匹配。只有已知调用唯一时，后续分片才可同时省略两者。同一帧出现重复编号、编号绑定冲突或分片归属不明时，整轮工具都不执行。
 

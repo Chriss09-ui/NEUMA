@@ -904,14 +904,21 @@
                 </div>
                 <span id="settings-llm-status" class="status">检查中</span>
               </div>
-              <label class="field">
-                <span class="field-name">模型接入方式</span>
-                <select id="settings-provider">
-                  <option value="api-key">兼容接口 · API Key</option>
-                  <option value="openai">OpenAI · GPT-6.1 Terra</option>
-                  <option value="vertex">Google Cloud · Vertex AI</option>
-                </select>
-              </label>
+              <div class="field">
+                <span class="field-name" id="settings-provider-label">模型接入方式</span>
+                <div class="select-menu settings-provider-select">
+                  <select id="settings-provider" hidden tabindex="-1" aria-hidden="true">
+                    <option value="api-key">兼容接口 · API Key</option>
+                    <option value="openai">OpenAI · GPT-6.1 Terra</option>
+                    <option value="vertex">Google Cloud · Vertex AI</option>
+                  </select>
+                  <button id="settings-provider-trigger" class="select-menu-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-controls="settings-provider-menu" aria-expanded="false" aria-labelledby="settings-provider-label settings-provider-value">
+                    <span id="settings-provider-value" class="select-menu-value">兼容接口 · API Key</span>
+                    <span class="select-menu-chevron" aria-hidden="true"></span>
+                  </button>
+                  <div id="settings-provider-menu" class="select-menu-popup" role="listbox" aria-labelledby="settings-provider-label" hidden></div>
+                </div>
+              </div>
               <label id="settings-vertex-field" class="field" hidden>
                 <span class="field-name">Google Cloud 项目 ID</span>
                 <input id="settings-vertex-project" type="text" spellcheck="false" placeholder="例如 office-agent-123" pattern="[a-z][a-z0-9\-]{4,28}[a-z0-9]">

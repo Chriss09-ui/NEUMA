@@ -54,6 +54,7 @@ async function setup({ load, save, probe, probeJev }:{load?:()=>unknown|Promise<
   document.getElementById = get;
   class Event { type:string;[key:string]:unknown;constructor(type: string, fields = {}) { this.type = type; Object.assign(this, fields); } }
   vm.runInNewContext(source!.replace(/^import .*;\n/gm, ""), { document, pageElement, errorInfo, CustomEvent: Event, AbortController,
+    createSelectMenu: () => ({ refresh() {}, close() {} }),
     fetch: async (path: string, options = {}) => {
       const body = objectFields(options).body ? JSON.parse(String(objectFields(options).body)) : undefined;
       requests.push({ path, body, signal: objectFields(options).signal });
@@ -112,6 +113,20 @@ test("Vertex 草稿只提交项目和模型，测试与保存均不会发送其�
   assert.deepEqual(ui.requests.at(-1)!.body, { vertexProject: "office-demo-123", model: "google/gemini-4-hydrogen" });
   await ui.submit();
   assert.deepEqual(ui.requests.at(-1)!.body, { vertexProject: "office-demo-123", model: "google/gemini-4-hydrogen" });
+});
+
+test("从 Vertex 切回兼容接口时显示保留的地址和模型，并提交退出 Vertex 的修改", async () => {
+  const mimoUrl = "https://api.xiaomimimo.com/v1/chat/completions";
+  const ui = await setup({ load: () => Response.json(settings({ provider: "vertex", vertexProject: "office-demo-123",
+    chatUrl: "https://aiplatform.googleapis.com/v1/projects/office-demo-123/locations/global/endpoints/openapi/chat/completions",
+    model: "google/gemini-helium", compatible: { chatUrl: mimoUrl, model: "mimo-v2.6-pro", apiKey: { set: true, hint: "cret" } } })) });
+  await ui.route("settings");
+  await ui.input("settings-provider", "api-key");
+  assert.equal(ui.get("settings-chat-url").value, mimoUrl);
+  assert.equal(ui.get("settings-model").value, "mimo-v2.6-pro");
+  assert.equal(ui.get("settings-api-key").value, "");
+  await ui.submit();
+  assert.deepEqual(ui.requests.at(-1)!.body, { chatUrl: mimoUrl, vertexProject: "", model: "mimo-v2.6-pro" });
 });
 
 test("选择 OpenAI 预填 Terra，仅提交该服务的密钥，切回后保留原草稿", async () => {

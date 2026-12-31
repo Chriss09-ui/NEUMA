@@ -44,6 +44,66 @@ test("从已保存的 MiMo 切换 OpenAI，重启后可恢复两个服务各自�
   assert.equal(reopened.config.apiKey, "fixture-openai-secret");
 });
 
+test("切到 Vertex 后保留兼容接口的地址和模型，切回时恢复原配置", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "neuma-vertex-preserve-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const envPath = join(dir, "fixture-config.txt");
+  const mimoUrl = "https://api.xiaomimimo.com/v1/chat/completions";
+  await writeEnvFile(envPath, { NEUMA_LLM_CHAT_URL: mimoUrl, NEUMA_LLM_MODEL: "mimo-v2.6-pro",
+    NEUMA_LLM_API_KEY: "fixture-mimo-secret" });
+  const start = async () => {
+    const config = getProviderConfig(parseEnv(await readFile(envPath, "utf8")));
+    const handler = createRequestHandler({ config, envPath, projects: {}, projectAgent: { dispose: async () => {} },
+      prototypeAgents: { close: async () => {} } });
+    return { config, save: (body: Record<string, unknown>) => invoke(handler, "POST", "/api/settings", body) };
+  };
+  const first = await start();
+  const vertex = await first.save({ vertexProject: "office-demo-123", model: "google/gemini-4-hydrogen" });
+  assert.equal(vertex.status, 200);
+  assert.equal(vertex.body.provider, "vertex");
+  assert.equal(vertex.body.chatUrl, "https://aiplatform.googleapis.com/v1/projects/office-demo-123/locations/global/endpoints/openapi/chat/completions");
+  assert.equal(vertex.body.compatible.chatUrl, mimoUrl);
+  assert.equal(vertex.body.compatible.model, "mimo-v2.6-pro");
+  assert.deepEqual(vertex.body.compatible.apiKey, { set: true, hint: "cret" });
+  assert.doesNotMatch(JSON.stringify(vertex.body), /fixture-mimo-secret/);
+  const reopened = await start();
+  assert.equal(reopened.config.modelAuthType, "vertex-adc");
+  assert.equal(reopened.config.compatibleConnection?.model, "mimo-v2.6-pro");
+  const back = await reopened.save({ vertexProject: "", chatUrl: mimoUrl, model: "mimo-v2.6-pro" });
+  assert.equal(back.status, 200);
+  assert.equal(back.body.provider, "api-key");
+  assert.equal(back.body.chatUrl, mimoUrl);
+  assert.equal(back.body.model, "mimo-v2.6-pro");
+  assert.equal(back.body.compatible, undefined);
+  assert.equal(reopened.config.apiKey, "fixture-mimo-secret");
+  const persisted = parseEnv(await readFile(envPath, "utf8"));
+  assert.equal(persisted.NEUMA_LLM_COMPATIBLE_CHAT_URL, "");
+  assert.equal(persisted.NEUMA_LLM_COMPATIBLE_MODEL, "");
+});
+
+test("从 Vertex 切到 OpenAI 时兼容接口配置写入原槽位，切回可恢复", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "neuma-vertex-openai-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const envPath = join(dir, "fixture-config.txt");
+  const mimoUrl = "https://api.xiaomimimo.com/v1/chat/completions";
+  await writeEnvFile(envPath, { NEUMA_LLM_CHAT_URL: mimoUrl, NEUMA_LLM_MODEL: "mimo-v2.6-pro",
+    NEUMA_LLM_API_KEY: "fixture-mimo-secret" });
+  const config = getProviderConfig(parseEnv(await readFile(envPath, "utf8")));
+  const handler = createRequestHandler({ config, envPath, projects: {}, projectAgent: { dispose: async () => {} },
+    prototypeAgents: { close: async () => {} } });
+  await invoke(handler, "POST", "/api/settings", { vertexProject: "office-demo-123", model: "google/gemini-4-hydrogen" });
+  const openai = await invoke(handler, "POST", "/api/settings", { provider: "openai", openaiApiKey: "fixture-openai-secret" });
+  assert.equal(openai.body.provider, "openai");
+  assert.equal(openai.body.compatible.chatUrl, mimoUrl);
+  assert.equal(openai.body.compatible.model, "mimo-v2.6-pro");
+  assert.equal(config.compatibleConnection?.model, "mimo-v2.6-pro");
+  const back = await invoke(handler, "POST", "/api/settings", { provider: "api-key" });
+  assert.equal(back.body.provider, "api-key");
+  assert.equal(back.body.chatUrl, mimoUrl);
+  assert.equal(back.body.model, "mimo-v2.6-pro");
+  assert.equal(config.apiKey, "fixture-mimo-secret");
+});
+
 test("只填项目 ID 即可保存并重载 Vertex，认证目的地不合法时原配置保持可用", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "neuma-vertex-settings-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

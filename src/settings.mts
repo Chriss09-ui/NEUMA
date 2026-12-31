@@ -50,6 +50,7 @@ export function settingsView(config: SettingsConfig) {
 export function configEnv(config: SettingsConfig) {
   const openai = config.modelAuthType === "openai";
   const compatible = openai ? config.compatibleConnection : config;
+  const preserved = config.modelAuthType === "vertex-adc" ? config.compatibleConnection : undefined;
   return {
     NEUMA_LLM_PROVIDER: openai ? "openai" : "",
     OPENAI_API_KEY: (openai ? config.apiKey : config.openaiApiKey) || "",
@@ -57,6 +58,8 @@ export function configEnv(config: SettingsConfig) {
     NEUMA_LLM_CHAT_URL: compatible?.chatUrl || "",
     NEUMA_LLM_MODEL: compatible?.model || "",
     NEUMA_LLM_API_KEY: compatible?.apiKey || "",
+    NEUMA_LLM_COMPATIBLE_CHAT_URL: preserved?.chatUrl || "",
+    NEUMA_LLM_COMPATIBLE_MODEL: preserved?.model || "",
     NEUMA_LLM_TIMEOUT_MS: config.llmTimeoutMs ? String(config.llmTimeoutMs) : "",
     NEUMA_LLM_MODEL_PROFILE: config.modelProfile ? JSON.stringify(checkedModelProfile(config.modelProfile)) : "",
     TYPESAFE_API_KEY: config.jevApiKey || "",
@@ -93,12 +96,28 @@ export function settingsUpdates(body: Record<string, unknown>, current?: ModelCo
       || Array.isArray(body.clear) && body.clear.includes("apiKey"))
       throw new InputError("OpenAI 预设使用固定接口、型号和独立的 OpenAI API Key");
   } else if (body.openaiApiKey !== undefined) throw new InputError("填写 OpenAI API Key 时请先选择 OpenAI");
+  if (body.provider === "openai" && current?.modelAuthType === "vertex-adc" && current.compatibleConnection) {
+    updates.NEUMA_LLM_CHAT_URL = current.compatibleConnection.chatUrl;
+    updates.NEUMA_LLM_MODEL = current.compatibleConnection.model;
+    updates.NEUMA_LLM_COMPATIBLE_CHAT_URL = "";
+    updates.NEUMA_LLM_COMPATIBLE_MODEL = "";
+  }
   if (body.vertexProject !== undefined) {
     if (body.vertexProject === "" && typeof body.chatUrl === "string") {
       updates.NEUMA_LLM_AUTH_TYPE = "";
+      updates.NEUMA_LLM_COMPATIBLE_CHAT_URL = "";
+      updates.NEUMA_LLM_COMPATIBLE_MODEL = "";
+      if (body.model === undefined && current?.compatibleConnection) updates.NEUMA_LLM_MODEL = current.compatibleConnection.model;
     } else {
       if (body.chatUrl !== undefined || body.apiKey !== undefined)
         throw new InputError("Vertex 使用项目 ID 和 Google 本机登录，请勿同时提供接口地址或 API Key");
+      if (current && current.modelAuthType !== "vertex-adc") {
+        const previous = current.modelAuthType === "openai" ? current.compatibleConnection : current;
+        if (previous?.chatUrl && previous.model) {
+          updates.NEUMA_LLM_COMPATIBLE_CHAT_URL = previous.chatUrl;
+          updates.NEUMA_LLM_COMPATIBLE_MODEL = previous.model;
+        }
+      }
       updates.NEUMA_LLM_CHAT_URL = vertexChatUrl(body.vertexProject);
       updates.NEUMA_LLM_MODEL = VERTEX_HYDROGEN_MODEL;
       updates.NEUMA_LLM_AUTH_TYPE = "vertex-adc";

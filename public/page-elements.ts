@@ -430,6 +430,9 @@ export interface PageElements {
   "settings-title": HTMLElementTagNameMap["h1"];
   "settings-use-mimo": HTMLElementTagNameMap["button"];
   "settings-provider": HTMLSelectElement;
+  "settings-provider-trigger": HTMLButtonElement;
+  "settings-provider-value": HTMLSpanElement;
+  "settings-provider-menu": HTMLDivElement;
   "settings-key-field": HTMLDivElement;
   "settings-url-field": HTMLLabelElement;
   "settings-url-description": HTMLSpanElement;
