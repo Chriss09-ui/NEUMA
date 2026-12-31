@@ -1,7 +1,12 @@
 export interface VmAgent { id: string; name: string; revision: number; blocked: string }
 export interface VmRemoteAgent extends VmAgent { activity: string }
-export interface VmBinding { host: string; port: number; localPort: number; workspaceId: string; bindingId: string; primary: boolean }
+export type VmAuth = "system" | "password" | "key";
+export interface VmTarget { host: string; port: number; auth?: VmAuth; sshPort?: number; fingerprint?: string }
+export interface VmBinding extends VmTarget {
+  localPort: number; workspaceId: string; bindingId: string; primary: boolean; remembered: boolean;
+}
 export interface VmView {
+  canRemember: boolean;
   receiving: boolean;
   binding: VmBinding | null;
   local: VmAgent[];

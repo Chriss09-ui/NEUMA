@@ -143,8 +143,8 @@ Open **Manage projects** and select **Add project** (＋ 添加项目). Choose t
 
 ### External services and local access
 
-- In **Settings → VM hosting** (设置 → 虚拟机托管), connect your own Linux VM over SSH, deploy selected assistants, and check their status. Background tasks submitted in the remote workspace can continue after you turn off your computer while NEUMA stays running on the VM. [VM setup and binding](docs/connections-guide.md#vm-hosting)
-- The local workspace opens by default. Set the bound VM as your primary workspace to reconnect at startup and create, use, or update assistants there. You can return to the local workspace at any time.
+- In **Settings → VM hosting** (设置 → 虚拟机托管), connect your own Linux VM using system SSH keys or an agent, a password, or a private key file, deploy selected assistants, and check their status. Background tasks submitted in the remote workspace can continue after you turn off your computer while NEUMA stays running on the VM. [VM setup and binding](docs/connections-guide.md#vm-hosting)
+- The local workspace opens by default. Set the bound VM as your primary workspace to open it at startup and create, use, or update assistants there. Passwords and private keys are not saved by default. On Mac, opt in to remember them for automatic reconnection. You can return to the local workspace at any time.
 - **Scheduled tasks** (定时任务) can run a delivered assistant once, daily, Monday through Friday, or weekly. Open that workspace to see unread alerts and review results in 通知与记录. [Schedules and in-app notifications](docs/connections-guide.md#schedules)
 - In **Connections and models** (连接与模型), choose a model and search service for an assistant or connect it to an HTTP or MCP service. [Connection setup](docs/connections-guide.md#配置流程)
 - To use an assistant from Codex or another local program, enable its local API in **Runtime and interfaces** (运行与接口). Grant access to chat, specific actions, or both. [Codex and REST guide](docs/connections-guide.md#从-codex-调用智能体)

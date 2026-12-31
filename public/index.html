@@ -827,19 +827,49 @@
                 </div>
                 <span id="vm-status" class="status">未绑定</span>
               </div>
-              <form id="vm-form" class="vm-fields" autocomplete="off">
-                <label class="field"><span class="field-name">SSH 目标</span>
-                  <input id="vm-host" required maxlength="255" placeholder="例如 alice@10.0.0.8 或 SSH 别名" spellcheck="false">
-                </label>
-                <label class="field"><span class="field-name">远端 NEUMA 端口</span>
-                  <input id="vm-port" type="number" min="1" max="65535" required value="3000">
-                </label>
-                <button id="vm-bind" class="primary" type="submit">连接并绑定</button>
+              <form id="vm-form" autocomplete="off">
+                <div id="vm-target">
+                  <fieldset class="vm-auth">
+                    <legend class="field-name">SSH 登录方式</legend>
+                    <label><input id="vm-system" type="radio" name="vm-auth" value="system" checked>系统 SSH 密钥 / 代理</label>
+                    <label><input id="vm-password" type="radio" name="vm-auth" value="password">密码登录</label>
+                    <label><input id="vm-key" type="radio" name="vm-auth" value="key">私钥文件</label>
+                  </fieldset>
+                  <p id="vm-auth-help" class="muted-note"></p>
+                  <div class="vm-fields">
+                    <label class="field"><span class="field-name" id="vm-address-label">SSH 目标</span>
+                      <input id="vm-host" type="text" required maxlength="255" placeholder="例如 alice@10.0.0.8 或 SSH 别名" spellcheck="false">
+                    </label>
+                    <label class="field" id="vm-user-field" hidden><span class="field-name">登录用户名</span>
+                      <input id="vm-user" type="text" maxlength="80" placeholder="例如 ubuntu" spellcheck="false">
+                    </label>
+                    <label class="field"><span class="field-name">SSH 端口</span>
+                      <input id="vm-ssh-port" type="number" min="1" max="65535" placeholder="按系统配置">
+                    </label>
+                    <label class="field"><span class="field-name">远端 NEUMA 端口</span>
+                      <input id="vm-port" type="number" min="1" max="65535" required value="3000">
+                    </label>
+                  </div>
+                </div>
+                <div class="field-grid" id="vm-login" hidden>
+                  <label class="field" id="vm-file-field" hidden><span class="field-name">选择私钥文件</span>
+                    <input id="vm-file" type="file" aria-describedby="vm-file-help">
+                    <span id="vm-file-help" class="field-help">支持 OpenSSH / PEM，最大 64 KiB。不要选择 .pub 公钥。</span>
+                  </label>
+                  <label class="field" id="vm-secret-field"><span class="field-name" id="vm-secret-label">SSH 登录密码</span>
+                    <input type="password" id="vm-secret" maxlength="1024" autocomplete="new-password" spellcheck="false">
+                  </label>
+                </div>
+                <label id="vm-save-login" hidden><input id="vm-remember" type="checkbox">记住登录信息，由本机钥匙串保护，可在启动时自动重连</label>
+                <div class="form-actions">
+                  <p id="vm-login-note" class="muted-note"></p>
+                  <button id="vm-bind" class="primary" type="submit">连接并绑定</button>
+                </div>
               </form>
               <details id="vm-help" class="vm-help">
                 <summary>首次使用，如何准备虚拟机？</summary>
                 <ol>
-                  <li>在本机终端用 SSH 登录一次，核对主机指纹。请使用密钥或 SSH 代理，非默认 SSH 端口可在主机别名中配置。</li>
+                  <li>使用系统 SSH 时，请先在终端核对主机指纹并配置免交互登录。密码或私钥文件登录可在这里填写，首次连接请对照云服务商控制台或管理员提供的主机指纹确认。</li>
                   <li>在 Linux x64 上安装支持托管的同版 NEUMA。用普通用户启动 <code>NEUMA_VM_RECEIVE=1 neuma --no-open --port 3000</code>，并配置为常驻服务。无需开放公网端口。</li>
                   <li>绑定后打开远端工作台，单独配置模型和业务连接。本机模型密钥不会自动复制。</li>
                 </ol>
@@ -850,7 +880,7 @@
                 <a id="vm-open" class="primary" target="_blank" rel="noopener noreferrer" hidden>打开远端工作台 ↗</a>
               </div>
               <div id="vm-preference" class="vm-agent" hidden>
-                <div><strong id="vm-default"></strong><p class="muted-note">选择启动时优先打开的工作空间。两边的助手、文件、计划和通知各自保存。</p></div>
+                <div><strong id="vm-default"></strong><p class="muted-note">两边的助手、文件、计划和通知各自保存。更换登录方式请先解除绑定。</p></div>
                 <button type="button" id="vm-primary" class="secondary"></button>
               </div>
               <p id="vm-message" role="status" class="muted-note" hidden></p>

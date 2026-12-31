@@ -1,6 +1,6 @@
 import { confirmAction } from "./confirm-dialog.js";
 import { pageElement, type PageElements } from "./page-elements.js";
-import type { VmAgent, VmRemoteAgent, VmView } from "../src/contracts/vm-hosting.mjs";
+import type { VmAgent, VmAuth, VmRemoteAgent, VmTarget, VmView } from "../src/contracts/vm-hosting.mjs";
 
 const byId = <K extends keyof PageElements>(id: K) => pageElement(document, id);
 const panel = byId("vm-panel"), form = byId("vm-form"), message = byId("vm-message");
@@ -17,6 +17,77 @@ function note(text = "", error = false) {
   message.dataset.error = String(error);
   message.textContent = text;
   message.hidden = !text;
+}
+
+const authLabels: Record<VmAuth, string> = { system: "系统 SSH 密钥 / 代理", key: "私钥文件", password: "密码登录" };
+const authMode = (): VmAuth => byId("vm-key").checked ? "key" : byId("vm-password").checked ? "password" : "system";
+const clearLogin = () => {
+  byId("vm-secret").value = "";
+  byId("vm-file").value = "";
+  byId("vm-remember").checked = false;
+};
+function showLogin(view?: VmView) {
+  const binding = view?.binding, auth = binding?.auth ?? authMode();
+  const direct = auth !== "system", key = auth === "key";
+  const needsLogin = direct && !binding?.remembered && !view?.online;
+  form.hidden = !!binding && !needsLogin;
+  byId("vm-target").hidden = !!binding;
+  byId("vm-host").required = !binding;
+  byId("vm-user-field").hidden = !direct;
+  byId("vm-user").required = direct && !binding;
+  byId("vm-address-label").textContent = direct ? "服务器 IP 或域名" : "SSH 目标";
+  byId("vm-host").placeholder = direct ? "例如 10.0.0.8" : "例如 alice@10.0.0.8 或 SSH 别名";
+  byId("vm-ssh-port").placeholder = direct ? "22" : "按系统配置";
+  byId("vm-auth-help").textContent = !direct ? "使用系统已配置的密钥或 SSH 代理。留空 SSH 端口可沿用主机别名中的设置。"
+    : key ? "选择与服务器公钥配对的私钥文件。如果文件已加密，请填写私钥口令。"
+    : "使用虚拟机上的 Linux 账户和登录密码。服务器必须允许 SSH 密码登录。";
+  byId("vm-login").hidden = !needsLogin;
+  byId("vm-file-field").hidden = !key;
+  byId("vm-file").required = needsLogin && key;
+  byId("vm-secret").required = needsLogin && !key;
+  byId("vm-secret-label").textContent = key ? "私钥口令（可选）" : "SSH 登录密码";
+  byId("vm-secret").placeholder = key ? "未加密请留空" : "输入服务器登录密码";
+  byId("vm-save-login").hidden = !!binding || !needsLogin || !view?.canRemember;
+  byId("vm-bind").textContent = binding ? "重新连接" : "连接并绑定";
+  byId("vm-connect").hidden = !!view?.online || needsLogin;
+  byId("vm-login-note").textContent = !direct ? "首次使用请先在终端核对主机指纹。"
+    : remoteWorkspace ? "当前在远端工作台，登录信息会交给这台虚拟机处理。"
+    : byId("vm-remember").checked ? "本机将加密保存" + (key ? "私钥和口令" : "密码") + "，解绑时删除。"
+    : "登录信息不保存，重连时需要重新" + (key ? "选择私钥。" : "输入密码。");
+}
+
+async function vmRequest(body: Record<string, unknown>) {
+  const response = await fetch("/api/vm", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(body) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "无法完成本次操作。");
+  return result;
+}
+
+async function loginRequest(bind: boolean) {
+  const auth = bind ? authMode() : state?.binding?.auth ?? "system";
+  const address = byId("vm-host").value.trim(), user = byId("vm-user").value.trim();
+  const port = byId("vm-ssh-port").valueAsNumber;
+  const direct = auth !== "system";
+  const target: VmTarget = { host: direct ? user + "@" + address : address, port: byId("vm-port").valueAsNumber,
+    auth, ...(Number.isInteger(port) ? { sshPort: port } : {}) };
+  const fields = bind ? target : {};
+  if (!direct || !bind && state?.binding?.remembered) return fields;
+  const file = byId("vm-file").files?.[0];
+  if (auth === "key" && (!file || !file.size || file.size > 65536 || /\.pub$/i.test(file.name)))
+    throw new Error("请重新选择不超过 64 KiB 的私钥文件，不能使用 .pub 公钥。");
+  if (bind) {
+    note("正在获取 SSH 主机指纹…");
+    const { fingerprint } = await vmRequest({ action: "fingerprint", ...target });
+    if (!visible() || !await confirmAction({ tone: "warning", title: "确认 SSH 主机身份？", subject: fingerprint,
+      message: target.host + " · SSH 端口 " + (target.sshPort ?? 22)
+        + "。请与云服务商控制台或管理员提供的主机指纹核对。一致后再登录。"
+        + (remoteWorkspace ? "当前为远端工作台，登录信息会交给当前虚拟机处理。" : ""), action: "指纹一致，继续登录" })) return null;
+    target.fingerprint = fingerprint;
+  }
+  const secret = byId("vm-secret").value;
+  const login = auth === "password" ? { password: secret } : { privateKey: await file!.text(), passphrase: secret };
+  return { ...fields, login, remember: bind && !byId("vm-save-login").hidden && byId("vm-remember").checked };
 }
 
 function row(agent: VmAgent, status: string, action?: HTMLElement) {
@@ -53,16 +124,17 @@ function render(view: VmView) {
   const status = byId("vm-status");
   status.textContent = online ? "已连接" : binding ? "未连接" : "未绑定";
   status.className = "status" + (online ? " ok" : binding ? " off" : "");
-  form.hidden = !!binding;
+  showLogin(view);
   byId("vm-actions").hidden = !binding;
   byId("vm-help").hidden = !!online;
-  byId("vm-title").textContent = binding ? binding.host + " · 端口 " + binding.port : "绑定 Linux 虚拟机";
+  byId("vm-title").textContent = binding ? binding.host + " · " + authLabels[binding.auth ?? "system"] : "绑定 Linux 虚拟机";
   byId("vm-hint").textContent = online ? online.configured ? "远端已配置模型。断开连接后，虚拟机上的后台任务可继续运行。"
     : "远端尚未配置模型。请打开远端工作台，在设置中连接模型。"
     : binding ? "连接后可查看状态和部署助手。断开连接不会停止远端服务。"
     : view.receiving ? "当前工作区已开启接收部署。也可以在这里绑定另一台虚拟机。"
     : "通过本机 SSH 连接。请使用你信任的专用虚拟机。";
-  byId("vm-connect").hidden = !!online;
+  if (binding) byId("vm-hint").textContent = "SSH " + (binding.sshPort ?? "系统端口") + " · NEUMA " + binding.port
+    + (binding.remembered ? " · 登录信息已加密保存" : "") + "。" + byId("vm-hint").textContent;
   byId("vm-preference").hidden = !binding;
   byId("vm-default").textContent = binding?.primary ? "主工作空间 · 虚拟机" : "主工作空间 · 本机";
   byId("vm-primary").textContent = binding?.primary ? "恢复本机优先" : "设虚拟机为主工作空间";
@@ -100,25 +172,27 @@ async function update(action: "status" | "connect" | "bind" | "deploy" | "unbind
     note(action === "deploy" ? "正在核对并发送交付版本…" : action === "unbind" ? "正在解除绑定…" : "正在连接虚拟机…");
   }
   try {
-    const response = await fetch("/api/vm", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: action === "connect" ? "reconnect" : action, bindingId: state?.binding?.bindingId,
-        ...(action === "primary" ? { primary: !state?.binding?.primary } : {}),
-        ...(action === "bind" ? { host: byId("vm-host").value.trim(), port: byId("vm-port").valueAsNumber } : {}),
-        ...(agent ? { id: agent.id, revision: agent.revision } : {}) }) });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "无法完成本次操作。");
-    const view: VmView = result;
+    const fields = action === "connect" || action === "bind" ? await loginRequest(action === "bind") : {};
+    if (!fields) { note("已取消连接。"); return; }
+    if (action === "bind" || action === "connect") note("正在登录并检查远端 NEUMA…");
+    const view: VmView = await vmRequest({ action: action === "connect" ? "reconnect" : action, bindingId: state?.binding?.bindingId,
+      ...fields, ...(action === "primary" ? { primary: !state?.binding?.primary } : {}),
+      ...(agent ? { id: agent.id, revision: agent.revision } : {}) });
+    if (action === "unbind") form.reset();
     render(view);
     state = view;
     if (view.problem) note(view.problem, true);
-    else if (action === "primary") note(view.binding?.primary ? "下次启动将自动连接虚拟机。现在可打开远端工作台。" : "下次启动将打开本机工作台。");
-    else if (action === "unbind") { form.reset(); note("已解除绑定。远端助手和数据已保留。"); }
+    else if (action === "primary") note(!view.binding?.primary ? "下次启动将打开本机工作台。"
+      : view.binding.auth !== "system" && !view.binding.remembered ? "已设为主工作空间。连接断开后，下次启动需要重新提供登录信息。"
+      : "下次启动将自动连接虚拟机。现在可打开远端工作台。");
+    else if (action === "unbind") note("已解除绑定。远端助手和数据已保留。");
     else if (agent && view.online) note(agent.name + " 已部署，可从上方打开远端助手。");
     else if (writing) note();
   } catch (error) {
     if (state?.online && action === "status") { state = { ...state, online: null }; render(state); }
     note(error instanceof Error && !(error instanceof TypeError) ? error.message : "未能连接本机 NEUMA，请检查服务后重试。", true);
   } finally {
+    if (action === "bind" || action === "connect") { clearLogin(); showLogin(state); }
     busy = false;
     if (writing) for (const el of panel.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input")) el.disabled = false;
     schedule();
@@ -135,7 +209,7 @@ async function confirmOperation(agent?: VmAgent) {
     message: "将发送需求、工作指令、设计和验收记录，以及应用代码。请确认这些内容适合存放在该虚拟机。不会复制助手记忆、私聊记录、工作文件和连接凭据。"
   } : {
     title: "解除虚拟机绑定？", subject: host, tone: "warning", action: "解除绑定",
-    message: "本机将关闭 SSH 隧道，已打开的远端工作台会断开。虚拟机上的助手、后台任务和数据将保留。"
+    message: "本机将关闭 SSH 隧道并删除本次绑定保存的登录信息。远端助手、定时任务和数据将保留。可重新绑定并选择其他登录方式。"
   });
   confirming = false;
   if (ok) await update(agent ? "deploy" : "unbind", agent);
@@ -148,11 +222,23 @@ function selectVm(selected: boolean) {
   byId("settings-form").hidden = selected; panel.hidden = !selected;
   subtitle.textContent = selected ? "将助手部署到自己的虚拟机，本机关机后仍可在远端运行。" : modelSubtitle;
   if (selected) void update("status");
-  else window.clearTimeout(timer);
+  else { window.clearTimeout(timer); clearLogin(); }
 }
 byId("settings-model-tab").addEventListener("click", () => selectVm(false));
 byId("settings-vm-tab").addEventListener("click", () => selectVm(true));
-form.addEventListener("submit", event => { event.preventDefault(); void update("bind"); });
+for (const id of ["vm-system", "vm-key", "vm-password"] as const) {
+  byId(id).addEventListener("change", () => {
+    clearLogin();
+    const [name, host] = byId("vm-host").value.trim().split("@");
+    if (authMode() !== "system" && host) { byId("vm-host").value = host; byId("vm-user").value = name!; }
+    else if (authMode() === "system" && !host && name && byId("vm-user").value.trim())
+      byId("vm-host").value = byId("vm-user").value.trim() + "@" + name;
+    showLogin(state);
+    note();
+  });
+}
+byId("vm-remember").addEventListener("change", () => showLogin(state));
+form.addEventListener("submit", event => { event.preventDefault(); void update(state?.binding ? "connect" : "bind"); });
 byId("vm-connect").addEventListener("click", () => { void update("connect"); });
 byId("vm-unbind").addEventListener("click", () => { void confirmOperation(); });
 byId("vm-primary").addEventListener("click", () => { void update("primary"); });

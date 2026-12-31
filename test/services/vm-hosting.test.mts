@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { connect } from "node:net";
+import ssh2 from "ssh2";
+import { VmLoginStore } from "../../src/services/vm-login.mjs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,6 +25,10 @@ test("SSH 只转发回环端口，拒绝选项、密码、路径和无效端口"
   for (const host of ["-oProxyCommand=bad", "user:pass@vm", "a@-x", "x\nfoo", "vm/dir", "vm;exit", "a@b@c", ""])
     assert.throws(() => vmTarget({ host, port: 3000 }));
   for (const port of [0, -1, 1.2, 65536, "3000"]) assert.throws(() => vmTarget({ host: "vm", port }));
+  for (const sshPort of [0, -1, 65536, "22"]) assert.throws(() => vmTarget({ host: "vm", port: 3000, sshPort }));
+  assert.throws(() => vmTarget({ host: "vm", port: 3000, auth: "key" }));
+  assert.throws(() => vmTarget({ host: "user@vm", port: 3000, auth: "unknown" }));
+  assert.ok(sshArguments({ host: "vm", port: 3000, sshPort: 2022 }, 45454).includes("2022"));
   const args = sshArguments({ host: "user@vm", port: 3010 }, 45454);
   assert.ok(args.includes("StrictHostKeyChecking=yes") && args.includes("BatchMode=yes"));
   assert.deepEqual(args.slice(-4), ["-L", "127.0.0.1:45454:127.0.0.1:3010", "--", "user@vm"]);
@@ -206,4 +214,86 @@ test("虚拟机接收定时任务后独立执行，通知仅保存在远端工�
   assert.equal(unread, 1);
   assert.equal((await (await fetch(local.base + api)).json()).runs.length, 0);
   assert.equal((await (await next.post(api, { action: "read", ids: [runs[0].id] })).json()).unread, 0);
+});
+
+test("回环 SSH 首次核对不发送登录信息，密码与加密私钥均能绑定、重连且不留明文", { timeout: 30000 }, async t => {
+  const remote = await instance(t);
+  const password = randomUUID(), passphrase = randomUUID();
+  const hostKeys = [ssh2.utils.generateKeyPairSync("ed25519").private];
+  const pair = ssh2.utils.generateKeyPairSync("ed25519", { passphrase, cipher: "aes256-ctr", rounds: 16 });
+  const key = ssh2.utils.parseKey(pair.public);
+  if (key instanceof Error) throw new Error("无法准备临时测试公钥");
+  const attempts: string[] = [];
+  const ssh = new ssh2.Server({ hostKeys }, client => {
+    client.on("error", () => {});
+    client.on("authentication", ctx => {
+      attempts.push(ctx.method);
+      if (ctx.username !== "tester") return ctx.reject();
+      if (ctx.method === "password" && ctx.password === password) return ctx.accept();
+      if (ctx.method === "publickey" && key.getPublicSSH().equals(ctx.key.data)
+        && (!ctx.signature || ctx.blob && key.verify(ctx.blob, ctx.signature, ctx.hashAlgo))) return ctx.accept();
+      ctx.reject();
+    });
+    client.on("tcpip", (accept, reject, info) => {
+      if (info.destIP !== "127.0.0.1" || info.destPort !== remote.port) return reject();
+      const channel = accept();
+      const socket = connect(remote.port, "127.0.0.1");
+      socket.on("error", () => channel.destroy());
+      channel.on("error", () => socket.destroy());
+      channel.on("close", () => socket.destroy());
+      channel.pipe(socket).pipe(channel);
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    ssh.once("error", reject);
+    ssh.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => { ssh.close(); });
+  const address = ssh.address();
+  assert.ok(address && typeof address !== "string");
+  const local = await instance(t);
+  const target = { host: "tester@127.0.0.1", port: remote.port, auth: "password", sshPort: address.port };
+  const { fingerprint } = await local.control("fingerprint", target);
+  assert.match(fingerprint, /^SHA256:/);
+  await assert.rejects(local.control("bind", { ...target, login: { password } }), /指纹/);
+  await assert.rejects(local.control("bind", { ...target, fingerprint: "SHA256:" + "a".repeat(43), login: { password } }), /指纹已变化/);
+  assert.equal(attempts.length, 0);
+  await assert.rejects(local.control("bind", { ...target, fingerprint, login: { password: randomUUID() } }), /登录失败/);
+  assert.deepEqual(attempts, ["password"]);
+  const result = await local.control("bind", { ...target, fingerprint, login: { password } });
+  assert.equal(result.binding.auth, "password");
+  assert.equal(result.binding.remembered, false);
+  assert.ok(result.online && !JSON.stringify(result).includes(password));
+  assert.ok(!(await readFile(join(local.dataDir, "vm-binding.json"), "utf8")).includes(password));
+  const bindingId = result.binding.bindingId;
+  await local.close();
+  const again = await instance(t, { dataDir: local.dataDir });
+  await assert.rejects(again.control("reconnect", { bindingId }), /登录密码/);
+  assert.ok((await again.control("reconnect", { bindingId, login: { password } })).online);
+  await again.control("unbind", { bindingId });
+  const keyed = { ...target, auth: "key", fingerprint };
+  await assert.rejects(again.control("bind", { ...keyed, login: { privateKey: pair.public } }), /私钥/);
+  await assert.rejects(again.control("bind", { ...keyed, login: { privateKey: pair.private, passphrase: randomUUID() } }), /口令/);
+  const bound = await again.control("bind", { ...keyed, login: { privateKey: pair.private, passphrase } });
+  assert.equal(attempts.at(-1), "publickey");
+  assert.ok(bound.online && bound.binding.auth === "key");
+  for (const data of [JSON.stringify(bound), await readFile(join(local.dataDir, "vm-binding.json"), "utf8")])
+    assert.ok(!data.includes(passphrase) && !data.includes("PRIVATE KEY"));
+  await again.control("unbind", { bindingId: bound.binding.bindingId });
+});
+
+test("记住登录信息使用隔离凭据仓库，不能换主机取用，解绑后无法再读取", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "neuma-vm-login-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const secret = randomBytes(32), password = randomUUID();
+  const store = new VmLoginStore(dir, async () => secret);
+  const target = vmTarget({ host: "tester@vm", auth: "password", port: 3000, fingerprint: "SHA256:" + "b".repeat(43) });
+  const bindingId = await store.save(target, { password });
+  const binding = { ...target, bindingId, workspaceId: randomUUID(), localPort: 4000, primary: false, remembered: true };
+  const loaded = await store.load(binding);
+  assert.ok(loaded && "password" in loaded && loaded.password === password);
+  assert.ok(!(await readFile(join(dir, "vm-login-" + bindingId + ".json"), "utf8")).includes(password));
+  await assert.rejects(store.load({ ...binding, host: "tester@other" }), /加密登录/);
+  await store.remove(bindingId);
+  await assert.rejects(store.load(binding), /加密登录/);
 });

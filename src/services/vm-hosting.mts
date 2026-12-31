@@ -10,10 +10,13 @@ import type { HttpRequest, HttpResponse } from "../runtime/http-port.mjs";
 import { isArray, isInteger, objectFields } from "../runtime/type-boundary.mjs";
 import { atomicJSON, readJSON } from "./service-files.mjs";
 import { openVmTunnel, vmTarget, type OpenTunnel, type VmTunnel } from "./vm-tunnel.mjs";
+import { discoverFingerprint, vmLogin } from "./vm-ssh.mjs";
+import { VmLoginStore } from "./vm-login.mjs";
 
 const maxPackage = 64 * 1024 * 1024;
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9-]{36}$/.test(value);
-const unavailable = () => new InputError("无法核对远端 NEUMA。请确认虚拟机已开启接收部署，且两端支持相同的托管协议。");
+const unavailable = () => Object.assign(new InputError("无法核对远端 NEUMA。请确认虚拟机已开启接收部署，且两端支持相同的托管协议。"),
+  { reason: "vm_peer_unavailable" });
 const changed = () => new InputError("绑定已变化，请刷新后重新确认目标虚拟机。");
 
 function remoteAgent(input: unknown): VmRemoteAgent {
@@ -69,9 +72,11 @@ export class VmHosting {
   private busy = false;
   private identity: Promise<string> | undefined;
   private readonly bindingFile: string;
+  private readonly logins: VmLoginStore;
   constructor(private readonly agents: PrototypeAgents, private readonly receiving: boolean,
     private readonly open: OpenTunnel = openVmTunnel) {
     this.bindingFile = join(agents.storage.dataDir, "vm-binding.json");
+    this.logins = new VmLoginStore(agents.storage.dataDir);
   }
 
   close() { this.tunnel?.close(); this.tunnel = undefined; }
@@ -92,11 +97,14 @@ export class VmHosting {
   private async binding(): Promise<VmBinding | null> {
     const raw = await readJSON(this.bindingFile);
     if (raw === null) return null;
-    const { version, workspaceId, bindingId, localPort, primary } = objectFields(raw);
+    const { version, workspaceId, bindingId, localPort, primary, remembered } = objectFields(raw);
+    const target = vmTarget(raw);
     if (version !== 1 || !identifier(workspaceId) || !identifier(bindingId)
+      || (remembered !== undefined && typeof remembered !== "boolean")
+      || (target.auth === "system" ? remembered === true : !target.fingerprint)
       || (primary !== undefined && typeof primary !== "boolean")
       || !isInteger(localPort) || localPort < 1024 || localPort > 65535) throw changed();
-    return { ...vmTarget(raw), workspaceId, bindingId, localPort, primary: primary === true };
+    return { ...target, workspaceId, bindingId, localPort, primary: primary === true, remembered: remembered === true };
   }
 
   async landing(signal: AbortSignal, localPort: string) {
@@ -139,35 +147,57 @@ export class VmHosting {
   async route(path: string, request: HttpRequest, response: HttpResponse, signal: AbortSignal) {
     if (path === "/api/vm/peer") return this.peer(request, response, signal);
     if (path !== "/api/vm" || request.method !== "POST") return sendJson(response, 404, { error: "托管入口无效。" });
-    const body = await readJson(request, 4096);
+    const body = await readJson(request, 96 * 1024);
     if (this.busy) throw new InputError("正在处理虚拟机操作，请稍后刷新。");
     this.busy = true;
-    try { return sendJson(response, 200, await this.control(body, signal)); }
+    try {
+      if (body.action === "fingerprint") {
+        if (await this.binding()) throw changed();
+        return sendJson(response, 200, { fingerprint: await discoverFingerprint(vmTarget(body), signal) });
+      }
+      return sendJson(response, 200, await this.control(body, signal));
+    }
     finally { this.busy = false; }
   }
 
   private async control(body: Record<string, unknown>, signal: AbortSignal): Promise<VmView> {
     const binding = await this.binding();
-    const view: VmView = { receiving: this.receiving, binding, local: hostingCandidates(this.agents), online: null };
+    const view: VmView = { receiving: this.receiving, canRemember: process.platform === "darwin",
+      binding, local: hostingCandidates(this.agents), online: null };
     const action = body.action;
     if (action === "status" && !binding) return view;
     if (action === "bind" || action === "reconnect") {
       if (action === "bind" ? !!binding : !binding || binding.bindingId !== body.bindingId) throw changed();
       if (binding && this.tunnel?.alive()) return this.control({ action: "status" }, signal);
       const target = binding ?? vmTarget(body);
-      const tunnel = await this.open(target, signal, binding?.localPort);
+      const login = binding?.remembered ? await this.logins.load(binding) : vmLogin(target, body.login);
+      const remember = !binding && body.remember === true;
+      if (remember && (!view.canRemember || !login)) throw new InputError("当前登录方式不支持保存，请关闭记住登录信息。");
+      const tunnel = await this.open(target, signal, binding?.localPort, login);
       try {
         const { workspaceId, online } = await inspect(tunnel, signal, binding?.workspaceId);
         if (workspaceId === await (this.identity ??= this.workspaceId())) throw new InputError("不能将当前工作区绑定给自己。");
         signal.throwIfAborted();
         if (!binding) {
-          view.binding = { ...target, workspaceId, localPort: tunnel.port, bindingId: randomUUID(), primary: false };
-          await atomicJSON(this.bindingFile, { version: 1, ...view.binding });
+          const bindingId = remember && login ? await this.logins.save(target, login) : randomUUID();
+          view.binding = { ...target, workspaceId, localPort: tunnel.port, bindingId, primary: false, remembered: remember };
+          try {
+            signal.throwIfAborted();
+            await atomicJSON(this.bindingFile, { version: 1, ...view.binding });
+          } catch (error) {
+            if (remember) await this.logins.remove(bindingId);
+            throw error;
+          }
         }
         this.close();
         this.tunnel = tunnel;
         return { ...view, online };
-      } catch (error) { tunnel.close(); throw error; }
+      } catch (error) {
+        tunnel.close();
+        if (target.auth !== "system" && error instanceof InputError && error.reason === "vm_peer_unavailable")
+          throw new InputError("SSH 已登录，但无法访问远端 NEUMA。请检查端口转发、远端服务和接收部署设置。");
+        throw error;
+      }
     }
     if (!binding || action !== "status" && body.bindingId !== binding.bindingId) throw changed();
     if (action === "primary" && body.primary === false) {
@@ -176,6 +206,7 @@ export class VmHosting {
       return this.control({ action: "status" }, signal);
     }
     if (action === "unbind") {
+      if (binding.remembered) await this.logins.remove(binding.bindingId);
       await atomicJSON(this.bindingFile, null);
       this.close();
       return { ...view, binding: null };
