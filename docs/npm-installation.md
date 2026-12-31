@@ -71,6 +71,8 @@ Windows x64 和 Apple 芯片 Mac 安装包内含 Chrome Headless Shell。Linux �
 | `neuma --port 3010` | 指定端口，保存为该数据目录的默认端口 |
 | `neuma --data-dir <独立目录>` | 使用指定数据目录 |
 | `neuma doctor` | 检查本机运行与隔离能力 |
+| `neuma vm setup` | 在 Linux 虚拟机上以普通用户配置常驻托管服务、内存上限与自检（支持 `--port`、`--data-dir`、`--memory`、`--dry-run`） |
+| `neuma vm status` | 只读查看 Linux 虚拟机托管服务、Linger、健康与托管接收状态 |
 | `neuma --help` / `neuma --version` | 查看命令选项或已安装版本 |
 
 默认端口为 3000，不自动换端口。重复启动同一数据目录时复用已经就绪的实例；初始化或迁移尚未完成时提示等待。系统互斥锁使用只监听 `127.0.0.1` 的端口，进程退出后由系统释放。哈希冲突会阻止启动，不冒险重复加载同一数据目录。
@@ -123,32 +125,19 @@ node dist/ts-build/package/bin/neuma.cjs doctor
 
 隔离不可用时先解决主机条件，国内外云主机的内核和权限配置可能不同。无需图形界面即可用 `NEUMA_VM_RECEIVE=1 node dist/ts-build/package/bin/neuma.cjs --no-open --port 3000` 临时检查。此入口使用安装版默认数据根 `~/.neuma/`。支持该协议的安装包也可使用 `NEUMA_VM_RECEIVE=1 neuma --no-open --port 3000`。旧版 npm 发布记录不覆盖这项新功能。
 
-**在使用 systemd 的主机上保持后台在线。** 先关闭临时检查进程。以运行 NEUMA 的普通用户创建 `~/.config/systemd/user/neuma.service`，若已存在先核对原配置。示例中将 `/usr/bin/node` 替换为 `command -v node` 显示的绝对路径。
-
-```ini
-[Unit]
-Description=NEUMA VM workspace
-
-[Service]
-WorkingDirectory=%h/neuma
-Environment=NEUMA_VM_RECEIVE=1
-ExecStart=/usr/bin/node %h/neuma/dist/ts-build/package/bin/neuma.cjs --no-open --port 3000
-Restart=on-failure
-RestartSec=5
-UMask=0077
-
-[Install]
-WantedBy=default.target
-```
+**在使用 systemd 的主机上保持后台在线。** 适用于任意 Linux 云主机或本地虚拟机。先关闭临时检查进程，再以专用普通用户（禁止 root）直接运行通用初始化命令：
 
 ```sh
-systemctl --user daemon-reload
-systemctl --user enable --now neuma.service
-systemctl --user is-active neuma.service
-loginctl show-user "$USER" -p Linger
+neuma vm setup --port 3000
+# 仅预览生成的单元文件与系统检查、不写入文件：
+neuma vm setup --port 3000 --dry-run
+# 随时只读复查服务、Linger、健康与接收状态：
+neuma vm status --port 3000
 ```
 
-若显示 `Linger=no`，按主机权限要求由管理员为该账号运行 `loginctl enable-linger 用户名`，再退出 SSH 并从桌面重新连接验证。关闭接收时移除服务里的 `NEUMA_VM_RECEIVE`，在没有任务执行时重新加载配置并重启服务。停止常驻使用 `systemctl --user disable --now neuma.service`。这些操作会影响该工作区正在执行的任务。
+`neuma vm setup` 会自动核对安全执行隔离能力，按宿主机总内存计算安全的 `MemoryMax` 与 `NODE_OPTIONS=--max-old-space-size`（总内存不超过 2 GiB 时启用轻量内存护栏，避免影响同机网站或其他服务，可用 `--memory <MiB>` 覆盖），以 `0600` 权限写入 `~/.config/systemd/user/neuma.service`（含 `NEUMA_VM_RECEIVE=1` 与 `UMask=0077`），执行 `daemon-reload`、`enable` 和 `restart`，并复查 `127.0.0.1:<port>` 的 `/api/health` 与 `/api/vm/peer`。如从源码构建产物运行，可用 `node dist/ts-build/package/bin/neuma.cjs vm setup --port 3000`。
+
+若输出提示 `Linger=no`，按主机权限要求由管理员为该账号运行 `sudo loginctl enable-linger 用户名`，再退出 SSH 并从桌面重新连接验证。关闭接收时移除服务里的 `NEUMA_VM_RECEIVE`，在没有任务执行时重新加载配置并重启服务。停止常驻使用 `systemctl --user disable --now neuma.service`。这些操作会影响该工作区正在执行的任务。
 
 ## 4. 显式迁移源码版数据
 
@@ -360,6 +349,7 @@ Linux 和 Windows 的[手动原生检查](../.github/workflows/native-check.yml)
 ```sh
 gh workflow run native-check.yml --ref main -f target=all
 gh workflow run native-check.yml --ref main -f target=linux-x64
+gh workflow run native-check.yml --ref main -f target=linux-arm64
 gh workflow run native-check.yml --ref main -f target=windows-x64
 gh workflow run native-check.yml --ref main -f target=windows-x64-emulated
 ```
@@ -367,14 +357,15 @@ gh workflow run native-check.yml --ref main -f target=windows-x64-emulated
 | 目标 | 主机与用途 |
 | --- | --- |
 | `all` | Ubuntu 24.04、26.04 各自的 x64 和 ARM64，加上两台 Windows 主机。六项原生检查，其中 Ubuntu 24.04 x64 和 Windows Server 2025 x64 还试装实际包。 |
-| `linux-x64` | Ubuntu 24.04 x64，编译隔离与桌面门户程序，验证 glibc 试用包。 |
+| `linux-x64` | Ubuntu 24.04 x64，编译隔离与桌面门户程序，验证 glibc x64 试用包（标签 `linux`）及 `neuma vm setup --dry-run`。 |
+| `linux-arm64` | Ubuntu 24.04 ARM64，编译隔离与桌面门户程序，验证 glibc ARM64 试用包（标签 `linux-arm64`）及 `neuma vm setup --dry-run`（需远端运行器实测确认）。 |
 | `windows-x64` | Windows Server 2025，原生 x64。优先验证 x64 试用包。 |
 | `windows-x64-emulated` | Windows 11 ARM，使用 x64 Node 和 x64 辅助程序，补充验证桌面系统上的模拟执行。 |
 | `windows` | 在上述两台 Windows 主机分别原生运行 x64、ARM64 的隔离和项目适配测试及 `doctor`。此入口不试装，ARM64 通过也不改变 npm 支持范围。 |
 
 试装使用 Node 26.15.0，保留源码清单和锁文件的平台约束。运行器用 C 编译器或 Visual Studio 编译两份原生程序，再从同一份 TypeScript 构建运行原生测试、`doctor` 和安装规则测试。Windows 按锁定版本准备随包浏览器，Linux 使用系统浏览器。打包后解包启动，再在独立目录安装同一份 `.tgz`，检查浏览器、设置保存和重启。Windows 检查强制结束，Linux 检查 SIGINT 退出。随后从编译目录执行回环模型桌面旅程，核对候选验收与实际启用的版本，以及两份报告中的页面、控制台、请求和 HTTP 错误。流程不会调用真实模型或发布 npm 包。
 
-Linux 编译若缺少 GLib 开发文件，先刷新运行器的 Ubuntu 官方索引，再检查下载计划和大小限制。隔离启动失败时查看 `doctor` 与本次探测的错误。回环旅程通过[专用诊断](../.github/scripts/diagnose-journey.mts)记录原次失败的有限字段，包括状态、退出码和可用的原生错误编号。独立安装与桌面旅程均通过后，原生 x64 任务将 `.tgz` 和 `pack-result.json` 保存七天，归档名为 `native-package-linux-x64` 和 `native-package-win32-x64`。原生辅助程序的独立归档只保留一天。
+Linux 编译若缺少 GLib 开发文件，先刷新运行器的 Ubuntu 官方索引，再检查下载计划和大小限制。隔离启动失败时查看 `doctor` 与本次探测的错误。回环旅程通过[专用诊断](../.github/scripts/diagnose-journey.mts)记录原次失败的有限字段，包括状态、退出码和可用的原生错误编号。独立安装与桌面旅程均通过后，原生试装任务将 `.tgz` 和 `pack-result.json` 保存七天，归档名为 `native-package-linux-x64`、`native-package-linux-arm64` 和 `native-package-win32-x64`。原生辅助程序的独立归档只保留一天。
 
 ### Windows x64 云端试装
 

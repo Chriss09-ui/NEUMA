@@ -870,7 +870,7 @@
                 <summary>首次使用，如何准备虚拟机？</summary>
                 <ol>
                   <li>使用系统 SSH 时，请先在终端核对主机指纹并配置免交互登录。密码或私钥文件登录可在这里填写，首次连接请对照云服务商控制台或管理员提供的主机指纹确认。</li>
-                  <li>在 Linux x64 上安装支持托管的同版 NEUMA。用普通用户启动 <code>NEUMA_VM_RECEIVE=1 neuma --no-open --port 3000</code>，并配置为常驻服务。无需开放公网端口。</li>
+                  <li>在任意 Linux 服务器上安装支持托管的同版 NEUMA，用专用普通用户运行 <code>neuma vm setup</code> 自动配置常驻服务与内存上限（可用 <code>neuma vm status</code> 检查状态）。无需开放公网端口。</li>
                   <li>绑定后打开远端工作台，单独配置模型和业务连接。本机模型密钥不会自动复制。</li>
                 </ol>
               </details>

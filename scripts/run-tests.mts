@@ -16,7 +16,7 @@ export const TEST_LAYERS = Object.freeze({
     "runtime/repair-scheduler.test.mjs",
     "runtime/session-replay.test.mjs",
     "runtime/execution-lifecycle.test.mjs", "runtime/execution-history.test.mjs", "runtime/model-adapter.test.mjs",
-    "installation/source-launcher.test.mjs", "build/typescript-boundaries.test.mjs", "build/m4-architecture-boundaries.test.mjs", "build/m4-development-boundaries.test.mjs",
+    "installation/source-launcher.test.mjs", "installation/vm-host-setup.test.mjs", "build/typescript-boundaries.test.mjs", "build/m4-architecture-boundaries.test.mjs", "build/m4-development-boundaries.test.mjs",
     "runtime/model-context.test.mjs", "architecture/architecture-model-context.test.mjs",
     "applications/application-ui.test.mjs", "applications/application-context-ui.test.mjs", "applications/application-assistant-ui.test.mjs", "applications/application-context.test.mjs", "runtime/web-capabilities.test.mjs", "agents/agent-connections.test.mjs",
     "agents/agent-api.test.mjs", "agents/agent-attachments.test.mjs", "agents/agent-avatar.test.mjs", "agents/agent-conversations.test.mjs",

@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
-import { connect } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { connect, createServer as createNetServer } from "node:net";
 import ssh2 from "ssh2";
 import { VmLoginStore } from "../../src/services/vm-login.mjs";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { PrototypeAgents } from "../../src/agents/agent-prototype.mjs";
 import { exportDelivery, receiveDelivery } from "../../src/agents/agent-hosting.mjs";
 import { createApp } from "../../src/server.mjs";
-import { sshArguments, vmTarget, type OpenTunnel } from "../../src/services/vm-tunnel.mjs";
+import { classifySystemSshError, sshArguments, vmTarget, type OpenTunnel } from "../../src/services/vm-tunnel.mjs";
 import { CAPABILITIES } from "../../src/architecture/architecture-contract.mjs";
 import { receipt } from "../../src/runtime/conversation-controller.mjs";
 import type { ExecutionOptions } from "../../src/runtime/execution-port.mjs";
@@ -296,4 +297,98 @@ test("记住登录信息使用隔离凭据仓库，不能换主机取用，解�
   await assert.rejects(store.load({ ...binding, host: "tester@other" }), /加密登录/);
   await store.remove(bindingId);
   await assert.rejects(store.load(binding), /加密登录/);
+});
+
+test("系统 SSH 与直连 SSH 均能按层区分转发禁止、端口无监听、非 NEUMA 与未开启接收", { timeout: 30000 }, async t => {
+  assert.match(classifySystemSshError("Host key verification failed.\n", { host: "vm", port: 3000 }) ?? "", /指纹/);
+  assert.match(classifySystemSshError("Permission denied (publickey).\n", { host: "vm", port: 3000 }) ?? "", /免密登录失败/);
+  assert.match(classifySystemSshError("channel 2: open failed: administratively prohibited: open failed\n", { host: "vm", port: 3000 }) ?? "", /administratively prohibited/);
+  assert.match(classifySystemSshError("channel 2: open failed: connect failed: Connection refused\n", { host: "vm", port: 3000 }) ?? "", /没有服务监听/);
+  assert.match(classifySystemSshError("ssh: connect to host 10.0.0.1 port 22: Connection refused\n", { host: "vm", port: 3000 }) ?? "", /未响应/);
+
+  const password = randomUUID();
+  const hostKeys = [ssh2.utils.generateKeyPairSync("ed25519").private];
+  // 1) 远端 NEUMA 未开启接收部署（vmReceive=false）
+  const noReceiveData = await mkdtemp(join(tmpdir(), "neuma-vm-noreceive-"));
+  const noReceiveAgents = new PrototypeAgents({ dataDir: noReceiveData, cwd: noReceiveData, config: { llmConfigured: true } });
+  const noReceiveServer = createApp({ dataDir: noReceiveData, cwd: noReceiveData, config: { llmConfigured: true }, prototypeAgents: noReceiveAgents, vmReceive: false });
+  await noReceiveServer.ready;
+  await new Promise<void>((resolve, reject) => { noReceiveServer.once("error", reject); noReceiveServer.listen(0, "127.0.0.1", resolve); });
+  t.after(async () => {
+    await noReceiveServer.dispose();
+    noReceiveServer.closeAllConnections();
+    if (noReceiveServer.listening) await new Promise<void>(resolve => noReceiveServer.close(() => resolve()));
+    await rm(noReceiveData, { recursive: true, force: true });
+  });
+  const noReceivePort = (noReceiveServer.address() as { port: number }).port;
+
+  // 2) 非 NEUMA 普通 HTTP 服务（返回 200 HTML）
+  const foreignHttp = createHttpServer((_req, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end("<html>website</html>"); });
+  await new Promise<void>((resolve, reject) => { foreignHttp.once("error", reject); foreignHttp.listen(0, "127.0.0.1", resolve); });
+  t.after(() => new Promise<void>(resolve => foreignHttp.close(() => resolve())));
+  const foreignPort = (foreignHttp.address() as { port: number }).port;
+
+  // 3) 确定未监听的空闲端口
+  const unused = createNetServer();
+  await new Promise<void>((resolve, reject) => { unused.once("error", reject); unused.listen(0, "127.0.0.1", resolve); });
+  const unusedPort = (unused.address() as { port: number }).port;
+  await new Promise<void>(resolve => unused.close(() => resolve()));
+
+  // 4) 禁止端口转发的 SSH 服务（不注册 tcpip 监听，返回 SSH CHANNEL_OPEN_FAILURE.ADMINISTRATIVELY_PROHIBITED = 1）
+  const prohibitedSsh = new ssh2.Server({ hostKeys }, client => {
+    client.on("error", () => {});
+    client.on("authentication", ctx => {
+      if (ctx.username === "tester" && ctx.method === "password" && ctx.password === password) return ctx.accept();
+      ctx.reject();
+    });
+  });
+  await new Promise<void>((resolve, reject) => { prohibitedSsh.once("error", reject); prohibitedSsh.listen(0, "127.0.0.1", resolve); });
+  t.after(() => prohibitedSsh.close());
+  const prohibitedSshPort = (prohibitedSsh.address() as { port: number }).port;
+
+  // 5) 允许端口转发的 SSH 服务（目标端口拒绝时 reject() 返回 CONNECT_FAILED = 2）
+  const ssh = new ssh2.Server({ hostKeys }, client => {
+    client.on("error", () => {});
+    client.on("authentication", ctx => {
+      if (ctx.username === "tester" && ctx.method === "password" && ctx.password === password) return ctx.accept();
+      ctx.reject();
+    });
+    client.on("tcpip", (accept, reject, info) => {
+      const socket = connect(info.destPort, "127.0.0.1");
+      socket.once("connect", () => {
+        const channel = accept();
+        channel.on("error", () => socket.destroy());
+        channel.once("close", () => socket.destroy());
+        socket.once("close", () => channel.destroy());
+        channel.pipe(socket).pipe(channel);
+      });
+      socket.once("error", () => reject());
+    });
+  });
+  await new Promise<void>((resolve, reject) => { ssh.once("error", reject); ssh.listen(0, "127.0.0.1", resolve); });
+  t.after(() => ssh.close());
+  const sshPort = (ssh.address() as { port: number }).port;
+
+  const local = await instance(t);
+  const prohibitedTarget = { host: "tester@127.0.0.1", auth: "password", sshPort: prohibitedSshPort };
+  const { fingerprint: prohibitedFp } = await local.control("fingerprint", { ...prohibitedTarget, port: 3000 });
+  await assert.rejects(
+    local.control("bind", { ...prohibitedTarget, port: 3000, fingerprint: prohibitedFp, login: { password } }),
+    /禁止了端口转发.*administratively prohibited/,
+  );
+
+  const baseTarget = { host: "tester@127.0.0.1", auth: "password", sshPort };
+  const { fingerprint } = await local.control("fingerprint", { ...baseTarget, port: unusedPort });
+  await assert.rejects(
+    local.control("bind", { ...baseTarget, port: unusedPort, fingerprint, login: { password } }),
+    /没有服务监听.*neuma vm setup/,
+  );
+  await assert.rejects(
+    local.control("bind", { ...baseTarget, port: noReceivePort, fingerprint, login: { password } }),
+    /未开启接收部署.*neuma vm setup/,
+  );
+  await assert.rejects(
+    local.control("bind", { ...baseTarget, port: foreignPort, fingerprint, login: { password } }),
+    /不是 NEUMA 服务/,
+  );
 });

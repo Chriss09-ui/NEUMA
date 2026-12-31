@@ -11,6 +11,7 @@ const ALLOWED_FILES = new Set(["src/", "npm-shrinkwrap.json", "bin/", "public/",
   "scripts/check-preview-release.mjs", "README.md", "docs/images/readme-workspace.jpg", "docs/images/readme-projects.jpg"]);
 export const WINDOWS_HELPERS = ["native/isolation/bin/win32-x64/neuma-isolation.exe", "native/projects/bin/win32-x64/neuma-projects.exe"];
 export const LINUX_HELPERS = ["native/isolation/bin/linux-x64/neuma-isolation", "native/projects/bin/linux-x64/neuma-projects"];
+export const LINUX_ARM64_HELPERS = ["native/isolation/bin/linux-arm64/neuma-isolation", "native/projects/bin/linux-arm64/neuma-projects"];
 export const bundledBrowserFiles = (windows: boolean) => [
   windows ? "browser/chrome-headless-shell.exe" : "browser/chrome-headless-shell", "browser/LICENSE.headless_shell",
   ...(windows ? ["browser/icudtl.dat", "browser/v8_context_snapshot.bin", "browser/headless_lib_data.pak",
@@ -32,11 +33,13 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
   const manifest = await readJson(root, "package.json", failures);
   const artifact = options.artifact ?? Boolean(manifest?.neumaBuild);
   const windows = artifact && isDeepStrictEqual(manifest?.os, ["win32"]) && isDeepStrictEqual(manifest?.cpu, ["x64"]);
-  const linux = artifact && isDeepStrictEqual(manifest?.os, ["linux"]) && isDeepStrictEqual(manifest?.cpu, ["x64"]);
+  const linuxX64 = artifact && isDeepStrictEqual(manifest?.os, ["linux"]) && isDeepStrictEqual(manifest?.cpu, ["x64"]);
+  const linuxArm64 = artifact && isDeepStrictEqual(manifest?.os, ["linux"]) && isDeepStrictEqual(manifest?.cpu, ["arm64"]);
+  const linux = linuxX64 || linuxArm64;
   const sharedSource = !artifact && isDeepStrictEqual(manifest?.os, ["darwin", "win32", "linux"]) && isDeepStrictEqual(manifest?.cpu, ["arm64", "x64"]);
-  const tag = windows ? "windows" : linux ? "linux" : "preview";
+  const tag = windows ? "windows" : linuxX64 ? "linux" : linuxArm64 ? "linux-arm64" : "preview";
   const suffix = tag === "preview" ? "" : `.${tag}`;
-  const helpers = windows ? WINDOWS_HELPERS : linux ? LINUX_HELPERS : [];
+  const helpers = windows ? WINDOWS_HELPERS : linuxX64 ? LINUX_HELPERS : linuxArm64 ? LINUX_ARM64_HELPERS : [];
   const lock = artifact ? null : await readJson(root, "package-lock.json", failures);
   const shrinkwrap = await readJson(root, "npm-shrinkwrap.json", failures);
   if (manifest) {
@@ -46,9 +49,9 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
       failures.push("发布文件清单只能包含已批准的程序、文档和资源路径，禁止扩大范围或加入用户数据与依赖目录");
     const files = manifest.files;
     if (helpers.length && (!Array.isArray(files) || helpers.some(path => !files.includes(path))))
-      failures.push(`发布文件清单缺少 ${windows ? "Windows" : "Linux"} x64 原生程序`);
+      failures.push(`发布文件清单缺少 ${windows ? "Windows x64" : linuxArm64 ? "Linux ARM64" : "Linux x64"} 原生程序`);
     if (windows && !isDeepStrictEqual(manifest.engines, { node: ">=26.0.0" })) failures.push("Windows 版需要 Node.js 26+");
-    if (!isDeepStrictEqual(manifest.libc, linux ? ["glibc"] : undefined)) failures.push("仅 Linux x64 包须限定 glibc");
+    if (!isDeepStrictEqual(manifest.libc, linux ? ["glibc"] : undefined)) failures.push("仅 Linux 包须限定 glibc");
     if (linux) {
       // Even an empty browser/ would prevent discovery of the system browser.
       const bundled = await lstat(join(root, "browser")).then(() => true, (error: unknown) => errorField(error, "code") !== "ENOENT");
@@ -66,7 +69,7 @@ export async function checkPreviewRelease(root: string, options: { artifact?: bo
       failures.push("试用版版本号必须使用 preview.N，不能发布稳定版版本号");
     if (manifest.private !== false) failures.push("公开试用包必须明确设置 private: false");
     if (!windows && !linux && !sharedSource && (!isDeepStrictEqual(manifest.os, ["darwin"]) || !isDeepStrictEqual(manifest.cpu, ["arm64"])))
-      failures.push("试用安装包只支持 Apple 芯片 Mac、Windows x64 和 Linux x64，必须分别打包");
+      failures.push("试用安装包只支持 Apple 芯片 Mac、Windows x64、Linux x64 和 Linux ARM64，必须分别打包");
     if (!isDeepStrictEqual(manifest.bin, { neuma: "bin/neuma.cjs" }))
       failures.push("命令入口必须为 neuma: bin/neuma.cjs");
     if (objectFields(manifest.publishConfig).access !== "public" || objectFields(manifest.publishConfig).tag !== tag

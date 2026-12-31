@@ -15,8 +15,10 @@ import { VmLoginStore } from "./vm-login.mjs";
 
 const maxPackage = 64 * 1024 * 1024;
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9-]{36}$/.test(value);
-const unavailable = () => Object.assign(new InputError("无法核对远端 NEUMA。请确认虚拟机已开启接收部署，且两端支持相同的托管协议。"),
-  { reason: "vm_peer_unavailable" });
+const unavailable = (statusCode?: number) => Object.assign(
+  new InputError("无法核对远端 NEUMA。请确认虚拟机已开启接收部署，且两端支持相同的托管协议。"),
+  { reason: "vm_peer_unavailable", ...(statusCode !== undefined ? { statusCode } : {}) },
+);
 const changed = () => new InputError("绑定已变化，请刷新后重新确认目标虚拟机。");
 
 function remoteAgent(input: unknown): VmRemoteAgent {
@@ -46,11 +48,13 @@ async function peerRequest(tunnel: VmTunnel, signal: AbortSignal, payload?: unkn
       if ((bytes += chunk.value.length) > 2 * 1024 * 1024) { await reader.cancel(); throw unavailable(); }
       chunks.push(Buffer.from(chunk.value));
     }
-    const reply = objectFields(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    const rawText = Buffer.concat(chunks).toString("utf8");
+    let reply: Record<string, unknown> = {};
+    try { reply = objectFields(JSON.parse(rawText)); } catch { reply = {}; }
     if (!response.ok || !tunnel.alive()) {
       if (body && response.status === 400 && typeof reply.error === "string")
         throw new InputError("虚拟机未接收：" + reply.error.slice(0, 180));
-      throw unavailable();
+      throw unavailable(response.status);
     }
     return reply;
   } catch (error) {
@@ -59,10 +63,54 @@ async function peerRequest(tunnel: VmTunnel, signal: AbortSignal, payload?: unkn
   }
 }
 
+async function diagnoseTunnelPeerFailure(tunnel: VmTunnel, target: { port: number; auth?: string }, statusCode: number | undefined, signal: AbortSignal): Promise<string> {
+  const forward = tunnel.forwardFailure?.();
+  if (forward === "prohibited")
+    return `SSH 已登录，但当前账号被服务器禁止了端口转发（administratively prohibited）。请改用允许回环转发的专用普通账号，或在服务器 sshd 中仅放行转发到 127.0.0.1:${target.port}。`;
+  if (forward === "refused")
+    return `SSH 登录和端口转发正常，但远端 127.0.0.1:${target.port} 没有服务监听。请在服务器上安装 NEUMA 并运行 neuma vm setup。`;
+  if (tunnel.alive() && statusCode !== undefined) {
+    try {
+      const response = await fetch("http://127.0.0.1:" + tunnel.port + "/api/health", {
+        redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+      });
+      const reader = response.body?.getReader();
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      if (reader) {
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          bytes += chunk.value.length;
+          if (bytes > 65536) { await reader.cancel(); break; }
+          chunks.push(Buffer.from(chunk.value));
+        }
+      }
+      const text = Buffer.concat(chunks).toString("utf8");
+      let health: Record<string, unknown> = {};
+      try { health = objectFields(JSON.parse(text)); } catch { health = {}; }
+      const isNeuma = objectFields(health.runtime).engine === "neuma" || objectFields(health.pi).engine === "neuma";
+      if (isNeuma) {
+        if (response.status === 503 || health.state === "starting")
+          return "SSH 已连通，远端 NEUMA 正在启动中，请稍后重试。";
+        if (statusCode === 403)
+          return "SSH 和远端 NEUMA 均已连通，但远端未开启接收部署。请在服务器上运行 neuma vm setup（或设置 NEUMA_VM_RECEIVE=1）后重试。";
+        if (statusCode === 404)
+          return "SSH 和远端 NEUMA 均已连通，但远端版本不支持虚拟机托管协议 v1。请升级远端 NEUMA 后重试。";
+        return "SSH 和远端 NEUMA 均已连通，但托管协议核对失败。请确认两端 NEUMA 版本一致。";
+      }
+      return `SSH 登录和端口转发正常，但远端 127.0.0.1:${target.port} 运行的不是 NEUMA 服务。请核对远端 NEUMA 端口。`;
+    } catch { /* fall through to default diagnostic */ }
+  }
+  return target.auth !== "system"
+    ? "SSH 已登录，但无法访问远端 NEUMA。请检查端口转发、远端服务和接收部署设置。"
+    : "无法核对远端 NEUMA。请确认虚拟机已开启接收部署，且两端支持相同的托管协议。";
+}
+
 async function inspect(tunnel: VmTunnel, signal: AbortSignal, expected?: string) {
   const value = await peerRequest(tunnel, signal);
   if (value.protocol !== 1 || !identifier(value.workspaceId) || !isArray(value.agents)
-    || typeof value.configured !== "boolean") throw unavailable();
+    || typeof value.configured !== "boolean") throw unavailable(200);
   if (expected && value.workspaceId !== expected) throw new InputError("远端工作区已改变。请核对 SSH 目标，确认后解绑并重新绑定。");
   return { workspaceId: value.workspaceId, online: { port: tunnel.port, configured: value.configured, agents: value.agents.map(remoteAgent) } };
 }
@@ -193,9 +241,14 @@ export class VmHosting {
         this.tunnel = tunnel;
         return { ...view, online };
       } catch (error) {
+        if (error instanceof InputError && error.reason === "vm_peer_unavailable") {
+          const rawStatus = objectFields(error).statusCode;
+          const statusCode = typeof rawStatus === "number" ? rawStatus : undefined;
+          const diagnosed = await diagnoseTunnelPeerFailure(tunnel, target, statusCode, signal);
+          tunnel.close();
+          throw new InputError(diagnosed);
+        }
         tunnel.close();
-        if (target.auth !== "system" && error instanceof InputError && error.reason === "vm_peer_unavailable")
-          throw new InputError("SSH 已登录，但无法访问远端 NEUMA。请检查端口转发、远端服务和接收部署设置。");
         throw error;
       }
     }

@@ -4,11 +4,20 @@ import ssh2, { type Client, type ConnectConfig } from "ssh2";
 import type { VmTarget } from "../contracts/vm-hosting.mjs";
 import { InputError } from "../requirements/core.mjs";
 import { objectFields } from "../runtime/type-boundary.mjs";
-import type { VmTunnel } from "./vm-tunnel.mjs";
+import type { VmForwardFailure, VmTunnel } from "./vm-tunnel.mjs";
 
 export type VmLogin = { password: string } | { privateKey: string; passphrase?: string };
 const invalidKey = () => new InputError("请选择有效的 OpenSSH 或 PEM 私钥文件，并核对私钥口令。");
 const networkError = () => new InputError("SSH 服务器未响应，请检查地址、SSH 端口和网络。");
+
+export function classifyForwardError(error: unknown): VmForwardFailure {
+  const fields = objectFields(error);
+  const message = typeof fields.message === "string" ? fields.message : "";
+  const reason = fields.reason;
+  if (reason === 1 || reason === "ADMINISTRATIVELY_PROHIBITED" || /administratively prohibited/i.test(message)) return "prohibited";
+  if (reason === 2 || reason === "CONNECT_FAILED" || /connect failed|connection refused|econnrefused/i.test(message)) return "refused";
+  return "other";
+}
 
 export function vmLogin(target: VmTarget, value: unknown): VmLogin | undefined {
   if (!target.auth || target.auth === "system") return undefined;
@@ -72,21 +81,22 @@ export async function openDirectTunnel(target: VmTarget, signal: AbortSignal, lo
   const credentials = vmLogin(target, login);
   if (!credentials) throw new InputError("缺少 SSH 登录信息。");
   const client = new ssh2.Client(), sockets = new Set<Socket>();
-  let alive = true, mismatch = false;
+  let alive = true, mismatch = false, lastForwardFailure: VmForwardFailure | undefined;
   const server = createServer(socket => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
     socket.on("error", () => socket.destroy());
     try {
       client.forwardOut("127.0.0.1", socket.remotePort ?? 0, "127.0.0.1", target.port, (error, channel) => {
-        if (error) { socket.destroy(); return; }
+        if (error) { lastForwardFailure = classifyForwardError(error); socket.destroy(); return; }
+        lastForwardFailure = undefined;
         channel.on("error", () => socket.destroy());
         channel.once("close", () => socket.destroy());
         socket.once("close", () => channel.destroy());
         if (socket.destroyed) { channel.destroy(); return; }
         socket.pipe(channel).pipe(socket);
       });
-    } catch { socket.destroy(); }
+    } catch (error) { lastForwardFailure = classifyForwardError(error); socket.destroy(); }
   });
   function close() {
     if (!alive) return;
@@ -110,7 +120,7 @@ export async function openDirectTunnel(target: VmTarget, signal: AbortSignal, lo
     signal.throwIfAborted();
     const address = server.address();
     if (!alive || !address || typeof address === "string") throw networkError();
-    return { port: address.port, alive: () => alive, close };
+    return { port: address.port, alive: () => alive, close, forwardFailure: () => lastForwardFailure };
   } catch (error) {
     close();
     if (server.listening) server.close();

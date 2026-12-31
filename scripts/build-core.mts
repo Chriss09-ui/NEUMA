@@ -185,9 +185,11 @@ export async function assertFreshBuild(root: string) {
 async function stageTarget(root: string, manifest: PackageManifest): Promise<PackageManifest> {
   if (!isDeepStrictEqual(manifest.os, ["darwin", "win32", "linux"]) || !isDeepStrictEqual(manifest.cpu, ["arm64", "x64"])) return manifest;
   const windows = process.platform === "win32" && process.arch === "x64";
-  const linux = process.platform === "linux" && process.arch === "x64";
+  const linuxX64 = process.platform === "linux" && process.arch === "x64";
+  const linuxArm64 = process.platform === "linux" && process.arch === "arm64";
+  const linux = linuxX64 || linuxArm64;
   if (!windows && !linux && !(process.platform === "darwin" && process.arch === "arm64")) return manifest;
-  const tag = windows ? "windows" : linux ? "linux" : "preview";
+  const tag = windows ? "windows" : linuxX64 ? "linux" : linuxArm64 ? "linux-arm64" : "preview";
   const target = { os: [process.platform], cpu: [process.arch], ...(linux ? { libc: ["glibc"] } : {}),
     version: tag === "preview" ? manifest.version : `${manifest.version}.${tag}`,
     engines: windows ? { node: ">=26.0.0" } : manifest.engines };
@@ -197,8 +199,9 @@ async function stageTarget(root: string, manifest: PackageManifest): Promise<Pac
   for (const file of ["npm-shrinkwrap.json", "package-lock.json"])
     await writeFile(join(root, file), JSON.stringify(lock, null, 2) + "\n");
   if (tag === "preview") return { ...manifest, ...target };
-  const helpers = ["isolation", "projects"].map(name => `native/${name}/bin/${process.platform}-x64/neuma-${name}${windows ? ".exe" : ""}`);
-  return { ...manifest, ...target, description: `NEUMA 本机智能体与项目工作台（${windows ? "Windows" : "Linux"} x64 试用版）`,
+  const helpers = ["isolation", "projects"].map(name => `native/${name}/bin/${process.platform}-${process.arch}/neuma-${name}${windows ? ".exe" : ""}`);
+  const platformLabel = windows ? "Windows x64" : linuxArm64 ? "Linux ARM64" : "Linux x64";
+  return { ...manifest, ...target, description: `NEUMA 本机智能体与项目工作台（${platformLabel} 试用版）`,
     files: [...(manifest.files as string[]).filter(path => !linux || path !== "browser/"), ...helpers],
     publishConfig: { ...manifest.publishConfig as object, tag } };
 }

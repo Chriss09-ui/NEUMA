@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join, resolve, basename, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { errorField, objectFields } from "../src/runtime/type-boundary.mjs";
-import { bundledBrowserFiles, WINDOWS_HELPERS, LINUX_HELPERS, checkPreviewRelease } from "./check-preview-release.mjs";
+import { bundledBrowserFiles, WINDOWS_HELPERS, LINUX_HELPERS, LINUX_ARM64_HELPERS, checkPreviewRelease } from "./check-preview-release.mjs";
 import { assertFreshBuild, execute, SOURCE_ROOT, BUILD_PATH } from "./build.mjs";
 
 interface PackResult { filename: string; files: { path: string }[]; [key: string]: unknown }
@@ -30,9 +30,9 @@ async function preparedBrowserDirectory(root: string) {
   if (typeof revision !== "string" || !/^\d+$/.test(revision)) throw new Error("Playwright 缺少有效的 Chrome Headless Shell 修订号。");
   const revisionDirectory = join(root, "dist/playwright", `chromium_headless_shell-${revision}`);
   const windows = process.platform === "win32" && process.arch === "x64";
-  const linux = process.platform === "linux" && process.arch === "x64";
+  const linux = process.platform === "linux" && (process.arch === "x64" || process.arch === "arm64");
   if (!windows && !linux && !(process.platform === "darwin" && process.arch === "arm64"))
-    throw new Error("当前仅支持在 Windows x64、Linux x64 或 Apple 芯片 Mac 上生成对应平台安装包。");
+    throw new Error("当前仅支持在 Windows x64、Linux x64/ARM64 或 Apple 芯片 Mac 上生成对应平台安装包。");
   if (linux) return null;
   const directory = join(revisionDirectory, windows ? "chrome-headless-shell-win64" : "chrome-headless-shell-mac-arm64");
   const prepared = await Promise.all([lstat(directory), lstat(join(revisionDirectory, "INSTALLATION_COMPLETE"))])
@@ -54,7 +54,8 @@ export async function runPackageCommand({ root = SOURCE_ROOT, command = "pack", 
   const output = join(root, "dist/npm");
   const receipt = join(output, "pack-result.json");
   const windows = process.platform === "win32";
-  const helpers = windows ? WINDOWS_HELPERS : process.platform === "linux" ? LINUX_HELPERS : [];
+  const helpers = windows ? WINDOWS_HELPERS
+    : process.platform === "linux" ? (process.arch === "arm64" ? LINUX_ARM64_HELPERS : LINUX_HELPERS) : [];
   if (command === "pack") {
     const source = await checkPreviewRelease(root, { artifact: false });
     if (!source.ok) throw new Error(source.failures.join("\n"));

@@ -14,6 +14,7 @@ on:
           - windows-x64
           - windows-x64-emulated
           - linux-x64
+          - linux-arm64
 
 permissions:
   contents: read
@@ -35,6 +36,8 @@ jobs:
         include: >-
           ${{ fromJSON(inputs.target == 'linux-x64' &&
           '[{"runner":"ubuntu-24.04","platform":"linux","arch":"x64","preview":true}]' ||
+          inputs.target == 'linux-arm64' &&
+          '[{"runner":"ubuntu-24.04-arm","platform":"linux","arch":"arm64","preview":true}]' ||
           inputs.target == 'windows-x64-emulated' &&
           '[{"runner":"windows-11-arm","platform":"win32","arch":"x64","preview":true}]' ||
           inputs.target == 'windows-x64' &&
@@ -208,6 +211,9 @@ jobs:
       - name: Check installed helper capabilities
         if: ${{ !cancelled() && steps.compiled.outcome == 'success' }}
         run: node dist/ts-build/package/bin/neuma.cjs doctor
+      - name: Check Linux VM host setup dry-run
+        if: ${{ !cancelled() && steps.compiled.outcome == 'success' && runner.os == 'Linux' }}
+        run: node dist/ts-build/package/bin/neuma.cjs vm setup --dry-run
       - name: Diagnose failed isolation with bounded canary and DLL fields
         if: ${{ failure() && !cancelled() && steps.compiled.outcome == 'success' }}
         run: node dist/ts-build/package/.github/scripts/diagnose-isolation.mjs
@@ -221,28 +227,30 @@ jobs:
         run: |
           $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'
           node node_modules/playwright-core/cli.js install --only-shell chromium
-      - name: Pack and verify the same x64 generation without publishing
+      - name: Pack and verify the same generation without publishing
         if: matrix.preview
-        shell: pwsh
         run: |
           node --input-type=module -e 'import {runPackageCommand} from "./dist/ts-build/package/scripts/package-artifact.mjs"; for (const command of ["pack", "smoke", "install"]) await runPackageCommand({root: process.cwd(), command});'
       - name: Confirm the offline desktop journey and candidate acceptance
         if: matrix.preview
-        shell: pwsh
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/dist/playwright
+          NEUMA_JOURNEY_OUT: ${{ runner.temp }}/neuma-journey
         run: |
-          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD 'dist/playwright'
-          $out = Join-Path $env:RUNNER_TEMP 'neuma-journey'
-          node --import ./dist/ts-build/package/.github/scripts/diagnose-journey.mjs dist/ts-build/package/test/journey/cli.mjs --out $out
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $journey = Get-Content -Raw -LiteralPath (Join-Path $out 'journey-report.json') | ConvertFrom-Json
-          $candidate = Get-Content -Raw -LiteralPath $journey.evidence.activationReport | ConvertFrom-Json
-          if (!$journey.ok -or $journey.mode -ne 'mock' -or $journey.observed.model.transport -ne 'loopback') { throw 'Expected successful loopback journey' }
-          if (!$candidate.browserVerified -or !$candidate.deliveryVersion -or $candidate.deliveryVersion -cne $journey.ids.deliveryVersion) { throw 'Candidate verification mismatch' }
-          foreach ($key in 'pageErrors','consoleErrors','requestFailures','httpErrors') {
-            if ($journey.errors.$key -isnot [array] -or $journey.errors.$key.Count -ne 0 -or
-                $candidate.$key -isnot [array] -or $candidate.$key.Count -ne 0) { throw "Missing or non-empty error list: $key" }
+          node --import ./dist/ts-build/package/.github/scripts/diagnose-journey.mjs dist/ts-build/package/test/journey/cli.mjs --out "${{ runner.temp }}/neuma-journey"
+          node --input-type=module -e '
+          import { readFileSync } from "node:fs";
+          import { join } from "node:path";
+          const journey = JSON.parse(readFileSync(join(process.env.NEUMA_JOURNEY_OUT, "journey-report.json"), "utf8"));
+          const candidate = JSON.parse(readFileSync(journey.evidence.activationReport, "utf8"));
+          if (!journey.ok || journey.mode !== "mock" || journey.observed.model.transport !== "loopback") throw new Error("Expected successful loopback journey");
+          if (!candidate.browserVerified || !candidate.deliveryVersion || candidate.deliveryVersion !== journey.ids.deliveryVersion) throw new Error("Candidate verification mismatch");
+          for (const key of ["pageErrors", "consoleErrors", "requestFailures", "httpErrors"]) {
+            if (!Array.isArray(journey.errors[key]) || journey.errors[key].length !== 0 || !Array.isArray(candidate[key]) || candidate[key].length !== 0)
+              throw new Error("Missing or non-empty error list: " + key);
           }
-          Write-Host 'Mock journey passed, verified candidate matches the active version, all browser error lists empty.'
+          console.log("Mock journey passed, verified candidate matches the active version, all browser error lists empty.");
+          '
       - name: Retain the verified native installation package
         if: success() && matrix.preview && matrix.runner != 'windows-11-arm'
         uses: actions/upload-artifact@v7

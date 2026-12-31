@@ -7,8 +7,26 @@ import type { VmTarget } from "../contracts/vm-hosting.mjs";
 import { openDirectTunnel, type VmLogin } from "./vm-ssh.mjs";
 
 export type { VmTarget };
-export interface VmTunnel { port: number; alive(): boolean; close(): void }
+export type VmForwardFailure = "prohibited" | "refused" | "other";
+export interface VmTunnel { port: number; alive(): boolean; close(): void; forwardFailure?: () => VmForwardFailure | undefined }
 export type OpenTunnel = (target: VmTarget, signal: AbortSignal, localPort?: number, login?: VmLogin) => Promise<VmTunnel>;
+
+export function classifySystemSshError(stderr: string, target: Pick<VmTarget, "host" | "port">): string | null {
+  if (!stderr.trim()) return null;
+  if (/host key verification failed|remote host identification has changed/i.test(stderr))
+    return `SSH 主机指纹尚未确认或已变化。请先在终端运行 ssh ${target.host} 核实指纹。`;
+  if (/permission denied|too many authentication failures/i.test(stderr))
+    return "系统 SSH 免密登录失败。请检查密钥、SSH 代理或用户名配置。";
+  if (/administratively prohibited/i.test(stderr))
+    return `SSH 已登录，但当前账号被服务器禁止了端口转发（administratively prohibited）。请改用允许回环转发的专用普通账号，或在服务器 sshd 中仅放行转发到 127.0.0.1:${target.port}。`;
+  if (/open failed:.*(?:connect failed|connection refused)/i.test(stderr))
+    return `SSH 登录和端口转发正常，但远端 127.0.0.1:${target.port} 没有服务监听。请在服务器上安装 NEUMA 并运行 neuma vm setup。`;
+  if (/connect to host|could not resolve hostname|connection timed out|no route to host|network is unreachable|connection closed by/i.test(stderr))
+    return "SSH 服务器未响应，请检查地址、SSH 端口和网络。";
+  if (/port forwarding failed|cannot listen to port|could not request local forwarding/i.test(stderr))
+    return "SSH 端口转发建立失败。请检查本机端口占用及服务器转发权限。";
+  return null;
+}
 
 export function vmTarget(input: unknown): VmTarget {
   const { host, port, sshPort, auth = "system", fingerprint } = objectFields(input);
@@ -51,13 +69,18 @@ export const openVmTunnel: OpenTunnel = async (target, signal, localPort, login)
     return openDirectTunnel(target, signal, localPort, login);
   const port = await choosePort(localPort);
   signal.throwIfAborted();
-  const child = spawn("ssh", sshArguments(target, port), { stdio: "ignore", windowsHide: true });
-  let active = true, missing = false;
+  const child = spawn("ssh", sshArguments(target, port), { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+  let active = true, missing = false, stderrText = "";
   const close = () => {
     if (active) child.kill();
     active = false;
     process.removeListener("exit", close);
   };
+  child.stderr?.on("data", (chunk: Buffer | string) => {
+    if (stderrText.length >= 4096) return;
+    stderrText += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    if (stderrText.length > 4096) stderrText = stderrText.slice(0, 4096);
+  });
   child.once("error", error => { missing = objectFields(error).code === "ENOENT"; close(); });
   child.once("close", () => { active = false; close(); });
   process.once("exit", close);
@@ -69,10 +92,16 @@ export const openVmTunnel: OpenTunnel = async (target, signal, localPort, login)
           redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(1500)])
         });
         await response.body?.cancel();
-        if (active && response.ok) return { port, alive: () => active, close };
+        if (active && response.status !== 503) return { port, alive: () => active, close };
+        if (response.status === 503) { await delay(200, undefined, { signal }); continue; }
         break;
-      } catch { await delay(200, undefined, { signal }); }
+      } catch {
+        const diagnosed = classifySystemSshError(stderrText, target);
+        if (diagnosed) throw new InputError(diagnosed);
+        await delay(200, undefined, { signal });
+      }
     }
-    throw new InputError(missing ? "本机未找到 OpenSSH 客户端。" : "SSH 连接失败。请检查主机指纹、免密登录、端口转发和虚拟机上的 NEUMA 服务。");
+    const diagnosed = classifySystemSshError(stderrText, target);
+    throw new InputError(missing ? "本机未找到 OpenSSH 客户端。" : diagnosed ?? "SSH 连接失败。请检查主机指纹、免密登录、端口转发和虚拟机上的 NEUMA 服务。");
   } catch (error) { close(); throw error; }
 };

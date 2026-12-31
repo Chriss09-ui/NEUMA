@@ -1,0 +1,237 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseCliArgs } from "../../src/installation/installation-cli.mjs";
+import {
+  inspectVmHost,
+  quoteSystemdArg,
+  recommendVmMemory,
+  renderVmServiceUnit,
+  setupVmHost,
+  type CommandOutcome,
+} from "../../src/installation/vm-host-setup.mjs";
+
+function captureOutput() {
+  let text = "";
+  return {
+    output: { write(chunk: string) { text += chunk; return true; } },
+    read: () => text,
+  };
+}
+
+test("CLI 校验 vm setup 与 vm status 参数组合", () => {
+  const setup = parseCliArgs(["vm", "setup", "--port", "3100", "--memory", "768", "--dry-run"], { home: "/h" });
+  assert.equal(setup.command, "vm");
+  assert.equal(setup.subcommand, "setup");
+  assert.equal(setup.port, 3100);
+  assert.equal(setup.memory, 768);
+  assert.equal(setup.dryRun, true);
+  assert.equal(setup.dataDir, "/h/.neuma");
+
+  const status = parseCliArgs(["vm", "status", "--port", "3005"], { home: "/h" });
+  assert.equal(status.command, "vm");
+  assert.equal(status.subcommand, "status");
+  assert.equal(status.port, 3005);
+
+  assert.equal(parseCliArgs(["vm", "--help"]).help, true);
+  assert.throws(() => parseCliArgs(["vm"]), /vm setup/);
+  assert.throws(() => parseCliArgs(["vm", "invalid"]), /vm setup/);
+  assert.throws(() => parseCliArgs(["vm", "status", "--dry-run"]), /--dry-run/);
+  assert.throws(() => parseCliArgs(["vm", "status", "--memory", "512"]), /--memory/);
+  assert.throws(() => parseCliArgs(["vm", "setup", "--memory", "128"]), /256/);
+  assert.throws(() => parseCliArgs(["vm", "setup", "--memory", "-512"]), /--memory/);
+  assert.throws(() => parseCliArgs(["vm", "setup", "--port", "-1", "--memory", "512"]), /端口/);
+  assert.throws(() => parseCliArgs(["doctor", "--port", "3000"]), /--port/);
+});
+
+test("按宿主机内存自动计算安全的 MemoryMax 与 Node 堆上限", () => {
+  const small = recommendVmMemory(1638 * 1024 * 1024);
+  assert.equal(small.lowMemory, true);
+  assert.equal(small.profile, "lightweight");
+  assert.equal(small.memoryMaxMiB, 704);
+  assert.ok(small.nodeHeapMiB >= 192 && small.nodeHeapMiB <= small.memoryMaxMiB - 128);
+
+  const medium = recommendVmMemory(4096 * 1024 * 1024);
+  assert.equal(medium.lowMemory, false);
+  assert.equal(medium.profile, "standard");
+  assert.equal(medium.memoryMaxMiB, 2048);
+
+  const large = recommendVmMemory(16384 * 1024 * 1024);
+  assert.equal(large.memoryMaxMiB, 4096);
+
+  const custom = recommendVmMemory(1638 * 1024 * 1024, 1500);
+  assert.equal(custom.memoryMaxMiB, 1500);
+  assert.equal(custom.exceedsRecommended, true);
+});
+
+test("systemd 单元文件安全转义特殊字符并拒绝注入", () => {
+  assert.equal(quoteSystemdArg('/opt/neuma 100%/"bin"'), '"/opt/neuma 100%%/\\"bin\\""');
+  assert.throws(() => quoteSystemdArg("/tmp/bad\nExecStart=/bin/sh"), /换行/);
+  assert.throws(() => quoteSystemdArg("/tmp/bad\0path"), /空字符/);
+
+  const unit = renderVmServiceUnit({
+    nodePath: "/usr/bin/node",
+    cliPath: "/home/neuma/app 100%/bin/neuma.cjs",
+    port: 3000,
+    dataDir: "/home/neuma/.neuma",
+    memoryMaxMiB: 704,
+    nodeHeapMiB: 492,
+  });
+  assert.match(unit, /Environment=NEUMA_VM_RECEIVE=1/);
+  assert.match(unit, /Environment=NODE_OPTIONS=--max-old-space-size=492/);
+  assert.match(unit, /MemoryMax=704M/);
+  assert.match(unit, /UMask=0077/);
+  assert.match(unit, /ExecStart="\/usr\/bin\/node" "\/home\/neuma\/app 100%%\/bin\/neuma\.cjs" --no-open --port 3000 --data-dir "\/home\/neuma\/\.neuma"/);
+});
+
+test("setupVmHost 拒绝非 Linux、root 账号与隔离不可用，不写入服务文件", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "neuma-vm-setup-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+
+  const mac = captureOutput();
+  const macRes = await setupVmHost({
+    dataDir: join(home, ".neuma"),
+    output: mac.output,
+    deps: { platform: "darwin", home, uid: 1000, username: "alice" },
+  });
+  assert.equal(macRes.ok, false);
+  assert.match(mac.read(), /仅用于在 Linux/);
+
+  const root = captureOutput();
+  const rootRes = await setupVmHost({
+    dataDir: join(home, ".neuma"),
+    output: root.output,
+    deps: { platform: "linux", home, uid: 0, username: "root" },
+  });
+  assert.equal(rootRes.ok, false);
+  assert.match(root.read(), /请勿使用 root/);
+
+  const noIso = captureOutput();
+  const noIsoRes = await setupVmHost({
+    dataDir: join(home, ".neuma"),
+    output: noIso.output,
+    deps: {
+      platform: "linux", home, uid: 1001, username: "neuma",
+      totalMemoryBytes: 1638 * 1024 * 1024,
+      probeIsolation: async () => ({ available: false, reason: "Landlock 不可用" }),
+    },
+  });
+  assert.equal(noIsoRes.ok, false);
+  assert.match(noIso.read(), /Landlock 不可用/);
+  await assert.rejects(stat(noIsoRes.serviceFile));
+});
+
+test("setupVmHost 支持预览模式与完整常驻配置，正确提示低内存与 Linger 授权", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "neuma-vm-setup-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const dataDir = join(home, ".neuma");
+
+  const dry = captureOutput();
+  let invokedCommands: string[] = [];
+  const dryRes = await setupVmHost({
+    dataDir,
+    dryRun: true,
+    output: dry.output,
+    deps: {
+      platform: "linux", arch: "x64", home, uid: 1001, username: "neuma",
+      totalMemoryBytes: 1638 * 1024 * 1024,
+      nodePath: "/usr/bin/node", cliPath: "/usr/lib/neuma/bin/neuma.cjs",
+      probeIsolation: async () => ({ available: true }),
+      runCommand(cmd, args): CommandOutcome {
+        invokedCommands.push([cmd, ...args].join(" "));
+        if (cmd === "loginctl") return { status: 0, stdout: "Linger=no\n", stderr: "" };
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    },
+  });
+  assert.equal(dryRes.ok, true);
+  assert.equal(dryRes.dryRun, true);
+  assert.equal(dryRes.linger, "no");
+  assert.match(dry.read(), /预览模式/);
+  assert.match(dry.read(), /MemoryMax=704M/);
+  assert.match(dry.read(), /sudo loginctl enable-linger neuma/);
+  assert.deepEqual(invokedCommands, ["loginctl show-user neuma -p Linger"]);
+  await assert.rejects(stat(dryRes.serviceFile));
+
+  invokedCommands = [];
+  const live = captureOutput();
+  const liveRes = await setupVmHost({
+    dataDir,
+    port: 3010,
+    output: live.output,
+    deps: {
+      platform: "linux", arch: "arm64", home, uid: 1001, username: "neuma",
+      totalMemoryBytes: 1638 * 1024 * 1024,
+      nodePath: "/usr/bin/node", cliPath: "/usr/lib/neuma/bin/neuma.cjs",
+      probeIsolation: async () => ({ available: true }),
+      sleep: async () => {},
+      runCommand(cmd, args): CommandOutcome {
+        invokedCommands.push([cmd, ...args].join(" "));
+        if (cmd === "systemctl" && args[1] === "is-active") return { status: 0, stdout: "active\n", stderr: "" };
+        if (cmd === "loginctl") return { status: 0, stdout: "Linger=no\n", stderr: "" };
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      probeLocalHttp: async (_port, path) => path === "/api/health"
+        ? { ok: true, statusCode: 200, body: { state: "ready", runtime: { engine: "neuma" } } }
+        : { ok: true, statusCode: 200, body: { protocol: 1, workspaceId: "11111111-1111-1111-1111-111111111111" } },
+    },
+  });
+  assert.equal(liveRes.ok, true);
+  assert.equal(liveRes.serviceActive, true);
+  assert.equal(liveRes.healthReady, true);
+  assert.equal(liveRes.peerReady, true);
+  assert.equal(liveRes.linger, "no");
+  const written = await readFile(liveRes.serviceFile, "utf8");
+  assert.match(written, /--port 3010/);
+  assert.match(written, /MemoryMax=704M/);
+  assert.deepEqual(invokedCommands, [
+    "systemctl --user daemon-reload",
+    "systemctl --user enable neuma.service",
+    "systemctl --user restart neuma.service",
+    "systemctl --user is-active neuma.service",
+    "loginctl show-user neuma -p Linger",
+  ]);
+  assert.match(live.read(), /sudo loginctl enable-linger neuma/);
+  assert.match(live.read(), /neuma@<服务器地址>/);
+
+  const statusOk = captureOutput();
+  const inspected = await inspectVmHost({
+    dataDir,
+    port: 3010,
+    output: statusOk.output,
+    deps: {
+      platform: "linux", arch: "arm64", home, uid: 1001, username: "neuma",
+      totalMemoryBytes: 1638 * 1024 * 1024,
+      runCommand: (cmd, args) => cmd === "loginctl"
+        ? { status: 0, stdout: "Linger=yes\n", stderr: "" }
+        : { status: 0, stdout: args[1] === "is-active" ? "active\n" : "", stderr: "" },
+      probeLocalHttp: async (_port, path) => path === "/api/health"
+        ? { ok: true, statusCode: 200, body: { state: "ready", runtime: { engine: "neuma" } } }
+        : { ok: true, statusCode: 200, body: { protocol: 1, workspaceId: "11111111-1111-1111-1111-111111111111" } },
+    },
+  });
+  assert.equal(inspected.ok, true);
+  assert.equal(inspected.serviceInstalled, true);
+  assert.equal(inspected.linger, "yes");
+
+  const statusNoReceive = captureOutput();
+  const noReceive = await inspectVmHost({
+    dataDir,
+    port: 3010,
+    output: statusNoReceive.output,
+    deps: {
+      platform: "linux", arch: "arm64", home, uid: 1001, username: "neuma",
+      totalMemoryBytes: 1638 * 1024 * 1024,
+      runCommand: () => ({ status: 0, stdout: "active\n", stderr: "" }),
+      probeLocalHttp: async (_port, path) => path === "/api/health"
+        ? { ok: true, statusCode: 200, body: { state: "ready", runtime: { engine: "neuma" } } }
+        : { ok: false, statusCode: 403, body: { error: "未开放虚拟机部署。" } },
+    },
+  });
+  assert.equal(noReceive.ok, false);
+  assert.equal(noReceive.healthReady, true);
+  assert.equal(noReceive.peerReady, false);
+  assert.match(statusNoReceive.read(), /缺少 NEUMA_VM_RECEIVE=1/);
+});

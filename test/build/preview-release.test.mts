@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkPreviewRelease, WINDOWS_HELPERS, bundledBrowserFiles } from "../../scripts/check-preview-release.mjs";
+import { checkPreviewRelease, WINDOWS_HELPERS, LINUX_HELPERS, LINUX_ARM64_HELPERS, bundledBrowserFiles } from "../../scripts/check-preview-release.mjs";
 import { REQUIRED_ENTRIES } from "../../scripts/build.mjs";
 
 async function fixture(t: test.TestContext) {
@@ -225,6 +225,29 @@ test("Linux 试装限定 glibc x64，校验独立版本、标签、两份可执�
   const lock = JSON.parse(await readFile(lockPath, "utf8")); delete lock.packages[""].libc;
   await writeFile(lockPath, JSON.stringify(lock));
   assert.ok((await check()).failures.some(message => message.includes("发布锁")));
+});
+
+test("Linux ARM64 试装限定 glibc arm64，校验独立版本、标签、两份 ARM64 可执行程序且拒绝混用 x64", async t => {
+  const { root, manifest, save } = await fixture(t);
+  manifest.neumaBuild = { format: 1, sourceHash: "c".repeat(64) };
+  manifest.os = ["linux"]; manifest.cpu = ["arm64"]; manifest.libc = ["glibc"];
+  manifest.version += ".linux-arm64"; manifest.publishConfig.tag = "linux-arm64";
+  manifest.engines = { node: "^22.22.2 || ^24.15.0 || >=26.0.0" };
+  manifest.files.push(...LINUX_ARM64_HELPERS);
+  for (const path of [...REQUIRED_ENTRIES, ...LINUX_ARM64_HELPERS]) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), "synthetic artifact", { mode: 0o755 });
+  }
+  const check = () => checkPreviewRelease(root, { artifact: true });
+  await save({ syncManifest: true });
+  assert.deepEqual(await check(), { ok: true, failures: [] });
+  const original = structuredClone(manifest);
+  for (const patch of [{ libc: ["musl"] }, { cpu: ["x64"] }, { version: "0.1.0-preview.1.linux" },
+    { publishConfig: { ...manifest.publishConfig, tag: "linux" } },
+    { files: ["src/", "bin/", "public/", ...LINUX_HELPERS] }]) {
+    Object.assign(manifest, original, patch); await save({ syncManifest: true });
+    assert.equal((await check()).ok, false);
+  }
 });
 
 test("编译检查允许尚未装入浏览器的产物，发行包必须包含可执行浏览器和许可", async (t) => {
