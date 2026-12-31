@@ -1009,6 +1009,8 @@ node dist/ts-build/package/scripts/resume-development.mjs <dataDir> <agentId> <d
 
 ## 七、节点 6：运行交付（`src/applications/`、`src/services/`）
 
+**按助手部署到虚拟机。** 用户在[虚拟机托管](connections-guide.md#vm-hosting)确认后，[交付复制](../src/agents/agent-hosting.mts)只读取当前活动版本，保留助手编号、版本、架构引用和研发绑定。远端在临时目录复核需求、架构、交付记录与代码快照，重定位封存文件后一次启用。接收部署不触发模型、重新制作或续跑本机任务。执行和队列由远端工作台独立管理。连接状态仅表示工作台可达，模型与业务授权仍以远端配置和调用结果为准。
+
 私聊在当轮消息中更新联网政策，复用会话也要重新判断。群成员分别核对本轮业务权限和联网许可。禁网不妨碍获准的本地处理。用户打开已交付页面后，`runtime/conversation` 观察实际对话与当前选择是否一致，以及滑块等控件的操作手感。
 
 **工作助手参加群组。** 寻址参考群用途 `groupPurpose`、用户确认的 `confirmedDecisions` 和公开职责。成员接收 `replyRouting` 与本轮原话，独立意见及讨论的首轮公开历史截止到提问，分页也用同一范围。两种首轮都只附本条消息明选的材料摘录 `materialExcerpts`，多人讨论另有建议视角 `discussionFocus`。寻址、首轮意见、公开接话及总结不装业务工具。实际工作另经自愿认领。新任务提交后按依赖自动交接，`handoff` 列上游子项、文件版本、有效答复与变更原话编号。指定成员的进度通知只留档，需协调时另行核对，不能在消息轮次产出文件。工作子项只提交本人在该项发布的文件，审阅者读完原稿和交接依据才能通过。实际补充可用 `affectedChildIds` 指定变更范围，见[交接与去重](group-collaboration-plan.md#handoff-plan)。[三人群 H1 实测](group-collaboration-plan.md#handoff-trial)用控制器事件、实际阅读范围和下载文件核对了交接顺序与独立审阅。可用 `check_group_document` 核对本人工作文件，发布时程序重查可识别的引用、计数和算式。聊天区按任务状态展示进度，仅把当次选中的有效文件挂到交付消息下。详见[群组收发与权限](group-collaboration-plan.md#group-fields)和[群组运行](../src/collaboration/group-runtime.mts)。

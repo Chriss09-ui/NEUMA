@@ -103,6 +103,51 @@ npm start
 
 配置外部业务服务见[连接配置流程](connections-guide.md#配置流程)。服务数据版本的迁移和回退见[激活与版本回退](node-flow-and-fields.md#激活与版本回退)。向 Codex 或本机程序开放助手时，见[本机接口指南](connections-guide.md#从-codex-调用智能体)。
 
+<a id="linux-vm"></a>
+### 在 Linux 虚拟机上常驻运行
+
+[虚拟机托管](connections-guide.md#vm-hosting)使用启用接收部署的独立 NEUMA 工作台。准备一台可信、独占的 Linux x64 虚拟机和普通用户账号。需要支持本机端口转发的 SSH 服务。NEUMA 仍只监听 127.0.0.1，不要对外开放 3000。系统与 Node 版本见[支持范围](#1-当前支持与发布状态)。
+
+首次准备时，在虚拟机上使用包含本次功能的同版源码，以下示例假设代码位于 `~/neuma`。不要上传本机工作数据。先准备 Node、npm、C 编译器、静态 libc、pkg-config 与 GLib/GIO 开发文件，按以下步骤核对隔离程序。
+
+```sh
+cd ~/neuma
+npm ci
+sh native/isolation/build-linux.sh
+sh native/projects/build-linux.sh
+npm run build
+node dist/ts-build/package/bin/neuma.cjs doctor
+```
+
+隔离不可用时先解决主机条件，国内外云主机的内核和权限配置可能不同。无需图形界面即可用 `NEUMA_VM_RECEIVE=1 node dist/ts-build/package/bin/neuma.cjs --no-open --port 3000` 临时检查。此入口使用安装版默认数据根 `~/.neuma/`。支持该协议的安装包也可使用 `NEUMA_VM_RECEIVE=1 neuma --no-open --port 3000`。旧版 npm 发布记录不覆盖这项新功能。
+
+**在使用 systemd 的主机上保持后台在线。** 先关闭临时检查进程。以运行 NEUMA 的普通用户创建 `~/.config/systemd/user/neuma.service`，若已存在先核对原配置。示例中将 `/usr/bin/node` 替换为 `command -v node` 显示的绝对路径。
+
+```ini
+[Unit]
+Description=NEUMA VM workspace
+
+[Service]
+WorkingDirectory=%h/neuma
+Environment=NEUMA_VM_RECEIVE=1
+ExecStart=/usr/bin/node %h/neuma/dist/ts-build/package/bin/neuma.cjs --no-open --port 3000
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now neuma.service
+systemctl --user is-active neuma.service
+loginctl show-user "$USER" -p Linger
+```
+
+若显示 `Linger=no`，按主机权限要求由管理员为该账号运行 `loginctl enable-linger 用户名`，再退出 SSH 并从桌面重新连接验证。关闭接收时移除服务里的 `NEUMA_VM_RECEIVE`，在没有任务执行时重新加载配置并重启服务。停止常驻使用 `systemctl --user disable --now neuma.service`。这些操作会影响该工作区正在执行的任务。
+
 ## 4. 显式迁移源码版数据
 
 先关闭旧服务，特别是可能没有数据锁的旧版本。目标必须不存在或为空，不合并、不覆盖已有数据：

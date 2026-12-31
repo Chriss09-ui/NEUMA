@@ -529,6 +529,27 @@ export interface PageElements {
   "skills-warnings": HTMLElementTagNameMap["div"];
   "skills-width-handle": HTMLElementTagNameMap["button"];
   "storage-note": HTMLElementTagNameMap["p"];
+  "settings-model-tab": HTMLElementTagNameMap["button"];
+  "settings-subtitle": HTMLElementTagNameMap["p"];
+  "settings-vm-tab": HTMLElementTagNameMap["button"];
+  "vm-actions": HTMLElementTagNameMap["div"];
+  "vm-agents": HTMLElementTagNameMap["section"];
+  "vm-bind": HTMLElementTagNameMap["button"];
+  "vm-connect": HTMLElementTagNameMap["button"];
+  "vm-form": HTMLElementTagNameMap["form"];
+  "vm-help": HTMLElementTagNameMap["details"];
+  "vm-hint": HTMLElementTagNameMap["p"];
+  "vm-host": HTMLElementTagNameMap["input"];
+  "vm-local": HTMLElementTagNameMap["div"];
+  "vm-message": HTMLElementTagNameMap["p"];
+  "vm-open": HTMLElementTagNameMap["a"];
+  "vm-panel": HTMLElementTagNameMap["div"];
+  "vm-port": HTMLElementTagNameMap["input"];
+  "vm-remote": HTMLElementTagNameMap["div"];
+  "vm-status": HTMLElementTagNameMap["span"];
+  "vm-title": HTMLElementTagNameMap["h2"];
+  "vm-unbind": HTMLElementTagNameMap["button"];
+  "vm-updated": HTMLElementTagNameMap["span"];
 }
 export function pageElement<K extends keyof PageElements>(documentRef: Document, id: K): PageElements[K];
 export function pageElement<E>(documentRef: {getElementById(id:string):E|null}, id:string): E;

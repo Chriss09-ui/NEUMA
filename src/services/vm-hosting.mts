@@ -1,0 +1,182 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { agentId } from "../agents/agent-storage.mjs";
+import { exportDelivery, hostingCandidates, receiveDelivery } from "../agents/agent-hosting.mjs";
+import type { PrototypeAgents } from "../agents/agent-prototype.mjs";
+import type { VmBinding, VmRemoteAgent, VmView } from "../contracts/vm-hosting.mjs";
+import { InputError } from "../requirements/core.mjs";
+import { readJson, sendJson } from "../runtime/http-json.mjs";
+import type { HttpRequest, HttpResponse } from "../runtime/http-port.mjs";
+import { isArray, isInteger, objectFields } from "../runtime/type-boundary.mjs";
+import { atomicJSON, readJSON } from "./service-files.mjs";
+import { openVmTunnel, vmTarget, type OpenTunnel, type VmTunnel } from "./vm-tunnel.mjs";
+
+const maxPackage = 64 * 1024 * 1024;
+const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9-]{36}$/.test(value);
+const unavailable = () => new InputError("无法核对远端 NEUMA。请确认虚拟机已开启接收部署，且两端支持相同的托管协议。");
+const changed = () => new InputError("绑定已变化，请刷新后重新确认目标虚拟机。");
+
+function remoteAgent(input: unknown): VmRemoteAgent {
+  const { id, name, revision, activity, blocked } = objectFields(input);
+  if (typeof name !== "string" || name.length > 480 || !isInteger(revision) || revision < 1
+    || typeof activity !== "string" || typeof blocked !== "string") throw unavailable();
+  return { id: agentId(id), name, revision, activity, blocked };
+}
+
+async function peerRequest(tunnel: VmTunnel, signal: AbortSignal, payload?: unknown) {
+  const body = payload === undefined ? undefined : JSON.stringify(payload);
+  if (body && Buffer.byteLength(body) > maxPackage) throw new InputError("托管包超过 64 MiB，未发送。");
+  if (!tunnel.alive()) throw unavailable();
+  try {
+    const response = await fetch("http://127.0.0.1:" + tunnel.port + "/api/vm/peer", {
+      headers: { "x-neuma-hosting": "1", "content-type": "application/json" },
+      redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(body ? 120_000 : 5000)]),
+      ...(body ? { method: "POST", body } : {})
+    });
+    const reader = response.body?.getReader();
+    if (!reader) throw unavailable();
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if ((bytes += chunk.value.length) > 2 * 1024 * 1024) { await reader.cancel(); throw unavailable(); }
+      chunks.push(Buffer.from(chunk.value));
+    }
+    const reply = objectFields(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    if (!response.ok || !tunnel.alive()) {
+      if (body && response.status === 400 && typeof reply.error === "string")
+        throw new InputError("虚拟机未接收：" + reply.error.slice(0, 180));
+      throw unavailable();
+    }
+    return reply;
+  } catch (error) {
+    if (error instanceof InputError) throw error;
+    throw body ? new InputError("未收到部署回执。请重连并核对远端列表后再操作。") : unavailable();
+  }
+}
+
+async function inspect(tunnel: VmTunnel, signal: AbortSignal, expected?: string) {
+  const value = await peerRequest(tunnel, signal);
+  if (value.protocol !== 1 || !identifier(value.workspaceId) || !isArray(value.agents)
+    || typeof value.configured !== "boolean") throw unavailable();
+  if (expected && value.workspaceId !== expected) throw new InputError("远端工作区已改变。请核对 SSH 目标，确认后解绑并重新绑定。");
+  return { workspaceId: value.workspaceId, online: { port: tunnel.port, configured: value.configured, agents: value.agents.map(remoteAgent) } };
+}
+
+export class VmHosting {
+  private tunnel: VmTunnel | undefined;
+  private busy = false;
+  private identity: Promise<string> | undefined;
+  private readonly bindingFile: string;
+  constructor(private readonly agents: PrototypeAgents, private readonly receiving: boolean,
+    private readonly open: OpenTunnel = openVmTunnel) {
+    this.bindingFile = join(agents.storage.dataDir, "vm-binding.json");
+  }
+
+  close() { this.tunnel?.close(); this.tunnel = undefined; }
+
+  private async workspaceId() {
+    const file = join(this.agents.storage.dataDir, "vm-workspace.json");
+    const raw = await readJSON(file);
+    if (raw !== null) {
+      const { workspaceId, version } = objectFields(raw);
+      if (version !== 1 || !identifier(workspaceId)) throw unavailable();
+      return workspaceId;
+    }
+    const workspaceId = randomUUID();
+    await atomicJSON(file, { version: 1, workspaceId });
+    return workspaceId;
+  }
+
+  private async binding(): Promise<VmBinding | null> {
+    const raw = await readJSON(this.bindingFile);
+    if (raw === null) return null;
+    const { version, workspaceId, bindingId, localPort } = objectFields(raw);
+    if (version !== 1 || !identifier(workspaceId) || !identifier(bindingId)
+      || !isInteger(localPort) || localPort < 1024 || localPort > 65535) throw changed();
+    return { ...vmTarget(raw), workspaceId, bindingId, localPort };
+  }
+
+  private async peer(request: HttpRequest, response: HttpResponse, signal: AbortSignal) {
+    if (!this.receiving || request.headers.origin !== undefined || request.headers["x-neuma-hosting"] !== "1")
+      return sendJson(response, 403, { error: "未开放虚拟机部署。" });
+    const workspaceId = await (this.identity ??= this.workspaceId());
+    if (request.method === "GET") {
+      const { activities } = await this.agents.activitySnapshot();
+      const status = new Map<string, string>();
+      for (const item of activities) {
+        if (!status.has(item.agentId) || item.status === "running"
+          || item.status === "queued" && status.get(item.agentId) !== "running") status.set(item.agentId, item.status);
+      }
+      for (const { task } of this.agents.applications.running.values()) status.set(task.agentId, "running");
+      const agents = hostingCandidates(this.agents).map(agent => ({ ...agent, activity: status.get(agent.id) ?? "idle" }));
+      return sendJson(response, 200, { protocol: 1, workspaceId, agents, configured: !!this.agents.config.llmConfigured });
+    }
+    if (request.method !== "POST") return sendJson(response, 405, { error: "请求方式无效。" });
+    const body = await readJson(request, maxPackage);
+    if (body.protocol !== 1 || body.workspaceId !== workspaceId) throw changed();
+    const receipt = await receiveDelivery(this.agents, body.delivery, signal);
+    return sendJson(response, 200, { ...receipt, workspaceId });
+  }
+
+  async route(path: string, request: HttpRequest, response: HttpResponse, signal: AbortSignal) {
+    if (path === "/api/vm/peer") return this.peer(request, response, signal);
+    if (path !== "/api/vm" || request.method !== "POST") return sendJson(response, 404, { error: "托管入口无效。" });
+    const body = await readJson(request, 4096);
+    if (this.busy) throw new InputError("正在处理虚拟机操作，请稍后刷新。");
+    this.busy = true;
+    try { return sendJson(response, 200, await this.control(body, signal)); }
+    finally { this.busy = false; }
+  }
+
+  private async control(body: Record<string, unknown>, signal: AbortSignal): Promise<VmView> {
+    const binding = await this.binding();
+    const view: VmView = { receiving: this.receiving, binding, local: hostingCandidates(this.agents), online: null };
+    const action = body.action;
+    if (action === "status" && !binding) return view;
+    if (action === "bind" || action === "reconnect") {
+      if (action === "bind" ? !!binding : !binding || binding.bindingId !== body.bindingId) throw changed();
+      if (binding && this.tunnel?.alive()) return this.control({ action: "status" }, signal);
+      const target = binding ?? vmTarget(body);
+      const tunnel = await this.open(target, signal, binding?.localPort);
+      try {
+        const { workspaceId, online } = await inspect(tunnel, signal, binding?.workspaceId);
+        if (workspaceId === await (this.identity ??= this.workspaceId())) throw new InputError("不能将当前工作区绑定给自己。");
+        signal.throwIfAborted();
+        if (!binding) {
+          view.binding = { ...target, workspaceId, localPort: tunnel.port, bindingId: randomUUID() };
+          await atomicJSON(this.bindingFile, { version: 1, ...view.binding });
+        }
+        this.close();
+        this.tunnel = tunnel;
+        return { ...view, online };
+      } catch (error) { tunnel.close(); throw error; }
+    }
+    if (!binding || action !== "status" && body.bindingId !== binding.bindingId) throw changed();
+    if (action === "unbind") {
+      await atomicJSON(this.bindingFile, null);
+      this.close();
+      return { ...view, binding: null };
+    }
+    const tunnel = this.tunnel;
+    if (action === "status" && !tunnel?.alive()) return view;
+    if (!tunnel?.alive()) throw unavailable();
+    try {
+      view.online = (await inspect(tunnel, signal, binding.workspaceId)).online;
+    } catch {
+      this.close();
+      return { ...view, problem: "已失去连接，请重新连接并核对远端工作区。" };
+    }
+    if (action === "status") return view;
+    if (action !== "deploy") throw new InputError("未知的托管操作。");
+    const id = agentId(body.id);
+    if (view.online.agents.some(agent => agent.id === id)) throw new InputError("远端已有相同编号的助手，未覆盖。");
+    const delivery = await exportDelivery(this.agents, id, body.revision);
+    const receipt = await peerRequest(tunnel, signal, { protocol: 1, workspaceId: binding.workspaceId, delivery });
+    if (receipt.workspaceId !== binding.workspaceId || receipt.id !== id || receipt.revision !== body.revision) throw unavailable();
+    view.online = (await inspect(tunnel, signal, binding.workspaceId)).online;
+    if (!view.online.agents.some(agent => agent.id === id && agent.revision === body.revision)) throw unavailable();
+    return view;
+  }
+}

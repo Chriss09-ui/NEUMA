@@ -181,6 +181,22 @@ function buildInput(input: unknown = {}) {
   return { id: validId(id), name: name.trim(), draft: source, fingerprint };
 }
 
+export function readAgentDefinition(input: unknown, verifyFingerprint = false) {
+  const agent = checkedAgentDefinition(input);
+  let source;
+  try { source = buildInput(agent); }
+  catch { throw new InputError("Agent 定义文件格式无效，请保留原文件"); }
+  if (verifyFingerprint && source.fingerprint !== agent.fingerprint) throw new InputError("助手需求与交付版本不一致");
+  if (typeof agent.instructions !== "string" || !agent.instructions.trim() || !textWithinLimit(agent.instructions, 12_000)
+    || !Number.isSafeInteger(agent.revision) || agent.revision < 1
+    || (agent.memory !== undefined && (!textWithinLimit(agent.memory, 12_000) || agent.memory.includes("\0")))) throw new InputError("Agent 定义文件格式无效，请保留原文件");
+  if (agent.profile !== undefined) {
+    try { agent.profile = validateProfile(agent.profile); }
+    catch { throw new InputError("Agent 展示资料格式无效，请保留原文件"); }
+  }
+  return agent;
+}
+
 async function protectMaterialCopy(file: unknown, find: (id: string) => Promise<unknown>) {
   if (typeof file !== "string") return;
   const parts = file.split("/").filter(part => part && part !== ".");
@@ -336,16 +352,7 @@ export class PrototypeAgents {
       const source = await this.storage.readJson(id, "definition.json");
       if (!source) continue;
       if (source.version !== 1 || objectFields(source.agent).id !== id) throw new InputError("Agent 定义身份与文件夹不一致，请保留原文件");
-      const agent = checkedAgentDefinition(source.agent);
-      try { buildInput(agent); }
-      catch { throw new InputError("Agent 定义文件格式无效，请保留原文件"); }
-      if (typeof agent.instructions !== "string" || !agent.instructions.trim() || !textWithinLimit(agent.instructions, 12_000)
-        || !Number.isSafeInteger(agent.revision) || agent.revision < 1
-        || (agent.memory !== undefined && (!textWithinLimit(agent.memory, 12_000) || agent.memory.includes("\0")))) throw new InputError("Agent 定义文件格式无效，请保留原文件");
-      if (agent.profile !== undefined) {
-        try { agent.profile = validateProfile(agent.profile); }
-        catch { throw new InputError("Agent 展示资料格式无效，请保留原文件"); }
-      }
+      const agent = readAgentDefinition(source.agent);
       agents.set(agent.id, agent);
     }
     this.agents = agents;

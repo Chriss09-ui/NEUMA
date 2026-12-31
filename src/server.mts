@@ -4,6 +4,8 @@ import { latestAgentDraft } from "./main/main-store.mjs";
 import { readJson, sendJson } from "./runtime/http-json.mjs";
 import type { ServerAgents, ServerProjects, ServerPromptPort, ServerMainPort, ServerCollaborationPort } from "./server-port.mjs";
 import type { SkillRoutePort } from "./skills/skill-api.mjs";
+import type { OpenTunnel } from "./services/vm-tunnel.mjs";
+import { VmHosting } from "./services/vm-hosting.mjs";
 import type { HttpRequest, HttpResponse } from "./runtime/http-port.mjs";
 import { Writable } from "node:stream";
 import { ServerResponse as NodeServerResponse } from "node:http";
@@ -15,6 +17,7 @@ type RequirementTurnResult = Awaited<ReturnType<RequirementSessions["turn"]>>;
 type ProcessRequirement = (body: unknown, options?: Parameters<RequirementSessions["turn"]>[2]) => Promise<RequirementTurnResult>;
 type PromptPort = ServerPromptPort;
 export interface RequestHandlerOptions {
+  vmReceive?: boolean; openVmTunnel?: OpenTunnel;
   config?: Partial<ProviderConfig>; providers?: Providers; dataDir?: string; envPath?: string; cwd?: string; port?: number; instanceId?: string | null;
   pickProjectFolder?: ReturnType<typeof createProjectFolderPicker>; projects?: ServerProjects; skillManager?: SkillRoutePort;
   pickSkillFolder?: ReturnType<typeof createProjectFolderPicker>; modelConnectionTester?(config: Partial<ProviderConfig>, body: Record<string, unknown>, options: { signal: AbortSignal }): unknown | Promise<unknown>;
@@ -99,6 +102,7 @@ const PUBLIC = new Map<string, [string, string]>([
   ["/sidebar-history.js", ["sidebar-history.js", "text/javascript; charset=utf-8"]],
   ["/sidebar-motion.js", ["sidebar-motion.js", "text/javascript; charset=utf-8"]],
   ["/settings.js", ["settings.js", "text/javascript; charset=utf-8"]],
+  ["/vm-hosting.js", ["vm-hosting.js", "text/javascript; charset=utf-8"]],
   ["/skills.js", ["skills.js", "text/javascript; charset=utf-8"]],
   ["/skills-view.js", ["skills-view.js", "text/javascript; charset=utf-8"]],
   ["/projects.js", ["projects.js", "text/javascript; charset=utf-8"]],
@@ -279,6 +283,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   dataDir = resolve(ROOT, ".neuma"), envPath = resolve(ROOT, ".env"),
   cwd = ROOT,
   port = Number(process.env.PORT || 3000), instanceId = null,
+  vmReceive = process.env.NEUMA_VM_RECEIVE === "1", openVmTunnel,
   pickProjectFolder = createProjectFolderPicker(),
   projects = new ProjectManager({ dataDir, blockedPort: port,
     analyzeProject: createProjectAnalyzer({ config, dataDir }) }),
@@ -308,6 +313,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   const getMainAgent = () => mainAgent ??= new MainAgent({ config, dataDir, agents: prototypeAgents,
     collaboration: getCollaboration(), getRequirementProviders: () => providers });
   const queues = new ConversationController(dataDir);
+  const hosting = prototypeAgents instanceof PrototypeAgents ? new VmHosting(prototypeAgents, vmReceive, openVmTunnel) : null;
   let settingsQueue: Promise<unknown> = Promise.resolve();
   let state = "starting";
   const activeRequests = new Map<AbortController, Promise<void>>();
@@ -373,6 +379,8 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       // A model change closes several runtimes in sequence. New API work waits
       // until every runtime has released the old connection.
       if (path.startsWith("/api/")) { await settingsQueue; requestController.signal.throwIfAborted(); }
+      if (hosting && (path === "/api/vm" || path === "/api/vm/peer"))
+        return await hosting.route(path, request, response, requestController.signal);
       if (path === "/api/conversation-queue" && request.method === "POST")
         return sendJson(response, 200, { queue: await queues.request(await readJson(request)) });
       if (await routeCollaboration({ queues, request, response, address, getCollaboration, getMainAgent,
@@ -695,6 +703,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   handler.dispose = () => {
     disposal ??= (async () => {
       state = "stopping";
+      hosting?.close();
       for (const controller of activeRequests.keys()) controller.abort();
       await handler.ready.catch(() => {});
       const failures = [];

@@ -189,7 +189,7 @@ async function entries(path: string) {
   catch (error) { if (errorField(error, "code") === "ENOENT") return []; throw error; }
 }
 
-async function discardStaging(path: string) {
+export async function discardStaging(path: string) {
   const visit = async (current: string): Promise<void> => {
     await chmod(current, 0o700);
     for (const entry of await readdir(current, { withFileTypes: true }))

@@ -749,10 +749,57 @@
           <header class="page-header">
             <div>
               <h1 id="settings-title">设置</h1>
-              <p class="page-subtitle">连接模型，让你的工作台准备就绪。密钥仅保存在本机。</p>
+              <p class="page-subtitle" id="settings-subtitle">连接模型，让你的工作台准备就绪。密钥仅保存在本机。</p>
+            </div>
+            <div class="segmented settings-switch" role="group" aria-label="设置类别">
+              <button id="settings-model-tab" type="button" aria-pressed="true" aria-controls="settings-form">模型服务</button>
+              <button id="settings-vm-tab" type="button" aria-pressed="false" aria-controls="vm-panel">虚拟机托管</button>
             </div>
           </header>
 
+          <div id="vm-panel" class="settings-form" hidden>
+            <section class="card form-card">
+              <div class="card-heading">
+                <div>
+                  <h2 id="vm-title">绑定 Linux 虚拟机</h2>
+                  <p class="muted-note" id="vm-hint">通过本机 SSH 连接。请使用你信任的专用虚拟机。</p>
+                </div>
+                <span id="vm-status" class="status">未绑定</span>
+              </div>
+              <form id="vm-form" class="vm-fields" autocomplete="off">
+                <label class="field"><span class="field-name">SSH 目标</span>
+                  <input id="vm-host" required maxlength="255" placeholder="例如 alice@10.0.0.8 或 SSH 别名" spellcheck="false">
+                </label>
+                <label class="field"><span class="field-name">远端 NEUMA 端口</span>
+                  <input id="vm-port" type="number" min="1" max="65535" required value="3000">
+                </label>
+                <button id="vm-bind" class="primary" type="submit">连接并绑定</button>
+              </form>
+              <details id="vm-help" class="vm-help">
+                <summary>首次使用，如何准备虚拟机？</summary>
+                <ol>
+                  <li>在本机终端用 SSH 登录一次，核对主机指纹。请使用密钥或 SSH 代理，非默认 SSH 端口可在主机别名中配置。</li>
+                  <li>在 Linux x64 上安装支持托管的同版 NEUMA。用普通用户启动 <code>NEUMA_VM_RECEIVE=1 neuma --no-open --port 3000</code>，并配置为常驻服务。无需开放公网端口。</li>
+                  <li>绑定后打开远端工作台，单独配置模型和业务连接。本机模型密钥不会自动复制。</li>
+                </ol>
+              </details>
+              <div id="vm-actions" class="form-actions" hidden>
+                <button id="vm-unbind" class="inline-button danger" type="button">解除绑定</button>
+                <button id="vm-connect" class="secondary" type="button">重新连接</button>
+                <a id="vm-open" class="primary" target="_blank" rel="noopener noreferrer" hidden>打开远端工作台 ↗</a>
+              </div>
+              <p id="vm-message" role="status" class="muted-note" hidden></p>
+            </section>
+            <section id="vm-agents" class="card form-card" hidden>
+              <div class="card-heading">
+                <div><h2>虚拟机上的助手</h2><p class="muted-note">点击「打开」在虚拟机上发起任务。两端独立运行，后续修改不会自动同步。</p></div>
+                <span class="field-help" id="vm-updated"></span>
+              </div>
+              <div id="vm-remote"></div>
+              <div class="card-heading"><div><h2>从本机部署</h2><p class="muted-note">仅复制所选助手的已交付版本。保留本机原件，不覆盖远端同编号助手。</p></div></div>
+              <div id="vm-local"></div>
+            </section>
+          </div>
           <form id="settings-form" class="settings-form" autocomplete="off">
             <section class="card form-card">
               <div class="card-heading">
@@ -878,5 +925,6 @@
     <script type="module" src="/runtime.js"></script>
     <script type="module" src="/skills.js"></script>
     <script type="module" src="/settings.js"></script>
+    <script type="module" src="/vm-hosting.js"></script>
   </body>
 </html>
