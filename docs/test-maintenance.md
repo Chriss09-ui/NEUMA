@@ -10,8 +10,8 @@
 
 | 改动范围 | 先验证什么 | 什么时候再向外验证 |
 | --- | --- | --- |
-| 虚拟机绑定与助手部署 | [SSH 参数、双实例托管与断线恢复](../test/services/vm-hosting.test.mts) | 使用临时 SSH 服务和临时密钥验证指纹、密码与加密私钥、转发和重连。凭据仓库用临时密钥源验证隔离和清除。其余双实例用例以回环端口代替 SSH。系统 SSH 配置、真实钥匙串、Linux 常驻与隔离需另验。 |
-| 主工作空间、定时任务和站内通知 | [计划时区、重启和取消](../test/services/schedules.test.mts) · [主空间启动和通知隔离](../test/services/vm-hosting.test.mts) | 在临时工作台检查虚拟机优先启动、返回本机、未读提醒、展开结果和暂停编辑。免费桌面旅程覆盖原有本机路径，不能替代定时任务专项。 |
+| 虚拟机绑定、宿主机初始化与助手部署升级 | [SSH 参数、分层诊断、双实例部署升级与纯托管拦截](../test/services/vm-hosting.test.mts) · [Linux 宿主机配置与内存护栏](../test/installation/vm-host-setup.test.mts) | 使用临时 SSH 服务和临时密钥验证指纹、密码与加密私钥、转发禁止/无监听/非 NEUMA/未开接收分层诊断、原地升级保留云端记忆与工作文件以及重连。凭据仓库用临时密钥源验证隔离和清除。系统 SSH 配置、真实钥匙串、Linux 实机常驻与隔离需另验。 |
+| 纯托管边界、定时任务和站内通知 | [计划时区、重启和取消](../test/services/schedules.test.mts) · [纯托管拦截与通知隔离](../test/services/vm-hosting.test.mts) | 在临时工作台检查云端纯托管节点拦截制作/项目接口、本机保持唯一主工作台、未读提醒、展开结果和暂停编辑。免费桌面旅程覆盖原有本机路径，不能替代定时任务专项。 |
 | 需求澄清、预评估 | [草稿状态](../test/requirements/core.test.mts)、[候选与复核](../test/requirements/requirement-consultation.test.mts) | 确认、恢复、版本绑定改变时，验证[主聊交接与跨对话冲突](../test/collaboration/main-context-integration.test.mts)及[独立会话](../test/requirements/requirement-sessions.test.mts)。正文不变时，分别检查[新返需选择和等价重评](../test/collaboration/main-requirements.test.mts)。 |
 | 主聊、群组、材料 | [主聊行为](../test/collaboration/main-agent.test.mts)、[群组控制](../test/collaboration/groups.test.mts) | 主对话发送时的输入清空、卡片与重试查[工作台交互](../test/collaboration/collaboration-ui.test.mts)，发送动效和减少动态效果查[桌面页面](../test/ui/browser-page.test.mts)。成员权限、文件分享或中断改变时，跑[群协作集成](../test/collaboration/groups-integration.test.mts)，核对成员可见范围、产物和停止状态。 |
 | 群成员上下文、补读和压缩 | [预算与局部选择](../test/collaboration/group-context.test.mts)、[来源、并发与恢复](../test/collaboration/group-replies.test.mts) | 改请求时加[窗口](../test/runtime/model-context.test.mts)、[准入和结算](../test/runtime/session-state.test.mts)。改桌面时加[群界面](../test/collaboration/collaboration-ui.test.mts)、[静态入口](../test/server.test.mts)和[选测规则](../test/build/test-impact.test.mts) |

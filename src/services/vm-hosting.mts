@@ -112,7 +112,8 @@ async function inspect(tunnel: VmTunnel, signal: AbortSignal, expected?: string)
   if (value.protocol !== 1 || !identifier(value.workspaceId) || !isArray(value.agents)
     || typeof value.configured !== "boolean") throw unavailable(200);
   if (expected && value.workspaceId !== expected) throw new InputError("远端工作区已改变。请核对 SSH 目标，确认后解绑并重新绑定。");
-  return { workspaceId: value.workspaceId, online: { port: tunnel.port, configured: value.configured, agents: value.agents.map(remoteAgent) } };
+  return { workspaceId: value.workspaceId, online: { port: tunnel.port, configured: value.configured,
+    ...(value.hostOnly === true ? { hostOnly: true } : {}), agents: value.agents.map(remoteAgent) } };
 }
 
 export class VmHosting {
@@ -122,7 +123,7 @@ export class VmHosting {
   private readonly bindingFile: string;
   private readonly logins: VmLoginStore;
   constructor(private readonly agents: PrototypeAgents, private readonly receiving: boolean,
-    private readonly open: OpenTunnel = openVmTunnel) {
+    private readonly open: OpenTunnel = openVmTunnel, private readonly hostOnly = false) {
     this.bindingFile = join(agents.storage.dataDir, "vm-binding.json");
     this.logins = new VmLoginStore(agents.storage.dataDir);
   }
@@ -155,19 +156,9 @@ export class VmHosting {
     return { ...target, workspaceId, bindingId, localPort, primary: primary === true, remembered: remembered === true };
   }
 
-  async landing(signal: AbortSignal, localPort: string) {
-    const fallback = "/?local=1&offline=1#settings";
-    try {
-      const binding = await this.binding();
-      if (!binding?.primary) return null;
-      if (this.busy) return fallback;
-      this.busy = true;
-      try {
-        const view = await this.control({ action: "reconnect", bindingId: binding.bindingId }, signal);
-        if (!view.online || !view.binding?.primary) return fallback;
-        return "http://127.0.0.1:" + view.online.port + "/?vm=1&from=" + localPort;
-      } finally { this.busy = false; }
-    } catch { return fallback; }
+  // Local NEUMA remains the creation studio; never hijack startup to redirect to the cloud host.
+  async landing(_signal: AbortSignal, _localPort: string) {
+    return null;
   }
 
   private async peer(request: HttpRequest, response: HttpResponse, signal: AbortSignal) {
@@ -183,7 +174,7 @@ export class VmHosting {
       }
       for (const { task } of this.agents.applications.running.values()) status.set(task.agentId, "running");
       const agents = hostingCandidates(this.agents).map(agent => ({ ...agent, activity: status.get(agent.id) ?? "idle" }));
-      return sendJson(response, 200, { protocol: 1, workspaceId, agents, configured: !!this.agents.config.llmConfigured });
+      return sendJson(response, 200, { protocol: 1, workspaceId, agents, configured: !!this.agents.config.llmConfigured, hostOnly: this.hostOnly });
     }
     if (request.method !== "POST") return sendJson(response, 405, { error: "请求方式无效。" });
     const body = await readJson(request, maxPackage);
@@ -210,7 +201,7 @@ export class VmHosting {
 
   private async control(body: Record<string, unknown>, signal: AbortSignal): Promise<VmView> {
     const binding = await this.binding();
-    const view: VmView = { receiving: this.receiving, canRemember: process.platform === "darwin",
+    const view: VmView = { receiving: this.receiving, hostOnly: this.hostOnly, canRemember: process.platform === "darwin",
       binding, local: hostingCandidates(this.agents), online: null };
     const action = body.action;
     if (action === "status" && !binding) return view;
@@ -274,14 +265,17 @@ export class VmHosting {
       return { ...view, problem: "已失去连接，请重新连接并核对远端工作区。" };
     }
     if (action === "status") return view;
-    if (action === "primary" && body.primary === true) {
-      view.binding = { ...binding, primary: true };
-      await atomicJSON(this.bindingFile, { version: 1, ...view.binding });
-      return view;
-    }
+    if (action === "primary" && body.primary === true)
+      throw new InputError("云端仅用于托管已交付助手，制作与主工作空间固定保留在本机。");
     if (action !== "deploy") throw new InputError("未知的托管操作。");
     const id = agentId(body.id);
-    if (view.online.agents.some(agent => agent.id === id)) throw new InputError("远端已有相同编号的助手，未覆盖。");
+    const existingRemote = view.online.agents.find(agent => agent.id === id);
+    if (existingRemote) {
+      if (typeof body.revision !== "number" || body.revision <= existingRemote.revision)
+        throw new InputError("远端已是版本 " + existingRemote.revision + "，仅支持部署更高版本以升级。");
+      if (existingRemote.activity === "running" || existingRemote.activity === "queued")
+        throw new InputError("远端助手正在执行任务，请等待完成后再升级版本。");
+    }
     const delivery = await exportDelivery(this.agents, id, body.revision);
     const receipt = await peerRequest(tunnel, signal, { protocol: 1, workspaceId: binding.workspaceId, delivery });
     if (receipt.workspaceId !== binding.workspaceId || receipt.id !== id || receipt.revision !== body.revision) throw unavailable();

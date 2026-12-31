@@ -35,7 +35,7 @@ test("SSH 只转发回环端口，拒绝选项、密码、路径和无效端口"
   assert.deepEqual(args.slice(-4), ["-L", "127.0.0.1:45454:127.0.0.1:3010", "--", "user@vm"]);
 });
 
-async function instance(t: test.TestContext, options: { dataDir?: string; open?: OpenTunnel; work?: () => Promise<void> } = {}) {
+async function instance(t: test.TestContext, options: { dataDir?: string; open?: OpenTunnel; work?: () => Promise<void>; vmHostOnly?: boolean } = {}) {
   const dataDir = options.dataDir ?? await mkdtemp(join(tmpdir(), "neuma-vm-test-"));
   const config = { llmConfigured: true };
   const agents = new PrototypeAgents({ dataDir, cwd: dataDir, config,
@@ -51,6 +51,7 @@ async function instance(t: test.TestContext, options: { dataDir?: string; open?:
     })
   });
   const server = createApp({ dataDir, cwd: dataDir, config, prototypeAgents: agents, vmReceive: !options.open,
+    ...(options.vmHostOnly ? { vmHostOnly: true } : {}),
     ...(options.open ? { openVmTunnel: options.open } : {}) });
   await server.ready;
   const close = async () => {
@@ -103,7 +104,7 @@ test("部署只复制选中助手，远端队列在客户端离线后完成，�
   assert.equal((await remote.agents.getMemory(agentId)).memory, "");
   assert.deepEqual(await readdir(await remote.agents.workspace(agentId)), []);
   assert.equal((await local.agents.getMemory(agentId)).memory, "只留在本机");
-  await assert.rejects(local.control("deploy", target), /未覆盖/);
+  await assert.rejects(local.control("deploy", target), /仅支持部署更高版本/);
   await assert.rejects(local.control("unbind", { bindingId: "stale" }), /绑定已变化/);
   const controller = new AbortController(), conversationId = "history-weekly";
   const run = remote.post("/api/agents/turn", { agentId, message: "整理周报", sessionId: "vm-weekly-session-1",
@@ -157,7 +158,7 @@ test("应用部署复验代码快照，篡改不留半份助手，通过后从�
   const descriptor = await remote.agents.applications.descriptor(id);
   assert.equal(descriptor.snapshot.path, join(await realpath(remote.dataDir), "agents", id, "development", "snapshots", pkg.agent.execution!.codeHash));
   assert.ok((await remote.agents.getActiveRuntime(id))?.application?.pageReady);
-  await assert.rejects(receiveDelivery(remote.agents, pkg, signal), /未覆盖/);
+  await assert.rejects(receiveDelivery(remote.agents, pkg, signal), /仅支持部署更高版本/);
   await remote.close();
   const restored = await instance(t, { dataDir: remote.dataDir });
   const opened = await restored.post("/api/agents/" + id + "/application/open", {});
@@ -165,30 +166,69 @@ test("应用部署复验代码快照，篡改不留半份助手，通过后从�
   assert.equal((await opened.json()).deliveryVersion, descriptor.deliveryVersion);
 });
 
-test("默认本机，虚拟机优先启动时核实工作区，支持临时进入本机和离线恢复本机优先", async t => {
-  const remote = await instance(t);
-  let port = remote.port, opens = 0;
-  const open: OpenTunnel = async () => { opens++; return { port, alive: () => true, close() {} }; };
+test("制作与主工作空间固定保留在本机，云端纯托管节点拦截制作入口且支持平滑升级版本并保留记忆与文件", async t => {
+  const remote = await instance(t, { vmHostOnly: true });
+  const health = await (await fetch(remote.base + "/api/health")).json();
+  assert.equal(health.hostOnly, true);
+  // 云端纯托管节点拦截主聊制作、需求会话、研发与本机项目管理
+  for (const [method, path, body] of [
+    ["GET", "/api/main/conversations", undefined],
+    ["POST", "/api/requirements/turn", { message: "新建助手" }],
+    ["GET", "/api/projects", undefined],
+    ["POST", "/api/agents/build", { id: "x", name: "x", draft: validDraft() }],
+    ["POST", "/api/agents/weekly/operations", { kind: "build" }],
+    ["POST", "/api/agents/weekly/requirements", { name: "x", draft: validDraft() }],
+    ["POST", "/api/agents/weekly/development", { resume: false }],
+  ] as const) {
+    const res = await fetch(remote.base + path, {
+      method,
+      headers: { origin: remote.base, ...(body ? { "content-type": "application/json" } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    assert.equal(res.status, 403, `${method} ${path} 应被云端托管模式拦截`);
+  }
+  assert.equal((await fetch(remote.base + "/api/schedules")).status, 200);
+
+  let port = remote.port;
+  const open: OpenTunnel = async () => ({ port, alive: () => true, close() {} });
   const local = await instance(t, { open });
-  const { binding } = await local.control("bind", { host: "my-linux", port: 3000 });
-  const root = (origin: string) => fetch(origin + "/", { redirect: "manual" });
-  assert.equal((await root(local.base)).status, 200);
-  await assert.rejects(local.control("primary", { bindingId: "stale", primary: true }), /绑定已变化/);
-  await local.control("primary", { bindingId: binding.bindingId, primary: true });
+  const { binding, online } = await local.control("bind", { host: "my-linux", port: 3000 });
+  assert.equal(online.hostOnly, true);
+  assert.equal((await fetch(local.base + "/", { redirect: "manual" })).status, 200);
+  await assert.rejects(local.control("primary", { bindingId: binding.bindingId, primary: true }), /固定保留在本机/);
+  // 即使旧版 vm-binding.json 残留 primary: true，本机启动也不劫持跳转到云端，且仍可清理旧标记
+  const bindingFile = join(local.dataDir, "vm-binding.json");
+  const rawBinding = JSON.parse(await readFile(bindingFile, "utf8"));
+  await writeFile(bindingFile, JSON.stringify({ ...rawBinding, primary: true }));
   await local.close();
   const next = await instance(t, { dataDir: local.dataDir, open });
-  assert.equal((await fetch(next.base + "/?local=1", { redirect: "manual" })).status, 200);
-  assert.equal(opens, 1);
-  const landing = await root(next.base);
-  assert.equal(landing.status, 302);
-  assert.equal(landing.headers.get("location"), remote.base + "/?vm=1&from=" + next.port);
-  assert.equal(opens, 2);
-  await next.close();
-  port = (await instance(t)).port;
-  const changed = await instance(t, { dataDir: local.dataDir, open });
-  assert.equal((await root(changed.base)).headers.get("location"), "/?local=1&offline=1#settings");
-  await changed.control("primary", { bindingId: binding.bindingId, primary: false });
-  assert.equal((await root(changed.base)).status, 200);
+  assert.equal((await fetch(next.base + "/", { redirect: "manual" })).status, 200);
+  const cleared = await next.control("primary", { bindingId: binding.bindingId, primary: false });
+  assert.equal(cleared.binding.primary, false);
+
+  // 本机制作版本 1 → 部署到云端 → 在云端写入记忆与工作文件 → 本机迭代出版本 2 → 平滑升级云端
+  const id = "upgradable";
+  await next.agents.build({ id, name: "周报助手", draft: validDraft() });
+  await next.control("reconnect", { bindingId: binding.bindingId });
+  const v1 = await next.control("deploy", { bindingId: binding.bindingId, id, revision: 1 });
+  assert.equal(v1.online.agents.find((a: { id: string }) => a.id === id)?.revision, 1);
+  await remote.agents.setMemory(id, "云端专属记忆");
+  await writeFile(join(await remote.agents.workspace(id), "cloud.txt"), "云端业务记录");
+  // 同版本不允许重复覆盖
+  await assert.rejects(next.control("deploy", { bindingId: binding.bindingId, id, revision: 1 }), /仅支持部署更高版本/);
+  // 本机迭代出版本 2
+  const updatedDraft = { ...validDraft(), objective: "把零散记录整理成更精炼的周报" };
+  await next.agents.build({ id, name: "周报助手 v2", draft: updatedDraft });
+  const v2 = await next.control("deploy", { bindingId: binding.bindingId, id, revision: 2 });
+  assert.equal(v2.online.agents.find((a: { id: string }) => a.id === id)?.revision, 2);
+  assert.equal((await remote.agents.getMemory(id)).memory, "云端专属记忆");
+  assert.equal(await readFile(join(await remote.agents.workspace(id), "cloud.txt"), "utf8"), "云端业务记录");
+  // 重启云端后，版本 2、云端记忆与工作文件全部保持
+  await remote.close();
+  const restored = await instance(t, { dataDir: remote.dataDir, vmHostOnly: true });
+  assert.equal(restored.agents.agents.get(id)?.revision, 2);
+  assert.equal((await restored.agents.getMemory(id)).memory, "云端专属记忆");
+  assert.equal(await readFile(join(await restored.agents.workspace(id), "cloud.txt"), "utf8"), "云端业务记录");
 });
 
 test("虚拟机接收定时任务后独立执行，通知仅保存在远端工作区", async t => {

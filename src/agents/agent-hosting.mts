@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rename } from "node:fs/promises";
+import { lstat, mkdtemp, realpath, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AgentStorage, agentId, discardStaging } from "./agent-storage.mjs";
@@ -105,8 +105,17 @@ export async function receiveDelivery(agents: PrototypeAgents, payload: unknown,
     || requiresDevelopment(active.design) !== Boolean(agent.execution)) throw invalid();
   const designer = agents.architecture, store = agents.development.store;
   if (!(designer instanceof ArchitectureDesigner)) throw invalid();
-  const exists = async () => agents.agents.has(id) || (await agents.storage.agentIds()).includes(id);
-  if (await exists()) throw conflict();
+  const diskIds = async () => (await agents.storage.agentIds()).includes(id);
+  const initialExisting = agents.agents.get(id);
+  if (!initialExisting && await diskIds()) throw conflict();
+  if (initialExisting) {
+    if (agent.revision <= initialExisting.revision)
+      throw new InputError(`远端已是版本 ${initialExisting.revision}，仅支持部署更高版本以升级。`);
+    const snapshot = await agents.activitySnapshot();
+    const busy = snapshot.activities.some(item => item.agentId === id && (item.status === "running" || item.status === "queued"))
+      || [...agents.applications.running.values()].some(({ task }) => task.agentId === id);
+    if (busy) throw new InputError("远端助手正在执行任务，请等待完成后再升级版本。");
+  }
   const temp = await mkdtemp(join(agents.storage.dataDir, ".vm-deploy-"));
   try {
     const storage = new AgentStorage({ dataDir: temp });
@@ -114,6 +123,7 @@ export async function receiveDelivery(agents: PrototypeAgents, payload: unknown,
     const receipt = data.confirmationReceipt;
     if (receipt !== undefined && !validateRequirementReceipt(agent.draft, receipt)) throw invalid();
     await library.saveRequirement(id, { name: agent.name, draft: agent.draft }, { confirmationReceipt: receipt });
+    const requirementDoc = await storage.readJson(id, "requirements.json");
     await storage.writeJson(id, "definition.json", { version: 1, agent });
     await storage.writeJson(id, "architecture.json", { version: 1, records });
     const staged = new ArchitectureDesigner({ storage, dataDir: temp, cwd: temp, config: {} });
@@ -130,19 +140,50 @@ export async function receiveDelivery(agents: PrototypeAgents, payload: unknown,
     const development = new DevelopmentStore({ storage, dataDir: temp });
     await development.ready;
     const source = await storage.directory(id);
-    // Publish a complete directory and the three in-memory indexes in the same write turn.
+    // Publish a complete directory (fresh deploy) or upgrade in place while preserving cloud memory, workspace, history and schedules.
     await agents.changeService(id, activeSignal => agents.library.queue(id, () => store.queue(async () => {
       const publish = Promise.all([agents.persistence, designer.persistence]).then(async () => {
-        if (await exists() || run && store.records.has(run.id)) throw conflict();
+        const current = agents.agents.get(id);
+        if (!current) {
+          if (await diskIds() || run && store.records.has(run.id)) throw conflict();
+          activeSignal.throwIfAborted();
+          await rename(source, target);
+          for (const [key, record] of staged.records) designer.records.set(key, record);
+          for (const [key, record] of development.records) store.records.set(key, record);
+          agents.agents.set(id, agent);
+          return;
+        }
+        if (agent.revision <= current.revision)
+          throw new InputError(`远端已是版本 ${current.revision}，仅支持部署更高版本以升级。`);
+        if (run && store.records.has(run.id) && store.records.get(run.id)?.agentId !== id) throw conflict();
+        const snapshot = await agents.activitySnapshot();
+        const busy = snapshot.activities.some(item => item.agentId === id && (item.status === "running" || item.status === "queued"))
+          || [...agents.applications.running.values()].some(({ task }) => task.agentId === id);
+        if (busy) throw new InputError("远端助手正在执行任务，请等待完成后再升级版本。");
         activeSignal.throwIfAborted();
-        await rename(source, target);
+        if (run?.package) {
+          const codeHash = run.package.codeHash;
+          const snapshotsDir = await agents.storage.directory(id, "development/snapshots", { create: true });
+          const destSnapshot = join(snapshotsDir, codeHash);
+          const alreadyPresent = await lstat(destSnapshot).then(() => true, () => false);
+          if (!alreadyPresent) await rename(join(source, "development", "snapshots", codeHash), destSnapshot);
+          await agents.storage.writeJson(id, "development/records/" + run.id + ".json", run);
+        }
+        const merged = new Map<number, typeof records[number]>();
+        for (const record of designer.records.values()) if (record.agentId === id) merged.set(record.version, record);
+        for (const record of staged.records.values()) merged.set(record.version, record);
+        const mergedRecords = [...merged.values()].sort((a, b) => a.version - b.version);
+        const upgraded: AgentDefinition = { ...agent, memory: current.memory ?? "" };
+        await agents.storage.writeJson(id, "architecture.json", { version: 1, records: mergedRecords });
+        if (requirementDoc) await agents.storage.writeJson(id, "requirements.json", requirementDoc);
+        await agents.storage.writeJson(id, "definition.json", { version: 1, agent: upgraded });
         for (const [key, record] of staged.records) designer.records.set(key, record);
         for (const [key, record] of development.records) store.records.set(key, record);
-        agents.agents.set(id, agent);
+        agents.agents.set(id, upgraded);
       });
       agents.persistence = designer.persistence = publish.catch(() => {});
       await publish;
     })), { signal });
-    return { id, revision: agent.revision };
+    return { id, revision: agent.revision, upgraded: Boolean(initialExisting) };
   } finally { await discardStaging(temp); }
 }

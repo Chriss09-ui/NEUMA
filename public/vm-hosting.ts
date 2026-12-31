@@ -110,13 +110,17 @@ function remoteRow(agent: VmRemoteAgent, base: string) {
   return row(agent, agent.blocked || labels[agent.activity] || "状态未知", link);
 }
 
-function localRow(agent: VmAgent, taken: boolean) {
-  if (taken || agent.blocked) return row(agent, taken ? "远端已有此编号" : agent.blocked);
+function localRow(agent: VmAgent, remote?: VmRemoteAgent) {
+  if (agent.blocked) return row(agent, agent.blocked);
+  if (remote && agent.revision <= remote.revision) return row(agent, "云端已是版本 " + remote.revision);
+  if (remote && (remote.activity === "running" || remote.activity === "queued"))
+    return row(agent, "云端运行中，完成后可升级至版本 " + agent.revision);
+  const upgrading = Boolean(remote);
   const button = document.createElement("button");
-  button.type = "button"; button.className = "secondary"; button.textContent = "部署";
-  button.setAttribute("aria-label", "部署 " + agent.name);
-  button.addEventListener("click", () => { void confirmOperation(agent); });
-  return row(agent, "可部署", button);
+  button.type = "button"; button.className = "secondary"; button.textContent = upgrading ? "升级" : "部署";
+  button.setAttribute("aria-label", (upgrading ? "升级 " : "部署 ") + agent.name);
+  button.addEventListener("click", () => { void confirmOperation(agent, upgrading); });
+  return row(agent, upgrading ? "云端为版本 " + remote!.revision + "，可升级" : "可部署", button);
 }
 
 function render(view: VmView) {
@@ -128,17 +132,19 @@ function render(view: VmView) {
   byId("vm-actions").hidden = !binding;
   byId("vm-help").hidden = !!online;
   byId("vm-title").textContent = binding ? binding.host + " · " + authLabels[binding.auth ?? "system"] : "绑定 Linux 虚拟机";
-  byId("vm-hint").textContent = online ? online.configured ? "远端已配置模型。断开连接后，虚拟机上的后台任务可继续运行。"
+  byId("vm-hint").textContent = online ? online.configured
+    ? (online.hostOnly ? "远端为纯托管运行节点，已配置模型。请在本机制作与迭代助手，再部署或升级到云端运行。"
+      : "远端已配置模型。断开连接后，虚拟机上的后台任务可继续运行。")
     : "远端尚未配置模型。请打开远端工作台，在设置中连接模型。"
     : binding ? "连接后可查看状态和部署助手。断开连接不会停止远端服务。"
     : view.receiving ? "当前工作区已开启接收部署。也可以在这里绑定另一台虚拟机。"
-    : "通过本机 SSH 连接。请使用你信任的专用虚拟机。";
+    : "通过本机 SSH 连接。制作过程保留在本机，仅将已交付助手部署到云端运行。";
   if (binding) byId("vm-hint").textContent = "SSH " + (binding.sshPort ?? "系统端口") + " · NEUMA " + binding.port
     + (binding.remembered ? " · 登录信息已加密保存" : "") + "。" + byId("vm-hint").textContent;
   byId("vm-preference").hidden = !binding;
-  byId("vm-default").textContent = binding?.primary ? "主工作空间 · 虚拟机" : "主工作空间 · 本机";
-  byId("vm-primary").textContent = binding?.primary ? "恢复本机优先" : "设虚拟机为主工作空间";
-  byId("vm-primary").hidden = !binding?.primary && !online;
+  byId("vm-default").textContent = "分工模式 · 本机制作，云端托管运行";
+  byId("vm-primary").textContent = "恢复本机优先";
+  byId("vm-primary").hidden = !binding?.primary;
   const open = byId("vm-open");
   open.hidden = byId("vm-agents").hidden = !online;
   if (!online) { open.removeAttribute("href"); return; }
@@ -150,9 +156,11 @@ function render(view: VmView) {
     remote.replaceChildren(...online.agents.map(agent => remoteRow(agent, base)));
     if (!online.agents.length) remote.textContent = "远端还没有助手。请从下方选择部署。";
   }
-  const ids = online.agents.map(agent => agent.id);
-  if (JSON.stringify([view.local, ids]) !== JSON.stringify([state?.local, state?.online?.agents.map(agent => agent.id)])) {
-    local.replaceChildren(...view.local.map(agent => localRow(agent, ids.includes(agent.id))));
+  const remoteMap = new Map(online.agents.map(agent => [agent.id, agent]));
+  const remoteSummary = online.agents.map(agent => [agent.id, agent.revision, agent.activity]);
+  const prevSummary = state?.online?.agents.map(agent => [agent.id, agent.revision, agent.activity]);
+  if (JSON.stringify([view.local, remoteSummary]) !== JSON.stringify([state?.local, prevSummary])) {
+    local.replaceChildren(...view.local.map(agent => localRow(agent, remoteMap.get(agent.id))));
     if (!view.local.length) local.textContent = "本机还没有已交付的助手。";
   }
 }
@@ -199,15 +207,18 @@ async function update(action: "status" | "connect" | "bind" | "deploy" | "unbind
   }
 }
 
-async function confirmOperation(agent?: VmAgent) {
+async function confirmOperation(agent?: VmAgent, upgrading = false) {
   if (busy || confirming || !state?.binding) return;
   confirming = true;
   window.clearTimeout(timer);
   const { host } = state.binding;
-  const ok = await confirmAction(agent ? {
+  const ok = await confirmAction(agent ? (upgrading ? {
+    title: "升级 " + host + " 上的助手？", subject: agent.name + " · 升级至版本 " + agent.revision, tone: "warning", action: "确认升级",
+    message: "将把本机最新已交付版本推送到云端替换当前运行版本。云端已有的记忆、私聊历史、工作文件、连接配置和定时任务会保留（定时任务需在新版下重新确认）。"
+  } : {
     title: "部署到 " + host + "？", subject: agent.name + " · 版本 " + agent.revision, tone: "warning", action: "确认部署",
     message: "将发送需求、工作指令、设计和验收记录，以及应用代码。请确认这些内容适合存放在该虚拟机。不会复制助手记忆、私聊记录、工作文件和连接凭据。"
-  } : {
+  }) : {
     title: "解除虚拟机绑定？", subject: host, tone: "warning", action: "解除绑定",
     message: "本机将关闭 SSH 隧道并删除本次绑定保存的登录信息。远端助手、定时任务和数据将保留。可重新绑定并选择其他登录方式。"
   });
@@ -245,10 +256,10 @@ byId("vm-primary").addEventListener("click", () => { void update("primary"); });
 document.addEventListener("neuma:route", event => { if (event.detail.page !== "settings") selectVm(false); });
 document.addEventListener("visibilitychange", () => { if (visible()) void update("status"); else window.clearTimeout(timer); });
 if (remoteWorkspace) {
-  document.title = "远端工作台 · NEUMA";
+  document.title = "云端托管节点 · NEUMA";
   subtitle.textContent = modelSubtitle;
   const marker = document.createElement("small");
-  marker.textContent = "虚拟机";
+  marker.textContent = "云端托管";
   document.querySelector(".brand-text")?.append(marker);
   if (Number.isInteger(localPort) && localPort > 0 && localPort <= 65535) {
     const back = byId("vm-return");

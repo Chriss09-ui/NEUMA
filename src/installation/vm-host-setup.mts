@@ -151,6 +151,7 @@ export function renderVmServiceUnit(options: {
     "[Service]",
     "Type=simple",
     "Environment=NEUMA_VM_RECEIVE=1",
+    "Environment=NEUMA_VM_HOST_ONLY=1",
     `Environment=NODE_OPTIONS=--max-old-space-size=${options.nodeHeapMiB}`,
     `ExecStart=${execStart}`,
     "Restart=on-failure",
@@ -378,6 +379,7 @@ export async function setupVmHost(options: VmSetupOptions): Promise<VmSetupResul
 
   out.write(`服务状态：${serviceActive ? "active（运行中）" : (activeCheck.stdout.trim() || "未就绪")}\n`);
   out.write(`健康检查（127.0.0.1:${port}/api/health）：${healthReady ? "就绪" : "未就绪"}\n`);
+  out.write("托管模式：纯运行节点（仅运行已部署助手，制作与迭代保留在本机）\n");
   out.write(`托管接收（/api/vm/peer）：${peerReady ? "已开启（协议 v1）" : "未通过"}\n`);
   out.write(`后台常驻（Linger）：${linger === "yes" ? "已开启（退出 SSH 后继续运行）" : linger === "no" ? "未开启（退出 SSH 后可能停止服务）" : "未能自动检测"}\n`);
 
@@ -433,6 +435,7 @@ export async function inspectVmHost(options: VmStatusOptions): Promise<VmStatusR
   out.write(`服务状态：${serviceState}\n`);
   out.write(`后台常驻（Linger）：${linger === "yes" ? "已开启" : linger === "no" ? `未开启（请由管理员执行：sudo loginctl enable-linger ${username}）` : "未知"}\n`);
   out.write(`健康检查（127.0.0.1:${port}/api/health）：${healthReady ? "就绪" : "未监听或未就绪"}\n`);
+  if (healthReady) out.write(`托管模式：${health.body?.hostOnly === true ? "纯运行节点（仅运行已部署助手）" : "完整工作台"}\n`);
   out.write(`托管接收（/api/vm/peer）：${peerReady ? "已开启（协议 v1）" : healthReady ? "未开启（缺少 NEUMA_VM_RECEIVE=1 或版本不匹配）" : "不可用"}\n`);
 
   const ok = serviceState === "active" && healthReady && peerReady;

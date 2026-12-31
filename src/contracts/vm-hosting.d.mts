@@ -8,8 +8,9 @@ export interface VmBinding extends VmTarget {
 export interface VmView {
   canRemember: boolean;
   receiving: boolean;
+  hostOnly?: boolean;
   binding: VmBinding | null;
   local: VmAgent[];
-  online: null | { port: number; configured: boolean; agents: VmRemoteAgent[] };
+  online: null | { port: number; configured: boolean; hostOnly?: boolean; agents: VmRemoteAgent[] };
   problem?: string;
 }

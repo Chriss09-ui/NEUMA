@@ -108,9 +108,9 @@ npm start
 <a id="linux-vm"></a>
 ### 在 Linux 虚拟机上常驻运行
 
-[虚拟机托管](connections-guide.md#vm-hosting)使用启用接收部署的独立 NEUMA 工作台。准备一台可信、独占的 Linux x64 虚拟机和普通用户账号。需要支持本机端口转发的 SSH 服务。系统密钥和代理模式使用本机 OpenSSH 客户端。密码或私钥文件直连使用随包安装的 `ssh2`，不读取 OpenSSH 别名。NEUMA 仍只监听 127.0.0.1，不要对外开放 3000。系统与 Node 版本见[支持范围](#1-当前支持与发布状态)。
+[虚拟机托管](connections-guide.md#vm-hosting)采用“本机制作与迭代、云端纯托管运行”的分工。准备一台可信、独占的 Linux 虚拟机和普通用户账号。需要支持本机端口转发的 SSH 服务。系统密钥和代理模式使用本机 OpenSSH 客户端。密码或私钥文件直连使用随包安装的 `ssh2`，不读取 OpenSSH 别名。NEUMA 仍只监听 127.0.0.1，不要对外开放 3000。系统与 Node 版本见[支持范围](#1-当前支持与发布状态)。
 
-要让虚拟机成为主工作空间，请让两端使用包含[定时任务与通知](connections-guide.md#schedules)的版本。只在本机设置中启用虚拟机优先。自动重连需要已配置的系统 SSH 或在 Mac 上勾选「记住登录信息」。计划随所在工作空间的 NEUMA 后台启动，无需再为每项任务配置系统定时器。确保系统时间准确。远端与本机独立保存计划，切换主空间不会搬迁或暂停任何计划。
+使用 `neuma vm setup` 配置的远端服务默认启用 `NEUMA_VM_RECEIVE=1` 与 `NEUMA_VM_HOST_ONLY=1`（纯托管运行节点），只运行已部署的成品助手、定时任务和站内通知，不在云端新建或研发助手。计划随所在工作空间的 NEUMA 后台启动，无需再为每项任务配置系统定时器。确保系统时间准确。远端与本机独立保存计划；本机迭代出更高版本后，可在「设置 → 虚拟机托管」一键升级云端版本并保留云端记忆、工作文件与计划记录。
 
 首次准备时，在虚拟机上使用包含本次功能的同版源码，以下示例假设代码位于 `~/neuma`。不要上传本机工作数据。先准备 Node、npm、C 编译器、静态 libc、pkg-config 与 GLib/GIO 开发文件，按以下步骤核对隔离程序。
 
@@ -135,7 +135,7 @@ neuma vm setup --port 3000 --dry-run
 neuma vm status --port 3000
 ```
 
-`neuma vm setup` 会自动核对安全执行隔离能力，按宿主机总内存计算安全的 `MemoryMax` 与 `NODE_OPTIONS=--max-old-space-size`（总内存不超过 2 GiB 时启用轻量内存护栏，避免影响同机网站或其他服务，可用 `--memory <MiB>` 覆盖），以 `0600` 权限写入 `~/.config/systemd/user/neuma.service`（含 `NEUMA_VM_RECEIVE=1` 与 `UMask=0077`），执行 `daemon-reload`、`enable` 和 `restart`，并复查 `127.0.0.1:<port>` 的 `/api/health` 与 `/api/vm/peer`。如从源码构建产物运行，可用 `node dist/ts-build/package/bin/neuma.cjs vm setup --port 3000`。
+`neuma vm setup` 会自动核对安全执行隔离能力，按宿主机总内存计算安全的 `MemoryMax` 与 `NODE_OPTIONS=--max-old-space-size`（总内存不超过 2 GiB 时启用轻量内存护栏，避免影响同机网站或其他服务，可用 `--memory <MiB>` 覆盖），以 `0600` 权限写入 `~/.config/systemd/user/neuma.service`（默认开启 `NEUMA_VM_RECEIVE=1`、`NEUMA_VM_HOST_ONLY=1` 与 `UMask=0077`），执行 `daemon-reload`、`enable` 和 `restart`，并复查 `127.0.0.1:<port>` 的 `/api/health` 与 `/api/vm/peer`。如从源码构建产物运行，可用 `node dist/ts-build/package/bin/neuma.cjs vm setup --port 3000`。
 
 若输出提示 `Linger=no`，按主机权限要求由管理员为该账号运行 `sudo loginctl enable-linger 用户名`，再退出 SSH 并从桌面重新连接验证。关闭接收时移除服务里的 `NEUMA_VM_RECEIVE`，在没有任务执行时重新加载配置并重启服务。停止常驻使用 `systemctl --user disable --now neuma.service`。这些操作会影响该工作区正在执行的任务。
 

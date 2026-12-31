@@ -10,7 +10,7 @@ const compactLayout = window.matchMedia("(max-width: 1100px)");
 let panelsOpen = !compactLayout.matches;
 let renderedRoute = "";
 let projectBaseView = "assistant";
-let modulesReady = false, pendingRequirements = false;
+let modulesReady = false, pendingRequirements = false, hostOnly = false;
 byId("page-create").hidden = true;
 byId("page-create").inert = true;
 function requestRequirements() {
@@ -159,6 +159,11 @@ function renderRoute(focusInput = false) {
 function fromLocation() {
   const { requirements, ...next } = parse(location.hash);
   Object.assign(route, next);
+  if (hostOnly && (route.page === "chat" || route.page === "create" || route.page === "projects")) {
+    route.page = "agents";
+    renderRoute(false);
+    return;
+  }
   renderRoute(route.page === "projects" && route.projectView === "add");
   if (requirements) requestRequirements();
 }
@@ -166,10 +171,11 @@ function fromLocation() {
 function navigate(next: Partial<UiRoute>, focusInput = false) {
   const requirements = next.page === "create";
   if (requirements) next = { ...next, page: "chat" };
+  if (hostOnly && (next.page === "chat" || next.page === "projects")) next = { ...next, page: "agents" };
   Object.assign(route, next);
   if (location.hash !== canonical()) history.pushState(null, "", canonical());
   renderRoute(focusInput);
-  if (requirements) requestRequirements();
+  if (requirements && !hostOnly) requestRequirements();
 }
 
 document.addEventListener("neuma:navigate", (event) => navigate(event.detail ?? {}, true));
@@ -189,6 +195,13 @@ async function checkHealth() {
     const response = await fetch("/api/health");
     if (!response.ok) throw new Error();
     const health = await response.json();
+    if (health.hostOnly === true) {
+      hostOnly = true;
+      byId("main-history").hidden = true;
+      document.querySelector<HTMLElement>('.nav-item[data-page="projects"]')?.setAttribute("hidden", "");
+      byId("sidebar-agents-empty").textContent = "请在本机 NEUMA 制作并部署助手到此云端托管节点。";
+      if (route.page === "chat" || route.page === "create" || route.page === "projects") navigate({ page: "agents" }, false);
+    }
     for (const banner of banners) {
       banner.firstElementChild!.textContent = "模型服务尚未配置，对话暂时无法使用。";
       banner.hidden = health.llmConfigured;

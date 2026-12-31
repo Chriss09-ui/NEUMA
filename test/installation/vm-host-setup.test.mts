@@ -80,6 +80,7 @@ test("systemd 单元文件安全转义特殊字符并拒绝注入", () => {
     nodeHeapMiB: 492,
   });
   assert.match(unit, /Environment=NEUMA_VM_RECEIVE=1/);
+  assert.match(unit, /Environment=NEUMA_VM_HOST_ONLY=1/);
   assert.match(unit, /Environment=NODE_OPTIONS=--max-old-space-size=492/);
   assert.match(unit, /MemoryMax=704M/);
   assert.match(unit, /UMask=0077/);

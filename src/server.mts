@@ -18,7 +18,7 @@ type RequirementTurnResult = Awaited<ReturnType<RequirementSessions["turn"]>>;
 type ProcessRequirement = (body: unknown, options?: Parameters<RequirementSessions["turn"]>[2]) => Promise<RequirementTurnResult>;
 type PromptPort = ServerPromptPort;
 export interface RequestHandlerOptions {
-  vmReceive?: boolean; openVmTunnel?: OpenTunnel;
+  vmReceive?: boolean; vmHostOnly?: boolean; openVmTunnel?: OpenTunnel;
   config?: Partial<ProviderConfig>; providers?: Providers; dataDir?: string; envPath?: string; cwd?: string; port?: number; instanceId?: string | null;
   pickProjectFolder?: ReturnType<typeof createProjectFolderPicker>; projects?: ServerProjects; skillManager?: SkillRoutePort;
   pickSkillFolder?: ReturnType<typeof createProjectFolderPicker>; modelConnectionTester?(config: Partial<ProviderConfig>, body: Record<string, unknown>, options: { signal: AbortSignal }): unknown | Promise<unknown>;
@@ -281,11 +281,23 @@ async function streamRequirementReply(response: HttpResponse, body: Record<strin
 }
 
 
+function isCreationRoute(method: string, path: string) {
+  if (path === "/api/main" || path.startsWith("/api/main/")) return true;
+  if (path === "/api/requirements" || path.startsWith("/api/requirements/")) return true;
+  if (path === "/api/projects" || path.startsWith("/api/projects/")) return true;
+  if (method !== "POST") return false;
+  if (path === "/api/agents/build" || /^\/api\/agents\/[\w-]+\/build(?:\/|$)/.test(path)) return true;
+  if (/^\/api\/agents\/[\w-]+\/operations$/.test(path)) return true;
+  if (/^\/api\/agents\/[\w-]+\/requirements$/.test(path)) return true;
+  if (/^\/api\/agents\/[\w-]+\/development(?:\/|$)/.test(path)) return true;
+  return false;
+}
+
 export function createRequestHandler({ config = getProviderConfig(), providers: injectedProviders,
   dataDir = resolve(ROOT, ".neuma"), envPath = resolve(ROOT, ".env"),
   cwd = ROOT,
   port = Number(process.env.PORT || 3000), instanceId = null,
-  vmReceive = process.env.NEUMA_VM_RECEIVE === "1", openVmTunnel,
+  vmReceive = process.env.NEUMA_VM_RECEIVE === "1", vmHostOnly = process.env.NEUMA_VM_HOST_ONLY === "1", openVmTunnel,
   pickProjectFolder = createProjectFolderPicker(),
   projects = new ProjectManager({ dataDir, blockedPort: port,
     analyzeProject: createProjectAnalyzer({ config, dataDir }) }),
@@ -315,7 +327,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   const getMainAgent = () => mainAgent ??= new MainAgent({ config, dataDir, agents: prototypeAgents,
     collaboration: getCollaboration(), getRequirementProviders: () => providers });
   const queues = new ConversationController(dataDir);
-  const hosting = prototypeAgents instanceof PrototypeAgents ? new VmHosting(prototypeAgents, vmReceive, openVmTunnel) : null;
+  const hosting = prototypeAgents instanceof PrototypeAgents ? new VmHosting(prototypeAgents, vmReceive, openVmTunnel, vmHostOnly) : null;
   let settingsQueue: Promise<unknown> = Promise.resolve();
   const schedules = prototypeAgents instanceof PrototypeAgents
     ? new Schedules(dataDir, scheduleHost(prototypeAgents, async () => { await settingsQueue; })) : null;
@@ -375,6 +387,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
           llmConfigured: config.llmConfigured,
           jevConfigured: config.jevConfigured,
           jevModel: config.jevModel,
+          hostOnly: vmHostOnly,
           experimental: true,
           runtime, pi: runtime, // Compatibility key for installed clients that still read pi.configured.
         });
@@ -392,6 +405,8 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       // A model change closes several runtimes in sequence. New API work waits
       // until every runtime has released the old connection.
       if (path.startsWith("/api/")) { await settingsQueue; requestController.signal.throwIfAborted(); }
+      if (vmHostOnly && isCreationRoute(request.method ?? "", path))
+        return sendJson(response, 403, { error: "当前为云端托管节点，仅运行已部署的成品助手。请在本机 NEUMA 中制作或迭代助手后再部署。" });
       if (hosting && (path === "/api/vm" || path === "/api/vm/peer"))
         return await hosting.route(path, request, response, requestController.signal);
       if (schedules && path === "/api/schedules") {
