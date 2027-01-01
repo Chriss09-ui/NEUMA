@@ -47,6 +47,22 @@ function readState(value: unknown): State {
   return { schedules: saved, runs: history };
 }
 
+export function validateScheduleView(value: unknown): ScheduleView | null {
+  try {
+    const { schedules, runs, agents, unread, latest } = objectFields(value);
+    const state = readState({ version: 1, schedules, runs });
+    if (!isArray(agents) || !isInteger(unread) || unread < 0 || (latest !== null && typeof latest !== "string")) return null;
+    const targets: ScheduleTarget[] = agents.map(item => {
+      const { agentId: id, agentName, delivery: version } = objectFields(item);
+      return { agentId: agentId(id), agentName: field(agentName, 480), delivery: field(version, 512) };
+    });
+    const actualUnread = state.runs.filter(r => r.ended !== null && !r.read);
+    return { ...state, agents: targets, unread: actualUnread.length, latest: actualUnread[0]?.id ?? null };
+  } catch {
+    return null;
+  }
+}
+
 function delivery(agent: AgentDefinition) {
   return [agent.revision, agent.architectureRef?.version, agent.architectureRef?.candidateHash, agent.execution?.codeHash].join(":");
 }

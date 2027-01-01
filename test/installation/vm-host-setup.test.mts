@@ -236,3 +236,26 @@ test("setupVmHost 支持预览模式与完整常驻配置，正确提示低内�
   assert.equal(noReceive.peerReady, false);
   assert.match(statusNoReceive.read(), /缺少 NEUMA_VM_RECEIVE=1/);
 });
+
+test("neuma vm setup --public-url 校验 https 地址并生成跨机网关环境变量与最小反代提示", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "neuma-vm-public-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const dataDir = join(home, ".neuma");
+
+  assert.equal(parseCliArgs(["vm", "setup", "--public-url", "https://agents.example.com"]).publicUrl, "https://agents.example.com");
+  assert.throws(() => parseCliArgs(["vm", "status", "--public-url", "https://agents.example.com"]), /只用于 neuma vm setup/);
+  assert.throws(() => renderVmServiceUnit({
+    nodePath: "/usr/bin/node", cliPath: "/usr/lib/neuma/bin/neuma.cjs", port: 3000, dataDir,
+    memoryMaxMiB: 704, nodeHeapMiB: 492, publicUrl: "http://agents.example.com",
+  }), /必须使用 https/);
+  assert.throws(() => renderVmServiceUnit({
+    nodePath: "/usr/bin/node", cliPath: "/usr/lib/neuma/bin/neuma.cjs", port: 3000, dataDir,
+    memoryMaxMiB: 704, nodeHeapMiB: 492, publicUrl: "https://agents.example.com/subpath",
+  }), /不能包含路径/);
+
+  const unit = renderVmServiceUnit({
+    nodePath: "/usr/bin/node", cliPath: "/usr/lib/neuma/bin/neuma.cjs", port: 3000, dataDir,
+    memoryMaxMiB: 704, nodeHeapMiB: 492, publicUrl: "https://agents.example.com/",
+  });
+  assert.match(unit, /Environment=NEUMA_GATEWAY_PUBLIC_URL=https:\/\/agents\.example\.com/);
+});

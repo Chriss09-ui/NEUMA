@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { connect, createServer as createNetServer } from "node:net";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import ssh2 from "ssh2";
 import { VmLoginStore } from "../../src/services/vm-login.mjs";
 import { join } from "node:path";
@@ -35,7 +36,7 @@ test("SSH 只转发回环端口，拒绝选项、密码、路径和无效端口"
   assert.deepEqual(args.slice(-4), ["-L", "127.0.0.1:45454:127.0.0.1:3010", "--", "user@vm"]);
 });
 
-async function instance(t: test.TestContext, options: { dataDir?: string; open?: OpenTunnel; work?: () => Promise<void>; vmHostOnly?: boolean } = {}) {
+async function instance(t: test.TestContext, options: { dataDir?: string; open?: OpenTunnel; work?: () => Promise<void>; vmHostOnly?: boolean; gatewayPublicUrl?: string } = {}) {
   const dataDir = options.dataDir ?? await mkdtemp(join(tmpdir(), "neuma-vm-test-"));
   const config = { llmConfigured: true };
   const agents = new PrototypeAgents({ dataDir, cwd: dataDir, config,
@@ -52,6 +53,7 @@ async function instance(t: test.TestContext, options: { dataDir?: string; open?:
   });
   const server = createApp({ dataDir, cwd: dataDir, config, prototypeAgents: agents, vmReceive: !options.open,
     ...(options.vmHostOnly ? { vmHostOnly: true } : {}),
+    ...(options.gatewayPublicUrl ? { gatewayPublicUrl: options.gatewayPublicUrl } : {}),
     ...(options.open ? { openVmTunnel: options.open } : {}) });
   await server.ready;
   const close = async () => {
@@ -431,4 +433,222 @@ test("系统 SSH 与直连 SSH 均能按层区分转发禁止、端口无监听�
     local.control("bind", { ...baseTarget, port: foreignPort, fingerprint, login: { password } }),
     /不是 NEUMA 服务/,
   );
+});
+
+test("本机通过隧道统一代理云端定时任务与通知，离线保留上次同步快照，解绑清空缓存", { timeout: 30_000 }, async t => {
+  const remote = await instance(t, { vmHostOnly: true });
+  let tunnelAlive = true;
+  const open: OpenTunnel = async () => ({
+    port: remote.port,
+    alive: () => tunnelAlive,
+    close() { tunnelAlive = false; },
+  });
+  const local = await instance(t, { open });
+
+  // 未绑定虚拟机时，/api/schedules 不附带 cloud 字段，保持完全向后兼容
+  const unbound = await (await fetch(local.base + "/api/schedules")).json();
+  assert.equal("cloud" in unbound, false);
+  const unboundSummary = await (await fetch(local.base + "/api/schedules?summary=1")).json();
+  assert.equal("cloud" in unboundSummary, false);
+
+  // 制作并部署一个助手到云端
+  const agentId = "daily-brief";
+  await local.agents.build({ id: agentId, name: "早报助手", draft: validDraft() });
+  const { binding } = await local.control("bind", { host: "cloud-node", port: 3000 });
+  await local.control("deploy", { id: agentId, revision: 1, bindingId: binding.bindingId });
+
+  // 本机 GET /api/schedules 聚合云端目标列表
+  const initial = await (await fetch(local.base + "/api/schedules")).json();
+  assert.equal(initial.cloud.bound, true);
+  assert.equal(initial.cloud.connected, true);
+  assert.equal(initial.cloud.supported, true);
+  assert.equal(initial.cloud.configured, true);
+  assert.equal(initial.cloud.agents.length, 1);
+  assert.equal(initial.cloud.agents[0].agentId, agentId);
+  const target = initial.cloud.agents[0];
+
+  // 本机 POST /api/schedules { location: "cloud" } 创建云端计划
+  const createdResp = await local.post("/api/schedules", {
+    location: "cloud",
+    bindingId: binding.bindingId,
+    action: "create",
+    title: "云端早报",
+    message: "汇总今日要事",
+    agentId: target.agentId,
+    delivery: target.delivery,
+    frequency: "daily",
+    date: "2035-01-01",
+    time: "08:30",
+    zone: "Asia/Shanghai",
+  });
+  assert.equal(createdResp.status, 200);
+  const created = await createdResp.json();
+  assert.equal(created.schedules.length, 0);
+  assert.equal(created.cloud.schedules.length, 1);
+  assert.equal(created.cloud.schedules[0].title, "云端早报");
+
+  // 核对云端确实落盘了该计划，而本机不受污染
+  const remoteOnly = await (await fetch(remote.base + "/api/schedules")).json();
+  assert.equal(remoteOnly.schedules.length, 1);
+  assert.equal(remoteOnly.schedules[0].title, "云端早报");
+  assert.equal("cloud" in remoteOnly, false);
+
+  // 本机暂停并恢复云端计划
+  const jobId = created.cloud.schedules[0].id;
+  const paused = await (await local.post("/api/schedules", {
+    location: "cloud", bindingId: binding.bindingId, action: "pause", id: jobId,
+  })).json();
+  assert.equal(paused.cloud.schedules[0].nextAt, null);
+  const resumed = await (await local.post("/api/schedules", {
+    location: "cloud", bindingId: binding.bindingId, action: "resume", id: jobId,
+  })).json();
+  assert.ok(typeof resumed.cloud.schedules[0].nextAt === "number");
+
+  // 模拟隧道离线：本机 /api/schedules 与 /api/vm 仍返回上次同步快照，不丢视图
+  tunnelAlive = false;
+  const offlineSchedules = await (await fetch(local.base + "/api/schedules")).json();
+  assert.equal(offlineSchedules.cloud.bound, true);
+  assert.equal(offlineSchedules.cloud.connected, false);
+  assert.equal(offlineSchedules.cloud.schedules.length, 1);
+  assert.equal(offlineSchedules.cloud.schedules[0].title, "云端早报");
+  const offlineVm = await local.control("status");
+  assert.equal(offlineVm.online, null);
+  assert.equal(offlineVm.cachedOnline.agents.length, 1);
+  assert.equal(offlineVm.cachedOnline.agents[0].id, agentId);
+
+  // 离线时尝试修改云端计划返回明确提示
+  const offlineEdit = await local.post("/api/schedules", {
+    location: "cloud", bindingId: binding.bindingId, action: "pause", id: jobId,
+  });
+  assert.equal(offlineEdit.status, 400);
+  assert.match((await offlineEdit.json()).error, /未连接/);
+
+  // 重连后可删除云端计划，解绑后清空 vm-cache.json 且 /api/schedules 不再包含 cloud
+  tunnelAlive = true;
+  await local.control("reconnect", { bindingId: binding.bindingId });
+  const deleted = await (await local.post("/api/schedules", {
+    location: "cloud", bindingId: binding.bindingId, action: "delete", id: jobId,
+  })).json();
+  assert.equal(deleted.cloud.schedules.length, 0);
+  await local.control("unbind", { bindingId: binding.bindingId });
+  const afterUnbind = await (await fetch(local.base + "/api/schedules")).json();
+  assert.equal("cloud" in afterUnbind, false);
+});
+
+test("云端统一 API 与 MCP 网关：本机隧道免公网直连、跨机域名持 Key 调用、管理面严格隔离与防暴破限流", { timeout: 30_000 }, async t => {
+  const remote = await instance(t, { vmHostOnly: true, gatewayPublicUrl: "https://agents.example.test" });
+  let tunnelAlive = true;
+  const open: OpenTunnel = async () => ({
+    port: remote.port,
+    alive: () => tunnelAlive,
+    close() { tunnelAlive = false; },
+  });
+  const local = await instance(t, { open });
+
+  const id = "code-helper";
+  await local.agents.build({ id, name: "云端研发助手", draft: validDraft() });
+  const { binding } = await local.control("bind", { host: "cloud-node", port: 3000 });
+  const deployed = await local.control("deploy", { id, revision: 1, bindingId: binding.bindingId });
+  assert.equal(deployed.online.publicUrl, "https://agents.example.test");
+  assert.equal(deployed.online.agents[0].gateway.enabled, false);
+  assert.ok(deployed.online.agents[0].gateway.availableConversationVersion);
+
+  // 从本机远程为云端助手开启对外 API / MCP 接口并拿到一次性 Key
+  const configured = await local.control("gateway_configure", {
+    bindingId: binding.bindingId,
+    id,
+    actionIds: [],
+    includeConversation: true,
+  });
+  const token: string = configured.gatewayToken;
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(configured.online.agents[0].gateway.enabled, true);
+  assert.equal(configured.online.agents[0].gateway.conversationEnabled, true);
+  // 确认本机缓存中绝不落盘明文 Key
+  const cacheText = await readFile(join(local.dataDir, "vm-cache.json"), "utf8");
+  assert.equal(cacheText.includes(token), false);
+
+  // 1) 本机 Coding Agent 通过 /cloud/gateway/* 免公网直连（REST + MCP）
+  const localActions = await fetch(`${local.base}/cloud/gateway/v1/agents/${id}/actions`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(localActions.status, 200);
+  const actionsBody = await localActions.json();
+  assert.ok(actionsBody.conversationVersion);
+
+  const mcpClient = new Client({ name: "coding-agent-test", version: "1.0.0" });
+  await mcpClient.connect(new StreamableHTTPClientTransport(
+    new URL(`${local.base}/cloud/gateway/mcp/${id}`),
+    { requestInit: { headers: { authorization: `Bearer ${token}` } } },
+  ));
+  t.after(() => mcpClient.close());
+  const tools = (await mcpClient.listTools()).tools.map(item => item.name).sort();
+  assert.deepEqual(tools, ["ask_agent", "cancel_task", "get_task", "read_artifact"]);
+
+  // 2) 模拟跨机器通过公网反代（Host: agents.example.test）访问云端 /gateway/*
+  const rawGet = (port: number, path: string, headers: Record<string, string>) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = httpRequest({ hostname: "127.0.0.1", port, path, method: "GET", headers, agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+
+  const publicOk = await rawGet(remote.port, `/gateway/v1/agents/${id}/actions`, {
+    host: "agents.example.test",
+    authorization: `Bearer ${token}`,
+  });
+  assert.equal(publicOk.status, 200);
+
+  // 未配置的公网域名被 403 拒绝
+  const wrongHost = await rawGet(remote.port, `/gateway/v1/agents/${id}/actions`, {
+    host: "evil.example.test",
+    authorization: `Bearer ${token}`,
+  });
+  assert.equal(wrongHost.status, 403);
+
+  // 即使反代错误转发了管理面路径（/ 或 /api/health 或 /api/schedules），也必须返回 403 绝不暴露
+  for (const adminPath of ["/", "/api/health", "/api/schedules"]) {
+    const blocked = await rawGet(remote.port, adminPath, { host: "agents.example.test" });
+    assert.equal(blocked.status, 403, `公网域名访问 ${adminPath} 必须被 403 拦截`);
+  }
+
+  // 防暴破限流：连续 20 次错误 Key 返回 401，第 21 次返回 429
+  const wrongToken = "a".repeat(43);
+  for (let i = 0; i < 20; i++) {
+    const bad = await rawGet(remote.port, `/gateway/v1/agents/${id}/actions`, {
+      host: "agents.example.test",
+      "x-forwarded-for": "203.0.113.9",
+      authorization: `Bearer ${wrongToken}`,
+    });
+    assert.equal(bad.status, 401);
+  }
+  const limited = await rawGet(remote.port, `/gateway/v1/agents/${id}/actions`, {
+    host: "agents.example.test",
+    "x-forwarded-for": "203.0.113.9",
+    authorization: `Bearer ${wrongToken}`,
+  });
+  assert.equal(limited.status, 429);
+  assert.match(limited.body, /gateway_rate_limited/);
+
+  // 3) 隧道离线时本机 /cloud/gateway/* 返回 503 vm_offline
+  tunnelAlive = false;
+  const offlineCall = await fetch(`${local.base}/cloud/gateway/v1/agents/${id}/actions`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(offlineCall.status, 503);
+  assert.equal((await offlineCall.json()).reason, "vm_offline");
+
+  // 4) 重连后远程停用云端接口，原 API Key 立即失效（401）
+  tunnelAlive = true;
+  await local.control("reconnect", { bindingId: binding.bindingId });
+  const revoked = await local.control("gateway_revoke", { bindingId: binding.bindingId, id });
+  assert.equal(revoked.online.agents[0].gateway.enabled, false);
+  const afterRevoke = await rawGet(remote.port, `/gateway/v1/agents/${id}/actions`, {
+    host: "agents.example.test",
+    authorization: `Bearer ${token}`,
+  });
+  assert.equal(afterRevoke.status, 401);
 });

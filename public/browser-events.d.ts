@@ -1,3 +1,4 @@
+import type { VmView } from "../src/contracts/vm-hosting.mjs";
 import type { AgentDefinition, AgentProfile, AgentRequirement, ApplicationView, ArchitectureView, DevelopmentView, RuntimeState } from "./ui-types.js";
 export interface UiRoute { page: string; projectView?: string | undefined; agentId: string | null; groupId: string | null }
 export interface RuntimeChanged extends RuntimeState { agentId: string; agent: AgentRequirement; definition: AgentDefinition | null; architecture: ArchitectureView | null; development: DevelopmentView | null; application: ApplicationView | null; configurationAction: string | null; developmentAction: string | null; buildAction: string | null; buildBlocked: boolean; ready: boolean; busy: boolean }
@@ -34,5 +35,8 @@ declare global {
     "neuma:main-requirements": CustomEvent<{ agentId?: string | undefined } | null>;
     "neuma:main-requirement-saved": CustomEvent<{ requirement: AgentRequirement; build?: boolean | undefined }>;
     "neuma:project-select": CustomEvent<{ id: string }>;
+    "neuma:vm-changed": CustomEvent<{ view: VmView; source?: string | undefined }>;
+    "neuma:open-vm-settings": CustomEvent<{ focus?: boolean | undefined } | null>;
+    "neuma:open-schedule-create": CustomEvent<{ agentId?: string | undefined; location?: "cloud" | "local" | undefined } | null>;
   }
 }

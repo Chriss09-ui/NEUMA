@@ -17,7 +17,7 @@ const HELP = `NEUMA ${APP_VERSION}
   neuma --port 3010              使用并保存指定端口
   neuma --data-dir <目录>        使用独立的数据目录
   neuma doctor                  检查系统与安全执行能力
-  neuma vm setup                在 Linux 虚拟机上配置常驻托管服务（自动设内存上限）
+  neuma vm setup                在 Linux 虚拟机上配置常驻托管服务（支持 --public-url 开启跨机网关）
   neuma vm status               查看 Linux 虚拟机托管服务与健康状态
   neuma migrate --from <源码目录>  复制旧数据；请先关闭旧服务
   neuma --help                  显示帮助
@@ -39,7 +39,7 @@ export function parseCliArgs(args: string[], { home = homedir() } = {}) {
       help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" },
       "no-open": { type: "boolean" }, port: { type: "string" },
       "data-dir": { type: "string" }, from: { type: "string" },
-      memory: { type: "string" }, "dry-run": { type: "boolean" },
+      memory: { type: "string" }, "public-url": { type: "string" }, "dry-run": { type: "boolean" },
     } });
   } catch { throw new Error("命令参数无法识别，请运行 neuma --help 查看用法。"); }
   const { values, positionals } = parsed;
@@ -66,10 +66,15 @@ export function parseCliArgs(args: string[], { home = homedir() } = {}) {
     memory = Number(values.memory);
   }
   if (values["dry-run"] && (command !== "vm" || subcommand !== "setup")) throw new Error("--dry-run 只用于 neuma vm setup。");
+  const publicUrl = values["public-url"];
+  if (publicUrl !== undefined) {
+    if (command !== "vm" || subcommand !== "setup") throw new Error("--public-url 只用于 neuma vm setup。");
+    if (!publicUrl.trim()) throw new Error("请为 --public-url 提供有效的 https:// 域名根地址。");
+  }
   if (values.from !== undefined && command !== "migrate") throw new Error("--from 只用于迁移。");
   if (command === "migrate" && !values.help && !values.version && !values.from?.trim()) throw new Error("迁移需要 --from <源码目录>；请先关闭旧服务。");
   return { command, subcommand, help: values.help, version: values.version, open: !values["no-open"], port,
-    memory, dryRun: !!values["dry-run"],
+    memory, publicUrl, dryRun: !!values["dry-run"],
     dataDir: resolve(values["data-dir"] ?? resolve(home, ".neuma")), from: values.from };
 }
 
@@ -128,7 +133,7 @@ export async function runCli(args = process.argv.slice(2), { stdout = process.st
     const { inspectVmHost, setupVmHost } = await import("./vm-host-setup.mjs");
     try {
       const outcome = options.subcommand === "setup"
-        ? await setupVmHost({ port: options.port, dataDir: options.dataDir, memoryMaxMiB: options.memory, dryRun: options.dryRun, output: stdout })
+        ? await setupVmHost({ port: options.port, dataDir: options.dataDir, memoryMaxMiB: options.memory, publicUrl: options.publicUrl, dryRun: options.dryRun, output: stdout })
         : await inspectVmHost({ port: options.port, dataDir: options.dataDir, output: stdout });
       if (!outcome.ok) process.exitCode = 1;
     } catch (error) {

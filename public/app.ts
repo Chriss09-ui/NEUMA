@@ -1,3 +1,4 @@
+import type { VmView } from "../src/contracts/vm-hosting.mjs";
 import type { AgentProfile, AgentRequirement, Message, RequirementDraft, RequirementSession, ReplyResult } from "./ui-types.js";
 import type { UiRoute } from "./browser-events.js";
 interface LocalAgent extends AgentRequirement { localBackup?: boolean | undefined }
@@ -23,6 +24,8 @@ let pendingLegacy = initial.legacySession.messages.length || initial.legacySessi
   ? initial.legacySession : null;
 const browserRequirements = loadSavedRequirements(browserStorage);
 let agents: LocalAgent[] = browserRequirements.map((item) => ({ ...item, persisted: false, localBackup: true }));
+let vmSnapshot: VmView | null = null;
+let vmLoaded = false;
 const profileMap = new Map<string, AgentProfile & { id: string }>();
 const requirementSaves = new Map<string, { sourceKey: string; promise: Promise<boolean> }>(), removedAgentIds = new Set<string>(), removingAgentIds = new Set<string>();
 const agentApi = createAgentRuntime();
@@ -296,6 +299,18 @@ function renderAgentCards() {
     const saved = agent.persisted && !agent.dirty;
     const status = saved ? "需求已保存" : agent.persisted ? "修改未保存" : agent.localBackup ? "仅浏览器备份" : "仅当前页";
     meta.append(element("span", `agent-save-state${saved ? "" : " attention"}`, status));
+    const cloud = vmSnapshot && !vmSnapshot.hostOnly ? cloudBadgeFor(agent.id, vmSnapshot) : null;
+    if (cloud) {
+      if (cloud.upgradable && !agentSelection.active) {
+        const badge = button("agent-cloud-badge upgradable", cloud.label, () => {
+          navigate({ page: "agent", agentId: agent.id });
+          document.dispatchEvent(new CustomEvent("neuma:agent-services-open", { detail: { agentId: agent.id } }));
+        }, `升级 ${name} 到云端最新版本`);
+        meta.append(badge);
+      } else {
+        meta.append(element("span", `agent-cloud-badge${cloud.offline ? " offline" : ""}`, cloud.label));
+      }
+    }
     if (!saved && !agentSelection.active) meta.append(button("inline-button", agent.persisted ? "保存修改" : "保存", () => saveAgent(agent.id),
       `保存 ${name} 的需求`));
     const time = formatTime(agent.updatedAt);
@@ -880,6 +895,49 @@ function mergeProfiles(profiles: (AgentProfile & { id: string })[] | undefined, 
   render(false);
 }
 
+function cloudBadgeFor(id: string, snapshot: VmView): { label: string; upgradable?: boolean; offline?: boolean } | null {
+  if (!snapshot.binding) return null;
+  const localAgent = snapshot.local.find((item) => item.id === id);
+  const remoteAgent = snapshot.online?.agents.find((item) => item.id === id);
+  if (remoteAgent) {
+    if (localAgent && !localAgent.blocked && localAgent.revision > remoteAgent.revision) {
+      return { label: `云端可升级 · v${remoteAgent.revision}→v${localAgent.revision}`, upgradable: true };
+    }
+    return { label: `云端 v${remoteAgent.revision}` };
+  }
+  const cachedAgent = !snapshot.online ? snapshot.cachedOnline?.agents.find((item) => item.id === id) : undefined;
+  if (cachedAgent) return { label: `云端 v${cachedAgent.revision} · 离线`, offline: true };
+  return null;
+}
+
+async function refreshVmSnapshot() {
+  if (vmLoaded || typeof fetch !== "function") return;
+  if (typeof location !== "undefined" && new URLSearchParams(location.search).get("vm") === "1") return;
+  vmLoaded = true;
+  try {
+    const response = await fetch("/api/vm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "status" }),
+    });
+    if (!response.ok) return;
+    const next = await response.json() as VmView;
+    if (next && typeof next === "object" && "binding" in next) {
+      vmSnapshot = next;
+      renderAgentCards();
+    }
+  } catch { /* Ignore optional VM status probe failure on agent library view. */ }
+}
+
+document.addEventListener("neuma:vm-changed", (event) => {
+  if (!event.detail?.view) return;
+  vmSnapshot = event.detail.view;
+  vmLoaded = true;
+  renderAgentCards();
+});
+document.addEventListener("neuma:route", (event) => {
+  if (event.detail?.page === "agents") void refreshVmSnapshot();
+});
 document.addEventListener("neuma:agent-profile-changed", (event) => {
   const { id, profile } = event.detail ?? {};
   if (typeof id === "string" && profile && typeof profile === "object") mergeProfiles([{ ...profile, id }]);

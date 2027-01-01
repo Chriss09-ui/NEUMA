@@ -9,7 +9,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 export async function startMcpBridge({ url, token, input = process.stdin, output = process.stdout, fetchImpl = fetch }: { url?: string | undefined; token?: string | undefined; input?: Readable; output?: Writable; fetchImpl?: typeof fetch }) {
   const address = new URL(url!);
   if (address.protocol !== "http:" || address.hostname !== "127.0.0.1" || !address.port || address.username || address.password || address.search || address.hash
-    || !/^\/mcp\/[\w-]+$/.test(address.pathname) || !/^[A-Za-z0-9_-]{43}$/.test(token ?? "")) throw new Error("请使用 NEUMA 提供的本机 MCP 地址和接口令牌");
+    || !/^(?:\/(?:cloud\/)?gateway)?\/mcp\/[\w-]+$/.test(address.pathname) || !/^[A-Za-z0-9_-]{43}$/.test(token ?? "")) throw new Error("请使用 NEUMA 提供的本机 MCP 地址和接口令牌");
   const client = new Client({ name: "NEUMA-local-bridge", version: "1.0.0" });
   const upstream = new StreamableHTTPClientTransport(address, { requestInit: { headers: { authorization: `Bearer ${token}` }, redirect: "manual" },
     fetch: async (target, options) => {

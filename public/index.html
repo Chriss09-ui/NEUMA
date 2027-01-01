@@ -413,7 +413,7 @@
             </header>
             <nav class="agent-details-tabs" aria-label="智能体设置分类"><button id="agent-details-profile-tab" type="button" aria-pressed="true">基本资料</button><button id="agent-details-memory-tab" type="button" aria-pressed="false">记忆</button><button id="agent-details-connections-tab" type="button" aria-pressed="false">连接与模型</button><button id="agent-details-services-tab" type="button" aria-pressed="false">运行与接口</button></nav>
             <section id="agent-details-connections" class="agent-detail-section" aria-label="连接与模型" hidden><div id="agent-connections-content"></div></section>
-            <section id="agent-details-services" class="agent-detail-section" aria-label="运行与接口" hidden><div id="agent-services-content"></div></section>
+            <section id="agent-details-services" class="agent-detail-section" aria-label="运行与接口" hidden><div id="agent-cloud-content"></div><div id="agent-services-content"></div></section>
             <div id="agent-details-unavailable" class="agent-detail-note" role="status" hidden>智能体生成后，就可以管理记忆和资料。</div>
             <section id="agent-details-memory" class="agent-detail-section" aria-label="智能体记忆" hidden>
               <form id="agent-memory-form"><label for="agent-memory-input">希望它长期记住的内容</label><p class="muted-note">填写你的背景、常用格式和工作偏好。仅用于这个智能体，新对话也会保留。</p><textarea id="agent-memory-input" rows="10" maxlength="12000" placeholder="例如：默认使用中文；先给结论，再解释细节；术语第一次出现时补充解释。"></textarea><div class="agent-detail-footer"><p id="agent-memory-feedback" class="muted-note small" role="status" aria-live="polite">保存后，从下一次任务开始使用。</p><button id="agent-memory-save" class="primary" type="submit">保存记忆</button></div></form>
@@ -764,12 +764,27 @@
             </div>
             <button type="button" id="schedule-new" class="primary" disabled>＋ 新建计划</button>
           </header>
+          <div id="schedule-cloud-bar" class="schedule-cloud-bar card" hidden>
+            <span id="schedule-cloud-status" class="status"></span>
+            <p id="schedule-cloud-note" class="muted-note"></p>
+            <div class="schedule-cloud-actions">
+              <button type="button" id="schedule-cloud-connect" class="secondary" hidden>立即重连</button>
+              <a id="schedule-cloud-open" class="inline-button" target="_blank" rel="noopener noreferrer" hidden>去配置云端 ↗</a>
+            </div>
+          </div>
           <div class="schedule-toolbar">
             <div class="segmented settings-switch" role="group" aria-label="定时任务视图">
               <button id="schedule-plans" type="button" aria-pressed="true">我的计划</button>
               <button id="schedule-inbox" type="button" aria-pressed="false">通知与记录</button>
             </div>
-            <button type="button" class="inline-button" id="schedule-read" hidden>全部标为已读</button>
+            <div class="schedule-toolbar-right">
+              <div id="schedule-filter" class="segmented settings-switch schedule-filter" role="group" aria-label="按运行位置筛选" hidden>
+                <button id="schedule-filter-all" type="button" aria-pressed="true">全部</button>
+                <button id="schedule-filter-cloud" type="button" aria-pressed="false">云端</button>
+                <button id="schedule-filter-local" type="button" aria-pressed="false">本机</button>
+              </div>
+              <button type="button" class="inline-button" id="schedule-read" hidden>全部标为已读</button>
+            </div>
           </div>
           <p id="schedule-error" class="error" role="alert" hidden></p>
           <div id="schedule-list" class="card"></div>
@@ -777,9 +792,21 @@
           <dialog id="schedule-dialog" aria-labelledby="schedule-heading">
             <form id="schedule-form" class="form-card" autocomplete="off">
               <h2 id="schedule-heading">新建计划</h2>
+              <div id="schedule-location-field" class="field" hidden>
+                <span class="field-name">运行位置</span>
+                <div class="segmented settings-switch schedule-location-switch" role="group" aria-label="选择运行位置">
+                  <button id="schedule-location-cloud" type="button" aria-pressed="false">云端托管（关机不中断）</button>
+                  <button id="schedule-location-local" type="button" aria-pressed="true">本机运行</button>
+                </div>
+                <p id="schedule-location-hint" class="field-help"></p>
+              </div>
               <div class="field-grid">
                 <label class="field"><span class="field-name">任务名称</span><input id="schedule-name" required maxlength="80" placeholder="例如 每日简报" autofocus></label>
                 <label class="field"><span class="field-name">执行助手</span><select id="schedule-agent" required></select></label>
+              </div>
+              <div id="schedule-deploy-prompt" class="schedule-deploy-prompt" hidden>
+                <p id="schedule-deploy-note" class="muted-note"></p>
+                <button id="schedule-deploy-now" type="button" class="secondary">先部署到云端</button>
               </div>
               <label class="field"><span class="field-name">任务指令</span>
                 <textarea id="schedule-message" rows="4" maxlength="4000" required placeholder="例如 根据工作目录里的项目记录，整理今天需要跟进的事项。"></textarea>
@@ -887,7 +914,7 @@
             </section>
             <section id="vm-agents" class="card form-card" hidden>
               <div class="card-heading">
-                <div><h2>虚拟机上的助手</h2><p class="muted-note">点击「打开」在虚拟机上发起任务。两端独立运行，后续修改不会自动同步。</p></div>
+                <div><h2>云端助手总览</h2><p class="muted-note">也可直接在各智能体的「运行与接口」中部署或升级，并在「定时任务」中统一管理云端计划。</p></div>
                 <span class="field-help" id="vm-updated"></span>
               </div>
               <div id="vm-remote"></div>
@@ -1021,6 +1048,7 @@
     <script type="module" src="/agents.js"></script>
     <script type="module" src="/agent-details.js"></script>
     <script type="module" src="/agent-connections.js"></script>
+    <script type="module" src="/agent-cloud.js"></script>
     <script type="module" src="/agent-services.js"></script>
     <script type="module" src="/application-workspace.js"></script>
     <script type="module" src="/projects.js"></script>

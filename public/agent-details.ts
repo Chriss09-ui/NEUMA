@@ -21,6 +21,7 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let viewTransitions: Animation[] = [];
 let panelTransitionSequence = 0, panelTransitionTimer: number | null = null, removePanelTransitionListener: (() => void) | null = null;
 let route: UiRoute = { page: "chat", agentId: null, groupId: null }, runtime: RuntimeChanged | null = null, view: DetailsTab = "profile";
+let pendingPanel: { agentId: string; tab: DetailsTab } | null = null;
 let fileFocus: { agentId: string | null; selectOnLoad: boolean; returnTo?: HTMLElement | null | undefined } | null = null, settingsAgentId: string | null = null;
 const currentId = () => route.page === "agent" ? route.agentId : null;
 const showing = (id: string | null | undefined, tab?: DetailsTab) => Boolean(id) && currentId() === id && settingsAgentId === id && (!tab || view === tab);
@@ -446,7 +447,11 @@ byId("agent-profile-form").addEventListener("submit", async (event) => {
 byId("agent-panel-toggle").addEventListener("click", () => settingsAgentId ? closePanel() : openPanel("profile"));
 for (const tab of ["memory", "profile", "connections", "services"] as const) byId(`agent-details-${tab}-tab`).addEventListener("click", () => selectView(tab));
 document.addEventListener("neuma:agent-connections-open", () => openPanel("connections"));
-document.addEventListener("neuma:agent-services-open", () => openPanel("services"));
+document.addEventListener("neuma:agent-services-open", (event) => {
+  const targetId = event.detail?.agentId ?? currentId();
+  if (targetId && currentId() === targetId && runtime?.agentId === targetId) openPanel("services");
+  else if (targetId) pendingPanel = { agentId: targetId, tab: "services" };
+});
 byId("agent-details-close").addEventListener("click", () => closePanel());
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.defaultPrevented || !settingsAgentId || document.querySelector("dialog[open]")) return;
@@ -497,11 +502,17 @@ document.addEventListener("neuma:agent-runtime-change", (event) => {
     if (view === "profile" && !item.profileDirty && !item.profileSaving) renderProfile();
     if (!previous?.definition && detail.definition) selectView(view);
   }
+  if (pendingPanel && pendingPanel.agentId === detail.agentId) {
+    const { tab } = pendingPanel;
+    pendingPanel = null;
+    openPanel(tab);
+  }
 });
 document.addEventListener("neuma:route", (event) => {
   closePanel({ restoreFocus: false, animate: false });
   if (fileDialog.open) { fileFocus = null; fileDialog.close(); }
   route = event.detail; runtime = null;
+  if (pendingPanel && (route.page !== "agent" || route.agentId !== pendingPanel.agentId)) pendingPanel = null;
   if (currentId()) renderFiles();
   emit("neuma:agent-runtime-request", { agentId: currentId() });
 });

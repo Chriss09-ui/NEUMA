@@ -35,7 +35,52 @@ import { publicInputContractFailure } from "../applications/application-errors.m
 
 const FILE = "private/gateway.json";
 const ARTIFACT_PAGE_BYTES = TASK_ARTIFACT_PAGE_BYTES;
+const AUTH_RATE_WINDOW_MS = 60_000;
+const AUTH_RATE_MAX_FAILURES = 20;
+const AUTH_RATE_MAX_BUCKETS = 2000;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+
+export function normalizeGatewayPublicUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\0\r\n\s]/.test(trimmed)) throw new InputError("公网网关地址无效，请填写形如 https://agents.example.com 的域名根地址。");
+  let parsed: URL;
+  try { parsed = new URL(trimmed); } catch { throw new InputError("公网网关地址格式无效，请填写完整 URL（例如 https://agents.example.com）。"); }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== "/") {
+    throw new InputError("公网网关地址只需填写协议和域名（如 https://agents.example.com），不能包含路径、参数或凭据。");
+  }
+  const loopback = LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+    throw new InputError("跨机器公网网关地址必须使用 https://，避免 API Key 明文传输。");
+  }
+  return parsed.origin;
+}
+
+function isLoopbackHostHeader(hostHeader: string): boolean {
+  if (!hostHeader || /[\0\r\n\s/@]/.test(hostHeader)) return false;
+  try {
+    const parsed = new URL(`http://${hostHeader}`);
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch { return false; }
+}
+
+function isAllowedUnifiedOrigin(originHeader: string, publicOrigin: string | null): boolean {
+  if (publicOrigin && originHeader === publicOrigin) return true;
+  try {
+    const parsed = new URL(originHeader);
+    return parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch { return false; }
+}
+
+function parseUnifiedGatewayPath(pathname: string, prefix: string): { id: string; innerPath: string } | null {
+  if (!pathname.startsWith(prefix + "/")) return null;
+  const innerPath = pathname.slice(prefix.length);
+  const mcpMatch = /^\/mcp\/([\w-]+)$/.exec(innerPath);
+  if (mcpMatch) return { id: agentId(mcpMatch[1]), innerPath };
+  const apiMatch = /^\/v1\/agents\/([\w-]+)(?:\/.*)?$/.exec(innerPath);
+  if (apiMatch) return { id: agentId(apiMatch[1]), innerPath };
+  return null;
+}
 const gatewayFailure = Symbol("gatewayFailure");
 const fail = (reason: string, message: string, statusCode = 400) => Object.assign(new Error(message), { reason, statusCode, [gatewayFailure]: true });
 function taggedFailure(error: unknown): error is ReturnType<typeof fail> | GatewayTurnError { return error instanceof GatewayTurnError || Boolean(error && typeof error === "object" && gatewayFailure in error && error[gatewayFailure]); }
@@ -72,6 +117,7 @@ export class ServiceGateway {
   declare agents: GatewayAgents; declare storage: GatewayAgents["storage"]; servers: Map<string, Server>; errors: Map<string, { reason: unknown; message: unknown }>; queues: Map<string, Promise<unknown>>; transports: Set<NodeStreamableHTTPServerTransport>; grantRevisions: Map<string, number>; closing: boolean; permanent: boolean; suspended: boolean; ready: Promise<void>; closePromise?: Promise<void> | null;
 
   private readonly turns: GatewayTurns | undefined;
+  private readonly authFailures = new Map<string, { count: number; resetAt: number }>();
   constructor({ agents, storage = agents.storage, turns }: { agents: GatewayAgents; storage?: GatewayAgents["storage"]; turns?: GatewayTurns }) {
     this.turns = turns;
     Object.assign(this, { agents, storage }); this.servers = new Map(); this.errors = new Map(); this.queues = new Map(); this.transports = new Set(); this.grantRevisions = new Map(); this.closing = false; this.permanent = false; this.suspended = false;
@@ -122,6 +168,84 @@ export class ServiceGateway {
   }
   async config(id: string) { await this.ready; return this.view(await this.record(id)); }
   async conversationVersion(id: string) { return (await this.turns?.runtime(id))?.version; }
+  async capabilitySummary(id: string) {
+    await this.ready;
+    const record = await this.record(id);
+    const view = this.view(record);
+    const conversationVersion = await this.conversationVersion(id);
+    let deliveryVersion: string | undefined;
+    let availableActions: { id: string; title: string }[] = [];
+    try {
+      const descriptor = await this.agents.applications.descriptor(id);
+      deliveryVersion = descriptor.deliveryVersion;
+      availableActions = descriptor.manifest.actions.map((action) => ({ id: action.id, title: action.title || action.id }));
+    } catch {
+      deliveryVersion = conversationVersion;
+    }
+    const effectiveDelivery = deliveryVersion || conversationVersion;
+    const outdated = Boolean(view.enabled && (
+      view.deliveryVersion !== effectiveDelivery
+      || (view.conversationVersion && view.conversationVersion !== conversationVersion)
+    ));
+    return {
+      enabled: view.enabled,
+      status: outdated ? "outdated" : view.status,
+      actionIds: view.actionIds,
+      conversationEnabled: Boolean(view.enabled && view.conversationVersion),
+      ...(view.deliveryVersion ? { deliveryVersion: view.deliveryVersion } : {}),
+      ...(effectiveDelivery ? { availableDeliveryVersion: effectiveDelivery } : {}),
+      ...(conversationVersion ? { availableConversationVersion: conversationVersion } : {}),
+      availableActions,
+    };
+  }
+  private rateBucketKey(id: string, request: IncomingMessage, trustedProxy: boolean): string {
+    const remoteIp = request.socket?.remoteAddress || "unknown";
+    const forwarded = trustedProxy && typeof request.headers["x-forwarded-for"] === "string"
+      ? request.headers["x-forwarded-for"].split(",")[0]?.trim() || ""
+      : "";
+    return `${id}:${forwarded || remoteIp}`;
+  }
+  private checkRateLimit(bucketKey: string, now: number) {
+    const entry = this.authFailures.get(bucketKey);
+    if (!entry) return;
+    if (entry.resetAt <= now) { this.authFailures.delete(bucketKey); return; }
+    if (entry.count >= AUTH_RATE_MAX_FAILURES) throw fail("gateway_rate_limited", "认证失败次数过多，请稍后重试", 429);
+  }
+  private recordAuthFailure(bucketKey: string, now: number) {
+    if (this.authFailures.size >= AUTH_RATE_MAX_BUCKETS) {
+      for (const [key, entry] of this.authFailures) if (entry.resetAt <= now) this.authFailures.delete(key);
+      if (this.authFailures.size >= AUTH_RATE_MAX_BUCKETS) this.authFailures.clear();
+    }
+    const existing = this.authFailures.get(bucketKey);
+    if (!existing || existing.resetAt <= now) this.authFailures.set(bucketKey, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS });
+    else existing.count += 1;
+  }
+  private async authenticateUnified(id: string, request: IncomingMessage, publicUrl?: string | null) {
+    if (this.closing) throw fail("gateway_closed", "接口服务正在关闭", 503);
+    await this.ready;
+    const normalizedPublic = publicUrl ? normalizeGatewayPublicUrl(publicUrl) : null;
+    const publicHost = normalizedPublic ? new URL(normalizedPublic).host.toLowerCase() : null;
+    const hostHeader = (request.headers.host ?? "").trim().toLowerCase();
+    const isLoopback = isLoopbackHostHeader(hostHeader);
+    const isPublicHost = Boolean(publicHost && hostHeader === publicHost);
+    if (!isLoopback && !isPublicHost) throw fail("invalid_gateway_origin", "接口仅接受本机回环或已配置公网域名的已授权调用", 403);
+    if (request.headers.origin && !isAllowedUnifiedOrigin(request.headers.origin, normalizedPublic)) {
+      throw fail("invalid_gateway_origin", "接口拒绝未授权的浏览器跨站来源", 403);
+    }
+    const now = Date.now();
+    const bucketKey = this.rateBucketKey(id, request, isPublicHost);
+    this.checkRateLimit(bucketKey, now);
+    const record = await this.record(id);
+    const match = request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/);
+    if (!record.enabled || !match || !/^[a-f0-9]{64}$/.test(record.tokenHash ?? "")
+      || !timingSafeEqual(Buffer.from(hash(match[1]!), "hex"), Buffer.from(record.tokenHash!, "hex"))) {
+      this.recordAuthFailure(bucketKey, now);
+      throw fail("gateway_unauthorized", "接口令牌无效或已撤销", 401);
+    }
+    this.authFailures.delete(bucketKey);
+    const descriptor = await this.currentGrant(id, record);
+    return { record, descriptor };
+  }
   private async descriptor(id: string, conversationVersion?: string): Promise<GatewayDescriptor> {
     if (!conversationVersion) return this.agents.applications.descriptor(id);
     const runtime = await this.turns?.runtime(id);
@@ -309,21 +433,40 @@ export class ServiceGateway {
   }
   async handle(id: string, request: IncomingMessage, response: ServerResponse) {
     const { record, descriptor } = await this.authenticate(id, request), url = new URL(request.url!, `http://${request.headers.host}`);
+    return this.dispatch(id, record, descriptor, url.pathname, url, request, response);
+  }
+  async handleUnified(request: IncomingMessage, response: ServerResponse, options: { prefix: string; publicUrl?: string | null }) {
+    try {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const parsed = parseUnifiedGatewayPath(url.pathname, options.prefix);
+      if (!parsed) throw fail("gateway_not_found", "接口不存在", 404);
+      const { record, descriptor } = await this.authenticateUnified(parsed.id, request, options.publicUrl);
+      await this.dispatch(parsed.id, record, descriptor, parsed.innerPath, url, request, response);
+    } catch (error) {
+      if (!response.headersSent) {
+        const failure = publicFailure(error);
+        json(response, failure.statusCode, failure.payload);
+      } else {
+        response.end();
+      }
+    }
+  }
+  private async dispatch(id: string, record: GatewayGrant, descriptor: GatewayDescriptor, pathname: string, url: URL, request: IncomingMessage, response: ServerResponse) {
     const base = `/v1/agents/${id}`;
-    if (url.pathname === `/mcp/${id}`) return this.mcp(id, record, descriptor, request, response);
-    if (url.pathname === `${base}/actions` && request.method === "GET") {
+    if (pathname === `/mcp/${id}`) return this.mcp(id, record, descriptor, request, response);
+    if (pathname === `${base}/actions` && request.method === "GET") {
       return json(response, 200, { deliveryVersion: record.deliveryVersion, ...(record.conversationVersion ? { conversationVersion: record.conversationVersion } : {}),
         actions: descriptor.manifest.actions.filter((action) => record.actionIds.includes(action.id)).map(({ id, title, inputSchema, outputSchema }) => ({ id, title, inputSchema, outputSchema })) });
     }
-    if (url.pathname === `${base}/turns` && request.method === "POST") return json(response, 202, await this.submitTurn(id, record, await body(request)));
-    if (url.pathname === `${base}/tasks` && request.method === "POST") return json(response, 202, await this.submit(id, record, await body(request)));
-    if (url.pathname === `${base}/tasks` && request.method === "GET") {
+    if (pathname === `${base}/turns` && request.method === "POST") return json(response, 202, await this.submitTurn(id, record, await body(request)));
+    if (pathname === `${base}/tasks` && request.method === "POST") return json(response, 202, await this.submit(id, record, await body(request)));
+    if (pathname === `${base}/tasks` && request.method === "GET") {
       if (url.searchParams.get("deliveryVersion") !== record.deliveryVersion) throw fail("delivery_changed", "读取任务需要当前交付版本", 409);
       const tasks = (await this.agents.applications.store.list(id, record.conversationVersion ? undefined : { scope: "private" })).filter(task => sharedTask(task, record));
       await this.currentGrant(id, record);
       return json(response, 200, { deliveryVersion: record.deliveryVersion, tasks: tasks.map(task => taskView(this.withProgress(task))) });
     }
-    const artifact = url.pathname.match(new RegExp(`^${base}/tasks/([\\w-]{1,80})/artifacts/(0|[1-9]\\d*)$`));
+    const artifact = pathname.match(new RegExp(`^${base}/tasks/([\\w-]{1,80})/artifacts/(0|[1-9]\\d*)$`));
     if (artifact && request.method === "GET") {
       if ([...url.searchParams.keys()].some((key) => !["deliveryVersion", "offset", "limit"].includes(key))) throw fail("invalid_request", "产物读取不接受文件路径或其他参数");
       const range = (key: string, fallback: number) => {
@@ -335,7 +478,7 @@ export class ServiceGateway {
       return json(response, 200, await this.readArtifact(id, record, { taskId: artifact[1], artifactIndex: Number(artifact[2]),
         deliveryVersion: url.searchParams.get("deliveryVersion"), offset: range("offset", 0), limit: range("limit", ARTIFACT_PAGE_BYTES) }));
     }
-    const match = url.pathname.match(new RegExp(`^${base}/tasks/([\\w-]{1,80})(?:/(cancel))?$`));
+    const match = pathname.match(new RegExp(`^${base}/tasks/([\\w-]{1,80})(?:/(cancel))?$`));
     if (match && request.method === "GET" && !match[2]) {
       if (url.searchParams.get("deliveryVersion") !== record.deliveryVersion) throw fail("delivery_changed", "读取任务需要当前交付版本", 409);
       return json(response, 200, taskView(await this.task(id, record, match[1])));

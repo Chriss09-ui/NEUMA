@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { APP_VERSION } from "../app-metadata.mjs";
 import { errorField, objectFields } from "../runtime/type-boundary.mjs";
+import { normalizeGatewayPublicUrl } from "../services/service-gateway.mjs";
 import { readInstallationSettings } from "./installation-runtime.mjs";
 
 export const VM_SERVICE_NAME = "neuma.service";
@@ -54,6 +55,7 @@ export interface VmSetupOptions {
   port?: number | undefined;
   dataDir: string;
   memoryMaxMiB?: number | undefined;
+  publicUrl?: string | undefined;
   dryRun?: boolean | undefined;
   output: Pick<NodeJS.WriteStream, "write">;
   deps?: VmHostDeps | undefined;
@@ -73,6 +75,7 @@ export interface VmSetupResult {
   port: number;
   dataDir: string;
   memory: VmMemoryPlan;
+  publicUrl?: string;
   serviceActive: boolean;
   healthReady: boolean;
   peerReady: boolean;
@@ -131,9 +134,11 @@ export function renderVmServiceUnit(options: {
   dataDir: string;
   memoryMaxMiB: number;
   nodeHeapMiB: number;
+  publicUrl?: string | undefined;
 }): string {
   if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535)
     throw new Error("端口必须是 1 到 65535 的整数。");
+  const normalizedPublicUrl = options.publicUrl ? normalizeGatewayPublicUrl(options.publicUrl) : undefined;
   const execStart = [
     quoteSystemdArg(options.nodePath),
     quoteSystemdArg(options.cliPath),
@@ -152,6 +157,7 @@ export function renderVmServiceUnit(options: {
     "Type=simple",
     "Environment=NEUMA_VM_RECEIVE=1",
     "Environment=NEUMA_VM_HOST_ONLY=1",
+    ...(normalizedPublicUrl ? [`Environment=NEUMA_GATEWAY_PUBLIC_URL=${normalizedPublicUrl}`] : []),
     `Environment=NODE_OPTIONS=--max-old-space-size=${options.nodeHeapMiB}`,
     `ExecStart=${execStart}`,
     "Restart=on-failure",
@@ -297,6 +303,7 @@ export async function setupVmHost(options: VmSetupOptions): Promise<VmSetupResul
   const dataDir = resolve(options.dataDir);
   const port = await resolvePort(dataDir, options.port);
   const memory = recommendVmMemory(deps.totalMemoryBytes ?? totalmem(), options.memoryMaxMiB);
+  const publicUrl = options.publicUrl ? normalizeGatewayPublicUrl(options.publicUrl) : undefined;
   const serviceFile = join(home, ".config", "systemd", "user", VM_SERVICE_NAME);
   const nodePath = deps.nodePath ?? process.execPath;
   const cliPath = deps.cliPath ?? DEFAULT_CLI_PATH;
@@ -306,6 +313,7 @@ export async function setupVmHost(options: VmSetupOptions): Promise<VmSetupResul
     out.write(`${message}\n`);
     return {
       ok: false, dryRun: !!options.dryRun, serviceFile, port, dataDir, memory,
+      ...(publicUrl ? { publicUrl } : {}),
       serviceActive: false, healthReady: false, peerReady: false, linger: "unknown", ...partial,
     };
   };
@@ -318,6 +326,9 @@ export async function setupVmHost(options: VmSetupOptions): Promise<VmSetupResul
   out.write(`${formatHostInfo(platform, arch, memory)}\n`);
   out.write(`运行账号：${username}；数据目录：${dataDir}；回环端口：127.0.0.1:${port}\n`);
   out.write(`内存护栏：MemoryMax=${memory.memoryMaxMiB}M，Node 堆上限=${memory.nodeHeapMiB}M\n`);
+  if (publicUrl) {
+    out.write(`跨机网关域名：${publicUrl}（仅对 /gateway/ 路径生效，需在反代中只转发 /gateway/ 并保留原始 Host 头）\n`);
+  }
   if (memory.lowMemory) {
     out.write("提示：当前服务器内存不超过 2 GiB，已启用轻量内存上限。建议在本机桌面端制作并验收助手后再部署到此机；如需同时运行其他网站，建议确认系统已配置 Swap。\n");
   }
@@ -336,6 +347,7 @@ export async function setupVmHost(options: VmSetupOptions): Promise<VmSetupResul
     nodePath, cliPath, port, dataDir,
     memoryMaxMiB: memory.memoryMaxMiB,
     nodeHeapMiB: memory.nodeHeapMiB,
+    publicUrl,
   });
 
   if (options.dryRun) {
@@ -344,6 +356,7 @@ export async function setupVmHost(options: VmSetupOptions): Promise<VmSetupResul
     out.write(`后台常驻（Linger）：${linger === "yes" ? "已开启" : linger === "no" ? `未开启（需管理员执行：sudo loginctl enable-linger ${username}）` : "未能自动检测"}\n`);
     return {
       ok: true, dryRun: true, serviceFile, port, dataDir, memory,
+      ...(publicUrl ? { publicUrl } : {}),
       serviceActive: false, healthReady: false, peerReady: false, linger,
     };
   }
@@ -387,6 +400,16 @@ export async function setupVmHost(options: VmSetupOptions): Promise<VmSetupResul
     out.write(`\n需要一次管理员授权以允许退出 SSH 后继续运行，请在云控制台执行：\n  sudo loginctl enable-linger ${username}\n`);
   }
   out.write(`\n安全提醒：请勿对外开放 ${port} 端口；仅允许该账号通过 SSH 本地转发到 127.0.0.1:${port}。\n`);
+  if (publicUrl) {
+    out.write(`\n如需其他机器凭 API Key 跨网调用（仅放行 /gateway/，严禁暴露 / 或 /api/），可在 Nginx / Caddy 或 Cloudflare Tunnel 中配置：\n`
+      + `  Nginx 片段：\n`
+      + `    location /gateway/ {\n`
+      + `      proxy_pass http://127.0.0.1:${port};\n`
+      + `      proxy_set_header Host $host;\n`
+      + `      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n`
+      + `      proxy_buffering off;\n`
+      + `    }\n`);
+  }
 
   const ok = serviceActive && healthReady && peerReady;
   if (ok) {
@@ -394,7 +417,7 @@ export async function setupVmHost(options: VmSetupOptions): Promise<VmSetupResul
   } else {
     out.write(`服务尚未完全就绪，请运行 journalctl --user -u ${VM_SERVICE_NAME} -n 50 排查原因。\n`);
   }
-  return { ok, dryRun: false, serviceFile, port, dataDir, memory, serviceActive, healthReady, peerReady, linger };
+  return { ok, dryRun: false, serviceFile, port, dataDir, memory, ...(publicUrl ? { publicUrl } : {}), serviceActive, healthReady, peerReady, linger };
 }
 
 export async function inspectVmHost(options: VmStatusOptions): Promise<VmStatusResult> {
@@ -437,6 +460,9 @@ export async function inspectVmHost(options: VmStatusOptions): Promise<VmStatusR
   out.write(`健康检查（127.0.0.1:${port}/api/health）：${healthReady ? "就绪" : "未监听或未就绪"}\n`);
   if (healthReady) out.write(`托管模式：${health.body?.hostOnly === true ? "纯运行节点（仅运行已部署助手）" : "完整工作台"}\n`);
   out.write(`托管接收（/api/vm/peer）：${peerReady ? "已开启（协议 v1）" : healthReady ? "未开启（缺少 NEUMA_VM_RECEIVE=1 或版本不匹配）" : "不可用"}\n`);
+  if (peerReady && typeof peer.body?.publicUrl === "string" && peer.body.publicUrl) {
+    out.write(`跨机网关域名：${peer.body.publicUrl}（/gateway/）\n`);
+  }
 
   const ok = serviceState === "active" && healthReady && peerReady;
   return { ok, serviceFile, serviceInstalled, serviceState, port, dataDir, memory, healthReady, peerReady, linger };

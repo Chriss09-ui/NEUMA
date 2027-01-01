@@ -6,10 +6,11 @@ import type { ServerAgents, ServerProjects, ServerPromptPort, ServerMainPort, Se
 import type { SkillRoutePort } from "./skills/skill-api.mjs";
 import type { OpenTunnel } from "./services/vm-tunnel.mjs";
 import { VmHosting } from "./services/vm-hosting.mjs";
+import { normalizeGatewayPublicUrl } from "./services/service-gateway.mjs";
 import { Schedules, scheduleHost } from "./services/schedules.mjs";
 import type { HttpRequest, HttpResponse } from "./runtime/http-port.mjs";
 import { Writable } from "node:stream";
-import { ServerResponse as NodeServerResponse } from "node:http";
+import { type IncomingMessage, ServerResponse as NodeServerResponse } from "node:http";
 import { objectFields } from "./runtime/type-boundary.mjs";
 import type { RawMaterial } from "./contracts/material.mjs";
 import type { ProviderConfig, Providers } from "./requirements/requirement-provider-port.mjs";
@@ -18,7 +19,7 @@ type RequirementTurnResult = Awaited<ReturnType<RequirementSessions["turn"]>>;
 type ProcessRequirement = (body: unknown, options?: Parameters<RequirementSessions["turn"]>[2]) => Promise<RequirementTurnResult>;
 type PromptPort = ServerPromptPort;
 export interface RequestHandlerOptions {
-  vmReceive?: boolean; vmHostOnly?: boolean; openVmTunnel?: OpenTunnel;
+  vmReceive?: boolean; vmHostOnly?: boolean; gatewayPublicUrl?: string | null; openVmTunnel?: OpenTunnel;
   config?: Partial<ProviderConfig>; providers?: Providers; dataDir?: string; envPath?: string; cwd?: string; port?: number; instanceId?: string | null;
   pickProjectFolder?: ReturnType<typeof createProjectFolderPicker>; projects?: ServerProjects; skillManager?: SkillRoutePort;
   pickSkillFolder?: ReturnType<typeof createProjectFolderPicker>; modelConnectionTester?(config: Partial<ProviderConfig>, body: Record<string, unknown>, options: { signal: AbortSignal }): unknown | Promise<unknown>;
@@ -117,7 +118,7 @@ const PUBLIC = new Map<string, [string, string]>([
   ...["flowchart", "flowchart-data", "flowchart-layout", "flowchart-graph"].map((name): [string, [string, string]] => [`/${name}.js`, [`${name}.js`, "text/javascript; charset=utf-8"]]),
   ["/rich-text.js", ["rich-text.js", "text/javascript; charset=utf-8"]],
   ...["collaboration-api", "group-view", "group-materials", "group-capabilities", "group-decisions", "group-context", "group-context-items", "group-mention-composer", "groups", "main-agent", "main-context", "main-materials"].map((name): [string, [string, string]] => [`/${name}.js`, [`${name}.js`, "text/javascript; charset=utf-8"]]),
-  ...["application-api", "application-bridge", "application-context", "application-assistant", "application-tasks", "application-workspace", "agent-connections", "agent-services"].map((name): [string, [string, string]] => [`/${name}.js`, [`${name}.js`, "text/javascript; charset=utf-8"]]),
+  ...["application-api", "application-bridge", "application-context", "application-assistant", "application-tasks", "application-workspace", "agent-connections", "agent-cloud", "agent-services"].map((name): [string, [string, string]] => [`/${name}.js`, [`${name}.js`, "text/javascript; charset=utf-8"]]),
   ["/style.css", ["style.css", "text/css; charset=utf-8"]],
 ]);
 
@@ -297,7 +298,8 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   dataDir = resolve(ROOT, ".neuma"), envPath = resolve(ROOT, ".env"),
   cwd = ROOT,
   port = Number(process.env.PORT || 3000), instanceId = null,
-  vmReceive = process.env.NEUMA_VM_RECEIVE === "1", vmHostOnly = process.env.NEUMA_VM_HOST_ONLY === "1", openVmTunnel,
+  vmReceive = process.env.NEUMA_VM_RECEIVE === "1", vmHostOnly = process.env.NEUMA_VM_HOST_ONLY === "1",
+  gatewayPublicUrl = process.env.NEUMA_GATEWAY_PUBLIC_URL ?? null, openVmTunnel,
   pickProjectFolder = createProjectFolderPicker(),
   projects = new ProjectManager({ dataDir, blockedPort: port,
     analyzeProject: createProjectAnalyzer({ config, dataDir }) }),
@@ -327,10 +329,12 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   const getMainAgent = () => mainAgent ??= new MainAgent({ config, dataDir, agents: prototypeAgents,
     collaboration: getCollaboration(), getRequirementProviders: () => providers });
   const queues = new ConversationController(dataDir);
-  const hosting = prototypeAgents instanceof PrototypeAgents ? new VmHosting(prototypeAgents, vmReceive, openVmTunnel, vmHostOnly) : null;
+  const resolvedGatewayPublicUrl = gatewayPublicUrl && gatewayPublicUrl.trim() ? normalizeGatewayPublicUrl(gatewayPublicUrl) : null;
   let settingsQueue: Promise<unknown> = Promise.resolve();
   const schedules = prototypeAgents instanceof PrototypeAgents
     ? new Schedules(dataDir, scheduleHost(prototypeAgents, async () => { await settingsQueue; })) : null;
+  const hosting = prototypeAgents instanceof PrototypeAgents
+    ? new VmHosting(prototypeAgents, vmReceive, openVmTunnel, vmHostOnly, schedules, resolvedGatewayPublicUrl) : null;
   let state = "starting";
   const activeRequests = new Map<AbortController, Promise<void>>();
   const beginRequest = () => {
@@ -372,7 +376,30 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       try { address = new URL(request.url ?? "/", "http://localhost"); }
       catch { throw new InputError("请求地址无效"); }
       const path = address.pathname;
-      if (path.startsWith("/api/")) {
+      if (prototypeAgents instanceof PrototypeAgents && prototypeAgents.gateway
+        && (path.startsWith("/gateway/v1/agents/") || path.startsWith("/gateway/mcp/"))) {
+        await handler.ready;
+        await settingsQueue;
+        requestController.signal.throwIfAborted();
+        return await prototypeAgents.gateway.handleUnified(request as IncomingMessage, response as NodeServerResponse, {
+          prefix: "/gateway",
+          publicUrl: resolvedGatewayPublicUrl,
+        });
+      }
+      if (path.startsWith("/cloud/gateway/")) {
+        const host = request.headers.host;
+        const origin = request.headers.origin;
+        const validHost = !host || ["localhost", "127.0.0.1", "[::1]"].includes(new URL(`http://${host}`).hostname);
+        if (!validHost || (origin && origin !== `http://${host}`) || request.headers["sec-fetch-site"] === "cross-site") {
+          return sendJson(response, 403, { error: "本机云端代理仅允许从本机访问", reason: "invalid_gateway_origin" });
+        }
+        await handler.ready;
+        await settingsQueue;
+        requestController.signal.throwIfAborted();
+        if (!hosting) return sendJson(response, 404, { error: "当前环境未开启云端托管代理。", reason: "gateway_not_found" });
+        return await hosting.proxyGateway(request as IncomingMessage, response as NodeServerResponse, requestController.signal);
+      }
+      if (path.startsWith("/api/") || (request.headers.host && !["localhost", "127.0.0.1", "[::1]"].includes(new URL(`http://${request.headers.host}`).hostname))) {
         const host = request.headers.host;
         const origin = request.headers.origin;
         const validHost = !host || ["localhost", "127.0.0.1", "[::1]"].includes(new URL(`http://${host}`).hostname);
@@ -410,9 +437,27 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       if (hosting && (path === "/api/vm" || path === "/api/vm/peer"))
         return await hosting.route(path, request, response, requestController.signal);
       if (schedules && path === "/api/schedules") {
-        if (request.method === "GET") return sendJson(response, 200,
-          address.searchParams.has("summary") ? schedules.summary() : schedules.view());
-        if (request.method === "POST") return sendJson(response, 200, await schedules.change(await readJson(request, 32768)));
+        if (request.method === "GET") {
+          if (address.searchParams.has("summary")) {
+            const local = schedules.summary();
+            const cloud = hosting ? await hosting.cloudScheduleSummary(requestController.signal) : null;
+            return sendJson(response, 200, cloud ? { ...local, cloud } : local);
+          }
+          const local = schedules.view();
+          const cloud = hosting ? await hosting.cloudScheduleView(requestController.signal) : null;
+          return sendJson(response, 200, cloud ? { ...local, cloud } : local);
+        }
+        if (request.method === "POST") {
+          const body = await readJson(request, 32768);
+          if (body.location === "cloud") {
+            if (!hosting) throw new InputError("当前环境不支持云端定时任务。");
+            const cloud = await hosting.changeCloudSchedule(body, requestController.signal);
+            return sendJson(response, 200, { ...schedules.view(), cloud });
+          }
+          const local = await schedules.change(body);
+          const cloud = hosting ? await hosting.cloudScheduleView(requestController.signal) : null;
+          return sendJson(response, 200, cloud ? { ...local, cloud } : local);
+        }
         return sendJson(response, 405, { error: "请求方式无效。" });
       }
       if (path === "/api/conversation-queue" && request.method === "POST")

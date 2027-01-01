@@ -189,6 +189,7 @@ async function update(action: "status" | "connect" | "bind" | "deploy" | "unbind
     if (action === "unbind") form.reset();
     render(view);
     state = view;
+    document.dispatchEvent(new CustomEvent("neuma:vm-changed", { detail: { view, source: "vm-hosting" } }));
     if (view.problem) note(view.problem, true);
     else if (action === "primary") note(!view.binding?.primary ? "下次启动将打开本机工作台。"
       : view.binding.auth !== "system" && !view.binding.remembered ? "已设为主工作空间。连接断开后，下次启动需要重新提供登录信息。"
@@ -254,6 +255,15 @@ byId("vm-connect").addEventListener("click", () => { void update("connect"); });
 byId("vm-unbind").addEventListener("click", () => { void confirmOperation(); });
 byId("vm-primary").addEventListener("click", () => { void update("primary"); });
 document.addEventListener("neuma:route", event => { if (event.detail.page !== "settings") selectVm(false); });
+document.addEventListener("neuma:vm-changed", event => {
+  if (event.detail?.source === "vm-hosting" || !event.detail?.view) return;
+  state = event.detail.view;
+  if (visible()) render(state);
+});
+document.addEventListener("neuma:open-vm-settings", () => {
+  document.dispatchEvent(new CustomEvent("neuma:navigate", { detail: { page: "settings" } }));
+  selectVm(true);
+});
 document.addEventListener("visibilitychange", () => { if (visible()) void update("status"); else window.clearTimeout(timer); });
 if (remoteWorkspace) {
   document.title = "云端托管节点 · NEUMA";

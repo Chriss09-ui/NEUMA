@@ -13,3 +13,25 @@ export interface ScheduleSummary { unread: number; latest: string | null }
 export interface ScheduleView extends ScheduleSummary {
   agents: ScheduleTarget[]; schedules: Schedule[]; runs: ScheduleRun[];
 }
+export interface CloudScheduleSummary extends ScheduleSummary {
+  bound: boolean;
+  connected: boolean;
+  supported: boolean;
+  host: string;
+  bindingId: string;
+  configured: boolean;
+  remotePort?: number;
+  syncedAt?: number;
+  error?: string;
+}
+export interface CloudScheduleView extends CloudScheduleSummary {
+  agents: ScheduleTarget[];
+  schedules: Schedule[];
+  runs: ScheduleRun[];
+}
+export interface CombinedScheduleSummary extends ScheduleSummary {
+  cloud?: CloudScheduleSummary | null;
+}
+export interface CombinedScheduleView extends ScheduleView {
+  cloud?: CloudScheduleView | null;
+}
