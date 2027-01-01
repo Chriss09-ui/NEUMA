@@ -71,8 +71,8 @@ Windows x64 和 Apple 芯片 Mac 安装包内含 Chrome Headless Shell。Linux �
 | `neuma --port 3010` | 指定端口，保存为该数据目录的默认端口 |
 | `neuma --data-dir <独立目录>` | 使用指定数据目录 |
 | `neuma doctor` | 检查本机运行与隔离能力 |
-| `neuma vm setup` | 在 Linux 虚拟机上以普通用户配置常驻托管服务、内存上限与自检（支持 `--port`、`--data-dir`、`--memory`、`--public-url`、`--dry-run`） |
-| `neuma vm status` | 只读查看 Linux 虚拟机托管服务、Linger、健康与托管接收状态 |
+| `neuma vm setup` | 在 Linux 虚拟机上以普通用户配置常驻托管服务、同机配对锁、内存上限与自检（支持 `--port`、`--data-dir`、`--memory`、`--public-url`、`--rotate-secret`、`--show-secret`、`--dry-run`） |
+| `neuma vm status` | 只读查看 Linux 虚拟机托管服务、Linger、健康、同机配对锁与托管接收状态（`--show-secret` 查看配对密钥） |
 | `neuma --help` / `neuma --version` | 查看命令选项或已安装版本 |
 
 默认端口为 3000，不自动换端口。重复启动同一数据目录时复用已经就绪的实例；初始化或迁移尚未完成时提示等待。系统互斥锁使用只监听 `127.0.0.1` 的端口，进程退出后由系统释放。哈希冲突会阻止启动，不冒险重复加载同一数据目录。
@@ -137,7 +137,7 @@ neuma vm setup --port 3000 --dry-run
 neuma vm status --port 3000
 ```
 
-`neuma vm setup` 会自动核对安全执行隔离能力，按宿主机总内存计算安全的 `MemoryMax` 与 `NODE_OPTIONS=--max-old-space-size`（总内存不超过 2 GiB 时启用轻量内存护栏，避免影响同机网站或其他服务，可用 `--memory <MiB>` 覆盖），以 `0600` 权限写入 `~/.config/systemd/user/neuma.service`（默认开启 `NEUMA_VM_RECEIVE=1`、`NEUMA_VM_HOST_ONLY=1` 与 `UMask=0077`；传入 `--public-url https://...` 时附加 `NEUMA_GATEWAY_PUBLIC_URL` 并输出仅放行 `/gateway/` 的最小 Nginx 反代片段），执行 `daemon-reload`、`enable` 和 `restart`，并复查 `127.0.0.1:<port>` 的 `/api/health` 与 `/api/vm/peer`。如从源码构建产物运行，可用 `node dist/ts-build/package/bin/neuma.cjs vm setup --port 3000`。
+`neuma vm setup` 会自动核对安全执行隔离能力，在数据根以 `0600` 权限生成 256 位节点配对密钥（`vm-host-auth.json`，默认在非交互终端隐藏输出，可用 `neuma vm status --show-secret` 查看、`neuma vm setup --rotate-secret` 轮换，使同服务器其他普通账号访问 `127.0.0.1:<port>` 时全部返回 `401`），按宿主机总内存计算安全的 `MemoryMax` 与 `NODE_OPTIONS=--max-old-space-size`（总内存不超过 2 GiB 时启用轻量内存护栏，避免影响同机网站或其他服务，可用 `--memory <MiB>` 覆盖），以 `0600` 权限写入 `~/.config/systemd/user/neuma.service`（默认开启 `NEUMA_VM_RECEIVE=1`、`NEUMA_VM_HOST_ONLY=1` 与 `UMask=0077`；传入 `--public-url https://...` 时附加 `NEUMA_GATEWAY_PUBLIC_URL` 并输出仅放行 `/gateway/` 的最小 Nginx 反代片段），执行 `daemon-reload`、`enable` 和 `restart`，并复查 `127.0.0.1:<port>` 的 `/api/health`、认证/未认证 `/api/vm/peer`。如从源码构建产物运行，可用 `node dist/ts-build/package/bin/neuma.cjs vm setup --port 3000`。
 
 若输出提示 `Linger=no`，按主机权限要求由管理员为该账号运行 `sudo loginctl enable-linger 用户名`，再退出 SSH 并从桌面重新连接验证。关闭接收时移除服务里的 `NEUMA_VM_RECEIVE`，在没有任务执行时重新加载配置并重启服务。停止常驻使用 `systemctl --user disable --now neuma.service`。这些操作会影响该工作区正在执行的任务。
 

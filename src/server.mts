@@ -6,7 +6,8 @@ import type { ServerAgents, ServerProjects, ServerPromptPort, ServerMainPort, Se
 import type { SkillRoutePort } from "./skills/skill-api.mjs";
 import type { OpenTunnel } from "./services/vm-tunnel.mjs";
 import { VmHosting } from "./services/vm-hosting.mjs";
-import { normalizeGatewayPublicUrl } from "./services/service-gateway.mjs";
+import { sanitizeRemoteTarget, VmHostAuth, VmHostAuthError } from "./services/vm-host-auth.mjs";
+import { isLoopbackHostHeader, normalizeGatewayPublicUrl } from "./services/service-gateway.mjs";
 import { Schedules, scheduleHost } from "./services/schedules.mjs";
 import type { HttpRequest, HttpResponse } from "./runtime/http-port.mjs";
 import { Writable } from "node:stream";
@@ -19,7 +20,8 @@ type RequirementTurnResult = Awaited<ReturnType<RequirementSessions["turn"]>>;
 type ProcessRequirement = (body: unknown, options?: Parameters<RequirementSessions["turn"]>[2]) => Promise<RequirementTurnResult>;
 type PromptPort = ServerPromptPort;
 export interface RequestHandlerOptions {
-  vmReceive?: boolean; vmHostOnly?: boolean; gatewayPublicUrl?: string | null; openVmTunnel?: OpenTunnel;
+  vmReceive?: boolean; vmHostOnly?: boolean; vmHostSecret?: string | null; vmPairingKeySource?: () => Promise<Buffer>;
+  gatewayPublicUrl?: string | null; openVmTunnel?: OpenTunnel;
   config?: Partial<ProviderConfig>; providers?: Providers; dataDir?: string; envPath?: string; cwd?: string; port?: number; instanceId?: string | null;
   pickProjectFolder?: ReturnType<typeof createProjectFolderPicker>; projects?: ServerProjects; skillManager?: SkillRoutePort;
   pickSkillFolder?: ReturnType<typeof createProjectFolderPicker>; modelConnectionTester?(config: Partial<ProviderConfig>, body: Record<string, unknown>, options: { signal: AbortSignal }): unknown | Promise<unknown>;
@@ -286,6 +288,7 @@ function isCreationRoute(method: string, path: string) {
   if (path === "/api/main" || path.startsWith("/api/main/")) return true;
   if (path === "/api/requirements" || path.startsWith("/api/requirements/")) return true;
   if (path === "/api/projects" || path.startsWith("/api/projects/")) return true;
+  if (path === "/api/skills" || path.startsWith("/api/skills/")) return true;
   if (method !== "POST") return false;
   if (path === "/api/agents/build" || /^\/api\/agents\/[\w-]+\/build(?:\/|$)/.test(path)) return true;
   if (/^\/api\/agents\/[\w-]+\/operations$/.test(path)) return true;
@@ -299,6 +302,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
   cwd = ROOT,
   port = Number(process.env.PORT || 3000), instanceId = null,
   vmReceive = process.env.NEUMA_VM_RECEIVE === "1", vmHostOnly = process.env.NEUMA_VM_HOST_ONLY === "1",
+  vmHostSecret = process.env.NEUMA_VM_HOST_SECRET ?? null, vmPairingKeySource,
   gatewayPublicUrl = process.env.NEUMA_GATEWAY_PUBLIC_URL ?? null, openVmTunnel,
   pickProjectFolder = createProjectFolderPicker(),
   projects = new ProjectManager({ dataDir, blockedPort: port,
@@ -330,11 +334,12 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
     collaboration: getCollaboration(), getRequirementProviders: () => providers });
   const queues = new ConversationController(dataDir);
   const resolvedGatewayPublicUrl = gatewayPublicUrl && gatewayPublicUrl.trim() ? normalizeGatewayPublicUrl(gatewayPublicUrl) : null;
+  const hostAuth = new VmHostAuth({ dataDir, secret: vmHostSecret });
   let settingsQueue: Promise<unknown> = Promise.resolve();
   const schedules = prototypeAgents instanceof PrototypeAgents
     ? new Schedules(dataDir, scheduleHost(prototypeAgents, async () => { await settingsQueue; })) : null;
   const hosting = prototypeAgents instanceof PrototypeAgents
-    ? new VmHosting(prototypeAgents, vmReceive, openVmTunnel, vmHostOnly, schedules, resolvedGatewayPublicUrl) : null;
+    ? new VmHosting(prototypeAgents, vmReceive, openVmTunnel, vmHostOnly, schedules, resolvedGatewayPublicUrl, 60_000, hostAuth, vmPairingKeySource) : null;
   let state = "starting";
   const activeRequests = new Map<AbortController, Promise<void>>();
   const beginRequest = () => {
@@ -386,11 +391,14 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
           publicUrl: resolvedGatewayPublicUrl,
         });
       }
+      const host = request.headers.host;
+      const origin = request.headers.origin;
+      const hasSocket = Boolean(objectFields(request).socket);
+      const validHost = host === undefined ? !hasSocket : isLoopbackHostHeader(host);
+      const badOrigin = Boolean(origin && (!host || origin !== `http://${host}`));
+      const crossSite = request.headers["sec-fetch-site"] === "cross-site";
       if (path.startsWith("/cloud/gateway/")) {
-        const host = request.headers.host;
-        const origin = request.headers.origin;
-        const validHost = !host || ["localhost", "127.0.0.1", "[::1]"].includes(new URL(`http://${host}`).hostname);
-        if (!validHost || (origin && origin !== `http://${host}`) || request.headers["sec-fetch-site"] === "cross-site") {
+        if (!validHost || badOrigin || crossSite) {
           return sendJson(response, 403, { error: "本机云端代理仅允许从本机访问", reason: "invalid_gateway_origin" });
         }
         await handler.ready;
@@ -399,11 +407,8 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
         if (!hosting) return sendJson(response, 404, { error: "当前环境未开启云端托管代理。", reason: "gateway_not_found" });
         return await hosting.proxyGateway(request as IncomingMessage, response as NodeServerResponse, requestController.signal);
       }
-      if (path.startsWith("/api/") || (request.headers.host && !["localhost", "127.0.0.1", "[::1]"].includes(new URL(`http://${request.headers.host}`).hostname))) {
-        const host = request.headers.host;
-        const origin = request.headers.origin;
-        const validHost = !host || ["localhost", "127.0.0.1", "[::1]"].includes(new URL(`http://${host}`).hostname);
-        if (!validHost || (origin && origin !== `http://${host}`) || request.headers["sec-fetch-site"] === "cross-site") {
+      if (path.startsWith("/api/") || !validHost) {
+        if (!validHost || badOrigin || crossSite) {
           return sendJson(response, 403, { error: "管理操作仅允许从本机 NEUMA 页面发起" });
         }
       }
@@ -415,11 +420,33 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
           jevConfigured: config.jevConfigured,
           jevModel: config.jevModel,
           hostOnly: vmHostOnly,
+          hostAuth: hostAuth.enabled,
           experimental: true,
           runtime, pi: runtime, // Compatibility key for installed clients that still read pi.configured.
         });
       }
       await handler.ready;
+      if (request.method === "GET" && path === "/api/vm/session") {
+        const { hash } = sanitizeRemoteTarget(address.searchParams.get("target"));
+        const rawFrom = address.searchParams.get("from");
+        const fromPort = rawFrom && /^\d{1,5}$/.test(rawFrom) ? Number(rawFrom) : 0;
+        const fromParam = fromPort > 0 && fromPort <= 65535 ? `&from=${fromPort}` : "";
+        const headers: Record<string, string> = {
+          location: `/?vm=1${fromParam}${hash}`,
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        };
+        if (hostAuth.enabled) {
+          const { cookieHeader } = hostAuth.redeemTicket(address.searchParams.get("ticket"), request);
+          headers["set-cookie"] = cookieHeader;
+        }
+        response.writeHead(302, headers);
+        return response.end();
+      }
+      if (hostAuth.enabled && path.startsWith("/api/")) {
+        if (path === "/api/vm/peer") hostAuth.assertHeader(request);
+        else hostAuth.assertHeaderOrCookie(request);
+      }
       if (hosting && request.method === "GET" && path === "/" && !address.search &&
         request.headers.host && /^(?:localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(request.headers.host)
         && !["cross-site", "same-site"].includes(request.headers["sec-fetch-site"] ?? "")) {
@@ -434,6 +461,8 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       if (path.startsWith("/api/")) { await settingsQueue; requestController.signal.throwIfAborted(); }
       if (vmHostOnly && isCreationRoute(request.method ?? "", path))
         return sendJson(response, 403, { error: "当前为云端托管节点，仅运行已部署的成品助手。请在本机 NEUMA 中制作或迭代助手后再部署。" });
+      if (hosting && request.method === "GET" && path === "/api/vm/open")
+        return await hosting.openRemote(request, response, address, requestController.signal, port);
       if (hosting && (path === "/api/vm" || path === "/api/vm/peer"))
         return await hosting.route(path, request, response, requestController.signal);
       if (schedules && path === "/api/schedules") {
@@ -762,6 +791,9 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
     } catch (error) {
       if (requestController.signal.aborted || response.destroyed) return;
       if (response.headersSent) { response.destroy?.(); return; }
+      if (error instanceof VmHostAuthError) {
+        return sendJson(response, error.statusCode, { error: error.message, reason: error.reason });
+      }
       const { status, payload } = safeFailure(error, config);
       return sendJson(response, status, payload);
     } finally {
@@ -770,12 +802,12 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
       releaseRequest();
     }
   };
-  const initialization = [prototypeAgents.ready, prototypeAgents.storage?.ready,
+  const initialization = [hostAuth.ready, prototypeAgents.ready, prototypeAgents.storage?.ready,
     prototypeAgents.architecture?.ready, prototypeAgents.development?.store?.ready, prototypeAgents.applications?.ready,
     prototypeAgents.connections?.ready, prototypeAgents.runtimeReady, prototypeAgents.gateway?.ready,
     prototypeAgents.applications?.workflowReady, collaboration?.ready, mainAgent?.ready];
   // Project operations load their own catalog; an oversized legacy file must not block the workbench.
-  if (initialization.every((item) => item === undefined)) state = "ready";
+  if (initialization.slice(1).every((item) => item === undefined) && !hostAuth.enabled) state = "ready";
   handler.ready = Promise.all(initialization).then(async () => {
     if (state === "starting") await schedules?.start();
     if (state === "starting") state = "ready";
@@ -808,6 +840,7 @@ export function createRequestHandler({ config = getProviderConfig(), providers: 
 export function createApp(options: RequestHandlerOptions = {}) {
   const handler = createRequestHandler(options);
   const server = createServer(handler);
+  server.headersTimeout = 15_000;
   server.on("close", () => { void handler.dispose().catch(() => {}); });
   return Object.assign(server, { ready: handler.ready, dispose: handler.dispose });
 }

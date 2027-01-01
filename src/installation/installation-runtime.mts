@@ -83,6 +83,7 @@ export async function startLocalApplication({ dataDir, port, envPath = resolve(d
     response.writeHead(503, { "content-type": "application/json", "cache-control": "no-store" });
     response.end(JSON.stringify({ ok: false, state: startup, instanceId, version: APP_VERSION }));
   });
+  server.headersTimeout = 15_000;
   let shutdown: Promise<void> | undefined;
   const dispose = () => {
     shutdown ??= (async () => {

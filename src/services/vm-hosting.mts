@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
+import { Transform } from "node:stream";
 import { agentId } from "../agents/agent-storage.mjs";
 import { exportDelivery, hostingCandidates, receiveDelivery } from "../agents/agent-hosting.mjs";
 import type { PrototypeAgents } from "../agents/agent-prototype.mjs";
@@ -9,13 +10,15 @@ import type { VmBinding, VmCachedOnline, VmOnlineView, VmRemoteAgent, VmRemoteGa
 import { InputError } from "../requirements/core.mjs";
 import { readJson, sendJson } from "../runtime/http-json.mjs";
 import type { HttpRequest, HttpResponse } from "../runtime/http-port.mjs";
+import { GATEWAY_REQUEST_BYTES } from "../runtime/runtime-capability-contract.mjs";
 import { isArray, isInteger, objectFields } from "../runtime/type-boundary.mjs";
 import { validateScheduleView, type Schedules } from "./schedules.mjs";
 import { normalizeGatewayPublicUrl } from "./service-gateway.mjs";
 import { atomicJSON, readJSON } from "./service-files.mjs";
 import { openVmTunnel, vmTarget, type OpenTunnel, type VmTunnel } from "./vm-tunnel.mjs";
 import { discoverFingerprint, vmLogin } from "./vm-ssh.mjs";
-import { VmLoginStore } from "./vm-login.mjs";
+import { VmLoginStore, VmPairingSecretStore } from "./vm-login.mjs";
+import { isValidHostSecret, sanitizeRemoteTarget, VM_HOST_SECRET_HEADER, type VmHostAuth } from "./vm-host-auth.mjs";
 
 const maxPackage = 64 * 1024 * 1024;
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9-]{36}$/.test(value);
@@ -55,13 +58,17 @@ function remoteAgent(input: unknown): VmRemoteAgent {
   return { id: agentId(id), name, revision, activity, blocked, ...(parsedGateway ? { gateway: parsedGateway } : {}) };
 }
 
-async function peerRequest(tunnel: VmTunnel, signal: AbortSignal, payload?: unknown) {
+async function peerRequest(tunnel: VmTunnel, signal: AbortSignal, payload?: unknown, hostSecret?: string) {
   const body = payload === undefined ? undefined : JSON.stringify(payload);
   if (body && Buffer.byteLength(body) > maxPackage) throw new InputError("托管包超过 64 MiB，未发送。");
   if (!tunnel.alive()) throw unavailable();
   try {
     const response = await fetch("http://127.0.0.1:" + tunnel.port + "/api/vm/peer", {
-      headers: { "x-neuma-hosting": "1", "content-type": "application/json" },
+      headers: {
+        "x-neuma-hosting": "1",
+        "content-type": "application/json",
+        ...(hostSecret ? { [VM_HOST_SECRET_HEADER]: hostSecret } : {}),
+      },
       redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(body ? 120_000 : 5000)]),
       ...(body ? { method: "POST", body } : {})
     });
@@ -81,7 +88,7 @@ async function peerRequest(tunnel: VmTunnel, signal: AbortSignal, payload?: unkn
     if (!response.ok || !tunnel.alive()) {
       if (body && (response.status === 400 || response.status === 403 || response.status === 409) && typeof reply.error === "string") {
         const fields = objectFields(payload);
-        const prefix = fields.schedule !== undefined || fields.gateway !== undefined ? "" : "虚拟机未接收：";
+        const prefix = fields.schedule !== undefined || fields.gateway !== undefined || fields.session !== undefined ? "" : "虚拟机未接收：";
         throw new InputError(prefix + reply.error.slice(0, 180));
       }
       throw unavailable(response.status);
@@ -92,11 +99,12 @@ async function peerRequest(tunnel: VmTunnel, signal: AbortSignal, payload?: unkn
     const fields = objectFields(payload);
     if (fields.schedule !== undefined) throw new InputError("未收到云端定时任务回执。请刷新后核对云端状态。");
     if (fields.gateway !== undefined) throw new InputError("未收到云端接口配置回执。请刷新后核对云端状态。");
+    if (fields.session !== undefined) throw new InputError("未能签发远端工作台访问票据，请重连后重试。");
     throw body ? new InputError("未收到部署回执。请重连并核对远端列表后再操作。") : unavailable();
   }
 }
 
-async function diagnoseTunnelPeerFailure(tunnel: VmTunnel, target: { port: number; auth?: string }, statusCode: number | undefined, signal: AbortSignal): Promise<string> {
+async function diagnoseTunnelPeerFailure(tunnel: VmTunnel, target: { port: number; auth?: string }, statusCode: number | undefined, signal: AbortSignal, hasHostSecret = false): Promise<string> {
   const forward = tunnel.forwardFailure?.();
   if (forward === "prohibited")
     return `SSH 已登录，但当前账号被服务器禁止了端口转发（administratively prohibited）。请改用允许回环转发的专用普通账号，或在服务器 sshd 中仅放行转发到 127.0.0.1:${target.port}。`;
@@ -126,6 +134,13 @@ async function diagnoseTunnelPeerFailure(tunnel: VmTunnel, target: { port: numbe
       if (isNeuma) {
         if (response.status === 503 || health.state === "starting")
           return "SSH 已连通，远端 NEUMA 正在启动中，请稍后重试。";
+        if (statusCode === 401) {
+          return hasHostSecret
+            ? "节点配对密钥无效或已在远端轮换。请在服务器上运行 neuma vm status --show-secret 核对最新密钥后重试。"
+            : "SSH 和远端 NEUMA 均已连通，但远端已开启同机配对锁。请在服务器上运行 neuma vm status --show-secret 获取节点配对密钥，并填入「节点配对密钥」后重试。";
+        }
+        if (statusCode === 429)
+          return "远端节点配对校验失败次数过多，请等待 1 分钟并核对节点配对密钥后重试。";
         if (statusCode === 403)
           return "SSH 和远端 NEUMA 均已连通，但远端未开启接收部署。请在服务器上运行 neuma vm setup（或设置 NEUMA_VM_RECEIVE=1）后重试。";
         if (statusCode === 404)
@@ -146,6 +161,7 @@ interface VmCacheRecord {
   syncedAt: number;
   configured: boolean;
   hostOnly: boolean;
+  hostAuth: boolean;
   publicUrl?: string;
   agents: VmRemoteAgent[];
   supported: boolean;
@@ -160,8 +176,17 @@ function parseOptionalPublicUrl(value: unknown): string | undefined {
   try { return normalizeGatewayPublicUrl(value); } catch { return undefined; }
 }
 
-async function inspect(tunnel: VmTunnel, signal: AbortSignal, expected?: string) {
-  const value = await peerRequest(tunnel, signal);
+function parseOptionalHostSecret(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new InputError("节点配对密钥格式无效。");
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (!isValidHostSecret(trimmed)) throw new InputError("节点配对密钥格式无效，请完整复制 neuma vm status --show-secret 显示的 43 位密钥。");
+  return trimmed;
+}
+
+async function inspect(tunnel: VmTunnel, signal: AbortSignal, expected?: string, hostSecret?: string) {
+  const value = await peerRequest(tunnel, signal, undefined, hostSecret);
   if (value.protocol !== 1 || !identifier(value.workspaceId) || !isArray(value.agents)
     || typeof value.configured !== "boolean") throw unavailable(200);
   if (expected && value.workspaceId !== expected) throw new InputError("远端工作区已改变。请核对 SSH 目标，确认后解绑并重新绑定。");
@@ -174,6 +199,7 @@ async function inspect(tunnel: VmTunnel, signal: AbortSignal, expected?: string)
     port: tunnel.port,
     configured: value.configured,
     ...(value.hostOnly === true ? { hostOnly: true } : {}),
+    ...(value.hostAuth === true ? { hostAuth: true } : {}),
     ...(publicUrl ? { publicUrl } : {}),
     agents,
   };
@@ -183,6 +209,7 @@ async function inspect(tunnel: VmTunnel, signal: AbortSignal, expected?: string)
     syncedAt: Date.now(),
     configured: value.configured,
     hostOnly: value.hostOnly === true,
+    hostAuth: value.hostAuth === true,
     ...(publicUrl ? { publicUrl } : {}),
     agents,
     supported,
@@ -194,7 +221,7 @@ async function inspect(tunnel: VmTunnel, signal: AbortSignal, expected?: string)
 
 function readCacheRecord(raw: unknown, expectedWorkspaceId: string): VmCacheRecord | null {
   try {
-    const { version, workspaceId, syncedAt, configured, hostOnly, publicUrl, agents, supported, schedules, scheduleError } = objectFields(raw);
+    const { version, workspaceId, syncedAt, configured, hostOnly, hostAuth, publicUrl, agents, supported, schedules, scheduleError } = objectFields(raw);
     if (version !== 1 || workspaceId !== expectedWorkspaceId || !isInteger(syncedAt) || syncedAt < 0
       || typeof configured !== "boolean" || !isArray(agents) || typeof supported !== "boolean") return null;
     const parsedAgents = agents.map(remoteAgent);
@@ -206,6 +233,7 @@ function readCacheRecord(raw: unknown, expectedWorkspaceId: string): VmCacheReco
       syncedAt,
       configured,
       hostOnly: hostOnly === true,
+      hostAuth: hostAuth === true,
       ...(parsedPublicUrl ? { publicUrl: parsedPublicUrl } : {}),
       agents: parsedAgents,
       supported,
@@ -224,22 +252,28 @@ const PROXY_FORWARD_HEADERS = [
 
 export class VmHosting {
   private tunnel: VmTunnel | undefined;
+  private activeHostSecret: string | undefined;
   private busy = false;
   private identity: Promise<string> | undefined;
   private readonly bindingFile: string;
   private readonly cacheFile: string;
   private readonly logins: VmLoginStore;
+  private readonly pairingSecrets: VmPairingSecretStore;
   private cache: VmCacheRecord | null = null;
   constructor(private readonly agents: PrototypeAgents, private readonly receiving: boolean,
     private readonly open: OpenTunnel = openVmTunnel, private readonly hostOnly = false,
     private readonly schedules: Schedules | null = null,
-    private readonly gatewayPublicUrl: string | null = null) {
+    private readonly gatewayPublicUrl: string | null = null,
+    private readonly gatewayProxyTimeoutMs = 60_000,
+    private readonly hostAuth: VmHostAuth | null = null,
+    pairingKeySource?: () => Promise<Buffer>) {
     this.bindingFile = join(agents.storage.dataDir, "vm-binding.json");
     this.cacheFile = join(agents.storage.dataDir, "vm-cache.json");
     this.logins = new VmLoginStore(agents.storage.dataDir);
+    this.pairingSecrets = new VmPairingSecretStore(agents.storage.dataDir, pairingKeySource);
   }
 
-  close() { this.tunnel?.close(); this.tunnel = undefined; }
+  close() { this.tunnel?.close(); this.tunnel = undefined; this.activeHostSecret = undefined; }
 
   private async saveCache(record: VmCacheRecord | null) {
     this.cache = record;
@@ -260,6 +294,7 @@ export class VmHosting {
       syncedAt: record.syncedAt,
       configured: record.configured,
       ...(record.hostOnly ? { hostOnly: true } : {}),
+      ...(record.hostAuth ? { hostAuth: true } : {}),
       ...(record.publicUrl ? { publicUrl: record.publicUrl } : {}),
       agents: record.agents,
     };
@@ -275,6 +310,16 @@ export class VmHosting {
     if (!parsedUrl.pathname.startsWith("/cloud/gateway/v1/agents/") && !parsedUrl.pathname.startsWith("/cloud/gateway/mcp/")) {
       return sendJson(response, 404, { error: "云端接口路径无效。", reason: "gateway_not_found" });
     }
+    const contentLength = request.headers["content-length"];
+    if (contentLength !== undefined) {
+      const rawLength = Array.isArray(contentLength) ? contentLength[0] : contentLength;
+      if (typeof rawLength !== "string" || !/^\d+$/.test(rawLength)) {
+        return sendJson(response, 400, { error: "请求大小头无效。", reason: "invalid_request" });
+      }
+      if (Number(rawLength) > GATEWAY_REQUEST_BYTES) {
+        return sendJson(response, 413, { error: "请求超过大小限制。", reason: "request_too_large" });
+      }
+    }
     const targetPath = parsedUrl.pathname.slice("/cloud".length) + parsedUrl.search;
     const headers: Record<string, string> = { host: `127.0.0.1:${tunnel.port}` };
     for (const key of PROXY_FORWARD_HEADERS) {
@@ -284,6 +329,17 @@ export class VmHosting {
     }
     await new Promise<void>((resolve) => {
       let settled = false;
+      let streamedBytes = 0;
+      const limiter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          streamedBytes += chunk.length;
+          if (streamedBytes > GATEWAY_REQUEST_BYTES) {
+            callback(new Error("request_too_large"));
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
       const finish = () => {
         if (settled) return;
         settled = true;
@@ -298,8 +354,9 @@ export class VmHosting {
         path: targetPath,
         headers,
         agent: false,
+        timeout: this.gatewayProxyTimeoutMs,
       }, (upstreamRes) => {
-        if (response.destroyed || response.writableEnded) { upstreamRes.resume(); finish(); return; }
+        if (settled || response.destroyed || response.writableEnded) { upstreamRes.resume(); finish(); return; }
         const outHeaders: Record<string, string | string[]> = {};
         for (const [k, v] of Object.entries(upstreamRes.headers)) {
           if (v === undefined) continue;
@@ -312,11 +369,38 @@ export class VmHosting {
         upstreamRes.once("end", finish);
         upstreamRes.once("error", () => { if (!response.writableEnded) response.end(); finish(); });
       });
-      const onAbort = () => { upstream.destroy(); finish(); };
-      const onClose = () => { if (!response.writableEnded) upstream.destroy(); finish(); };
+      const teardown = () => {
+        request.unpipe(limiter);
+        limiter.destroy();
+        upstream.destroy();
+      };
+      const onAbort = () => { teardown(); finish(); };
+      const onClose = () => { if (!response.writableEnded) teardown(); finish(); };
       signal.addEventListener("abort", onAbort, { once: true });
       response.once("close", onClose);
+      request.once("error", () => { teardown(); finish(); });
+      limiter.once("error", () => {
+        if (settled) return;
+        teardown();
+        if (!response.headersSent && !response.destroyed) {
+          sendJson(response, 413, { error: "请求超过大小限制。", reason: "request_too_large" });
+        } else if (!response.writableEnded && !response.destroyed) {
+          response.end();
+        }
+        finish();
+      });
+      upstream.once("timeout", () => {
+        if (settled) return;
+        teardown();
+        if (!response.headersSent && !response.destroyed) {
+          sendJson(response, 504, { error: "云端接口响应超时，请检查云端助手状态后重试。", reason: "vm_gateway_timeout" });
+        } else if (!response.writableEnded && !response.destroyed) {
+          response.end();
+        }
+        finish();
+      });
       upstream.once("error", () => {
+        if (settled) return;
         if (!response.headersSent && !response.destroyed) {
           sendJson(response, 502, { error: "无法通过隧道访问云端接口，请检查虚拟机连接状态。", reason: "vm_gateway_unreachable" });
         } else if (!response.writableEnded && !response.destroyed) {
@@ -325,7 +409,7 @@ export class VmHosting {
         finish();
       });
       if (signal.aborted) { onAbort(); return; }
-      request.pipe(upstream);
+      request.pipe(limiter).pipe(upstream);
     });
   }
 
@@ -345,6 +429,35 @@ export class VmHosting {
     };
   }
 
+  async openRemote(request: HttpRequest, response: HttpResponse, address: URL, signal: AbortSignal, fallbackPort: number) {
+    if (this.hostOnly) return sendJson(response, 404, { error: "当前已是云端托管节点。" });
+    const binding = await this.binding();
+    const tunnel = this.tunnel;
+    if (!binding || !tunnel?.alive()) {
+      return sendJson(response, 503, { error: "云端虚拟机未连接，请先在本机 NEUMA「设置 → 虚拟机托管」中连接。", reason: "vm_offline" });
+    }
+    const { target, hash } = sanitizeRemoteTarget(address.searchParams.get("target"));
+    const hostPortMatch = /:(\d{1,5})$/.exec(request.headers.host ?? "");
+    const fromPort = hostPortMatch ? Number(hostPortMatch[1]) : fallbackPort;
+    const fromParam = Number.isInteger(fromPort) && fromPort > 0 && fromPort <= 65535 ? `&from=${fromPort}` : "";
+    let ticket: string | null = null;
+    try {
+      const reply = await peerRequest(tunnel, signal, {
+        protocol: 1, workspaceId: binding.workspaceId, session: { action: "issue_ticket" },
+      }, this.activeHostSecret);
+      if (reply.workspaceId === binding.workspaceId && typeof reply.ticket === "string" && isValidHostSecret(reply.ticket)) {
+        ticket = reply.ticket;
+      }
+    } catch (error) {
+      if (binding.paired) throw error;
+    }
+    const location = ticket
+      ? `http://127.0.0.1:${tunnel.port}/api/vm/session?ticket=${encodeURIComponent(ticket)}&target=${encodeURIComponent(target)}${fromParam}`
+      : `http://127.0.0.1:${tunnel.port}/?vm=1${fromParam}${hash}`;
+    response.writeHead(302, { location, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    return response.end();
+  }
+
   async cloudScheduleView(signal: AbortSignal): Promise<CloudScheduleView | null> {
     if (this.hostOnly) return null;
     let binding: VmBinding | null;
@@ -353,7 +466,7 @@ export class VmHosting {
     const tunnel = this.tunnel;
     if (tunnel?.alive()) {
       try {
-        const result = await inspect(tunnel, signal, binding.workspaceId);
+        const result = await inspect(tunnel, signal, binding.workspaceId, this.activeHostSecret);
         await this.saveCache(result.cache);
         return this.toCloudScheduleView(binding, true, result.cache);
       } catch {
@@ -385,7 +498,7 @@ export class VmHosting {
     const allowedKeys = ["action", "id", "ids", "title", "message", "agentId", "delivery", "frequency", "date", "time", "zone"] as const;
     const schedule: Record<string, unknown> = {};
     for (const key of allowedKeys) if (input[key] !== undefined) schedule[key] = input[key];
-    const reply = await peerRequest(tunnel, signal, { protocol: 1, workspaceId: binding.workspaceId, schedule });
+    const reply = await peerRequest(tunnel, signal, { protocol: 1, workspaceId: binding.workspaceId, schedule }, this.activeHostSecret);
     const parsed = validateScheduleView(reply.schedules);
     if (reply.workspaceId !== binding.workspaceId || !parsed) {
       throw new InputError("远端 NEUMA 版本较旧或返回无效，无法在本机完成云端定时任务操作。");
@@ -396,6 +509,8 @@ export class VmHosting {
       syncedAt: Date.now(),
       configured: cached?.configured ?? false,
       hostOnly: cached?.hostOnly ?? false,
+      hostAuth: cached?.hostAuth ?? false,
+      ...(cached?.publicUrl ? { publicUrl: cached.publicUrl } : {}),
       agents: cached?.agents ?? [],
       supported: true,
       schedules: parsed,
@@ -420,14 +535,18 @@ export class VmHosting {
   private async binding(): Promise<VmBinding | null> {
     const raw = await readJSON(this.bindingFile);
     if (raw === null) return null;
-    const { version, workspaceId, bindingId, localPort, primary, remembered } = objectFields(raw);
+    const { version, workspaceId, bindingId, localPort, primary, remembered, paired } = objectFields(raw);
     const target = vmTarget(raw);
     if (version !== 1 || !identifier(workspaceId) || !identifier(bindingId)
       || (remembered !== undefined && typeof remembered !== "boolean")
+      || (paired !== undefined && typeof paired !== "boolean")
       || (target.auth === "system" ? remembered === true : !target.fingerprint)
       || (primary !== undefined && typeof primary !== "boolean")
       || !isInteger(localPort) || localPort < 1024 || localPort > 65535) throw changed();
-    return { ...target, workspaceId, bindingId, localPort, primary: primary === true, remembered: remembered === true };
+    return {
+      ...target, workspaceId, bindingId, localPort, primary: primary === true, remembered: remembered === true,
+      ...(paired === true ? { paired: true } : {}),
+    };
   }
 
   // Local NEUMA remains the creation studio; never hijack startup to redirect to the cloud host.
@@ -463,6 +582,7 @@ export class VmHosting {
       }
       return sendJson(response, 200, {
         protocol: 1, workspaceId, agents, configured: !!this.agents.config.llmConfigured, hostOnly: this.hostOnly,
+        ...(this.hostAuth?.enabled ? { hostAuth: true } : {}),
         ...(this.gatewayPublicUrl ? { publicUrl: this.gatewayPublicUrl } : {}),
         ...(schedules ? { schedules } : {}),
         ...(scheduleError ? { scheduleError } : {}),
@@ -471,6 +591,12 @@ export class VmHosting {
     if (request.method !== "POST") return sendJson(response, 405, { error: "请求方式无效。" });
     const body = await readJson(request, maxPackage);
     if (body.protocol !== 1 || body.workspaceId !== workspaceId) throw changed();
+    if (body.session !== undefined) {
+      const req = objectFields(body.session);
+      if (req.action !== "issue_ticket") throw new InputError("未知的远端会话操作。");
+      if (!this.hostAuth?.enabled) return sendJson(response, 200, { workspaceId, hostAuth: false });
+      return sendJson(response, 200, { workspaceId, hostAuth: true, ticket: this.hostAuth.issueTicket() });
+    }
     if (body.schedule !== undefined) {
       if (!this.schedules) return sendJson(response, 403, { error: "远端未开启定时任务服务。" });
       const schedules = await this.schedules.change(objectFields(body.schedule));
@@ -532,33 +658,48 @@ export class VmHosting {
       if (binding && this.tunnel?.alive()) return this.control({ action: "status" }, signal);
       const target = binding ?? vmTarget(body);
       const login = binding?.remembered ? await this.logins.load(binding) : vmLogin(target, body.login);
+      const explicitHostSecret = parseOptionalHostSecret(body.hostSecret);
+      const hostSecret = explicitHostSecret ?? (binding?.paired ? await this.pairingSecrets.load(binding) : undefined);
       const remember = !binding && body.remember === true;
       if (remember && (!view.canRemember || !login)) throw new InputError("当前登录方式不支持保存，请关闭记住登录信息。");
       const tunnel = await this.open(target, signal, binding?.localPort, login);
       try {
-        const { workspaceId, online, cache } = await inspect(tunnel, signal, binding?.workspaceId);
+        const { workspaceId, online, cache } = await inspect(tunnel, signal, binding?.workspaceId, hostSecret);
         if (workspaceId === await (this.identity ??= this.workspaceId())) throw new InputError("不能将当前工作区绑定给自己。");
         signal.throwIfAborted();
         if (!binding) {
           const bindingId = remember && login ? await this.logins.save(target, login) : randomUUID();
-          view.binding = { ...target, workspaceId, localPort: tunnel.port, bindingId, primary: false, remembered: remember };
+          const paired = Boolean(hostSecret);
+          view.binding = {
+            ...target, workspaceId, localPort: tunnel.port, bindingId, primary: false, remembered: remember,
+            ...(paired ? { paired: true } : {}),
+          };
           try {
             signal.throwIfAborted();
+            if (hostSecret) await this.pairingSecrets.save(bindingId, workspaceId, target, hostSecret);
             await atomicJSON(this.bindingFile, { version: 1, ...view.binding });
           } catch (error) {
             if (remember) await this.logins.remove(bindingId);
+            if (hostSecret) await this.pairingSecrets.remove(bindingId);
             throw error;
+          }
+        } else if (explicitHostSecret) {
+          await this.pairingSecrets.save(binding.bindingId, workspaceId, binding, explicitHostSecret);
+          if (!binding.paired) {
+            view.binding = { ...binding, paired: true };
+            await atomicJSON(this.bindingFile, { version: 1, ...view.binding });
           }
         }
         await this.saveCache(cache);
         this.close();
         this.tunnel = tunnel;
+        this.activeHostSecret = hostSecret;
         return { ...view, online };
       } catch (error) {
         if (error instanceof InputError && error.reason === "vm_peer_unavailable") {
           const rawStatus = objectFields(error).statusCode;
           const statusCode = typeof rawStatus === "number" ? rawStatus : undefined;
-          const diagnosed = await diagnoseTunnelPeerFailure(tunnel, target, statusCode, signal);
+          const diagnosed = await diagnoseTunnelPeerFailure(tunnel, target, statusCode, signal, Boolean(hostSecret));
           tunnel.close();
           throw new InputError(diagnosed);
         }
@@ -574,6 +715,7 @@ export class VmHosting {
     }
     if (action === "unbind") {
       if (binding.remembered) await this.logins.remove(binding.bindingId);
+      await this.pairingSecrets.remove(binding.bindingId);
       await atomicJSON(this.bindingFile, null);
       await this.saveCache(null);
       this.close();
@@ -586,7 +728,7 @@ export class VmHosting {
     }
     if (!tunnel?.alive()) throw unavailable();
     try {
-      const inspected = await inspect(tunnel, signal, binding.workspaceId);
+      const inspected = await inspect(tunnel, signal, binding.workspaceId, this.activeHostSecret);
       await this.saveCache(inspected.cache);
       view.online = inspected.online;
     } catch {
@@ -608,12 +750,12 @@ export class VmHosting {
           actionIds: isArray(body.actionIds) ? body.actionIds.filter((item): item is string => typeof item === "string") : [],
           includeConversation: body.includeConversation === true,
         };
-      const reply = await peerRequest(tunnel, signal, { protocol: 1, workspaceId: binding.workspaceId, gateway: gatewayPayload });
+      const reply = await peerRequest(tunnel, signal, { protocol: 1, workspaceId: binding.workspaceId, gateway: gatewayPayload }, this.activeHostSecret);
       if (reply.workspaceId !== binding.workspaceId) throw unavailable();
       if (action === "gateway_configure" && typeof reply.token !== "string") {
         throw new InputError("远端 NEUMA 版本较旧，请升级远端后再从本机开启云端对外接口。");
       }
-      const afterGateway = await inspect(tunnel, signal, binding.workspaceId);
+      const afterGateway = await inspect(tunnel, signal, binding.workspaceId, this.activeHostSecret);
       await this.saveCache(afterGateway.cache);
       view.online = afterGateway.online;
       return action === "gateway_configure" ? { ...view, gatewayToken: String(reply.token) } : view;
@@ -628,9 +770,9 @@ export class VmHosting {
         throw new InputError("远端助手正在执行任务，请等待完成后再升级版本。");
     }
     const delivery = await exportDelivery(this.agents, id, body.revision);
-    const receipt = await peerRequest(tunnel, signal, { protocol: 1, workspaceId: binding.workspaceId, delivery });
+    const receipt = await peerRequest(tunnel, signal, { protocol: 1, workspaceId: binding.workspaceId, delivery }, this.activeHostSecret);
     if (receipt.workspaceId !== binding.workspaceId || receipt.id !== id || receipt.revision !== body.revision) throw unavailable();
-    const afterDeploy = await inspect(tunnel, signal, binding.workspaceId);
+    const afterDeploy = await inspect(tunnel, signal, binding.workspaceId, this.activeHostSecret);
     await this.saveCache(afterDeploy.cache);
     view.online = afterDeploy.online;
     if (!view.online.agents.some(agent => agent.id === id && agent.revision === body.revision)) throw unavailable();

@@ -47,8 +47,8 @@ function error(text = "") {
   element.hidden = !text;
   element.textContent = text;
 }
-function remoteBaseUrl(port: number) {
-  return "http://127.0.0.1:" + port + "/?vm=1" + (location.port ? "&from=" + encodeURIComponent(location.port) : "");
+function remoteOpenUrl(target: "schedules" | "settings" | "agents") {
+  return "/api/vm/open?target=" + encodeURIComponent(target);
 }
 function hasBoundCloud(state?: { cloud?: CloudScheduleSummary | null }): state is { cloud: CloudScheduleSummary } {
   return !remote && Boolean(state?.cloud?.bound);
@@ -124,7 +124,7 @@ function renderCloudBar(cloud: CloudScheduleView | null | undefined) {
     if (cloud.remotePort) {
       openLink.hidden = false;
       openLink.textContent = "打开远端工作台 ↗";
-      openLink.href = remoteBaseUrl(cloud.remotePort) + "#schedules";
+      openLink.href = remoteOpenUrl("schedules");
     }
   } else if (cloud.error) {
     status.textContent = "云端异常";
@@ -137,7 +137,7 @@ function renderCloudBar(cloud: CloudScheduleView | null | undefined) {
     if (cloud.remotePort) {
       openLink.hidden = false;
       openLink.textContent = "去配置云端模型 ↗";
-      openLink.href = remoteBaseUrl(cloud.remotePort) + "#settings";
+      openLink.href = remoteOpenUrl("settings");
     }
   } else {
     status.textContent = "云端已连接";
@@ -146,7 +146,7 @@ function renderCloudBar(cloud: CloudScheduleView | null | undefined) {
     if (cloud.remotePort) {
       openLink.hidden = false;
       openLink.textContent = "打开远端工作台 ↗";
-      openLink.href = remoteBaseUrl(cloud.remotePort) + "#agents";
+      openLink.href = remoteOpenUrl("agents");
     }
   }
 }

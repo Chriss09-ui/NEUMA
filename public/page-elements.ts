@@ -589,6 +589,8 @@ export interface PageElements {
   "vm-key": HTMLElementTagNameMap["input"];
   "vm-login": HTMLElementTagNameMap["div"];
   "vm-login-note": HTMLElementTagNameMap["p"];
+  "vm-pair-secret": HTMLElementTagNameMap["input"];
+  "vm-pair-secret-field": HTMLElementTagNameMap["label"];
   "vm-password": HTMLElementTagNameMap["input"];
   "vm-remember": HTMLElementTagNameMap["input"];
   "vm-save-login": HTMLElementTagNameMap["label"];

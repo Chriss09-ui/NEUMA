@@ -50,9 +50,17 @@ function readFiles(value: unknown): FileInput[] {
   });
 }
 
+const DEFAULT_MAX_CONCURRENT_PER_AGENT = 2;
+const DEFAULT_MAX_CONCURRENT_GLOBAL = 4;
+
 export class GatewayTurns {
   private readonly running = new Map<string, RunningTurn>();
-  constructor(private readonly host: Host) {}
+  private readonly maxConcurrentPerAgent: number;
+  private readonly maxConcurrentGlobal: number;
+  constructor(private readonly host: Host, options?: { maxConcurrentPerAgent?: number; maxConcurrentGlobal?: number }) {
+    this.maxConcurrentPerAgent = options?.maxConcurrentPerAgent ?? DEFAULT_MAX_CONCURRENT_PER_AGENT;
+    this.maxConcurrentGlobal = options?.maxConcurrentGlobal ?? DEFAULT_MAX_CONCURRENT_GLOBAL;
+  }
 
   progress(taskId: string) { return this.running.get(taskId)?.progress; }
 
@@ -92,6 +100,11 @@ export class GatewayTurns {
       const turns = tasks.filter(turn => ownsTurn(turn, grant) && turn.source.scope === scope);
       if (input.conversationId !== undefined && !turns.length) throw new GatewayTurnError("conversation_not_shared", "当前接口没有这个会话", 404);
       if (turns.some(turn => !taskFinished(turn))) throw new GatewayTurnError("conversation_busy", "请等待当前轮次完成或停止后再继续", 409);
+      let agentRunning = 0;
+      for (const active of this.running.values()) if (active.agentId === agentId) agentRunning += 1;
+      if (agentRunning >= this.maxConcurrentPerAgent || this.running.size >= this.maxConcurrentGlobal) {
+        throw new GatewayTurnError("gateway_busy", "当前并发对话任务已达上限，请等待现有任务完成后再试", 429);
+      }
       for (const turn of turns.filter(turn => turn.status === "completed").slice(-20)) {
         const result = objectFields(turn.result);
         history.push({ role: "user", content: objectFields(turn.input).message, revision: turn.revision, attachments: result.attachments },

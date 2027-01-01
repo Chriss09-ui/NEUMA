@@ -878,6 +878,11 @@
                     </label>
                   </div>
                 </div>
+                <label class="field" id="vm-pair-secret-field">
+                  <span class="field-name">节点配对密钥 <span class="optional">防同机越权</span></span>
+                  <input id="vm-pair-secret" type="password" maxlength="128" autocomplete="new-password" spellcheck="false" placeholder="在服务器运行 neuma vm status --show-secret 获取（旧版可留空）">
+                  <span class="field-help">开启后，同台服务器上的其他账号即使访问 127.0.0.1 也会被 401 拦截；本机将加密保存并在解绑时清除。</span>
+                </label>
                 <div class="field-grid" id="vm-login" hidden>
                   <label class="field" id="vm-file-field" hidden><span class="field-name">选择私钥文件</span>
                     <input id="vm-file" type="file" aria-describedby="vm-file-help">
@@ -897,7 +902,7 @@
                 <summary>首次使用，如何准备虚拟机？</summary>
                 <ol>
                   <li>使用系统 SSH 时，请先在终端核对主机指纹并配置免交互登录。密码或私钥文件登录可在这里填写，首次连接请对照云服务商控制台或管理员提供的主机指纹确认。</li>
-                  <li>在任意 Linux 服务器上安装支持托管的同版 NEUMA，用专用普通用户运行 <code>neuma vm setup</code> 自动配置常驻服务与内存上限（可用 <code>neuma vm status</code> 检查状态）。无需开放公网端口。</li>
+                  <li>在任意 Linux 服务器上安装支持托管的同版 NEUMA，用专用普通用户运行 <code>neuma vm setup</code> 自动配置常驻服务、内存上限与同机配对锁（可用 <code>neuma vm status --show-secret</code> 查看配对密钥）。无需开放公网端口。</li>
                   <li>绑定后打开远端工作台，单独配置模型和业务连接。本机模型密钥不会自动复制。</li>
                 </ol>
               </details>

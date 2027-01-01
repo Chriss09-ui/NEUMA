@@ -48,9 +48,11 @@ Responses 在同一轮中用 `call_id` 匹配回执，两个调用即使有不�
 4. 绑定后可通过三处入口日常操作：**设置 → 虚拟机托管** 负责服务器连接与总览；单个智能体的 **运行与接口** 面板直接完成该助手的部署、原地升级（保留云端记忆、对话历史、工作文件、连接配置和定时任务；运行中需等待任务完成）、检查云端模型状态以及快捷创建云端定时任务（**我的智能体** 列表卡片同步显示云端版本与可升级角标）；**定时任务** 页统一管理本机与云端计划及通知。所需的 HTTP、MCP、模型和本机 API 授权仍在远端单独配置。
 5. 托管面板与定时任务页在线时自动同步连接状态、模型配置状态、助手版本、当前活动和云端计划与通知；断开连接或电脑重启后，本机从 `vm-cache.json` 保留上次同步的只读快照，不丢失云端视图，重连后恢复实时同步与修改。解绑会一并清理本地快照。
 
-**登录信息。** 密码、私钥及口令默认仅供当次连接使用。请在本机工作台操作，选择的文件内容会交给当前工作台的 NEUMA 后台处理。在远端工作台内发起另一层绑定时，该后台位于远端。Mac 用户可在绑定时勾选「记住登录信息」，用本机钥匙串保护的凭据仓库加密保存登录信息，密文位于数据根的 `vm-login-<绑定编号>.json`。未保存时重连需重新输入密码或选择文件。解绑会移除该绑定保存的密文，换登录方式或换密码可解绑后重新绑定。请勿把密码或私钥粘贴到对话、支持工单或日志中。
+**登录信息与同机配对锁。**
+- 密码、私钥及口令默认仅供当次连接使用。请在本机工作台操作，选择的文件内容会交给当前工作台的 NEUMA 后台处理。在远端工作台内发起另一层绑定时，该后台位于远端。Mac 用户可在绑定时勾选「记住登录信息」，用本机钥匙串保护的凭据仓库加密保存登录信息，密文位于数据根的 `vm-login-<绑定编号>.json`。未保存时重连需重新输入密码或选择文件。解绑会移除该绑定保存的密文，换登录方式或换密码可解绑后重新绑定。请勿把密码或私钥粘贴到对话、支持工单或日志中。
+- **同机配对锁（防同服务器其他账号通过 `127.0.0.1` 越权）**：通过 `neuma vm setup` 配置的远端默认在数据根以 `0600` 权限生成 256 位节点配对密钥（`vm-host-auth.json`，可用 `neuma vm status --show-secret` 查看、`neuma vm setup --rotate-secret` 轮换）。开启后，远端 `/api/vm/peer` 强制校验 `x-neuma-host-secret` 请求头，其他所有远端 `/api/*`（除只读 `/api/health`）强制校验该请求头或一次性会话票据换取的 `HttpOnly; SameSite=Strict` Cookie；共享服务器上的其他普通账号（如网站运行账号）即使访问 `127.0.0.1:<端口>` 也会被 `401 host_unauthorized` 拦截。本机在绑定时填入一次配对密钥，macOS 通过钥匙串 AES-256-GCM 加密保存在 `vm-pair-<绑定编号>.json`（非 macOS 使用 `0600` 私有文件），解绑时自动删除。从本机点击「打开远端工作台 / 打开云端 / 去配置云端模型」均走 `GET /api/vm/open?target=...`，经 SSH 隧道签发 30 秒一次性票据并跳转到远端 `/api/vm/session` 换取会话 Cookie 后清掉 URL 票据。
 
-**分工与纯托管模式。** 助手的需求澄清、架构设计、研发、验收与迭代固定留存在本机 NEUMA，不再把主工作空间切到云端。通过 `neuma vm setup` 配置的远端默认开启 `NEUMA_VM_HOST_ONLY=1`（纯托管运行节点），只运行已部署的成品助手、定时任务与站内通知，服务端和界面都会拦截云端主聊新建、需求会话、研发制作与本机项目管理。旧版绑定记录中若残留 `primary: true`，本机启动仍停留在本地工作台，可在托管面板一键清理旧标记。
+**分工与纯托管模式。** 助手的需求澄清、架构设计、研发、验收与迭代固定留存在本机 NEUMA，不再把主工作空间切到云端。通过 `neuma vm setup` 配置的远端默认开启 `NEUMA_VM_HOST_ONLY=1`（纯托管运行节点），只运行已部署的成品助手、定时任务与站内通知，服务端和界面都会拦截云端主聊新建、需求会话、研发制作、本机项目管理与本机 Skill 目录管理。旧版绑定记录中若残留 `primary: true`，本机启动仍停留在本地工作台，可在托管面板一键清理旧标记。
 
 **复制与升级范围。** 每次发送当前已交付版本的需求、匹配的确认回执、展示资料、工作指令、架构及其必要前序版本。有程序的助手还发送对应研发记录、验收信息和封存的应用文件。内容可能包含业务样例和内部路径，请先确认适合存放在目标机。单次请求上限 64 MiB。支持对话助手、内置 Node 动作与页面以及兼容的旧版 Node 流程。依赖专属后台的助手暂不支持。不会自动传输模型设置、连接凭据、记忆、私聊历史、附件、工作目录或运行中的任务。云端已有同编号助手时，仅允许推送更高版本进行原地升级，拒绝同版本覆盖或降级，并保留云端原有记忆、工作目录、私聊历史、连接配置与定时任务记录。
 
@@ -59,12 +61,14 @@ Responses 在同一轮中用 `call_id` 匹配回执，两个调用即使有不�
 **接口与排查。** 本机 `POST /api/vm` 的 `action` 支持 `status`、`fingerprint`、`bind`、`reconnect`、`primary`、`deploy`、`gateway_configure`、`gateway_revoke` 和 `unbind`。`primary: true` 会被拒绝（主工作空间与制作过程固定留在本机），`primary: false` 仅用于清理旧版绑定残留的标记。离线时 `status` 会附带 `cachedOnline` 上次同步快照。绑定使用 `host`、`port`（NEUMA）、`sshPort`（可选）和 `auth`（`system`、`password` 或 `key`）。直连时 `host` 使用 `用户名@主机`，先以 `fingerprint` 操作获取指纹，由用户核对后随 `bind` 提交 `fingerprint`、`login`（含 `password` 或 `privateKey` 与可选 `passphrase`）和可选的 `remember`。未记住登录信息的直连绑定重连时需再次提供 `login`。后续变更需要 `bindingId`，部署或升级还要 `id` 和 `revision`（已存在同编号助手时仅接受更高 `revision` 且远端空闲时原地升级）。`gateway_configure` 传 `id`、`actionIds` 与 `includeConversation`，经隧道在远端签发一次性 256 位 Bearer Token（仅响应返回一次，不写入本地缓存）；`gateway_revoke` 传 `id` 立即作废远端 Key。目标端 `/api/vm/peer` 默认关闭，开启后供 SSH 隧道内的 NEUMA 服务读取状态（含 `hostOnly`、`publicUrl`、各助手网关摘要与远端定时任务视图）、提交交付包、代理云端定时任务变更以及签发/撤销远端对外接口，不接受带 Origin 的浏览器请求。
 
 **云端统一 API / MCP 网关（供本机或其他机器的 Coding Agent 凭 Key 调用）。**
-- 远端主服务内置统一调用入口：REST API 为 `/gateway/v1/agents/<agentId>/*`，Streamable HTTP MCP 为 `/gateway/mcp/<agentId>`。两者强制校验 `Authorization: Bearer <API Key>`、按来源限流（每 60 秒连续认证失败 20 次触发 `429 gateway_rate_limited`），并支持随时轮换或撤销。
-- **本机 Coding Agent 免公网调用**：本机 NEUMA 暴露回环代理 `/cloud/gateway/v1/agents/<agentId>/*` 与 `/cloud/gateway/mcp/<agentId>`，自动复用现有 SSH 隧道透明流式转发至云端 `/gateway/*`（无需暴露任何公网端口）。
-- **其他机器跨网凭 Key 调用**：在远端运行 `neuma vm setup --public-url https://<你的域名>` 设置 `NEUMA_GATEWAY_PUBLIC_URL`（仅允许 `https://` 域名根地址），并在 Nginx / Caddy 或 Cloudflare Tunnel 中**仅反代 `/gateway/` 路径**并透传 `Host` 与 `X-Forwarded-For`。NEUMA 服务端自身也会对非回环 `Host` 拦截 `/`、`/api/*` 与 `/cloud/gateway/*`（返回 403），确保管理面永不暴露到公网。
+- 远端主服务内置统一调用入口：REST API 为 `/gateway/v1/agents/<agentId>/*`，Streamable HTTP MCP 为 `/gateway/mcp/<agentId>`。两者强制校验 `Authorization: Bearer <API Key>`，支持随时轮换或撤销，并内置多层护栏：
+  - **防爆破限流**：按反代末尾真实来源 IP（取 `X-Forwarded-For` 最右侧项）计数，每 60 秒连续认证失败 20 次触发 `429 gateway_rate_limited`（满桶时优先淘汰未封禁桶，不清空已生效封禁）。
+  - **已认证调用与并发护栏**：统一网关单助手每 60 秒最多 240 次请求、30 次任务/对话提交（超限返回 `429 gateway_rate_limited`）；对话网关同时最多运行 2 路单助手并发 / 4 路节点总并发（超限返回 `429 gateway_busy`，同 `mutationId` 幂等重试不受影响）。
+- **本机 Coding Agent 免公网调用**：本机 NEUMA 暴露回环代理 `/cloud/gateway/v1/agents/<agentId>/*` 与 `/cloud/gateway/mcp/<agentId>`，自动复用现有 SSH 隧道透明流式转发至云端 `/gateway/*`（无需暴露任何公网端口），并在本地前置校验 256 KiB 请求体上限（`413 request_too_large`）与 60 秒上游空闲超时（`504 vm_gateway_timeout`）。
+- **其他机器跨网凭 Key 调用**：在远端运行 `neuma vm setup --public-url https://<你的域名>` 设置 `NEUMA_GATEWAY_PUBLIC_URL`（仅允许 `https://` 域名根地址），并在 Nginx / Caddy 或 Cloudflare Tunnel 中**仅反代 `/gateway/` 路径**并透传 `Host` 与 `X-Forwarded-For`（单层反代建议使用 `$remote_addr` 覆写客户端伪造头）。NEUMA 服务端自身也会严格校验 `Host` 头（拒绝非回环、畸形或带 `@` 等 userinfo 的 `Host`），对非回环来源拦截 `/`、`/api/*` 与 `/cloud/gateway/*`（返回 403），确保管理面永不暴露到公网。
 - 在本机单个智能体的 **运行与接口 → 云端托管** 中可直接勾选开放能力、签发/轮换一次性 API Key、一键复制本机或跨机 MCP 配置以及随时停用接口。
 
-绑定信息保存在数据根的 `vm-binding.json`，离线状态与云端计划快照保存在 `vm-cache.json`（解绑时删除），工作区身份保存在 `vm-workspace.json`。重连时保持原转发端口，端口占用时先释放该端口。若工作区编号变更，先核对 SSH 目标和数据目录，再决定是否重新绑定。部署回执丢失时先查看远端列表。不要直接编辑绑定记录或复制整个本机数据目录。
+绑定信息保存在数据根的 `vm-binding.json`，节点配对密钥（加密保存）位于 `vm-pair-<绑定编号>.json`，远端配对锁文件位于远端数据根的 `vm-host-auth.json`（`0600`），离线状态与云端计划快照保存在 `vm-cache.json`（解绑时删除），工作区身份保存在 `vm-workspace.json`。重连时保持原转发端口，端口占用时先释放该端口。若工作区编号变更，先核对 SSH 目标和数据目录，再决定是否重新绑定。部署回执丢失时先查看远端列表。不要直接编辑绑定记录或复制整个本机数据目录。
 
 <a id="schedules"></a>
 ## 定时任务与站内通知

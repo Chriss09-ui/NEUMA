@@ -24,6 +24,7 @@ const authMode = (): VmAuth => byId("vm-key").checked ? "key" : byId("vm-passwor
 const clearLogin = () => {
   byId("vm-secret").value = "";
   byId("vm-file").value = "";
+  byId("vm-pair-secret").value = "";
   byId("vm-remember").checked = false;
 };
 function showLogin(view?: VmView) {
@@ -42,6 +43,10 @@ function showLogin(view?: VmView) {
     : key ? "选择与服务器公钥配对的私钥文件。如果文件已加密，请填写私钥口令。"
     : "使用虚拟机上的 Linux 账户和登录密码。服务器必须允许 SSH 密码登录。";
   byId("vm-login").hidden = !needsLogin;
+  byId("vm-pair-secret-field").hidden = !!binding && !needsLogin;
+  byId("vm-pair-secret").placeholder = binding?.paired
+    ? "留空沿用已保存密钥；远端轮换后在此填写新密钥"
+    : "在服务器运行 neuma vm status --show-secret 获取（旧版可留空）";
   byId("vm-file-field").hidden = !key;
   byId("vm-file").required = needsLogin && key;
   byId("vm-secret").required = needsLogin && !key;
@@ -68,10 +73,11 @@ async function loginRequest(bind: boolean) {
   const auth = bind ? authMode() : state?.binding?.auth ?? "system";
   const address = byId("vm-host").value.trim(), user = byId("vm-user").value.trim();
   const port = byId("vm-ssh-port").valueAsNumber;
+  const hostSecret = byId("vm-pair-secret").value.trim();
   const direct = auth !== "system";
   const target: VmTarget = { host: direct ? user + "@" + address : address, port: byId("vm-port").valueAsNumber,
     auth, ...(Number.isInteger(port) ? { sshPort: port } : {}) };
-  const fields = bind ? target : {};
+  const fields = { ...(bind ? target : {}), ...(hostSecret ? { hostSecret } : {}) };
   if (!direct || !bind && state?.binding?.remembered) return fields;
   const file = byId("vm-file").files?.[0];
   if (auth === "key" && (!file || !file.size || file.size > 65536 || /\.pub$/i.test(file.name)))
@@ -87,7 +93,7 @@ async function loginRequest(bind: boolean) {
   }
   const secret = byId("vm-secret").value;
   const login = auth === "password" ? { password: secret } : { privateKey: await file!.text(), passphrase: secret };
-  return { ...fields, login, remember: bind && !byId("vm-save-login").hidden && byId("vm-remember").checked };
+  return { ...(bind ? target : {}), ...(hostSecret ? { hostSecret } : {}), login, remember: bind && !byId("vm-save-login").hidden && byId("vm-remember").checked };
 }
 
 function row(agent: VmAgent, status: string, action?: HTMLElement) {
@@ -101,9 +107,9 @@ function row(agent: VmAgent, status: string, action?: HTMLElement) {
   return item;
 }
 
-function remoteRow(agent: VmRemoteAgent, base: string) {
+function remoteRow(agent: VmRemoteAgent) {
   const link = document.createElement("a");
-  link.href = base + "#agent/" + encodeURIComponent(agent.id);
+  link.href = "/api/vm/open?target=" + encodeURIComponent("agent/" + agent.id);
   link.target = "_blank"; link.rel = "noopener noreferrer";
   link.className = "secondary"; link.textContent = "打开 ↗";
   link.setAttribute("aria-label", "打开远端助手 " + agent.name);
@@ -140,6 +146,7 @@ function render(view: VmView) {
     : view.receiving ? "当前工作区已开启接收部署。也可以在这里绑定另一台虚拟机。"
     : "通过本机 SSH 连接。制作过程保留在本机，仅将已交付助手部署到云端运行。";
   if (binding) byId("vm-hint").textContent = "SSH " + (binding.sshPort ?? "系统端口") + " · NEUMA " + binding.port
+    + (binding.paired || online?.hostAuth ? " · 同机配对锁已开启" : "")
     + (binding.remembered ? " · 登录信息已加密保存" : "") + "。" + byId("vm-hint").textContent;
   byId("vm-preference").hidden = !binding;
   byId("vm-default").textContent = "分工模式 · 本机制作，云端托管运行";
@@ -148,12 +155,11 @@ function render(view: VmView) {
   const open = byId("vm-open");
   open.hidden = byId("vm-agents").hidden = !online;
   if (!online) { open.removeAttribute("href"); return; }
-  const base = "http://127.0.0.1:" + online.port + "/?vm=1&from=" + location.port;
-  open.href = base + (online.configured ? "#agents" : "#settings");
+  open.href = "/api/vm/open?target=" + (online.configured ? "agents" : "settings");
   byId("vm-updated").textContent = new Date().toLocaleTimeString("zh-CN") + " 更新";
   const remote = byId("vm-remote"), local = byId("vm-local");
   if (JSON.stringify(online) !== JSON.stringify(state?.online)) {
-    remote.replaceChildren(...online.agents.map(agent => remoteRow(agent, base)));
+    remote.replaceChildren(...online.agents.map(agent => remoteRow(agent)));
     if (!online.agents.length) remote.textContent = "远端还没有助手。请从下方选择部署。";
   }
   const remoteMap = new Map(online.agents.map(agent => [agent.id, agent]));

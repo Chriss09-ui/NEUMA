@@ -159,7 +159,7 @@ function renderRoute(focusInput = false) {
 function fromLocation() {
   const { requirements, ...next } = parse(location.hash);
   Object.assign(route, next);
-  if (hostOnly && (route.page === "chat" || route.page === "create" || route.page === "projects")) {
+  if (hostOnly && (route.page === "chat" || route.page === "create" || route.page === "projects" || route.page === "skills")) {
     route.page = "agents";
     renderRoute(false);
     return;
@@ -171,7 +171,7 @@ function fromLocation() {
 function navigate(next: Partial<UiRoute>, focusInput = false) {
   const requirements = next.page === "create";
   if (requirements) next = { ...next, page: "chat" };
-  if (hostOnly && (next.page === "chat" || next.page === "projects")) next = { ...next, page: "agents" };
+  if (hostOnly && (next.page === "chat" || next.page === "projects" || next.page === "skills")) next = { ...next, page: "agents" };
   Object.assign(route, next);
   if (location.hash !== canonical()) history.pushState(null, "", canonical());
   renderRoute(focusInput);
@@ -199,8 +199,9 @@ async function checkHealth() {
       hostOnly = true;
       byId("main-history").hidden = true;
       document.querySelector<HTMLElement>('.nav-item[data-page="projects"]')?.setAttribute("hidden", "");
+      document.querySelector<HTMLElement>('.nav-item[data-page="skills"]')?.setAttribute("hidden", "");
       byId("sidebar-agents-empty").textContent = "请在本机 NEUMA 制作并部署助手到此云端托管节点。";
-      if (route.page === "chat" || route.page === "create" || route.page === "projects") navigate({ page: "agents" }, false);
+      if (route.page === "chat" || route.page === "create" || route.page === "projects" || route.page === "skills") navigate({ page: "agents" }, false);
     }
     for (const banner of banners) {
       banner.firstElementChild!.textContent = "模型服务尚未配置，对话暂时无法使用。";

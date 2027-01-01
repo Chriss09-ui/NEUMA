@@ -16,7 +16,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { Client, StreamableHTTPClientTransport, type Transport,type JSONRPCMessage } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { AgentStorage } from "../../src/agents/agent-storage.mjs";
-import { ServiceGateway } from "../../src/services/service-gateway.mjs";
+import { isLoopbackHostHeader, ServiceGateway } from "../../src/services/service-gateway.mjs";
+import { GatewayTurns } from "../../src/services/gateway-turns.mjs";
+import { ApplicationTaskStore } from "../../src/applications/task-store.mjs";
 import { canonicalGatewayRequest } from "../../src/applications/input-framing.mjs";
 import { validateActionInput, validateActionOutput } from "../../src/applications/application-contract.mjs";
 
@@ -442,4 +444,189 @@ test("stdio bridge cancellation reaches the upstream SDK request signal", { time
   let timeout;
   try { await Promise.race([cancelled, new Promise((_resolve, reject) => { timeout = setTimeout(() => reject(new Error("upstream request was not cancelled")), 1500); })]); }
   finally { clearTimeout(timeout); }
+});
+
+test("isLoopbackHostHeader strictly accepts loopback hosts and rejects malformed or userinfo Host headers", () => {
+  for (const ok of ["127.0.0.1", "127.0.0.1:3000", "localhost", "localhost:8080", "[::1]", "[::1]:3000"]) {
+    assert.equal(isLoopbackHostHeader(ok), true, ok);
+  }
+  for (const bad of ["", "bad host", "evil.com@127.0.0.1:3000", "127.0.0.1:3000@evil.com", "127.0.0.1:3000/path", "127.0.0.1:3000?a=1", "127.0.0.1:3000#frag", "127.0.0.1\\evil", "agents.example.com", "127.0.0.1:99999"]) {
+    assert.equal(isLoopbackHostHeader(bad), false, bad);
+  }
+});
+
+test("unified gateway reads right-most X-Forwarded-For, preserves active bans under bucket floods, and limits authenticated calls", async (t) => {
+  const { agents, dataDir } = await fixture(t);
+  const gateway = new ServiceGateway({
+    agents,
+    limits: { authMaxFailures: 2, authMaxBuckets: 3, unifiedMaxRequests: 6, unifiedMaxMutations: 2 },
+  });
+  await gateway.ready;
+  t.after(() => gateway.close());
+  const grant = await gateway.configure("alpha", { actionIds: ["analyze"], deliveryVersion: "delivery-one" });
+
+  const server = createServer((req, res) => {
+    void gateway.handleUnified(req, res, { prefix: "/gateway", publicUrl: "https://agents.example.test" });
+  });
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as { port: number }).port;
+
+  const rawCall = (method: string, path: string, hdrs: Record<string, string>, payload?: string) =>
+    new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+      const req = request({ hostname: "127.0.0.1", port, method, path, headers: hdrs, agent: false }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+      });
+      req.on("error", reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+
+  // 1) Spoofing leading X-Forwarded-For values cannot bypass auth failure rate limiting.
+  const wrongToken = "x".repeat(43);
+  for (let i = 0; i < 2; i++) {
+    const res = await rawCall("GET", "/gateway/v1/agents/alpha/actions", {
+      host: "agents.example.test",
+      "x-forwarded-for": `10.0.0.${i + 1}, 203.0.113.50`,
+      authorization: `Bearer ${wrongToken}`,
+    });
+    assert.equal(res.status, 401);
+  }
+  const spoofedThird = await rawCall("GET", "/gateway/v1/agents/alpha/actions", {
+    host: "agents.example.test",
+    "x-forwarded-for": "192.0.2.99, 203.0.113.50",
+    authorization: `Bearer ${wrongToken}`,
+  });
+  assert.equal(spoofedThird.status, 429);
+  assert.equal(spoofedThird.body.reason, "gateway_rate_limited");
+
+  // 2) Flooding distinct single-failure IPs beyond authMaxBuckets=3 must NOT clear the active ban on 203.0.113.50.
+  for (let i = 0; i < 8; i++) {
+    const miss = await rawCall("GET", "/gateway/v1/agents/alpha/actions", {
+      host: "agents.example.test",
+      "x-forwarded-for": `198.51.100.${i + 1}`,
+      authorization: `Bearer ${wrongToken}`,
+    });
+    assert.equal(miss.status, 401);
+  }
+  const stillBanned = await rawCall("GET", "/gateway/v1/agents/alpha/actions", {
+    host: "agents.example.test",
+    "x-forwarded-for": "203.0.113.50",
+    authorization: `Bearer ${wrongToken}`,
+  });
+  assert.equal(stillBanned.status, 429);
+
+  // 3) Authenticated mutation rate limit (unifiedMaxMutations=2) caps task submissions while read endpoints stay within unifiedMaxRequests=6.
+  for (let i = 0; i < 2; i++) {
+    const ok = await rawCall("POST", "/gateway/v1/agents/alpha/tasks", {
+      host: "agents.example.test",
+      authorization: `Bearer ${grant.token}`,
+      "content-type": "application/json",
+    }, JSON.stringify({ actionId: "analyze", input: { text: `m${i}` }, mutationId: `mut_rate_${i}_000`, deliveryVersion: "delivery-one" }));
+    assert.equal(ok.status, 202);
+  }
+  const mutationLimited = await rawCall("POST", "/gateway/v1/agents/alpha/tasks", {
+    host: "agents.example.test",
+    authorization: `Bearer ${grant.token}`,
+    "content-type": "application/json",
+  }, JSON.stringify({ actionId: "analyze", input: { text: "m2" }, mutationId: "mut_rate_2_000", deliveryVersion: "delivery-one" }));
+  assert.equal(mutationLimited.status, 429);
+  assert.equal(mutationLimited.body.reason, "gateway_rate_limited");
+
+  // 4) Authenticated total request limit (unifiedMaxRequests=6): 3 requests already used above, next 3 succeed, 7th hits 429.
+  for (let i = 0; i < 3; i++) {
+    const ok = await rawCall("GET", "/gateway/v1/agents/alpha/actions", {
+      host: "agents.example.test",
+      authorization: `Bearer ${grant.token}`,
+    });
+    assert.equal(ok.status, 200);
+  }
+  const reqLimited = await rawCall("GET", "/gateway/v1/agents/alpha/actions", {
+    host: "agents.example.test",
+    authorization: `Bearer ${grant.token}`,
+  });
+  assert.equal(reqLimited.status, 429);
+  assert.equal(reqLimited.body.reason, "gateway_rate_limited");
+  assert.ok(dataDir);
+});
+
+test("GatewayTurns enforces per-agent and global concurrency caps while allowing idempotent mutation retries", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "neuma-gateway-turns-cap-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const storage = new AgentStorage({ dataDir });
+  const store = new ApplicationTaskStore({ storage });
+  await store.ready;
+
+  const releases: (() => void)[] = [];
+  const makeAgent = (id: string) => ({
+    id, name: id, revision: 1,
+    architectureRef: { version: 1, candidateHash: "a".repeat(64) },
+  });
+  const agentsMap = new Map([["alpha", makeAgent("alpha")], ["beta", makeAgent("beta")]]);
+  const turns = new GatewayTurns({
+    agents: agentsMap as never,
+    getActiveArchitecture: async () => ({ delivery: "ready" }) as never,
+    approvedDefinition: () => true,
+    builds: new Map(),
+    removing: new Set(),
+    dataTransitions: new Set(),
+    storage,
+    applications: { store } as never,
+    prompt: async (_input, _progress, options) => {
+      if (!options?.signal?.aborted) {
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          releases.push(done);
+          options?.signal?.addEventListener("abort", done, { once: true });
+        });
+      }
+      return { reply: "ok" } as never;
+    },
+  }, { maxConcurrentPerAgent: 2, maxConcurrentGlobal: 3 });
+
+  const alphaRuntime = await turns.runtime("alpha");
+  const betaRuntime = await turns.runtime("beta");
+  assert.ok(alphaRuntime && betaRuntime);
+  const alphaGrant: GatewayGrant = {
+    schemaVersion: 1, agentId: "alpha", enabled: true, port: 3001, tokenHash: "0".repeat(64),
+    grantId: "grant-alpha", deliveryVersion: alphaRuntime.version, conversationVersion: alphaRuntime.version, actionIds: [],
+  };
+  const betaGrant: GatewayGrant = {
+    schemaVersion: 1, agentId: "beta", enabled: true, port: 3002, tokenHash: "0".repeat(64),
+    grantId: "grant-beta", deliveryVersion: betaRuntime.version, conversationVersion: betaRuntime.version, actionIds: [],
+  };
+  const noopCheck = async () => {};
+
+  const first = await turns.submit(alphaGrant, { message: "job 1", mutationId: "turn_cap_1", deliveryVersion: alphaGrant.deliveryVersion }, noopCheck);
+  const second = await turns.submit(alphaGrant, { message: "job 2", mutationId: "turn_cap_2", deliveryVersion: alphaGrant.deliveryVersion }, noopCheck);
+  assert.equal(first.status, "queued");
+  assert.equal(second.status, "queued");
+
+  // 3rd distinct concurrent turn on same agent exceeds maxConcurrentPerAgent=2 -> 429 gateway_busy
+  await assert.rejects(
+    turns.submit(alphaGrant, { message: "job 3", mutationId: "turn_cap_3", deliveryVersion: alphaGrant.deliveryVersion }, noopCheck),
+    (err: unknown) => {
+      const fields = objectFields(err);
+      assert.equal(fields.reason, "gateway_busy");
+      assert.equal(fields.statusCode, 429);
+      return true;
+    },
+  );
+
+  // Idempotent retry of turn #1's mutationId still returns the original task even when at capacity
+  const retry = await turns.submit(alphaGrant, { message: "job 1", mutationId: "turn_cap_1", deliveryVersion: alphaGrant.deliveryVersion }, noopCheck);
+  assert.equal(retry.taskId, first.taskId);
+
+  // Another agent can take the 3rd global slot, then a 4th global turn hits maxConcurrentGlobal=3 -> 429 gateway_busy
+  const third = await turns.submit(betaGrant, { message: "beta 1", mutationId: "beta_cap_1", deliveryVersion: betaGrant.deliveryVersion }, noopCheck);
+  assert.equal(third.status, "queued");
+  await assert.rejects(
+    turns.submit(betaGrant, { message: "beta 2", mutationId: "beta_cap_2", deliveryVersion: betaGrant.deliveryVersion }, noopCheck),
+    (err: unknown) => objectFields(err).reason === "gateway_busy" && objectFields(err).statusCode === 429,
+  );
+
+  while (releases.length) releases.shift()!();
+  await turns.interrupt();
 });

@@ -14,12 +14,13 @@ export interface VmRemoteAgent extends VmAgent { activity: string; gateway?: VmR
 export type VmAuth = "system" | "password" | "key";
 export interface VmTarget { host: string; port: number; auth?: VmAuth; sshPort?: number; fingerprint?: string }
 export interface VmBinding extends VmTarget {
-  localPort: number; workspaceId: string; bindingId: string; primary: boolean; remembered: boolean;
+  localPort: number; workspaceId: string; bindingId: string; primary: boolean; remembered: boolean; paired?: boolean;
 }
 export interface VmOnlineView {
   port: number;
   configured: boolean;
   hostOnly?: boolean;
+  hostAuth?: boolean;
   publicUrl?: string;
   agents: VmRemoteAgent[];
 }
@@ -27,6 +28,7 @@ export interface VmCachedOnline {
   syncedAt: number;
   configured: boolean;
   hostOnly?: boolean;
+  hostAuth?: boolean;
   publicUrl?: string;
   agents: VmRemoteAgent[];
 }

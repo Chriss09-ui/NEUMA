@@ -370,10 +370,9 @@ export function createAgentCloudView<E extends FormElement<E> = HTMLElement>({
       }
       actions.append(button("管理虚拟机", () => onOpenVmSettings(), "ghost-button"));
     } else {
-      const remoteBase = `http://127.0.0.1:${online.port}/?vm=1${localPort ? `&from=${encodeURIComponent(localPort)}` : ""}`;
       if (!online.configured) {
         warning = node("p", "agent-cloud-warning", `云端 ${binding.host} 尚未配置模型，部署后的助手和定时任务需先配置云端模型才能运行。`);
-        warning.append(node("span", "", " "), link("去配置云端模型 ↗", `${remoteBase}#settings`, "inline-button"));
+        warning.append(node("span", "", " "), link("去配置云端模型 ↗", "/api/vm/open?target=settings", "inline-button"));
       }
       if (!remoteAgent) {
         if (!localAgent) {
@@ -412,7 +411,7 @@ export function createAgentCloudView<E extends FormElement<E> = HTMLElement>({
         }
         const scheduleBtn = button("设云端定时任务", () => onOpenSchedule(id), "secondary");
         scheduleBtn.disabled = busy;
-        actions.append(scheduleBtn, link("打开云端 ↗", `${remoteBase}#agent/${encodeURIComponent(id)}`, "ghost-button"));
+        actions.append(scheduleBtn, link("打开云端 ↗", `/api/vm/open?target=${encodeURIComponent(`agent/${id}`)}`, "ghost-button"));
         if (remoteAgent.gateway) {
           gatewayBlock = renderGatewayBlock(id, remoteAgent.gateway, online.publicUrl);
         }

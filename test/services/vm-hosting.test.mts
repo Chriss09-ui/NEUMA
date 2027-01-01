@@ -7,6 +7,7 @@ import { connect, createServer as createNetServer } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import ssh2 from "ssh2";
 import { VmLoginStore } from "../../src/services/vm-login.mjs";
+import { ensureVmHostSecret } from "../../src/services/vm-host-auth.mjs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
@@ -36,7 +37,7 @@ test("SSH 只转发回环端口，拒绝选项、密码、路径和无效端口"
   assert.deepEqual(args.slice(-4), ["-L", "127.0.0.1:45454:127.0.0.1:3010", "--", "user@vm"]);
 });
 
-async function instance(t: test.TestContext, options: { dataDir?: string; open?: OpenTunnel; work?: () => Promise<void>; vmHostOnly?: boolean; gatewayPublicUrl?: string } = {}) {
+async function instance(t: test.TestContext, options: { dataDir?: string; open?: OpenTunnel; work?: () => Promise<void>; vmHostOnly?: boolean; vmHostSecret?: string; vmPairingKeySource?: () => Promise<Buffer>; gatewayPublicUrl?: string } = {}) {
   const dataDir = options.dataDir ?? await mkdtemp(join(tmpdir(), "neuma-vm-test-"));
   const config = { llmConfigured: true };
   const agents = new PrototypeAgents({ dataDir, cwd: dataDir, config,
@@ -53,6 +54,8 @@ async function instance(t: test.TestContext, options: { dataDir?: string; open?:
   });
   const server = createApp({ dataDir, cwd: dataDir, config, prototypeAgents: agents, vmReceive: !options.open,
     ...(options.vmHostOnly ? { vmHostOnly: true } : {}),
+    ...(options.vmHostSecret ? { vmHostSecret: options.vmHostSecret } : {}),
+    ...(options.vmPairingKeySource ? { vmPairingKeySource: options.vmPairingKeySource } : {}),
     ...(options.gatewayPublicUrl ? { gatewayPublicUrl: options.gatewayPublicUrl } : {}),
     ...(options.open ? { openVmTunnel: options.open } : {}) });
   await server.ready;
@@ -177,6 +180,8 @@ test("制作与主工作空间固定保留在本机，云端纯托管节点拦�
     ["GET", "/api/main/conversations", undefined],
     ["POST", "/api/requirements/turn", { message: "新建助手" }],
     ["GET", "/api/projects", undefined],
+    ["GET", "/api/skills", undefined],
+    ["POST", "/api/skills/scan", {}],
     ["POST", "/api/agents/build", { id: "x", name: "x", draft: validDraft() }],
     ["POST", "/api/agents/weekly/operations", { kind: "build" }],
     ["POST", "/api/agents/weekly/requirements", { name: "x", draft: validDraft() }],
@@ -615,19 +620,35 @@ test("云端统一 API 与 MCP 网关：本机隧道免公网直连、跨机域�
     assert.equal(blocked.status, 403, `公网域名访问 ${adminPath} 必须被 403 拦截`);
   }
 
-  // 防暴破限流：连续 20 次错误 Key 返回 401，第 21 次返回 429
+  // 畸形或带 userinfo 的 Host 头在管理面和本机云端代理均返回 403（绝不 500 也不放行）
+  for (const badHost of ["evil.com@127.0.0.1:3000", "127.0.0.1:3000/inject", "bad host"]) {
+    assert.equal((await rawGet(remote.port, "/", { host: badHost })).status, 403, `畸形 Host ${badHost} 访问 / 应返回 403`);
+    assert.equal((await rawGet(remote.port, "/api/health", { host: badHost })).status, 403, `畸形 Host ${badHost} 访问 /api/health 应返回 403`);
+    assert.equal((await rawGet(local.port, `/cloud/gateway/v1/agents/${id}/actions`, { host: badHost, authorization: `Bearer ${token}` })).status, 403, `畸形 Host ${badHost} 访问 /cloud/gateway 应返回 403`);
+  }
+
+  // 本机 /cloud/gateway/* 代理在发送给隧道前本地拒绝超限请求体（413 request_too_large）
+  const oversized = await fetch(`${local.base}/cloud/gateway/v1/agents/${id}/turns`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ message: "x".repeat(300 * 1024), mutationId: "oversized_req_1", deliveryVersion: actionsBody.conversationVersion }),
+  });
+  assert.equal(oversized.status, 413);
+  assert.equal((await oversized.json()).reason, "request_too_large");
+
+  // 防暴破限流：即使客户端每轮伪造不同的前置 X-Forwarded-For，仍按末尾真实反代 IP 计数，连续 20 次 401 后第 21 次返回 429
   const wrongToken = "a".repeat(43);
   for (let i = 0; i < 20; i++) {
     const bad = await rawGet(remote.port, `/gateway/v1/agents/${id}/actions`, {
       host: "agents.example.test",
-      "x-forwarded-for": "203.0.113.9",
+      "x-forwarded-for": `198.51.100.${i + 1}, 203.0.113.9`,
       authorization: `Bearer ${wrongToken}`,
     });
     assert.equal(bad.status, 401);
   }
   const limited = await rawGet(remote.port, `/gateway/v1/agents/${id}/actions`, {
     host: "agents.example.test",
-    "x-forwarded-for": "203.0.113.9",
+    "x-forwarded-for": "192.0.2.77, 203.0.113.9",
     authorization: `Bearer ${wrongToken}`,
   });
   assert.equal(limited.status, 429);
@@ -651,4 +672,86 @@ test("云端统一 API 与 MCP 网关：本机隧道免公网直连、跨机域�
     authorization: `Bearer ${token}`,
   });
   assert.equal(afterRevoke.status, 401);
+});
+
+test("云端同机配对锁隔离 127.0.0.1 其他进程，通过本机一次性票据换 HttpOnly 会话访问远端并加密保存配对密钥", { timeout: 30_000 }, async t => {
+  const remoteDir = await mkdtemp(join(tmpdir(), "neuma-vm-paired-remote-"));
+  t.after(() => rm(remoteDir, { recursive: true, force: true }));
+  const { secret: hostSecret } = await ensureVmHostSecret(remoteDir);
+  const remote = await instance(t, { dataDir: remoteDir, vmHostOnly: true });
+
+  // 1) 同机其他非授权进程（如共享服务器上的网站账号）访问远端 127.0.0.1 全部被 401 拦截
+  const health = await (await fetch(remote.base + "/api/health")).json();
+  assert.equal(health.ok, true);
+  assert.equal(health.hostAuth, true);
+  assert.equal((await fetch(remote.base + "/api/vm/peer", { headers: { "x-neuma-hosting": "1" } })).status, 401);
+  assert.equal((await fetch(remote.base + "/api/vm/peer", { headers: { "x-neuma-hosting": "1", "x-neuma-host-secret": "z".repeat(43) } })).status, 401);
+  assert.equal((await fetch(remote.base + "/api/settings")).status, 401);
+  assert.equal((await fetch(remote.base + "/api/schedules")).status, 401);
+  assert.equal((await fetch(remote.base + "/api/vm/session?ticket=" + "b".repeat(43), { redirect: "manual" })).status, 401);
+
+  const open: OpenTunnel = async () => ({ port: remote.port, alive: () => true, close() {} });
+  const key = randomBytes(32);
+  const pairingKeySource = async () => key;
+  const local = await instance(t, { open, vmPairingKeySource: pairingKeySource });
+  const agentId = "secure-bot";
+  await local.agents.build({ id: agentId, name: "隔离助手", draft: validDraft() });
+
+  // 2) 未提供节点配对密钥时绑定给出明确指引，提供错误密钥时报错
+  await assert.rejects(local.control("bind", { host: "cloud-node", port: 3000 }), /同机配对锁.*--show-secret/);
+  await assert.rejects(local.control("bind", { host: "cloud-node", port: 3000, hostSecret: "w".repeat(43) }), /节点配对密钥无效/);
+
+  // 3) 提供正确配对密钥完成绑定，磁盘不留明文密钥，部署与云端定时任务与网关全部正常工作
+  const bound = await local.control("bind", { host: "cloud-node", port: 3000, hostSecret });
+  assert.equal(bound.binding.paired, true);
+  assert.equal(bound.online.hostAuth, true);
+  for (const file of ["vm-binding.json", "vm-cache.json", `vm-pair-${bound.binding.bindingId}.json`]) {
+    const content = await readFile(join(local.dataDir, file), "utf8");
+    assert.equal(content.includes(hostSecret), false, `${file} 不应包含明文节点配对密钥`);
+  }
+
+  const deployed = await local.control("deploy", { bindingId: bound.binding.bindingId, id: agentId, revision: 1 });
+  assert.equal(deployed.online.agents.length, 1);
+  const configured = await local.control("gateway_configure", {
+    bindingId: bound.binding.bindingId, id: agentId, actionIds: [], includeConversation: true,
+  });
+  // 云端助手对外 /gateway/* 凭助手 API Key 独立鉴权，不受同机配对锁阻断
+  const gwRes = await fetch(`${local.base}/cloud/gateway/v1/agents/${agentId}/actions`, {
+    headers: { authorization: `Bearer ${configured.gatewayToken}` },
+  });
+  assert.equal(gwRes.status, 200);
+
+  // 4) 本机 GET /api/vm/open?target=settings 经隧道签发一次性票据 → 远端 /api/vm/session 换 HttpOnly Cookie
+  const openResp = await fetch(`${local.base}/api/vm/open?target=settings`, { redirect: "manual" });
+  assert.equal(openResp.status, 302);
+  assert.equal(openResp.headers.get("referrer-policy"), "no-referrer");
+  const sessionUrl = openResp.headers.get("location")!;
+  assert.match(sessionUrl, new RegExp(`^http://127\\.0\\.0\\.1:${remote.port}/api/vm/session\\?ticket=[A-Za-z0-9_-]{43}&target=settings`));
+
+  const redeemResp = await fetch(sessionUrl, { redirect: "manual" });
+  assert.equal(redeemResp.status, 302);
+  assert.match(redeemResp.headers.get("location") ?? "", /^\/\?vm=1&from=\d+#settings$/);
+  const setCookie = redeemResp.headers.get("set-cookie") ?? "";
+  assert.match(setCookie, /^neuma_host_session=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/$/);
+  const cookiePair = setCookie.split(";")[0]!;
+
+  // 票据一次性使用：重放同一 URL 必须返回 401
+  assert.equal((await fetch(sessionUrl, { redirect: "manual" })).status, 401);
+
+  // 持浏览器 HttpOnly Cookie 可访问远端 /api/settings 与 /api/schedules，但不能访问 /api/vm/peer（必须 header）
+  assert.equal((await fetch(remote.base + "/api/settings", { headers: { cookie: cookiePair } })).status, 200);
+  assert.equal((await fetch(remote.base + "/api/schedules", { headers: { cookie: cookiePair } })).status, 200);
+  assert.equal((await fetch(remote.base + "/api/vm/peer", { headers: { "x-neuma-hosting": "1", cookie: cookiePair } })).status, 401);
+
+  // 5) 重启本机后免重新输入密钥自动重连；解绑彻底清理本机加密配对文件
+  const localDir = local.dataDir;
+  await local.close();
+  const restarted = await instance(t, { dataDir: localDir, open, vmPairingKeySource: pairingKeySource });
+  const reconnected = await restarted.control("reconnect", { bindingId: bound.binding.bindingId });
+  assert.equal(reconnected.online.hostAuth, true);
+  assert.equal(reconnected.online.agents.length, 1);
+
+  await restarted.control("unbind", { bindingId: bound.binding.bindingId });
+  const remaining = (await readdir(localDir)).filter(name => name.startsWith("vm-pair-"));
+  assert.deepEqual(remaining, []);
 });

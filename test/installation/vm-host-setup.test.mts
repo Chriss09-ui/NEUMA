@@ -258,4 +258,137 @@ test("neuma vm setup --public-url 校验 https 地址并生成跨机网关环境
     memoryMaxMiB: 704, nodeHeapMiB: 492, publicUrl: "https://agents.example.com/",
   });
   assert.match(unit, /Environment=NEUMA_GATEWAY_PUBLIC_URL=https:\/\/agents\.example\.com/);
+
+  const out = captureOutput();
+  const res = await setupVmHost({
+    dataDir,
+    port: 3000,
+    publicUrl: "https://agents.example.com",
+    output: out.output,
+    deps: {
+      platform: "linux",
+      arch: "x64",
+      uid: 1002,
+      username: "neuma",
+      home,
+      totalMemoryBytes: 2 * 1024 * 1024 * 1024,
+      nodePath: "/usr/bin/node",
+      cliPath: "/usr/lib/neuma/bin/neuma.cjs",
+      probeIsolation: async () => ({ available: true }),
+      runCommand: (_cmd, args) => {
+        if (args.includes("is-active")) return { status: 0, stdout: "active\n", stderr: "" };
+        if (args.includes("show-user")) return { status: 0, stdout: "Linger=yes\n", stderr: "" };
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      probeLocalHttp: async (_port, path) => path === "/api/health"
+        ? { ok: true, statusCode: 200, body: { state: "ready", runtime: { engine: "neuma" } } }
+        : { ok: true, statusCode: 200, body: { protocol: 1, workspaceId: "ws-1" } },
+      sleep: async () => {},
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.hostAuthEnabled, true);
+  assert.match(out.read(), /proxy_set_header X-Forwarded-For \$remote_addr;/);
+  assert.doesNotMatch(out.read(), /\$proxy_add_x_forwarded_for/);
+});
+
+test("neuma vm setup 自动生成 0600 配对锁、支持 --rotate-secret 轮换与 --show-secret 查看并默认对非交互隐藏密钥", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "neuma-vm-auth-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const dataDir = join(home, ".neuma");
+
+  assert.equal(parseCliArgs(["vm", "setup", "--rotate-secret"]).rotateSecret, true);
+  assert.equal(parseCliArgs(["vm", "status", "--show-secret"]).showSecret, true);
+  assert.throws(() => parseCliArgs(["vm", "status", "--rotate-secret"]), /只用于 neuma vm setup/);
+  assert.throws(() => parseCliArgs(["doctor", "--show-secret"]), /只用于 neuma vm setup 或 neuma vm status/);
+
+  const baseDeps = {
+    platform: "linux" as const,
+    arch: "x64",
+    uid: 1002,
+    username: "neuma",
+    home,
+    totalMemoryBytes: 2 * 1024 * 1024 * 1024,
+    nodePath: "/usr/bin/node",
+    cliPath: "/usr/lib/neuma/bin/neuma.cjs",
+    probeIsolation: async () => ({ available: true }),
+    runCommand: (_cmd: string, args: string[]): CommandOutcome => {
+      if (args.includes("is-active")) return { status: 0, stdout: "active\n", stderr: "" };
+      if (args.includes("show-user")) return { status: 0, stdout: "Linger=yes\n", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    },
+    sleep: async () => {},
+  };
+
+  let activeSecret = "";
+  const makeProbe = () => async (_port: number, path: string, headers?: Record<string, string>) => {
+    if (path === "/api/health") return { ok: true, statusCode: 200, body: { state: "ready", runtime: { engine: "neuma" } } };
+    if (headers?.["x-neuma-host-secret"] === activeSecret && activeSecret) {
+      return { ok: true, statusCode: 200, body: { protocol: 1, workspaceId: "ws-auth", hostAuth: true } };
+    }
+    return { ok: false, statusCode: 401, body: { error: "缺少或无效的节点配对密钥。" } };
+  };
+
+  // 1) 首次在非 TTY 下安装：生成 0600 vm-host-auth.json，不把明文密钥打印到非交互输出，并核实未授权探针返回 401
+  const out1 = captureOutput();
+  const setup1 = await setupVmHost({
+    dataDir,
+    port: 3000,
+    output: out1.output,
+    deps: {
+      ...baseDeps,
+      probeLocalHttp: async (port, path, headers) => {
+        if (!activeSecret) {
+          const saved = JSON.parse(await readFile(join(dataDir, "vm-host-auth.json"), "utf8"));
+          activeSecret = saved.secret;
+        }
+        return makeProbe()(port, path, headers);
+      },
+    },
+  });
+  assert.equal(setup1.ok, true);
+  assert.equal(setup1.hostAuthEnabled, true);
+  assert.equal(setup1.hostAuthVerified, true);
+  const authStat = await stat(join(dataDir, "vm-host-auth.json"));
+  assert.equal(authStat.mode & 0o777, 0o600);
+  assert.match(activeSecret, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(out1.read().includes(activeSecret), false);
+  assert.match(out1.read(), /neuma vm status --show-secret/);
+
+  // 2) vm status 默认不打印密钥；传 --show-secret 时展示密钥并核实 401 锁生效
+  const outStatusHidden = captureOutput();
+  const statusHidden = await inspectVmHost({ dataDir, port: 3000, output: outStatusHidden.output, deps: { ...baseDeps, probeLocalHttp: makeProbe() } });
+  assert.equal(statusHidden.ok, true);
+  assert.equal(statusHidden.hostAuthEnabled, true);
+  assert.equal(statusHidden.hostAuthVerified, true);
+  assert.equal(outStatusHidden.read().includes(activeSecret), false);
+
+  const outStatusShown = captureOutput();
+  await inspectVmHost({ dataDir, port: 3000, showSecret: true, output: outStatusShown.output, deps: { ...baseDeps, probeLocalHttp: makeProbe() } });
+  assert.equal(outStatusShown.read().includes(activeSecret), true);
+
+  // 3) 再次运行 vm setup（不带 --rotate-secret）沿用原密钥；带 --rotate-secret 生成新密钥
+  const firstSecret = activeSecret;
+  const outKeep = captureOutput();
+  await setupVmHost({ dataDir, port: 3000, output: outKeep.output, deps: { ...baseDeps, probeLocalHttp: makeProbe() } });
+  assert.equal(JSON.parse(await readFile(join(dataDir, "vm-host-auth.json"), "utf8")).secret, firstSecret);
+
+  const outRotate = captureOutput();
+  await setupVmHost({
+    dataDir,
+    port: 3000,
+    rotateSecret: true,
+    showSecret: true,
+    output: outRotate.output,
+    deps: {
+      ...baseDeps,
+      probeLocalHttp: async (port, path, headers) => {
+        const saved = JSON.parse(await readFile(join(dataDir, "vm-host-auth.json"), "utf8"));
+        activeSecret = saved.secret;
+        return makeProbe()(port, path, headers);
+      },
+    },
+  });
+  assert.notEqual(activeSecret, firstSecret);
+  assert.equal(outRotate.read().includes(activeSecret), true);
 });

@@ -38,8 +38,22 @@ const ARTIFACT_PAGE_BYTES = TASK_ARTIFACT_PAGE_BYTES;
 const AUTH_RATE_WINDOW_MS = 60_000;
 const AUTH_RATE_MAX_FAILURES = 20;
 const AUTH_RATE_MAX_BUCKETS = 2000;
+const UNIFIED_RATE_WINDOW_MS = 60_000;
+const UNIFIED_RATE_MAX_REQUESTS = 240;
+const UNIFIED_RATE_MAX_MUTATIONS = 30;
+const UNIFIED_RATE_MAX_BUCKETS = 2000;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+
+export interface GatewayRateLimits {
+  authWindowMs?: number;
+  authMaxFailures?: number;
+  authMaxBuckets?: number;
+  unifiedWindowMs?: number;
+  unifiedMaxRequests?: number;
+  unifiedMaxMutations?: number;
+  unifiedMaxBuckets?: number;
+}
 
 export function normalizeGatewayPublicUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -56,11 +70,12 @@ export function normalizeGatewayPublicUrl(raw: string): string {
   return parsed.origin;
 }
 
-function isLoopbackHostHeader(hostHeader: string): boolean {
-  if (!hostHeader || /[\0\r\n\s/@]/.test(hostHeader)) return false;
+export function isLoopbackHostHeader(hostHeader: string): boolean {
+  if (!hostHeader || /[\0\r\n\s/@\\?#]/.test(hostHeader)) return false;
   try {
     const parsed = new URL(`http://${hostHeader}`);
-    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    return !parsed.username && !parsed.password && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+      && parsed.pathname === "/" && !parsed.search && !parsed.hash;
   } catch { return false; }
 }
 
@@ -118,8 +133,23 @@ export class ServiceGateway {
 
   private readonly turns: GatewayTurns | undefined;
   private readonly authFailures = new Map<string, { count: number; resetAt: number }>();
-  constructor({ agents, storage = agents.storage, turns }: { agents: GatewayAgents; storage?: GatewayAgents["storage"]; turns?: GatewayTurns }) {
+  private readonly unifiedRates = new Map<string, { count: number; resetAt: number }>();
+  private readonly authWindowMs: number;
+  private readonly authMaxFailures: number;
+  private readonly authMaxBuckets: number;
+  private readonly unifiedWindowMs: number;
+  private readonly unifiedMaxRequests: number;
+  private readonly unifiedMaxMutations: number;
+  private readonly unifiedMaxBuckets: number;
+  constructor({ agents, storage = agents.storage, turns, limits }: { agents: GatewayAgents; storage?: GatewayAgents["storage"]; turns?: GatewayTurns; limits?: GatewayRateLimits }) {
     this.turns = turns;
+    this.authWindowMs = limits?.authWindowMs ?? AUTH_RATE_WINDOW_MS;
+    this.authMaxFailures = limits?.authMaxFailures ?? AUTH_RATE_MAX_FAILURES;
+    this.authMaxBuckets = limits?.authMaxBuckets ?? AUTH_RATE_MAX_BUCKETS;
+    this.unifiedWindowMs = limits?.unifiedWindowMs ?? UNIFIED_RATE_WINDOW_MS;
+    this.unifiedMaxRequests = limits?.unifiedMaxRequests ?? UNIFIED_RATE_MAX_REQUESTS;
+    this.unifiedMaxMutations = limits?.unifiedMaxMutations ?? UNIFIED_RATE_MAX_MUTATIONS;
+    this.unifiedMaxBuckets = limits?.unifiedMaxBuckets ?? UNIFIED_RATE_MAX_BUCKETS;
     Object.assign(this, { agents, storage }); this.servers = new Map(); this.errors = new Map(); this.queues = new Map(); this.transports = new Set(); this.grantRevisions = new Map(); this.closing = false; this.permanent = false; this.suspended = false;
     this.ready = this.restore(); this.ready.catch(() => {});
   }
@@ -200,25 +230,59 @@ export class ServiceGateway {
   }
   private rateBucketKey(id: string, request: IncomingMessage, trustedProxy: boolean): string {
     const remoteIp = request.socket?.remoteAddress || "unknown";
-    const forwarded = trustedProxy && typeof request.headers["x-forwarded-for"] === "string"
-      ? request.headers["x-forwarded-for"].split(",")[0]?.trim() || ""
-      : "";
+    let forwarded = "";
+    if (trustedProxy && typeof request.headers["x-forwarded-for"] === "string") {
+      // Read the right-most hop appended by the trusted reverse proxy, never client-controlled leading entries.
+      const parts = request.headers["x-forwarded-for"].split(",").map((part) => part.trim()).filter(Boolean);
+      forwarded = parts.at(-1) || "";
+    }
     return `${id}:${forwarded || remoteIp}`;
   }
   private checkRateLimit(bucketKey: string, now: number) {
     const entry = this.authFailures.get(bucketKey);
     if (!entry) return;
     if (entry.resetAt <= now) { this.authFailures.delete(bucketKey); return; }
-    if (entry.count >= AUTH_RATE_MAX_FAILURES) throw fail("gateway_rate_limited", "认证失败次数过多，请稍后重试", 429);
+    if (entry.count >= this.authMaxFailures) throw fail("gateway_rate_limited", "认证失败次数过多，请稍后重试", 429);
   }
   private recordAuthFailure(bucketKey: string, now: number) {
-    if (this.authFailures.size >= AUTH_RATE_MAX_BUCKETS) {
-      for (const [key, entry] of this.authFailures) if (entry.resetAt <= now) this.authFailures.delete(key);
-      if (this.authFailures.size >= AUTH_RATE_MAX_BUCKETS) this.authFailures.clear();
-    }
     const existing = this.authFailures.get(bucketKey);
-    if (!existing || existing.resetAt <= now) this.authFailures.set(bucketKey, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS });
-    else existing.count += 1;
+    if (existing && existing.resetAt > now) {
+      existing.count += 1;
+      return;
+    }
+    if (existing) this.authFailures.delete(bucketKey);
+    if (this.authFailures.size >= this.authMaxBuckets) {
+      for (const [key, entry] of this.authFailures) if (entry.resetAt <= now) this.authFailures.delete(key);
+    }
+    if (this.authFailures.size >= this.authMaxBuckets) {
+      // Evict a non-banned bucket first so spoofed floods cannot clear active bans.
+      let evicted = false;
+      for (const [key, entry] of this.authFailures) {
+        if (entry.count < this.authMaxFailures) { this.authFailures.delete(key); evicted = true; break; }
+      }
+      if (!evicted) {
+        const oldest = this.authFailures.keys().next().value;
+        if (oldest !== undefined) this.authFailures.delete(oldest);
+      }
+    }
+    this.authFailures.set(bucketKey, { count: 1, resetAt: now + this.authWindowMs });
+  }
+  private consumeUnifiedRate(bucketKey: string, limit: number, now = Date.now()) {
+    const existing = this.unifiedRates.get(bucketKey);
+    if (existing && existing.resetAt > now) {
+      if (existing.count >= limit) throw fail("gateway_rate_limited", "接口调用过于频繁，请稍后重试", 429);
+      existing.count += 1;
+      return;
+    }
+    if (existing) this.unifiedRates.delete(bucketKey);
+    if (this.unifiedRates.size >= this.unifiedMaxBuckets) {
+      for (const [key, entry] of this.unifiedRates) if (entry.resetAt <= now) this.unifiedRates.delete(key);
+      if (this.unifiedRates.size >= this.unifiedMaxBuckets) {
+        const oldest = this.unifiedRates.keys().next().value;
+        if (oldest !== undefined) this.unifiedRates.delete(oldest);
+      }
+    }
+    this.unifiedRates.set(bucketKey, { count: 1, resetAt: now + this.unifiedWindowMs });
   }
   private async authenticateUnified(id: string, request: IncomingMessage, publicUrl?: string | null) {
     if (this.closing) throw fail("gateway_closed", "接口服务正在关闭", 503);
@@ -243,6 +307,7 @@ export class ServiceGateway {
       throw fail("gateway_unauthorized", "接口令牌无效或已撤销", 401);
     }
     this.authFailures.delete(bucketKey);
+    this.consumeUnifiedRate(`req:${id}`, this.unifiedMaxRequests, now);
     const descriptor = await this.currentGrant(id, record);
     return { record, descriptor };
   }
@@ -433,7 +498,7 @@ export class ServiceGateway {
   }
   async handle(id: string, request: IncomingMessage, response: ServerResponse) {
     const { record, descriptor } = await this.authenticate(id, request), url = new URL(request.url!, `http://${request.headers.host}`);
-    return this.dispatch(id, record, descriptor, url.pathname, url, request, response);
+    return this.dispatch(id, record, descriptor, url.pathname, url, request, response, false);
   }
   async handleUnified(request: IncomingMessage, response: ServerResponse, options: { prefix: string; publicUrl?: string | null }) {
     try {
@@ -441,7 +506,7 @@ export class ServiceGateway {
       const parsed = parseUnifiedGatewayPath(url.pathname, options.prefix);
       if (!parsed) throw fail("gateway_not_found", "接口不存在", 404);
       const { record, descriptor } = await this.authenticateUnified(parsed.id, request, options.publicUrl);
-      await this.dispatch(parsed.id, record, descriptor, parsed.innerPath, url, request, response);
+      await this.dispatch(parsed.id, record, descriptor, parsed.innerPath, url, request, response, true);
     } catch (error) {
       if (!response.headersSent) {
         const failure = publicFailure(error);
@@ -451,15 +516,21 @@ export class ServiceGateway {
       }
     }
   }
-  private async dispatch(id: string, record: GatewayGrant, descriptor: GatewayDescriptor, pathname: string, url: URL, request: IncomingMessage, response: ServerResponse) {
+  private async dispatch(id: string, record: GatewayGrant, descriptor: GatewayDescriptor, pathname: string, url: URL, request: IncomingMessage, response: ServerResponse, unified = false) {
     const base = `/v1/agents/${id}`;
-    if (pathname === `/mcp/${id}`) return this.mcp(id, record, descriptor, request, response);
+    if (pathname === `/mcp/${id}`) return this.mcp(id, record, descriptor, request, response, unified);
     if (pathname === `${base}/actions` && request.method === "GET") {
       return json(response, 200, { deliveryVersion: record.deliveryVersion, ...(record.conversationVersion ? { conversationVersion: record.conversationVersion } : {}),
         actions: descriptor.manifest.actions.filter((action) => record.actionIds.includes(action.id)).map(({ id, title, inputSchema, outputSchema }) => ({ id, title, inputSchema, outputSchema })) });
     }
-    if (pathname === `${base}/turns` && request.method === "POST") return json(response, 202, await this.submitTurn(id, record, await body(request)));
-    if (pathname === `${base}/tasks` && request.method === "POST") return json(response, 202, await this.submit(id, record, await body(request)));
+    if (pathname === `${base}/turns` && request.method === "POST") {
+      if (unified) this.consumeUnifiedRate(`sub:${id}`, this.unifiedMaxMutations);
+      return json(response, 202, await this.submitTurn(id, record, await body(request)));
+    }
+    if (pathname === `${base}/tasks` && request.method === "POST") {
+      if (unified) this.consumeUnifiedRate(`sub:${id}`, this.unifiedMaxMutations);
+      return json(response, 202, await this.submit(id, record, await body(request)));
+    }
     if (pathname === `${base}/tasks` && request.method === "GET") {
       if (url.searchParams.get("deliveryVersion") !== record.deliveryVersion) throw fail("delivery_changed", "读取任务需要当前交付版本", 409);
       const tasks = (await this.agents.applications.store.list(id, record.conversationVersion ? undefined : { scope: "private" })).filter(task => sharedTask(task, record));
@@ -486,7 +557,7 @@ export class ServiceGateway {
     if (match && request.method === "POST" && match[2] === "cancel") return json(response, 200, await this.cancel(id, record, { ...await body(request), taskId: match[1] }));
     throw fail("gateway_not_found", "接口不存在", 404);
   }
-  async mcp(id: string, grant: GatewayGrant, descriptor: GatewayDescriptor, request: IncomingMessage, response: ServerResponse) {
+  async mcp(id: string, grant: GatewayGrant, descriptor: GatewayDescriptor, request: IncomingMessage, response: ServerResponse, unified = false) {
     const server = new McpServer({ name: `NEUMA-${id}`, version: "1.0.0" });
     const version = { type: "string" as const, const: grant.deliveryVersion! }, taskInput = fromJsonSchema<UnknownRecord>({ type: "object", properties: { taskId: { type: "string" }, deliveryVersion: version }, required: ["taskId", "deliveryVersion"], additionalProperties: false });
     const result = (value: UnknownRecord): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value });
@@ -500,7 +571,10 @@ export class ServiceGateway {
       title: action.title || action.id, description: "提交已授权操作，返回任务编号；通过 get_task 查询进度与结果。",
       inputSchema: fromJsonSchema<UnknownRecord>({ type: "object", properties: { input: action.inputSchema as JsonSchemaType, mutationId: { type: "string", pattern: "^[A-Za-z0-9_-]{8,100}$" }, deliveryVersion: version }, required: ["input", "mutationId", "deliveryVersion"], additionalProperties: false }),
       outputSchema,
-    }, guarded(async (input) => result(await this.submit(id, grant, { ...input, actionId: action.id }))));
+    }, guarded(async (input) => {
+      if (unified) this.consumeUnifiedRate(`sub:${id}`, this.unifiedMaxMutations);
+      return result(await this.submit(id, grant, { ...input, actionId: action.id }));
+    }));
     if (grant.conversationVersion) {
       const agent = objectFields(descriptor.agent), profile = objectFields(agent.profile);
       const name = String(profile.name || agent.name || id);
@@ -510,7 +584,10 @@ export class ServiceGateway {
           files: { type: "array", maxItems: 10, items: { type: "object", properties: { name: { type: "string" }, data: { type: "string", description: "完整的 base64 文件内容" } }, required: ["name", "data"], additionalProperties: false } },
           mutationId: { type: "string", pattern: "^[A-Za-z0-9_-]{8,100}$", description: "同一轮重试沿用原值，新任务或追问使用新值" }, deliveryVersion: version,
         }, required: ["message", "mutationId", "deliveryVersion"], additionalProperties: false }), outputSchema,
-      }, guarded(async input => result(await this.submitTurn(id, grant, input))));
+      }, guarded(async input => {
+        if (unified) this.consumeUnifiedRate(`sub:${id}`, this.unifiedMaxMutations);
+        return result(await this.submitTurn(id, grant, input));
+      }));
     }
     server.registerTool("get_task", { description: "读取本次授权创建的任务状态和结果。", inputSchema: taskInput, outputSchema }, guarded(async ({ taskId, deliveryVersion }) => {
       if (deliveryVersion !== grant.deliveryVersion) throw fail("delivery_changed", "任务版本已变化");
