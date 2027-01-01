@@ -845,30 +845,44 @@
             </div>
           </header>
 
-          <div id="vm-panel" class="settings-form" hidden>
-            <section class="card form-card">
-              <div class="card-heading">
-                <div>
-                  <h2 id="vm-title">绑定 Linux 虚拟机</h2>
-                  <p class="muted-note" id="vm-hint">通过本机 SSH 连接。请使用你信任的专用虚拟机。</p>
+          <div id="vm-panel" class="settings-form vm-panel" hidden>
+            <section class="card form-card vm-host-card">
+              <div class="vm-host-header">
+                <div class="vm-host-identity">
+                  <span id="vm-host-icon" class="vm-host-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="4" width="18" height="6" rx="2"/>
+                      <rect x="3" y="14" width="18" height="6" rx="2"/>
+                      <circle cx="7" cy="7" r="0.8" fill="currentColor" stroke="none"/>
+                      <circle cx="7" cy="17" r="0.8" fill="currentColor" stroke="none"/>
+                    </svg>
+                  </span>
+                  <div class="vm-host-copy">
+                    <h2 id="vm-title">绑定 Linux 虚拟机</h2>
+                    <div id="vm-meta" class="vm-meta-row" hidden></div>
+                    <p class="muted-note" id="vm-hint">通过本机 SSH 加密隧道连接。制作留在本机，云端仅运行已交付助手。</p>
+                  </div>
                 </div>
-                <span id="vm-status" class="status">未绑定</span>
+                <span id="vm-status" class="status vm-status-pill">未绑定</span>
               </div>
+
+              <p id="vm-message" class="vm-notice" role="status" hidden></p>
+
               <form id="vm-form" autocomplete="off">
                 <div id="vm-target">
                   <fieldset class="vm-auth">
                     <legend class="field-name">SSH 登录方式</legend>
-                    <label><input id="vm-system" type="radio" name="vm-auth" value="system" checked>系统 SSH 密钥 / 代理</label>
-                    <label><input id="vm-password" type="radio" name="vm-auth" value="password">密码登录</label>
-                    <label><input id="vm-key" type="radio" name="vm-auth" value="key">私钥文件</label>
+                    <label><input id="vm-system" type="radio" name="vm-auth" value="system" checked><span>系统 SSH 密钥 / 代理</span></label>
+                    <label><input id="vm-password" type="radio" name="vm-auth" value="password"><span>密码登录</span></label>
+                    <label><input id="vm-key" type="radio" name="vm-auth" value="key"><span>私钥文件</span></label>
                   </fieldset>
-                  <p id="vm-auth-help" class="muted-note"></p>
+                  <p id="vm-auth-help" class="field-help vm-auth-help"></p>
                   <div class="vm-fields">
                     <label class="field"><span class="field-name" id="vm-address-label">SSH 目标</span>
                       <input id="vm-host" type="text" required maxlength="255" placeholder="例如 alice@10.0.0.8 或 SSH 别名" spellcheck="false">
                     </label>
                     <label class="field" id="vm-user-field" hidden><span class="field-name">登录用户名</span>
-                      <input id="vm-user" type="text" maxlength="80" placeholder="例如 ubuntu" spellcheck="false">
+                      <input id="vm-user" type="text" maxlength="80" placeholder="例如 neuma" spellcheck="false">
                     </label>
                     <label class="field"><span class="field-name">SSH 端口</span>
                       <input id="vm-ssh-port" type="number" min="1" max="65535" placeholder="按系统配置">
@@ -878,11 +892,14 @@
                     </label>
                   </div>
                 </div>
-                <label class="field" id="vm-pair-secret-field">
-                  <span class="field-name">节点配对密钥 <span class="optional">防同机越权</span></span>
-                  <input id="vm-pair-secret" type="password" maxlength="128" autocomplete="new-password" spellcheck="false" placeholder="在服务器运行 neuma vm status --show-secret 获取（旧版可留空）">
-                  <span class="field-help">开启后，同台服务器上的其他账号即使访问 127.0.0.1 也会被 401 拦截；本机将加密保存并在解绑时清除。</span>
-                </label>
+                <div class="field" id="vm-pair-secret-field">
+                  <label class="field-name" for="vm-pair-secret">节点配对密钥 <span class="optional">同机隔离锁</span></label>
+                  <div class="secret-input">
+                    <input id="vm-pair-secret" type="password" maxlength="128" autocomplete="new-password" spellcheck="false" placeholder="在服务器运行 neuma vm status --show-secret 获取（旧版可留空）">
+                    <button id="vm-pair-reveal" class="ghost-button" type="button">显示</button>
+                  </div>
+                  <span class="field-help">防止同台服务器上的其他账号访问 127.0.0.1 越权操作；本机加密保存，解绑自动清除。</span>
+                </div>
                 <div class="field-grid" id="vm-login" hidden>
                   <label class="field" id="vm-file-field" hidden><span class="field-name">选择私钥文件</span>
                     <input id="vm-file" type="file" aria-describedby="vm-file-help">
@@ -892,40 +909,71 @@
                     <input type="password" id="vm-secret" maxlength="1024" autocomplete="new-password" spellcheck="false">
                   </label>
                 </div>
-                <label id="vm-save-login" hidden><input id="vm-remember" type="checkbox">记住登录信息，由本机钥匙串保护，可在启动时自动重连</label>
-                <div class="form-actions">
-                  <p id="vm-login-note" class="muted-note"></p>
+                <label id="vm-save-login" hidden><input id="vm-remember" type="checkbox"><span>记住登录信息（由本机钥匙串加密保存，支持一键重连）</span></label>
+                <div class="form-actions vm-form-footer">
+                  <p id="vm-login-note" class="field-help"></p>
                   <button id="vm-bind" class="primary" type="submit">连接并绑定</button>
                 </div>
               </form>
-              <details id="vm-help" class="vm-help">
-                <summary>首次使用，如何准备虚拟机？</summary>
-                <ol>
-                  <li>使用系统 SSH 时，请先在终端核对主机指纹并配置免交互登录。密码或私钥文件登录可在这里填写，首次连接请对照云服务商控制台或管理员提供的主机指纹确认。</li>
-                  <li>在任意 Linux 服务器上安装支持托管的同版 NEUMA，用专用普通用户运行 <code>neuma vm setup</code> 自动配置常驻服务、内存上限与同机配对锁（可用 <code>neuma vm status --show-secret</code> 查看配对密钥）。无需开放公网端口。</li>
-                  <li>绑定后打开远端工作台，单独配置模型和业务连接。本机模型密钥不会自动复制。</li>
-                </ol>
-              </details>
-              <div id="vm-actions" class="form-actions" hidden>
-                <button id="vm-unbind" class="inline-button danger" type="button">解除绑定</button>
-                <button id="vm-connect" class="secondary" type="button">重新连接</button>
-                <a id="vm-open" class="primary" target="_blank" rel="noopener noreferrer" hidden>打开远端工作台 ↗</a>
+
+              <div id="vm-actions" class="vm-actions-bar" hidden>
+                <div class="vm-actions-left">
+                  <button id="vm-unbind" class="ghost-button danger" type="button">解除绑定</button>
+                  <button id="vm-edit-secret" class="ghost-button" type="button" hidden>填写配对密钥</button>
+                </div>
+                <div class="vm-actions-right">
+                  <button id="vm-connect" class="primary" type="button">重新连接</button>
+                  <a id="vm-open" class="primary" target="_blank" rel="noopener noreferrer" hidden>打开远端工作台 ↗</a>
+                </div>
               </div>
-              <div id="vm-preference" class="vm-agent" hidden>
-                <div><strong id="vm-default"></strong><p class="muted-note">助手的需求、设计与迭代留在用户本机；云端仅运行已部署的成品助手、定时任务与通知。</p></div>
-                <button type="button" id="vm-primary" class="secondary"></button>
-              </div>
-              <p id="vm-message" role="status" class="muted-note" hidden></p>
             </section>
-            <section id="vm-agents" class="card form-card" hidden>
-              <div class="card-heading">
-                <div><h2>云端助手总览</h2><p class="muted-note">也可直接在各智能体的「运行与接口」中部署或升级，并在「定时任务」中统一管理云端计划。</p></div>
-                <span class="field-help" id="vm-updated"></span>
+
+            <div id="vm-preference" class="vm-division-bar" hidden>
+              <div class="vm-division-copy">
+                <div class="vm-division-pills">
+                  <span class="vm-flow-pill">本机制作与迭代</span>
+                  <span class="vm-flow-arrow" aria-hidden="true">→</span>
+                  <span class="vm-flow-pill cloud">云端纯托管运行</span>
+                  <strong id="vm-default" class="sr-only">分工模式 · 本机制作，云端托管运行</strong>
+                </div>
+                <p class="muted-note">需求澄清、设计与研发留在本机；云端仅运行已交付助手、定时任务与对外接口。</p>
               </div>
-              <div id="vm-remote"></div>
-              <div class="card-heading"><div><h2>从本机部署</h2><p class="muted-note">仅复制所选助手的已交付版本。本机保留制作过程，迭代出更高版本后可一键升级云端。</p></div></div>
-              <div id="vm-local"></div>
+              <button type="button" id="vm-primary" class="secondary"></button>
+            </div>
+
+            <section id="vm-agents" class="card form-card vm-agents-card" hidden>
+              <div class="vm-agents-section">
+                <div class="card-heading">
+                  <div>
+                    <h2>云端运行中的助手</h2>
+                    <p class="muted-note">也可直接在各智能体的「运行与接口」部署或升级，并在「定时任务」统一管理云端计划。</p>
+                  </div>
+                  <span class="field-help vm-updated-pill" id="vm-updated"></span>
+                </div>
+                <div id="vm-remote" class="vm-agent-list"></div>
+              </div>
+              <div class="vm-agents-section">
+                <div class="card-heading">
+                  <div>
+                    <h2>从本机部署或升级</h2>
+                    <p class="muted-note">仅同步已交付版本；不同步本机私聊、记忆、工作文件与模型密钥。</p>
+                  </div>
+                </div>
+                <div id="vm-local" class="vm-agent-list"></div>
+              </div>
             </section>
+
+            <details id="vm-help" class="vm-help-card">
+              <summary>
+                <span>首次使用，如何准备 Linux 服务器？</span>
+                <span class="vm-help-chevron" aria-hidden="true"></span>
+              </summary>
+              <ol>
+                <li>在服务器用专用普通用户安装同版 NEUMA 并执行 <code>neuma vm setup</code>，自动配置常驻服务、内存护栏与同机配对锁（无需开放公网端口）。</li>
+                <li>执行 <code>neuma vm status --show-secret</code> 获取 43 位节点配对密钥，填入上方「节点配对密钥」即可完成配对。</li>
+                <li>系统 SSH 模式请先配置免密登录并确认指纹；私钥或密码模式会先核对 SHA-256 指纹再登录。绑定后打开远端工作台单独配置云端模型。</li>
+              </ol>
+            </details>
           </div>
           <form id="settings-form" class="settings-form" autocomplete="off">
             <section class="card form-card">
